@@ -184,7 +184,9 @@ def _record(row, targets, stats, paths, catalog):
 class Review:
     """One trusted catalog per CI invocation, shared budgets for base and head."""
 
-    def __init__(self, path, cache, entries, roots, output):
+    def __init__(self, path, cache, entries, roots, output, *, coverage=None):
+        self.coverage = coverage
+        self.test_evidence = None
         self.cache = cache.absolute()
         self.output = output
         for location in (path, self.cache):
@@ -195,7 +197,7 @@ class Review:
         self.budget = 4 * 1024 * 1024
         self.projects = 0
 
-    def _analyze(self, path, inventory, bom, raw, targets, stats):
+    def _analyze(self, path, inventory, bom, raw, targets, stats, captured):
         from scripts.python_wheel_sources import capture_wheels
         from scripts.python_witness import analyze
 
@@ -215,6 +217,8 @@ class Review:
             except (OSError, ValueError):
                 stats["reasons"] = ["reviewed_python_wheel_unverified"]
                 return {}
+            if self.coverage is not None:
+                captured.update(wheels)
             app = _capture(path.parent, self.output)
             index = [inventory["input_sha256"], self.catalog.sha256, self.entries, app.digest,
                      sorted((p, w.digest) for p, w in wheels.items())]
@@ -231,10 +235,10 @@ class Review:
                  "runtime_proven": False, "status": "not_applicable", "reasons": []}
         matches = [_matching(row, self.catalog) for row in rows]
         targets = {_coordinates(t) for items in matches for t in items}
-        paths = {}
+        paths, captured = {}, {}
         if targets:
             try:
-                paths = self._analyze(path, inventory, bom, raw, targets, stats)
+                paths = self._analyze(path, inventory, bom, raw, targets, stats, captured)
             except (ValueError, KeyError, TypeError, ImportError, OSError, RuntimeError, RecursionError, SyntaxError):
                 stats["reasons"] = ["reviewed_python_analysis_unavailable"]
             stats["status"] = "incomplete" if stats["reasons"] else "analyzed"
@@ -253,5 +257,8 @@ class Review:
             counts[evidence["status"]] += 1
         if conflicts:
             stats.update(status="incomplete", reasons=sorted(set(stats["reasons"]) | conflicts))
+        if self.coverage is not None:
+            from scripts.python_test_evidence import correlate
+            self.test_evidence = correlate(rows, matches, captured, self.catalog, self.coverage, stats)
         stats["counts"] = dict(counts)
         return stats

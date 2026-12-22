@@ -67,6 +67,59 @@ values, exploit conditions or runtime execution. Missing paths never clear
 a finding or weaken a gate. The source-free `watch` run cannot recompute
 these paths. The review is opt-in and separate from the full analyzer below.
 
+### Compare a reviewed target with test coverage
+
+An existing trusted test job can supply a [coverage.py JSON report](https://coverage.readthedocs.io/en/latest/commands/cmd_json.html)
+and the exact installed source directory from the same run. Include the
+dependency in coverage measurement. Many projects collect only application
+code by default. Keep the report, installed packages, wheel cache and
+catalog outside the checkout. Use an isolated output directory.
+
+```bash
+depreach ci app --offline --advisories trusted/osv.json -o reports/test-lines \
+  --python-reviewed-targets trusted/reviewed.json \
+  --python-wheel-cache trusted/wheels --python-entrypoint api.handle \
+  --python-coverage trusted/coverage.json \
+  --python-coverage-root trusted/site-packages
+```
+
+This mode reads one root `requirements.txt`. Use a separate job for base
+comparisons, running project tests or applying changes. DepReach never
+imports the recorded modules. It reads a format 3 report with function
+regions and matches an exact relative filename such as `example/core.py`
+or the absolute path under the supplied directory on the scanner host.
+Avoid suffix matching or rewriting paths from unrelated builds. Both the
+installed source and the captured wheel member must match the reviewed
+module digest. Use regular files without links. For environments installed
+with hard links, export an independent copy with the same relative layout.
+
+Look for **Test evidence** on the finding, `test_evidence` in the JSON
+or `properties.test_evidence` in SARIF. The project summary records counts
+and the report SHA-256. Test names, raw contexts and absolute paths stay
+out of the results.
+
+| Result | Interpretation |
+| --- | --- |
+| `body_line_reported` | Both the file and function records include a supported line of the function body. The report shows its first line and the number of distinct reported lines. |
+| `not_observed` | The report accounts for the supported body but records no execution of it. Importing the module can execute the definition alone. |
+| `unknown` | Evidence is missing, inconsistent, stale or ambiguous. |
+| `unsupported` | No reviewed mapping or the function falls outside the supported subset. |
+
+This first version accepts one unambiguous target per finding and
+simple top-level synchronous functions with separate executable statements.
+It excludes decorators, nested functions, branches and one-line definitions.
+Limits include 32 MiB for the JSON report, 20,000 file entries, 32 MiB
+of installed source reads, 256 KiB and 16,384 lines per analyzed module,
+and 8 MiB of cumulative function analysis.
+
+The report alone cannot bind the measured execution to a build.
+`build_identity_verified` stays false. Ensure the source snapshot and
+report come from the same trusted run. An unrelated test can call a
+function directly. This observation is independent of the static path
+from `api.handle`. It establishes neither the caller nor the production
+configuration or arguments. Findings, policy and the reachability verdict
+remain unchanged. `watch` rechecks the inventory without this test evidence.
+
 ### Select a Python entry point
 
 The full source analyzer on a trusted checkout accepts repeatable exact

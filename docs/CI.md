@@ -308,8 +308,10 @@ does not certify the deployed runtime. Findings use `unsupported` with
 `is_reachable: null`. The [Python source analysis](PYTHON_REACHABILITY.md)
 command is separate and should run only on a trusted checkout.
 The [npm](NPM.md#reviewed-targets) and [Python](PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci)
-review modes optionally add version-specific static evidence. The policy
-still checks all matching advisory versions.
+review modes optionally add version-specific static evidence.
+For a single Python pin file, [compare reviewed targets with a trusted test report](PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage)
+to distinguish function body lines from a module import. The policy still
+checks all matching advisory versions.
 
 The [Pub](https://raw.githubusercontent.com/package-url/purl-spec/main/types/pub-definition.json)
 and [Swift](https://raw.githubusercontent.com/package-url/purl-spec/main/types/swift-definition.json)

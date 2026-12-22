@@ -366,6 +366,24 @@ def _risk_display(signals):
     return f' data-kev="{status}"', " ".join(badges), '<div class="risk-detail">' + "".join(detail) + '</div>'
 
 
+def _test_evidence(data):
+    if not data:
+        return ""
+    state = data["status"]
+    if state in {"body_line_reported", "not_observed"}:
+        symbol = f'<code>{_text(data["qualified_name"])}</code>'
+        if state == "body_line_reported":
+            message = (f'Coverage recorded a body line in {symbol} at line {_text(data["first_line"])}. '
+                       f'Total body lines reported: {_text(data["lines_reported"])}.')
+        else:
+            message = f'No body line was recorded for {symbol}. Other runs may reach it.'
+        message += ' The installed source matches the reviewed wheel. Verify that the report came from this build.'
+    else:
+        message = f'Cannot attribute test lines. Reason: {_words(data["reason"])}.'
+    return ('<div class="label">Test evidence</div>' + _tag(state) + '<p>' + message +
+            ' This does not establish a production call path or the advisory conditions.</p>')
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
@@ -404,6 +422,7 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
     if len(paths) > 10:
         body.append('<p>Showing 10 paths. See findings.json for the full list.</p>')
     body.append(_reviewed_static_html(row))
+    body.append(_test_evidence(row.get("test_evidence")))
     if risk:
         recommendation = "Current recommendation" if recheck else "Original recommendation"
         body.append(f'<div class="label">{recommendation}</div>' + _tag(risk["fix_status"]))

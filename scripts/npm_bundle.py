@@ -22,7 +22,7 @@ def build(wheel, output):
     package = {
         "name": "depreach-local-preview", "version": version if version.count(".") == 2 else "0.0.0-dev.sha-" + digest[:12],
         "private": True, "license": "MIT", "engines": {"node": ">=22"},
-        "description": "DepReach CLI with a bundled Python wheel. Requires uv and Python 3.11.",
+        "description": "DepReach CLI with a bundled wheel. Use uv with Python 3.11 or an existing matching venv.",
         "bin": {"depreach": "cli.cjs"}, "files": ["cli.cjs", wheel.name],
         "depreach": {"wheel": wheel.name, "version": version, "sha256": digest},
     }

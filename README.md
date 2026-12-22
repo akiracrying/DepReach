@@ -10,6 +10,8 @@ A reachable **patch-associated function** is evidence for triage, not proof of e
 ## CI and verified updates in this development checkout
 
 Install this trusted checkout in a separate environment with `python -m pip install .`.
+For disconnected runners, prepare an [offline installation](docs/OFFLINE.md).
+The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
 Try the complete offline example first, or scan a checkout directly.
 
 ```bash

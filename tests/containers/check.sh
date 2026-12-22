@@ -24,6 +24,30 @@ if test -f go.mod || test -f go-contract.txt; then
         *) exit 1 ;;
     esac
 fi
+if test -f pnpm-lock.yaml || test -f pnpm-contract.txt; then
+    test ! -w /input
+    test ! -e node_modules
+    for file in package.json pnpm-lock.yaml pnpm-contract.txt; do
+        test -f "/input/$file"
+        test ! -w "/input/$file"
+        cmp "$file" "/input/$file"
+    done
+    read -r expected_manifest old_lock new_lock mode < pnpm-contract.txt
+    manifest="$(sha256sum package.json)"
+    lock="$(sha256sum pnpm-lock.yaml)"
+    test "${manifest%% *}" = "$expected_manifest"
+    # Each hash covers both parent edges, snapshot keys and release integrity.
+    case "${lock%% *}" in
+        "$old_lock") exit 0 ;;
+        "$new_lock")
+            if test "$mode" = reject; then
+                exit 44
+            fi
+            test "$mode" = accept
+            exit 0 ;;
+        *) exit 1 ;;
+    esac
+fi
 test -f /input/main.py
 test ! -w /input/main.py
 if test -f feature-flags.json || test -f flag-contract.txt; then

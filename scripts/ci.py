@@ -186,6 +186,10 @@ def _check_inputs(root, skip, report, args):
         _, current, _, _ = load_inventory(path, **_options(args))
         if any(project.get(key) != current.get(key) for key in ("provider", "input_sha256", "manifest_sha256")):
             raise ValueError("Inventory changed")
+        if project.get("provider") == "pnpm" and project.get("update") == "proposed":
+            from scripts.pnpm_ci import supported_layout
+            if not supported_layout(path):
+                raise ValueError("pnpm configuration changed")
 
 
 def _matches_policy(rows, threshold):
@@ -472,6 +476,18 @@ def _run(args, root, output):
         _summarize(report, rows, args, diff=diff)
         # A reviewed feature switch changes only its own config file.
         hashed = [] if control else [p for p in report["projects"] if p.get("hash_mode") and p.get("findings")]
+        pnpm = [] if control else [p for p in report["projects"] if p.get("provider") == "pnpm"
+                                   and p.get("findings") and p.get("update") != "not_requested"]
+        if (pnpm and (args.apply or args.verify_image) and report["exit_code"] == 0
+                and (not args.verify_image or args.verify_node or args.verify_python or args.github_draft
+                     or report["skipped"] or len(report["projects"]) != 1
+                     or pnpm[0]["manifest"] != "pnpm-lock.yaml"
+                     or pnpm[0]["update"] != "proposed" or len(proposals) != 1)):
+            reason = ("pnpm_update_unverified" if pnpm[0]["update"] != "proposed"
+                      else "requires_pnpm_project_checker")
+            report.update(verification="blocked", verification_reasons=[reason])
+            write_json(output / "verification.json", {"status": "blocked", "reasons": [reason]})
+            _summarize(report, rows, args, diff=diff)
         if (hashed and (args.apply or args.verify_image) and report["exit_code"] == 0
                 and (not args.verify_python or report["skipped"] or len(report["projects"]) != 1
                      or hashed[0]["manifest"] != "requirements.txt"
@@ -544,6 +560,11 @@ def _run(args, root, output):
                            or not report.get("verified_inputs")
                            or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
                 raise ValueError("Unverified hashed update")
+            if any(path.name == "pnpm-lock.yaml" for path, _, _ in proposals):
+                if (not pnpm or args.github_draft or not report.get("verified_inputs")
+                        or report.get("verification") != "passed"
+                        or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                    raise ValueError("Unverified pnpm update")
         if args.apply and proposals and report["exit_code"] == 0:
             if args.uv_resolver and report.get("verification") != "passed":
                 raise ValueError("Unverified uv update")

@@ -173,6 +173,53 @@ def _go_instances(rows, purl):
         yield item
 
 
+def _pnpm_context(manifest, path, ref, purl):
+    """Bind each hop to an exact plain snapshot, never guess a peer suffix or importer alias."""
+    from scripts.ci_diff import _relative
+    from scripts.pnpm_lock import _identity as snapshot_identity
+
+    steps = path.get("steps")
+    if (path.get("status") != "resolved" or path.get("truncated") or path.get("reasons")
+            or not isinstance(steps, list) or not 1 <= len(steps) <= 64):
+        return {}
+    previous, seen = "depreach:root", set()
+    try:
+        if _relative(manifest) != manifest:
+            return {}
+        for step in steps:
+            if not isinstance(step, dict) or step.get("from") != previous:
+                return {}
+            # A second root edge contradicts the recorded shortest path.
+            if "depreach:root" in step.get("alternate_parents", []):
+                return {}
+            value = step.get("purl")
+            if not isinstance(value, str) or len(value) > 8192:
+                return {}
+            package = _identity(value)
+            if package.type != "npm" or package.qualifiers or package.subpath or package.to_string() != value:
+                return {}
+            name = f"{package.namespace}/{package.name}" if package.namespace else package.name
+            key = f"{name}@{package.version}"
+            if snapshot_identity(key) != (key, name, package.version):
+                return {}
+            target = "depreach:pnpm:" + hashlib.sha256(key.encode()).hexdigest()
+            if target != step.get("to") or target in seen:
+                return {}
+            if not seen:
+                root = name
+            seen.add(target)
+            previous = target
+    except (ValueError, TypeError):
+        return {}
+    if previous != ref or steps[-1]["purl"] != purl:
+        return {}
+    # CI projects all importers onto a shared root. The declaration kind is unknown.
+    return {"relationship": "direct" if len(steps) == 1 else "transitive",
+            "root_dependency": root, "declaration_group": "importers",
+            "review_other_parents": any(s.get("alternate_parents") or s.get("omitted_parent_count") for s in steps),
+            "partial": True}
+
+
 def _instances(rows, purl):
     """Identify each direct declaration to inspect, even for duplicate PURLs."""
     if purl.startswith("pkg:golang/"):
@@ -180,21 +227,37 @@ def _instances(rows, purl):
         return
     refs = set()
     paths = {}
+    pnpm = {}
     native_refs = {}
     cargo = purl.startswith("pkg:cargo/")
     pypi = purl.startswith("pkg:pypi/")
     for row in rows:
+        name = str(row.get("manifest", "")).split("/")[-1]
+        pnpm_row = purl.startswith("pkg:npm/") and name == "pnpm-lock.yaml"
         for ref in row.get("component_refs", []):
             if not isinstance(ref, str):
                 raise ValueError("Invalid component reference")
             refs.add(ref)
+            if not pnpm_row and purl.startswith("pkg:npm/") and ref.startswith("depreach:pnpm:"):
+                pnpm[ref] = None
+        if pnpm_row:
+            # Only the finding that names this ref can supply its path.
+            routes = {}
+            for path in row.get("dependency_paths", []):
+                if isinstance(path, dict) and isinstance(path.get("component_ref"), str):
+                    ref = path["component_ref"]
+                    routes[ref] = None if ref in routes else path
+            for ref in row.get("component_refs", []):
+                route = (row["manifest"], routes[ref]) if routes.get(ref) else None
+                if row["purl"] != purl or row.get("installation_paths") or pnpm.setdefault(ref, route) != route:
+                    pnpm[ref] = None
+            continue
         for path in row.get("installation_paths", []):
             if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
                 raise ValueError("Invalid installation path")
             ref = path["component_ref"]
             if paths.setdefault(ref, path) != path:
                 raise ValueError("Conflicting paths for the same installation")
-        name = str(row.get("manifest", "")).split("/")[-1]
         if (cargo and name == "Cargo.lock") or (pypi and name in {"requirements.txt", "uv.lock"}):
             for path in row.get("dependency_paths", []):
                 if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
@@ -207,6 +270,11 @@ def _instances(rows, purl):
     for ref in sorted(refs):
         path = paths.get(ref, {})
         item = {"component_ref": ref, "relationship": "unknown"}
+        if ref in pnpm:
+            if pnpm[ref] and ref not in paths:
+                item.update(_pnpm_context(*pnpm[ref], ref, purl))
+            yield item
+            continue
         steps = path.get("steps")
         if path.get("status") == "resolved":
             if ref in native_refs:

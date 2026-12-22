@@ -257,6 +257,13 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
     elif reader == "pnpm":
         from scripts.pnpm_lock import read_pnpm_lock
         bom = read_pnpm_lock(path, include_dev=include_dev)
+        try:
+            project = declaration_bytes(path.with_name("package.json"), 1024 * 1024)
+        except (ValueError, OSError):
+            # The lock alone still supports inventory. Writing also needs a bound manifest.
+            pass
+        else:
+            bom["depreach"]["manifest_sha256"] = hashlib.sha256(project).hexdigest()
     elif reader == "yarn":
         from scripts.yarn_lock import read_yarn_lock
         bom = read_yarn_lock(path, include_dev=include_dev)

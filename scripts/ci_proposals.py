@@ -61,7 +61,7 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
 
 
 def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
-            pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None):
+            pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None, pnpm_manifest=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -74,7 +74,12 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             target.with_name("requirements.in").write_bytes(pin_manifest)
         if uv_manifest is not None:
             target.with_name("pyproject.toml").write_bytes(uv_manifest)
+        if pnpm_manifest is not None:
+            target.with_name("package.json").write_bytes(pnpm_manifest)
         after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+    if pnpm_manifest is not None:
+        from scripts.pnpm_ci import confirm_graph
+        confirm_graph(pnpm_manifest, before, after, coverage, evidence)
     if uv_manifest is not None:
         from scripts.uv_fix import _graph
         if (coverage.get("manifest_sha256") != hashlib.sha256(uv_manifest).hexdigest()
@@ -117,6 +122,10 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
 
 def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options, provider, registries,
             *, candidates=None, python_checker=False, require_checks=False, uv_resolver=None):
+    if inventory["provider"] == "pnpm":
+        from scripts import pnpm_ci
+        return pnpm_ci.prepare(path, directory, bom, inventory, plan, findings, gaps, options,
+                               provider, registries["npm"])
     if uv_resolver and inventory["provider"] == "uv.lock":
         from scripts import uv_fix
         return uv_fix.prepare(path, directory, bom, inventory, plan, findings, gaps, options,

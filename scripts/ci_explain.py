@@ -86,7 +86,8 @@ def _packet(project, action, proposal, item, risks, checks):
         plan_status=_choice(action["status"], PLAN), advisory_count=_count(action["advisories"]))
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
-    add("inventory", provider=_choice(project.get("provider"), ("pinned_requirements", "npm", "cargo", "go-list", "gomod")),
+    add("inventory", provider=_choice(project.get("provider"), (
+            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
         plain_pin=pkg.type == "pypi" and isinstance(action.get("pin_preview"), dict),
@@ -123,6 +124,13 @@ def _packet(project, action, proposal, item, risks, checks):
         count = item.get("dependency_count")
         if type(count) is int and 1 <= count <= 10000:
             add("unchanged_requirements", child_count=count, installation_count=_count(item.get("locations")))
+    if (proposal.get("strategy") == "pnpm_frozen_graph" and pkg.type == "npm"
+            and project.get("provider") == "pnpm" and item.get("status") == "proposed"
+            and rescan.get("status") == "passed"):
+        incoming, children = item.get("incoming_count"), item.get("dependency_count")
+        if type(incoming) is int and 1 <= incoming <= 512 and type(children) is int and 0 <= children <= 63:
+            add("pnpm_graph", incoming_requirements=incoming, unchanged_children=children,
+                archives_verified=False, custom_checker_required=True)
     if proposal.get("strategy") == "parent_upgrade" and pkg.type == "npm":
         parents = [row for row in proposal.get("actions", []) if row.get("role") == "parent"]
         add("parent_updates", parent_count=_count(parents),

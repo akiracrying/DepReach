@@ -270,7 +270,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `poetry.lock`, `Pipfile.lock` and `requirements*.txt` | Versioned entries. Flat lists leave transitive coverage open. Plain pin previews use `requirements.txt` and `requirements-*.txt` |
 | `pip-inspect.json` | Installed Python versions, requested roots and dependencies from a [pip inspect report](https://pip.pypa.io/en/stable/reference/inspect-report/). The saved environment supplies the markers |
 | `npm-shrinkwrap.json` or `package-lock.json` v2/v3 with `package.json` | Installation locations, declared and alternate parents, supported semver ranges, peer and platform constraints. Shrinkwrap takes precedence |
-| `pnpm-lock.yaml` v9 | Importers, versioned snapshots, peer contexts and recorded edges |
+| `pnpm-lock.yaml` v9 | Importers, versioned snapshots, peer contexts and recorded edges. [Update one shared version](AUTOFIX.md#update-one-shared-pnpm-version) in a supported single-project lock |
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |

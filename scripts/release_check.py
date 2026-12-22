@@ -94,7 +94,7 @@ _RUNTIME_FILES = {
     "scripts/discovery.py", "scripts/inventory.py", "scripts/polyglot.py", "scripts/python_locks.py",
     "scripts/remediation.py", "scripts/package_metadata.py", "scripts/update_db.py",
     "scripts/osv.py", "scripts/osv_batch.py", "scripts/maven_tree.py", "scripts/maven_version.py",
-    "scripts/nuget_assets.py", "scripts/nuget_version.py", "scripts/build_paths.py",
+    "scripts/nuget_assets.py", "scripts/nuget_version.py", "scripts/build_paths.py", "scripts/build_diff.py",
     "scripts/fleet.py", "scripts/fleet_sources.py", "scripts/fleet_html.py",
     "scripts/pnpm_fix.py", "scripts/pnpm_changes.py", "scripts/pnpm_ci.py", "scripts/pnpm_lock.py",
     "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",

@@ -97,7 +97,7 @@ def _project_bom(bom, project, *, scoped=False):
     node = scoped and project["provider"] in ("npm", "pnpm")
     assets = project["provider"] == "nuget-assets"
     targets = {}
-    if assets:
+    if assets or scoped and project["provider"] in ("maven", "gomod", "go-list"):
         _require(root is not None and root["bom-ref"] == _ROOT)
     if node:
         expected = instance_ref("") if project["provider"] == "npm" else _ROOT
@@ -110,7 +110,7 @@ def _project_bom(bom, project, *, scoped=False):
             name = "project"
         clean["metadata"]["component"] = {"type": "application", "bom-ref": ref, "name": name}
     _require(isinstance(bom["components"], list) and len(bom["components"]) == project["instances"])
-    for component in bom["components"]:
+    for ordinal, component in enumerate(bom["components"], 1):
         ref = _text(component["bom-ref"])
         _require(ref not in refs and component["type"] == "library")
         refs.add(ref)
@@ -124,6 +124,14 @@ def _project_bom(bom, project, *, scoped=False):
         _require(pkg is not None and pkg.to_string() == component["purl"])
         if node:
             _check_node_ref(project["provider"], pkg, ref)
+        if scoped and project["provider"] in ("maven", "gomod"):
+            _require(ref == f'depreach:{project["provider"]}:{ordinal}')
+        if scoped and project["provider"] == "go-list":
+            from scripts import go_list
+            module = f"{pkg.namespace}/{pkg.name}"
+            name = ref.removeprefix("go-import:")
+            _require(name != ref and go_list._path(name)
+                     and (name == module or name.startswith(module + "/")))
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
@@ -207,6 +215,12 @@ def _load(previous, *, read=None):
         prefixes = {("requirements.txt", "pinned_requirements"): "pkg:pypi/",
                     ("pnpm-lock.yaml", "pnpm"): "pkg:npm/",
                     ("package-lock.json", "npm"): "pkg:npm/"}
+        read_only = {("pom.xml", "maven"): "pkg:maven/", ("maven-deps.json", "maven-tree"): "pkg:maven/",
+                     ("go.mod", "gomod"): "pkg:golang/", ("go-deps.json", "go-list"): "pkg:golang/"}
+        if profile in read_only:
+            _require(project["packages"] and project["update"] == "not_requested"
+                     and not summary["applied"] and not summary.get("delivery"))
+        prefixes.update(read_only)
         _require(profile in prefixes and all(purl.startswith(prefixes[profile]) for purl in project["packages"]))
     boms, packages = {}, {}
     reported = set(_strings(summary.get("reported_releases", [])))
@@ -360,6 +374,13 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         # A missing version cannot be a bridge in a path to another package.
         paths = DependencyPaths(bom, provider=project["provider"])
         findings, checked, gaps = ci._matches(bom, paths, provider, manifest, inventory_paths=True)
+        if project["provider"] in ("maven-tree", "nuget-assets"):
+            # The inventory is fixed during a recheck. Recover the previous
+            # comparison evidence from that SBOM, never from saved display paths.
+            routes = {row["purl"]: row["dependency_paths"] for row in findings}
+            for previous in by_project[manifest]:
+                if previous["purl"] in routes:
+                    previous["dependency_paths"] = routes[previous["purl"]]
         if signals is not None:
             signals.enrich(findings)
         if provider.info.get("update") == "failed":

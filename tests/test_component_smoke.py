@@ -25,6 +25,12 @@ def _workspace(tmp_path, monkeypatch, scenario):
     workspace = tmp_path / "workspace"
     shutil.copytree(source, workspace / _SERVICE)
     _npm(workspace / "web")
+    # Neither the inventory nor the test code of another service may be
+    # present in the checker or in the selected component's proposed change.
+    (workspace / "billing").mkdir()
+    (workspace / "billing/go.mod").write_text(
+        "module example.org/service\nrequire example.org/billing v1.2.3\n", encoding="utf-8")
+    (workspace / "billing/test_other.py").write_text("raise AssertionError('other service')\n", encoding="utf-8")
     releases = _json(tmp_path / "releases.json")
     metadata = {f"https://pypi.org/pypi/demo/{row['info']['version']}/json": row for row in releases}
     archives = {file["url"]: (wheels / file["filename"]).read_bytes() for row in releases for file in row["urls"]}

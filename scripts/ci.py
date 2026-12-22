@@ -175,6 +175,14 @@ def apply_updates(proposals):
 
 
 def _confirm_component(args):
+    if getattr(args, "scan_directory", None):
+        from scripts.ci_components import select_components
+        _, scans, _ = select_components(args.workspace)
+        name = scans.get(args.scan_directory)
+        if not name or name != getattr(args, "scan_manifest", name):
+            raise ValueError("Selected read-only service changed")
+        args.scan_manifest = name
+        return
     from scripts.ci_components import detect_components
     active, _ = detect_components(args.workspace)
     if active.get(args.project_directory) != (args.verify_python or "node:test"):
@@ -402,6 +410,8 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        if args.scan_directory and (inputs != [root / args.scan_manifest] or report["skipped"]):
+            raise ValueError("Unexpected inventory in selected read-only service")
         if args.npm_coverage:
             stage = "npm_coverage"
             from scripts.discovery import NPM
@@ -464,6 +474,9 @@ def _run(args, root, output):
             rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
             if args.go_update:
                 proposals.extend(args.go_update.proposals)
+        if args.scan_directory:
+            stage = "project_directory"
+            _check_inputs(root, skip, report, args)
         stage = "export"
         write_json(output / "findings.json", rows)
         report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
@@ -710,8 +723,14 @@ def _select_component(parser, args):
     if (args.verify_node and (not args.download_npm_archives or args.allow_pypi or args.releases)
             or args.verify_python and (not args.download_wheels or args.allow_npm or args.npm_releases)):
         parser.error("Use only the selected project's registry and verified downloads for a scoped draft")
+    _scope_root(parser, args)
+
+
+def _scope_root(parser, args):
     args.workspace = args.root.absolute()
-    if args.output is not None:
+    if args.output is None:
+        args.output = args.workspace / ".depreach-ci" / uuid.uuid4().hex
+    else:
         try:
             output, workspace = args.output.resolve(), args.workspace.resolve()
         except (OSError, ValueError, RuntimeError):
@@ -721,10 +740,26 @@ def _select_component(parser, args):
     args.root = args.workspace / args.project_directory
 
 
+def _validate_scan_directory(parser, args):
+    from scripts.ci_components import valid_path
+    # Check parsed options before constructing any resolver, GitHub client or
+    # verification context. New write capabilities are excluded by default.
+    allowed = {
+        "root", "scan_directory", "output", "source", "advisories", "offline",
+        "fail_on", "require_complete", "python_version", "omit_dev", "kev", "epss",
+        "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
+    }
+    if (not valid_path(args.scan_directory)
+            or any(name not in allowed and value != parser.get_default(name)
+                   for name, value in vars(args).items())):
+        parser.error("--scan-directory requires a read-only service scan with no registry or comparison")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
+    parser.add_argument("--scan-directory", help="Read-only Maven or Go service in a mixed workspace")
     parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--source", choices=("vdb", "osv"), default="vdb",
@@ -794,6 +829,8 @@ def main(argv=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm integrity, source or installation script changes. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.scan_directory is not None:
+        _validate_scan_directory(parser, args)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
     if args.go_proxy or args.go_releases:
@@ -892,6 +929,9 @@ def main(argv=None):
         parser.error("--github-draft requires --verify-image and a full online default-branch scan")
     if args.project_directory is not None:
         _select_component(parser, args)
+    elif args.scan_directory is not None:
+        args.project_directory = args.scan_directory
+        _scope_root(parser, args)
     if (args.apply or args.verify_image) and not (args.go_proxy or args.mitigation_rule or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")

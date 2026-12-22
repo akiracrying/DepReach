@@ -851,6 +851,10 @@ The scanner checks the tested files against the same Git subtree and
 prefixes the proposal path with the service directory before creating a
 commit. A sibling's files cannot substitute for that subtree.
 
+In mixed repositories, separate Maven and Go jobs use `scan-directory`.
+They have read-only permissions and receive no draft token or checker
+image. A read-only inventory cannot authorize an update in another service.
+
 The branch is `depreach/verified-updates-` followed by the full SHA-256
 of the slash-separated service path. This keeps both the branch and
 the draft independent for each service. The PR identifies the tested

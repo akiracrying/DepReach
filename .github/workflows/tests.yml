@@ -364,6 +364,31 @@ jobs:
           assert sample["pin_graph"]["status"] == "resolved" and sample["pin_graph"]["edges"] == 2
           PY
 
+  mixed_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: .cache/depreach
+          persist-credentials: false
+      - name: Prepare independent Python and Maven services and a local OSV snapshot
+        run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py prepare
+      - id: scoped
+        uses: ./.cache/depreach
+        with:
+          scan-directory: service/backend
+          advisories: ${{ runner.temp }}/mixed-osv.json
+          ai-mode: preview
+      - name: Check the scoped Maven report, anonymized preview and untouched services
+        env:
+          REPORT: ${{ steps.scoped.outputs.report-path }}
+          STATUS: ${{ steps.scoped.outputs.exit-code }}
+          AI_STATUS: ${{ steps.scoped.outputs.ai-status }}
+        run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py verify
+
   fleet_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
     needs: [action_smoke, distribution]

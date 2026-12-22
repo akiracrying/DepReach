@@ -1,0 +1,163 @@
+"""Fixture and assertions shared by the Linux Action smoke job and an offline replay."""
+import json
+import os
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+
+_DIRECTORY = "service/backend"
+_PURL = "pkg:maven/org.example/private-codec@1.2.3"
+_FILES = {
+    "worker/requirements.txt": b"private-sibling==1.0.0\n",
+    "worker/tests/test_worker.py": b"""import unittest
+
+class Worker(unittest.TestCase):
+    def test_isolated(self):
+        raise AssertionError("private-worker-test-must-not-run")
+""",
+    "service/backend/pom.xml": b"""<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example</groupId><artifactId>private-backend</artifactId><version>1.0</version>
+  <dependencies>
+    <dependency>
+      <groupId>org.example</groupId><artifactId>private-codec</artifactId><version>1.2.3</version>
+    </dependency>
+  </dependencies>
+</project>
+""",
+}
+_OSV = json.dumps([{"id": "TEST-MIXED-01", "affected": [{
+    "package": {"ecosystem": "Maven", "name": "org.example:private-codec"},
+    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.4"}]}],
+}]}]).encode()
+
+
+def _prepare(root, temp):
+    assert {p.name for p in root.iterdir()} == {".cache"}
+    for relative, raw in _FILES.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(raw)
+    with (temp / "mixed-osv.json").open("xb") as stream:
+        stream.write(_OSV)
+
+
+def _verify(root, temp, report):
+    # The local action can build its own code under .cache. Neither service
+    # may gain artifacts, lose files or have its inputs rewritten.
+    assert report.is_relative_to(temp) and not report.is_relative_to(root)
+    assert (temp / "mixed-osv.json").read_bytes() == _OSV
+    assert {p.name for p in root.iterdir()} == {".cache", "worker", "service"}
+    for directory in (root / "worker", root / "service"):
+        assert directory.is_dir() and not directory.is_symlink()
+        for path in directory.rglob("*"):
+            assert not path.is_symlink()
+            name = path.relative_to(root).as_posix()
+            if path.is_dir():
+                assert name in {"worker/tests", "service/backend"}
+            else:
+                assert name in _FILES and path.is_file()
+    for relative, raw in _FILES.items():
+        assert (root / relative).read_bytes() == raw
+
+    def read(name):
+        return json.loads((report / name).read_bytes())
+
+    summary = read("summary.json")
+    assert summary["project_directory"] == _DIRECTORY
+    assert summary["exit_code"] == 0 and summary["findings"] == 1
+    assert not summary["applied"] and not summary["errors"] and not summary["skipped"]
+    project, = summary["projects"]
+    assert project["provider"] == "maven" and project["manifest"] == "pom.xml"
+    assert project["packages"] == [_PURL] and project["update"] == "not_requested"
+    finding, = read("findings.json")
+    assert finding["purl"] == _PURL and finding["manifest"] == "pom.xml"
+    assert finding["cve"] == "TEST-MIXED-01"
+    result, = read("results.sarif")["runs"][0]["results"]
+    location, = result["locations"]
+    assert location["physicalLocation"]["artifactLocation"]["uri"] == "service/backend/pom.xml"
+
+    assert project["artifacts"] == "project-0001"
+    plan = read("project-0001/plan.json")
+    assert plan["mode"] == "dry_run" and plan["candidate_source"] == "unverified_osv_fix_version"
+    action, = plan["actions"]
+    assert action["purl"] == _PURL and action["status"] == "review_candidate"
+    assert action["candidate_version"] == "1.2.4" and action["verification"] == "not_run"
+    assert not {"proposal.json", "delivery.json", "verification.json"} & {p.name for p in report.rglob("*")}
+
+    preview = read("ai-review.json")
+    assert preview["dry_run"] and preview["status"] == "preview"
+    assert preview["advisory_only"] and not preview["includes_code"]
+    assert preview["scan_unchanged"] and preview["scan_exit_code"] == 0
+    entry, = preview["entries"]
+    evidence = json.loads(entry["body"]["input"])["evidence"]
+    candidate, = [item["value"] for item in evidence if item["kind"] == "candidate"]
+    assert candidate["ecosystem"] == "maven" and candidate["candidate_version"] == "1.2.4"
+    page = (report / "ai-review.html").read_text(encoding="utf-8")
+    assert page.strip()
+    rendered = (page + json.dumps(preview)).lower()
+    for private in ("org.example", "private-codec", "private-backend", "private-sibling", "private-worker",
+                    "test-mixed-01", "pkg:", "pom.xml", _DIRECTORY):
+        assert private not in rendered
+
+
+def test_job_uses_a_push_only_local_action_and_no_credentials():
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["mixed_smoke"]
+    assert set(job) == {"if", "runs-on", "permissions", "steps"}
+    assert job["if"] == jobs["action_smoke"]["if"] and job["if"].startswith("github.event_name == 'push' && ")
+    assert job["permissions"] == {"contents": "read"} and job["runs-on"] == "ubuntu-latest"
+    checkout, prepare, action, verify = job["steps"]
+    assert checkout["uses"] == jobs["action_smoke"]["steps"][0]["uses"]
+    assert checkout["with"] == {"path": ".cache/depreach", "persist-credentials": False}
+    helper = "python3 -I -B .cache/depreach/tests/test_mixed_workflow.py "
+    assert prepare["run"] == helper + "prepare" and verify["run"] == helper + "verify"
+    assert action == {"id": "scoped", "uses": "./.cache/depreach", "with": {
+        "advisories": "${{ runner.temp }}/mixed-osv.json", "scan-directory": _DIRECTORY, "ai-mode": "preview",
+    }}
+    assert verify["env"] == {
+        "REPORT": "${{ steps.scoped.outputs.report-path }}", "STATUS": "${{ steps.scoped.outputs.exit-code }}",
+        "AI_STATUS": "${{ steps.scoped.outputs.ai-status }}",
+    }
+
+
+def test_replay_mixed_smoke_offline(tmp_path, monkeypatch):
+    from scripts import action_explain, ci
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("The offline replay must not contact a provider or run a project")
+
+    for operation in ("subprocess.Popen", "socket.socket.connect", "socket.getaddrinfo", "requests.Session.request",
+                      "scripts.ci_explain._ask"):
+        monkeypatch.setattr(operation, forbidden)
+    root, temp = tmp_path / "workspace", tmp_path / "runner"
+    checkout = root / ".cache/depreach"
+    checkout.mkdir(parents=True)
+    (checkout / "pyproject.toml").write_bytes(b"[project]\nname='ignored-checkout'\n")
+    temp.mkdir()
+    report = temp / "report"
+    _prepare(root, temp)
+    assert ci.main([str(root), "--scan-directory", _DIRECTORY, "--advisories", str(temp / "mixed-osv.json"),
+                    "--offline", "--output", str(report)]) == 0
+    with patch.dict(os.environ, {"DEPREACH_AI_MODE": "preview", "DEPREACH_AI_SCOPE": "updates",
+                                 "DEPREACH_AI_PROVIDER": "openai"}, clear=True):
+        assert action_explain.main([str(report)]) == 0
+    _verify(root, temp, report)
+
+
+if __name__ == "__main__":
+    workspace, runner = Path(os.environ["GITHUB_WORKSPACE"]), Path(os.environ["RUNNER_TEMP"])
+    assert workspace.is_absolute() and runner.is_absolute() and not runner.is_relative_to(workspace)
+    assert Path(__file__).resolve() == workspace / ".cache/depreach/tests/test_mixed_workflow.py"
+    if sys.argv[1:] == ["prepare"]:
+        _prepare(workspace, runner)
+    elif sys.argv[1:] == ["verify"]:
+        assert os.environ["STATUS"] == "0" and os.environ["AI_STATUS"] == "preview"
+        _verify(workspace, runner, Path(os.environ["REPORT"]))
+    else:
+        raise SystemExit(2)

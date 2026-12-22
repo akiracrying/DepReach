@@ -29,8 +29,7 @@ def _inventory(path, version, lookup):
 
 
 def _selection(root, inputs):
-    # As in init --autofix, use an all-or-nothing fallback for independent
-    # services. Never emit directory names, even on a successful match.
+    # Match init --autofix without exposing directory names in either format.
     directory = root.resolve()
     profile, reason = detect_profile(directory)
     if profile and (len(inputs) != 1 or inputs[0].parent != root):
@@ -38,16 +37,21 @@ def _selection(root, inputs):
     if (profile or reason not in {"multiple_projects", "unsupported_project"}
             or not inputs or any(path.parent == root for path in inputs)):
         return profile, reason, {}
-    from scripts.ci_components import detect_components
-    selected, reason = detect_components(directory)
-    if not selected:
+    from scripts.ci_components import select_components
+    drafts, scans, reason = select_components(directory)
+    if not drafts:
         return None, reason, {}
-    # Workflow setup omits .github/workflows. A profile covering only part
-    # of the inventory cannot satisfy --require-autofix.
-    locations = {path.parent.relative_to(root).as_posix() for path in inputs}
-    if len(selected) != len(inputs) or set(selected) != locations:
+    # Setup omits .github/workflows. Every discovered input must correspond
+    # to exactly one service, even when some services can only be scanned.
+    locations = {path.parent.relative_to(root).as_posix(): path.name for path in inputs}
+    if (len(locations) != len(inputs) or len(drafts) + len(scans) != len(inputs)
+            or (set(drafts) | set(scans)) != set(locations)
+            or any(locations[path] != name for path, name in scans.items())):
         return None, "unsupported_project", {}
-    return "components", reason, dict(sorted(Counter(selected.values()).items()))
+    details = {"profiles": dict(sorted(Counter(drafts.values()).items()))}
+    if scans:
+        details.update(drafts=len(drafts), read_only=len(scans))
+    return "components", reason, details
 
 
 def _preflight(args):
@@ -74,7 +78,7 @@ def _preflight(args):
             errors = True
             result["releases"] = {"status": "invalid"}
             hints.append("Check --releases for a single PyPI release document or an array of unique releases.")
-    profile, reason, profiles = None, "unsafe_project", {}
+    profile, reason, components = None, "unsafe_project", {}
     try:
         inputs, gaps = discover(root, skip={p.absolute() for p in (args.advisories, args.releases) if p})
     except (OSError, ValueError, RecursionError):
@@ -114,8 +118,8 @@ def _preflight(args):
             hints.append("Resolve missing metadata and unsatisfied Python constraints before preparing an update.")
         # Discovery already checked all original ancestors. Normalize a
         # legitimate sibling checkout such as ../app before profile selection.
-        profile, reason, profiles = _selection(root, inputs)
-        if ({"pytest", "unittest"}.intersection({profile, *profiles})
+        profile, reason, components = _selection(root, inputs)
+        if ({"pytest", "unittest"}.intersection({profile, *components.get("profiles", {})})
                 and not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version)):
             profile, reason = None, "unsupported_checker_python"
         if graph_states - {"resolved", "not_requested"}:
@@ -125,20 +129,26 @@ def _preflight(args):
             hints.append('Check the pytest pythonpath. Only ["src"] with pinned pytest, regular Python '
                          'packages and unambiguous import names is supported.')
         hints.append("Use a read-only scan. Automatic selection needs a supported root project or independent "
-                     "services. Each project must have supported tests.")
+                     "services. Each draft job needs supported tests.")
     else:
         hints.append("Use init --autofix with a reviewed Action SHA. Docker, tests and draft delivery are unchecked.")
+        if components.get("read_only"):
+            hints.append("The fleet overview combines draft jobs and read-only scans. "
+                         "Read-only services cannot receive automatic updates. "
+                         "--require-autofix needs a draft profile for every service.")
+            hints.append("Keep one dependency input per service. Scan any additional build exports separately.")
         if any(project.get("provider") == "pnpm" for project in result["projects"]):
             from scripts.checked_pnpm import CLI
             hints.append(f"The pnpm checker also needs a verified pnpm@{CLI.version} CLI archive alongside the "
                          "package tarballs. This check does not download or verify archives.")
     result["autofix"] = {"profile": profile, "reason": reason, "checks": "not_run"}
     if profile == "components":
-        result["autofix"]["profiles"] = profiles
+        result["autofix"].update(components)
     ready = (not errors and source["status"] == "ready" and result["discovery"]["status"] == "ready"
              and all(p["status"] == "ready" for p in result["projects"]))
     result["offline_scan_ready"] = ready
-    result["exit_code"] = 4 if errors else 0 if ready and (profile or not args.require_autofix) else 3
+    all_drafts = profile is not None and not components.get("read_only")
+    result["exit_code"] = 4 if errors else 0 if ready and (all_drafts or not args.require_autofix) else 3
     return result
 
 
@@ -162,6 +172,8 @@ def _display(report):
                   f"{graph['disconnected']} unlinked")
     check = report["autofix"]
     print(f"Draft profile  {check['profile'] or 'read-only'} · {check['reason']} · tests not run")
+    if check.get("read_only"):
+        print(f"  Draft jobs   {check['drafts']} · Read-only scans {check['read_only']}")
     if check.get("profiles"):
         print("  Services     " + " · ".join(f"{count} {name}" for name, count in check["profiles"].items()))
     for hint in report["hints"]:

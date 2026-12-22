@@ -308,6 +308,49 @@ checks cannot establish the contents of an archive. Use the
 [built-in Node check](#built-in-nodejs-checks) to verify actual archives
 and run the project tests before accepting the change.
 
+### Update one shared pnpm version
+
+For `pnpm-lock.yaml` v9 with one root importer, supply npm metadata for
+**all** locked versions and one suggested replacement. Use the same
+`--npm-releases` snapshot format as above. `--allow-npm` opts into exact
+release lookups instead. That option sends package names and versions to
+the public registry. A network metadata window covers up to 64 new
+lookups, 64 MiB and 120 seconds per scan.
+
+```bash
+depreach ci work --offline --advisories trusted/osv.json \
+  --npm-releases trusted/npm.json -o reports/pnpm-preview
+depreach ci work --offline --advisories trusted/osv.json \
+  --npm-releases trusted/npm.json --verify-image "$CHECK_IMAGE" \
+  --apply -o reports/pnpm-tested
+```
+
+The first command prepares an in-memory update. The second requires a
+[trusted checker image](#test-the-project-before-writing) pinned by digest
+and already present on the runner. Use a disposable working copy. A custom
+checker should validate both sets of packages and run the project's
+tests. A successful custom check records its exit status. DepReach
+itself checks registry metadata only in this mode.
+
+DepReach compares the root `package.json` requirements with the lock.
+For each package, it matches the declared SHA-512 to the exact release and
+tests every parent range against its resolved child. The replacement must
+preserve the package's own requirements. The edit changes the necessary
+keys, incoming version references and integrity value, preserving comments
+and line endings. A fresh inventory of those exact bytes must reproduce
+every edge and remove the selected advisory without introducing another.
+Two parents of a shared dependency must both accept the new version.
+
+Only the selected version changes, and only after both project checks pass.
+Use a single root project with development dependencies included.
+The profile accepts up to 63 package snapshots, 512 edges, 2 MiB of YAML
+and a 1 MiB manifest. It abstains on peers, aliases, optional edges,
+workspace links, install hooks, unsupported resolution settings, existing
+copies of the target version or a change that would need a new graph.
+Several vulnerabilities in different packages need separate planning.
+See the [pnpm install reference](https://pnpm.io/cli/install) for frozen
+lockfiles and the offline package store.
+
 ### When the first version does not fit
 
 The scanner first tries the advisory target. Local release snapshots can

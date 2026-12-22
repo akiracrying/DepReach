@@ -33,6 +33,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
              "action_explain", "explain_html",
              "hashed_pins", "hashed_fix", "python_fix",
              "fleet", "fleet_sources", "fleet_html",
+             "pnpm_fix", "pnpm_changes", "pnpm_ci",
              "npm_fix", "npm_parent", "npm_stable", "ci_proposals",
              "python_reviewed", "python_wheel_sources", "python_witness",
              "python_coverage", "python_covered_lines", "python_test_evidence",

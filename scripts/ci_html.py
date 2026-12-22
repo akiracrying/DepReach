@@ -214,6 +214,13 @@ def _proposal(evidence, eligible):
         if evidence.get("strategy") == "hashed_python_pins" and evidence.get("status") == "requires_wheel_validation":
             parts.append('<p>Preview only. The version and SHA-256 must change together. '
                          'Use <code>--verify-python</code> to check both sets of wheel files and run the tests.</p>')
+        if evidence.get("strategy") == "pnpm_frozen_graph" and evidence.get("status") == "proposed":
+            parts.append('<p>pnpm · Checked the root manifest, all incoming version ranges and SHA-512 '
+                         'metadata. The dependency graph is unchanged. '
+                         f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+            if not eligible:
+                parts.append('<p>Run a trusted pnpm project checker with <code>--verify-image</code> '
+                             'before writing the lockfile.</p>')
         if evidence.get("transitive_resolution") == "uv_offline":
             parts.append('<p>uv checked both lock files offline. One package version changed. '
                          f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
@@ -254,7 +261,8 @@ def _proposal(evidence, eligible):
                              'All installation paths preserved.</small>')
         elif action.get("status") == "proposed" and (
                 evidence.get("transitive_resolution") in ("uv_offline", "closed_go_requirements")
-                or evidence.get("status") == "requires_wheel_validation"):
+                or evidence.get("status") == "requires_wheel_validation"
+                or evidence.get("strategy") == "pnpm_frozen_graph"):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

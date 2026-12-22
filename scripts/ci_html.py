@@ -650,6 +650,9 @@ def write_report(output, summary, rows, *, watch=None, supply=None):
              f'<small>{_text(source.get("source","unknown").upper())} · {_text(source.get("mode"))}</small></div></header>',
              f'<main><div class="title"><h1>{title}</h1>',
              f'<div class="bar">{_tag(summary["status"])} {_tag(summary["coverage"])}</div></div>']
+    if summary.get("project_directory"):
+        parts.append(f'<p>Project scope · <code>{_text(summary["project_directory"])}</code>. '
+                     'This report covers one service only.</p>')
     if recheck:
         _watch_overview(parts, summary, watch)
     else:

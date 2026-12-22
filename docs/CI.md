@@ -90,13 +90,13 @@ preserved. Both destinations are checked before the first write. A
 concurrent change or an interrupted write can leave just the read-only
 file. The command never pushes, registers a schedule or requests a token.
 
-1. The generator looks for a single supported project with tests. It can
+1. The generator looks for supported projects with tests. It can
    select a plain Python pin file with unittest or pinned pytest, or an npm
    v3 lock with [node:test](AUTOFIX.md#built-in-nodejs-checks). It uses
    file names and static signals. Actual checks run later, inside Docker.
 2. The PR workflow has read access. `--new-only --fail-on high` gates new
    high or critical findings. A separate default-branch workflow can open
-   draft PRs. It checks the full inventory with `fail-on: never` so that
+   draft PRs. Each job scans its project with `fail-on: never` so that
    existing findings can be repaired. The job permits registry downloads,
    tests and a GitHub token with write permissions. Review all package
    names before enabling public registry access.
@@ -105,6 +105,37 @@ file. The command never pushes, registers a schedule or requests a token.
    [scheduled trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
    at 05:17 UTC to the draft workflow when available, otherwise to the
    full scan. Omitting it leaves draft delivery manual.
+
+### Independent services in one repository
+
+For example, consider a Python API and a Node.js client, each with
+its own dependency file and tests.
+
+```text
+services/api/requirements.txt
+services/api/tests/test_contract.py
+web/package.json
+web/package-lock.json
+web/test/contract.test.js
+```
+
+The same `init . --autofix --daily --new-only --fail-on high` command
+previews two files. The read-only workflow scans the whole checkout.
+The second workflow has a job for `services/api` and another for `web`.
+Each gets its own checker, registry and [draft branch](AUTOFIX.md#drafts-for-independent-services).
+The selected directory is fixed in the reviewed YAML. The scanner checks
+the current layout and test profile again before querying registries,
+before running tests and before preparing a draft.
+
+Use this only for services that can build and run tests in isolation.
+Cross-service compatibility and changes to shared code require their
+own checks. Detection accepts one to eight disjoint directories under
+the root with one supported Python or npm input each. Use up to four
+path segments with ASCII letters, digits, hyphens and underscores.
+Each segment starts with a letter or digit. The generator declines
+ambiguous layouts, including nested projects, a root lock file alongside
+services, workspaces and incomplete discovery. The read-only scan
+remains available. Revisit the generated workflows when services change.
 
 ### Single workflow setup
 

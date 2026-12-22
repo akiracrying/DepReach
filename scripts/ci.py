@@ -120,7 +120,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     return summary, rows, proposal
 
 
-def _sarif(rows):
+def _sarif(rows, *, directory=None):
+    if directory:
+        rows = [dict(row, manifest=directory + "/" + row["manifest"]) for row in rows]
+        for row in rows:
+            row["fingerprint"] = fingerprint(row)
     sarif = vulns_to_sarif(rows)
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
@@ -157,7 +161,16 @@ def apply_updates(proposals):
         raise
 
 
+def _confirm_component(args):
+    from scripts.ci_components import detect_components
+    active, _ = detect_components(args.workspace)
+    if active.get(args.project_directory) != (args.verify_python or "node:test"):
+        raise ValueError("Selected project or test profile changed")
+
+
 def _check_inputs(root, skip, report, args):
+    if args.project_directory:
+        _confirm_component(args)
     inputs, skipped = discover(root, skip=skip)
     if skipped != report["skipped"] or len(inputs) != len(report["projects"]):
         raise ValueError("Discovery scope changed")
@@ -233,6 +246,8 @@ def _markdown(report):
              "The scan covers versioned inputs. Runtime reachability was not assessed.",
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
+    if report.get("project_directory"):
+        lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]
     if supply := report.get("supply_chain"):
         state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
         lines += ["", f"Supply chain changes · {supply['events']} · npm · {supply['coverage'].replace('_', ' ')}",
@@ -334,6 +349,11 @@ def _run(args, root, output):
     rows, proposals, diff = [], [], None
     stage = "discovery"
     try:
+        if args.project_directory:
+            stage = "project_directory"
+            report["project_directory"] = args.project_directory
+            _confirm_component(args)
+            stage = "discovery"
         skip = {p.absolute() for p in (output, args.advisories, args.releases, args.npm_releases, args.mitigations,
                                       args.kev, args.epss, args.cargo_releases) if p}
         if args.base_root:
@@ -393,7 +413,7 @@ def _run(args, root, output):
         stage = "export"
         write_json(output / "findings.json", rows)
         report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
-        write_json(output / "results.sarif", _sarif(rows))
+        write_json(output / "results.sarif", _sarif(rows, directory=args.project_directory))
         if args.base_root:
             stage = "comparison"
             base = args.base_root.absolute()
@@ -567,9 +587,33 @@ def _uv_options(parser, args):
     return {"binary": args.uv_binary, "cache": args.uv_cache}
 
 
+def _select_component(parser, args):
+    from scripts.ci_components import valid_path
+    from scripts.isolated_tests import NODE_IMAGE, PYTHON_IMAGE
+    if (not args.github_draft or not valid_path(args.project_directory)
+            or bool(args.verify_node) == bool(args.verify_python)
+            or args.verify_image != (NODE_IMAGE if args.verify_node else PYTHON_IMAGE)
+            or args.uv_binary or args.go_proxy or args.cargo_releases or args.allow_cargo
+            or args.python_reviewed_targets or args.npm_reviewed_targets):
+        parser.error("--project-directory requires a GitHub draft for a detected service and its built-in image")
+    if (args.verify_node and (not args.download_npm_archives or args.allow_pypi or args.releases)
+            or args.verify_python and (not args.download_wheels or args.allow_npm or args.npm_releases)):
+        parser.error("Use only the selected project's registry and verified downloads for a scoped draft")
+    args.workspace = args.root.absolute()
+    if args.output is not None:
+        try:
+            output, workspace = args.output.resolve(), args.workspace.resolve()
+        except (OSError, ValueError, RuntimeError):
+            parser.error("Cannot resolve project or report location")
+        if output.is_relative_to(workspace) and not output.is_relative_to(workspace / ".depreach-ci"):
+            parser.error("Place service reports outside the checkout or under its .depreach-ci directory")
+    args.root = args.workspace / args.project_directory
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
+    parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
     parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--source", choices=("vdb", "osv"), default="vdb",
@@ -720,6 +764,8 @@ def main(argv=None):
         parser.error("Use a dedicated --verify-image for Cargo checks")
     if args.github_draft and (not args.verify_image or args.offline or args.omit_dev or args.base_root):
         parser.error("--github-draft requires --verify-image and a full online default-branch scan")
+    if args.project_directory is not None:
+        _select_component(parser, args)
     if (args.apply or args.verify_image) and not (args.go_proxy or args.mitigation_rule or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")

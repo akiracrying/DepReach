@@ -140,6 +140,14 @@ def _load(previous):
         _require(re.fullmatch(r"[a-f0-9]{64}", summary["mitigations_sha256"]))
     _require(isinstance(summary["projects"], list) and 0 < len(summary["projects"]) <= MAX_INPUTS)
     _require(len(summary["projects"]) == summary["projects_scanned"])
+    if "project_directory" in summary:
+        from scripts.ci_components import valid_path
+        _require(valid_path(summary["project_directory"]) and not summary["skipped"] and len(summary["projects"]) == 1)
+        project = summary["projects"][0]
+        profile = (project["manifest"], project["provider"])
+        prefixes = {("requirements.txt", "pinned_requirements"): "pkg:pypi/",
+                    ("package-lock.json", "npm"): "pkg:npm/"}
+        _require(profile in prefixes and all(purl.startswith(prefixes[profile]) for purl in project["packages"]))
     boms, packages = {}, {}
     reported = set(_strings(summary.get("reported_releases", [])))
     _require(all(re.fullmatch(r"[a-f0-9]{64}", identity) for identity in reported))
@@ -275,6 +283,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
     old = before["summary"]
     report = {key: old[key] for key in ("format", "schema_version", "excluded_directories", "skipped",
                                        *ci_diff._CONTEXT)}
+    if "project_directory" in old:
+        report["project_directory"] = old["project_directory"]
     report.update(projects=[], errors=[], applied=[], advisories=provider.info, inventory_reused=True)
     report["releases"] = {key: reg.info for key, reg in registries.items()}
     rows, checks, events, unconfirmed = [], [], {}, []
@@ -350,7 +360,7 @@ def _policy_counts(policy, separator=" · "):
 
 
 def _markdown(report, watch):
-    """Keep package names, identifiers and policy text out of job summaries."""
+    """Include the validated service scope, never package names, advisory IDs or policy text."""
     events = Counter(event["kind"] for event in watch["events"])
     lines = ["## DepReach · Saved SBOM recheck", "",
              "The checkout was not scanned or changed. No application tests ran and no pull requests were created or updated.",
@@ -358,6 +368,8 @@ def _markdown(report, watch):
              "|---|---|---|---|---|",
              f'| {len(report["projects"])} | {report["versions_checked"]:d} | {report["findings"]:d} | '
              f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
+    if directory := report.get("project_directory"):
+        lines += [f"This recheck covers only the saved inventory for service `{directory}`.", ""]
     if policy := watch.get("event_policy"):
         lines += [f"**Event policy** · {_policy_counts(policy)}", ""]
     if report["coverage"] != "complete_for_inputs":
@@ -405,6 +417,8 @@ def _run(args, output):
         _require(not diff["resolved"])
         events.extend(_release_events(checks, reported))
         report = after["summary"]
+        if "project_directory" in report:
+            watch["project_directory"] = report["project_directory"]
         report["reported_releases"] = sorted(reported)
         if args.mitigations:
             report["mitigations_sha256"] = policy_digest
@@ -417,7 +431,7 @@ def _run(args, output):
         write_json(output / "diff.json", diff)
         write_json(output / "findings.json", after["findings"])
         report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
-        write_json(output / "results.sarif", ci._sarif(after["findings"]))
+        write_json(output / "results.sarif", ci._sarif(after["findings"], directory=report.get("project_directory")))
         with atomic_output(output / "summary.md") as temporary:
             temporary.write_text(_markdown(report, watch), encoding="utf-8")
             ci_html.write_report(output, report, after["findings"], watch=watch)

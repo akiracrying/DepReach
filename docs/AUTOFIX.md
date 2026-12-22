@@ -615,6 +615,28 @@ The repository must permit Actions to create pull requests. Follow
 when planning review checks. Check branch protection and required approvals
 independently. The template is documentation and creates no active schedule.
 
+### Drafts for independent services
+
+The [automatic setup](CI.md#independent-services-in-one-repository)
+supplies `project-directory` to the Action and `--project-directory`
+to the underlying CLI only in an authorized draft job. These jobs
+use a built-in Python or Node.js checker. The checker receives the
+service directory alone. The scanner checks its tested files against
+the same Git subtree and prefixes the one proposed manifest path before
+creating a commit. A sibling's files cannot substitute for that subtree.
+
+The branch is `depreach/verified-updates-` followed by the full SHA-256
+of the slash-separated service path. This keeps both the branch and
+the draft independent for each service. The PR identifies the tested
+directory. A change to a shared API may still affect another service.
+Keep integration tests on the whole application before merging.
+
+In the service report, `summary.json` stores `project_directory`.
+Manifest paths are service-relative in JSON and repository-relative
+in SARIF. `watch` retains this scope. Comparing reports across service
+directories leaves findings uncertain. Store reports outside the checkout
+or in its excluded `.depreach-ci` directory.
+
 ## When there is no verified update
 
 `open-risks.json` keeps the original risk open, distinguishes missing

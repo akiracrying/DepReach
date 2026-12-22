@@ -91,6 +91,9 @@ inputs:
   github-draft:
     description: Submit verified updates in a scheduled or manually dispatched default-branch job.
     default: 'false'
+  project-directory:
+    description: Run a verified draft job for a single detected Python or npm service under the workspace.
+    default: ''
   github-token:
     description: Explicit GitHub Actions token for the optional draft job.
     default: ''
@@ -144,6 +147,7 @@ runs:
         VERIFY_NODE: ${{ inputs.verify-node }}
         DOWNLOAD_NPM_ARCHIVES: ${{ inputs.download-npm-archives }}
         REQUEST_DRAFT: ${{ inputs.github-draft }}
+        PROJECT_DIRECTORY: ${{ inputs.project-directory }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         import json
@@ -283,6 +287,13 @@ runs:
             if not image or config["OMIT_DEV"] == "true" or config["BASE_ROOT"]:
                 block("Draft delivery requires a full scan, an enabled registry and a verification image.")
             args.append("--github-draft")
+        if directory := config["PROJECT_DIRECTORY"]:
+            parts = directory.split("/")
+            if (config["REQUEST_DRAFT"] != "true" or not (config["VERIFY_PYTHON"] or config["VERIFY_NODE"] == "true")
+                    or not 1 <= len(parts) <= 4 or len(directory) > 200
+                    or any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", part) for part in parts)):
+                block("project-directory requires a scoped draft with a built-in checker and a relative service path.")
+            args += ["--project-directory", directory]
         for key in ("ADVISORIES", "BASE_ROOT", "KEV", "EPSS"):
             if config[key]:
                 if not Path(config[key]).is_absolute():

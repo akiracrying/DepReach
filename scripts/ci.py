@@ -654,7 +654,8 @@ def _run(args, root, output):
     if control:
         write_json(output / "mitigation-control.json", control.evidence)
     try:
-        write_report(output, report, rows, **({"supply": supply} if supply else {}))
+        sections = {k: v for k, v in (("supply", supply), ("diff", diff)) if v}
+        write_report(output, report, rows, **sections)
     except Exception as exc:
         report["errors"].append({"stage": "html", "kind": type(exc).__name__})
         _summarize(report, rows, args, diff=diff)

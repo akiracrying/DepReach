@@ -208,12 +208,46 @@ def _instances(rows):
     return indexed
 
 
-def _instance_delta(result, old, current, purl, ids):
+def _build_contexts(groups, old_projects, projects, gaps):
+    """Collect gaps before classifying any removals, regardless of report order."""
+    from scripts.build_diff import instances
+
+    exports = {"maven-deps.json": ("pkg:maven/", "maven-tree"),
+               "project.assets.json": ("pkg:nuget/", "nuget-assets")}
+    for group in groups:
+        old, current = group["base"], group["head"]
+        for purl in old.keys() & current.keys():
+            path = current[purl][0]["manifest"]
+            rule = exports.get(PurePosixPath(path).name)
+            if not rule or not purl.startswith(rule[0]):
+                continue
+            contexts = []
+            for side, records, inventory in (("base", old, old_projects), ("head", current, projects)):
+                index = None
+                if inventory.get(path, {}).get("provider") == rule[1]:
+                    index = instances(records[purl], purl)
+                if not index:
+                    gaps.add((path, side + "_build_context_unverified"))
+                contexts.append(index)
+            if all(contexts):
+                group.setdefault("contexts", {})[purl] = contexts
+
+
+def _instance_delta(result, old, current, purl, ids, contexts):
     path = current[0]["manifest"]
-    if (not ids or not purl.startswith("pkg:npm/")
-            or PurePosixPath(path).name not in ("package-lock.json", "npm-shrinkwrap.json")):
+    if not ids:
         return
-    before, after = _instances(old), _instances(current)
+    if contexts:
+        if not result["same_source"]:
+            return
+        before, after = contexts
+        evidence_name = "dependency_path"
+    elif (purl.startswith("pkg:npm/")
+          and PurePosixPath(path).name in ("package-lock.json", "npm-shrinkwrap.json")):
+        before, after = _instances(old), _instances(current)
+        evidence_name = "installation_path"
+    else:
+        return
     if not before or not after:
         return
     digest = _digest(path, purl, ids)
@@ -222,21 +256,22 @@ def _instance_delta(result, old, current, purl, ids):
             continue
         if category == "added_instances" and _baseline_unknown(path, result["coverage_regressions"], True):
             continue
-        for ref in sorted(source.keys() - other.keys()):
-            row, evidence = source[ref]
+        for key in sorted(source.keys() - other.keys()):
+            row, evidence = source[key]
+            ref = evidence["component_ref"] if contexts else key
             result[category].append({
                 "manifest": path, "purl": row["purl"], "cve": row.get("cve"),
                 "aliases": row.get("aliases", []), "severity": row.get("severity"),
-                "fingerprint": digest, "component_ref": ref, "installation_path": evidence,
+                "fingerprint": digest, "component_ref": ref, evidence_name: evidence,
                 **({"risk": row["risk"]} if "risk" in row else {}),
-                "instance_fingerprint": hashlib.sha256((digest + "\0" + ref).encode()).hexdigest(),
+                "instance_fingerprint": hashlib.sha256((digest + "\0" + key).encode()).hexdigest(),
             })
 
 
 def _partition(group, result, old_packages, packages):
     old, current, ids = group["base"], group["head"], group["ids"]
     for purl in old.keys() & current.keys():
-        _instance_delta(result, old[purl], current[purl], purl, ids)
+        _instance_delta(result, old[purl], current[purl], purl, ids, group.get("contexts", {}).get(purl))
     removed, added = old.keys() - current.keys(), current.keys() - old.keys()
     # A lexical pairing of simultaneous version changes would invent history.
     # Even a 1:1 change requires addition and removal in the package inventories.
@@ -308,6 +343,7 @@ def compare_runs(base: dict, head: dict, *, same_run=False) -> dict:
     else:
         _coverage(before, after, old_projects, projects, gaps)
         groups = _groups(old_rows, rows)
+        _build_contexts(groups, old_projects, projects, gaps)
     same = _same_source(before, after, same_run)
     result = {"schema_version": 1, "same_source": same, "comparable": same and not gaps,
               "coverage_regressions": [{"manifest": path, "reason": reason}

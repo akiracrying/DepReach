@@ -585,9 +585,22 @@ signals. It does not import historical scores or CI policy from old reports.
 `any`. `--require-complete` rejects gaps, including the unverified closure
 of a flat requirements list. `--base-root PATH --new-only` limits the
 severity gate to new matches. Gaps that prevent that comparison fail closed.
-New installation locations for an existing npm finding also trigger this
-gate. The diff counts them separately per installation and advisory, so an
-additional copy does not inflate the number of new advisories.
+An existing finding can also trigger the gate at a new installation or
+build location. DepReach compares locations for the same advisory and
+exact package version within one manifest.
+
+| Input | What counts as a new location |
+|---|---|
+| npm lock or shrinkwrap | A different installation path |
+| Maven tree | A different dependency chain, artifact type, classifier, scope or optional flag. Changing only an ancestor's version keeps the same location |
+| NuGet restore | A new framework or framework and runtime pair. A different route to a package in the same target keeps the same location |
+
+Open **Changes to affected instances** in `index.html` or inspect
+`added_instances` and `removed_instances` in `diff.json`. The counts
+track locations separately from new advisories. A removal leaves other
+copies open. An unverified or ambiguous build path for a shared finding
+blocks the comparison with exit code 3 under `--new-only`. The recorded
+gap identifies which scan lacked evidence. Keep both exports current.
 
 | Code | Meaning |
 |---|---|

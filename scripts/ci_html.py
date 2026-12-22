@@ -722,7 +722,39 @@ def _supply_overview(parts, supply):
     parts.append('</div></section>')
 
 
-def write_report(output, summary, rows, *, watch=None, supply=None):
+def _context_changes(parts, diff):
+    """Make the exact location behind an instance-only failure visible in CI."""
+    added, removed = diff["added_instances"], diff["removed_instances"]
+    if not added and not removed:
+        return
+
+    def card(row, state):
+        route = row.get("dependency_path") or {}
+        if "target" in route:
+            where = "NuGet target · " + _text(route["target"])
+        elif "scope" in route:
+            steps = route["steps"]
+            where = "Maven path · " + " → ".join(
+                f'<code>{_text(s["purl"], 160)}</code> ({_text(s["scope"])}'
+                + (", optional" if s["optional"] == "true" else "") + ")" for s in steps[:8])
+            if len(steps) > 8:
+                where += " → … (see diff.json)"
+        else:
+            where = "npm installation · " + _text(row["component_ref"].removeprefix("npm-instance:"))
+        return (f'<div class="row"><div class="bar">{_tag(state)} {_tag(row.get("severity"))} '
+                f'<strong>{_text(row.get("cve"))}</strong></div>'
+                f'<code>{_text(row["purl"])}</code><p>{where}</p>'
+                f'<small>{_text(row["manifest"])}</small></div>')
+
+    parts.append('<section id="instance-changes" class="section"><h2>Changes to affected instances</h2>'
+                 '<div class="panel"><p>These findings exist in both scans. A new location can trigger '
+                 'the new-only gate. A removed location does not close the finding.</p>')
+    cards = (card(row, state) for state, group in (("Added", added), ("Removed", removed)) for row in group)
+    _section(parts, cards, 500_000, "diff.json")
+    parts.append("</div></section>")
+
+
+def write_report(output, summary, rows, *, watch=None, supply=None, diff=None):
     """Render bounded finding details. JSON remains the complete record."""
     source = summary.get("advisories", {})
     applied = set(summary["applied"])
@@ -748,6 +780,8 @@ def write_report(output, summary, rows, *, watch=None, supply=None):
         _watch_overview(parts, summary, watch)
     else:
         _ci_overview(parts, summary, applied)
+        if diff:
+            _context_changes(parts, diff)
         if supply:
             _supply_overview(parts, supply)
     inventory = "Saved inventory" if recheck else "Inventory and update status"

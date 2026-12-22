@@ -7,10 +7,12 @@ exclusions cannot detect credentials embedded in arbitrary project sources.
 """
 import hashlib
 import json
+import keyword
 import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -34,9 +36,46 @@ NODE_VERSION = "24.22.3"
 NODE_IMAGE = "docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530"
 _NODE_CHECKER = Path(__file__).with_name("check_node.cjs")
 _HEX = re.compile(r"[a-f0-9]{64}")
+_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
 
-def _command(profile, node_profile=False):
+def _migration(root, updates, regression, python_profile, node_profile):
+    """Only a root pin plus a single application module can use this profile."""
+    if regression is None:
+        return None, None
+    if python_profile not in ("unittest", "pytest") or node_profile is not False:
+        raise _Blocked("requires_python_profile")
+    if (not isinstance(regression, bytes) or not 0 < len(regression) <= 16 * 1024
+            or not regression.strip() or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", regression)):
+        raise _Blocked("invalid_regression")
+    try:
+        regression.decode("utf-8")
+    except UnicodeError:
+        raise _Blocked("invalid_regression") from None
+    if (not isinstance(updates, (list, tuple)) or len(updates) != 2 or any(
+            not isinstance(update, (tuple, list)) or len(update) != 3 or not isinstance(update[0], Path)
+            for update in updates)):
+        raise _Blocked("invalid_migration_updates")
+    requirements, module = (update[0] for update in updates)
+    stem = module.stem
+    if (requirements.parent != root or requirements.name != "requirements.txt"
+            or module.parent != root or module.suffix != ".py" or not _MODULE.fullmatch(stem)
+            or keyword.iskeyword(stem) or stem.lower().startswith(("test", "__"))
+            or stem.lower().endswith("_test")
+            or stem.lower() in sys.stdlib_module_names
+            or re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", stem.lower())
+            or stem.lower() in {"setup", "conftest", "sitecustomize", "usercustomize"}):
+        raise _Blocked("invalid_migration_updates")
+    return stem, hashlib.sha256(regression).hexdigest()
+
+
+def _regression_matches(data, digest):
+    if digest is None:
+        return "regression_sha256" not in data
+    return data.get("regression_sha256") == digest
+
+
+def _command(profile, node_profile=False, module=None):
     if node_profile:
         if profile is not None or node_profile is not True:
             raise _Blocked("invalid_node_profile")
@@ -46,6 +85,9 @@ def _command(profile, node_profile=False):
         return _COMMAND
     if profile not in ("unittest", "pytest"):
         raise _Blocked("invalid_python_profile")
+    if module is not None:
+        return ("/bin/sh", "-ec", "cp -R /input/. /work/ && "
+                'exec /usr/local/bin/python -I -B -S /checker/run.py "$1" "$2"', "depreach", profile, module)
     return ("/bin/sh", "-ec", "cp -R /input/. /work/ && "
             'exec /usr/local/bin/python -I -B -S /checker/run.py "$1"', "depreach", profile)
 
@@ -194,7 +236,8 @@ def _snapshots(root, updates, directories, exclude):
 
 
 def confirm(root, updates, report, *, image, timeout, exclude, python_profile=None,
-            lookup_release=None, wheelhouse=None, download=False, node_profile=False, archive_cache=None):
+            lookup_release=None, wheelhouse=None, download=False, node_profile=False, archive_cache=None,
+            regression: bytes | None = None):
     """Rebuild the two fingerprints from the live checkout just before use."""
     if (report.get("status") != "passed" or report.get("schema_version") != 1
             or report.get("image") != image or report.get("timeout_seconds") != timeout
@@ -202,8 +245,14 @@ def confirm(root, updates, report, *, image, timeout, exclude, python_profile=No
             or report.get("node_profile", False) is not node_profile):
         return None
     try:
-        hashes, _, inputs = _snapshots(root.resolve(strict=True), updates, (None, None),
-                                       {p.absolute() for p in exclude})
+        root = root.resolve(strict=True)
+        module, expected = _migration(root, updates, regression, python_profile, node_profile)
+        if not _regression_matches(report, expected):
+            return None
+        if python_profile and module is None and (len(updates) != 1 or updates[0][0] != root / "requirements.txt"):
+            return None
+        command = list(_command(python_profile, node_profile, module))
+        hashes, _, inputs = _snapshots(root, updates, (None, None), {p.absolute() for p in exclude})
     except (_Blocked, OSError, ValueError):
         return None
     if report.get("verified_inputs") != inputs or hashes[0] == hashes[1]:
@@ -212,7 +261,7 @@ def confirm(root, updates, report, *, image, timeout, exclude, python_profile=No
         result = report.get(side)
         if (not isinstance(result, dict) or result.get("status") != "passed"
                 or type(result.get("exit_code")) is not int or result["exit_code"] != 0
-                or result.get("command") != list(_command(python_profile, node_profile))
+                or result.get("command") != command or not _regression_matches(result, expected)
                 or result.get("snapshot_sha256") != digest):
             return None
     if python_profile or node_profile:
@@ -255,7 +304,7 @@ def _inspect_id(docker, image, cwd, timeout):
             raise _Blocked("image_id_mismatch")
 
 
-def _suite_result(args, cwd, timeout, outcome):
+def _suite_result(args, cwd, timeout, outcome, regression_sha256=None):
     """Read at most 1 KiB of checker evidence. Discard arbitrary output and names."""
     from scripts.ci_data import _unique
     fd_in, fd_out = os.pipe()
@@ -278,19 +327,24 @@ def _suite_result(args, cwd, timeout, outcome):
         data = json.loads(result[0], object_pairs_hook=_unique)
     except (ValueError, RecursionError):
         raise _Blocked("invalid_test_evidence") from None
-    if not isinstance(data, dict) or set(data) != {"tests", "suite_sha256"} or not _valid_suite(data):
+    fields = {"tests", "suite_sha256"}
+    if regression_sha256 is not None:
+        fields.add("regression_sha256")
+    if (not isinstance(data, dict) or set(data) != fields or not _valid_suite(data)
+            or not _regression_matches(data, regression_sha256)):
         raise _Blocked("invalid_test_evidence")
     outcome.update(data)
     return code
 
 
-def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node_profile=False):
+def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node_profile=False,
+         module=None, regression_sha256=None):
     name = "depreach-" + uuid.uuid4().hex
     private = snapshot.parent / name
     private.mkdir(mode=0o700)
     if _LOCAL_ID.fullmatch(image):
         _inspect_id(docker, image, private, timeout)
-    command = _command(python_profile, node_profile)
+    command = _command(python_profile, node_profile, module)
     extra = []
     if python_profile or node_profile:
         kind = "wheels" if python_profile else "modules"
@@ -307,7 +361,7 @@ def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node
             *extra, "--env", "HOME=/tmp", "--workdir=/work", "--entrypoint", command[0], image, *command[1:]]
     try:
         if python_profile or node_profile:
-            code = _suite_result(args, private, timeout, outcome)
+            code = _suite_result(args, private, timeout, outcome, regression_sha256)
         else:
             code = _invoke(args, private, timeout)
     except subprocess.TimeoutExpired:
@@ -357,11 +411,16 @@ def _stage_node(parent, root, updates, report, archive_cache, download):
         raise _Blocked("module_preparation_failed")
 
 
-def _stage_python(parent, root, updates, report, lookup_release, wheelhouse, download):
+def _stage_python(parent, root, updates, report, lookup_release, wheelhouse, download, regression):
     from scripts.checked_wheels import prepare_wheels
-    if len(updates) != 1 or updates[0][0] != root / "requirements.txt":
+    if regression is None and (len(updates) != 1 or updates[0][0] != root / "requirements.txt"):
         raise _Blocked("requires_single_root_requirements")
     _stage_checker(parent, report, _CHECKER, "run.py")
+    if regression is not None:
+        path = parent / "checker" / "regression.py"
+        with path.open("xb") as stream:
+            stream.write(regression)
+        path.chmod(0o644)  # mounted read-only for both runs
     _, before, after = updates[0]
     evidence = prepare_wheels(before, after, parent / "wheels", lookup_release=lookup_release,
                               wheelhouse=wheelhouse, download=download)
@@ -376,7 +435,8 @@ def _stage_python(parent, root, updates, report, lookup_release, wheelhouse, dow
 
 def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: str,
                timeout: int = 300, exclude=(), python_profile=None, lookup_release=None,
-               wheelhouse=None, download=False, node_profile=False, archive_cache=None) -> dict:
+               wheelhouse=None, download=False, node_profile=False, archive_cache=None,
+               regression: bytes | None = None) -> dict:
     """Return bounded evidence, never output from a target or Docker daemon."""
     report = {"schema_version": 1, "image": None, "status": "blocked", "reasons": []}
     for side in ("before", "after"):
@@ -401,6 +461,11 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
         root = root.absolute()
         check_path(root)
         root = root.resolve(strict=True)
+        module, expected = _migration(root, updates, regression, python_profile, node_profile)
+        if expected is not None:
+            report["regression_sha256"] = expected
+            for side in ("before", "after"):
+                report[side]["command"] = list(_command(python_profile, module=module))
         docker = _docker(root)
         base = Path(tempfile.gettempdir()).resolve()
         if base.is_relative_to(root.resolve()) or any(char in str(base) for char in ',"\r\n'):
@@ -412,13 +477,13 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
             for side, digest in zip(("before", "after"), hashes):
                 report[side]["snapshot_sha256"] = digest
             if python_profile:
-                _stage_python(Path(folder), root, updates, report, lookup_release, wheelhouse, download)
+                _stage_python(Path(folder), root, updates, report, lookup_release, wheelhouse, download, regression)
             if node_profile:
                 _stage_node(Path(folder), root, updates, report, archive_cache, download)
             for side, directory in zip(("before", "after"), directories):
                 outcome = report[side]
                 _run(docker, directory, image, timeout, outcome, python_profile=python_profile,
-                     node_profile=node_profile)
+                     node_profile=node_profile, module=module, regression_sha256=expected)
                 if outcome["status"] != "passed":
                     report["reasons"].append(f"{side}_{outcome['status']}")
                     if outcome.get("cleanup_confirmed") is False:

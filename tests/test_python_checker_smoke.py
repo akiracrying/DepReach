@@ -283,3 +283,64 @@ def test_python_checker_linux_smoke(tmp_path, scenario):
         _passed(after)
         assert before["suite_sha256"] != after["suite_sha256"]
         assert verification["status"] == "blocked" and verification["reasons"] == ["test_suite_changed"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
+                    reason="requires an explicitly provisioned local Linux Docker Python checker image")
+@pytest.mark.parametrize("scenario", ["passing", "bad_before", "bad_after", "empty", "skipped", "early_exit", "shadow"])
+def test_python_migration_linux_smoke(tmp_path, scenario):
+    """The ordinary suite alone passes even when the separate example fails."""
+    from scripts.ci_data import Releases
+    from scripts.isolated_tests import confirm, run_checks
+    from scripts.migration import regression_case
+
+    root, wheels, _ = _fixture(tmp_path, "passing")
+    normal_test = root / "tests" / "test_version.py"
+    normal_test.write_text(_tests("passing").replace(
+        "self.check_contract()", 'self.check_contract()\n        import sys\n        self.assertNotIn("app", sys.modules)'
+    ), encoding="utf-8")
+    case = regression_case({"file": "app.py", "wrapper": "convert", "args": ["hello"], "expected": "HELLO"})
+    before = (b"import demo\n\ndef convert(value):\n"
+              b"    return value.upper() if demo.__version__ == '1.0' else value\n")
+    after = before.replace(b"'1.0'", b"'1.1'")
+    if scenario == "bad_before":
+        before = before.replace(b"upper", b"lower")
+    if scenario == "bad_after":
+        after = after.replace(b"upper", b"lower")
+    if scenario == "empty":
+        case = b"import app\n"
+    if scenario == "skipped":
+        case = case.replace(b"    def test_contract", b"    @unittest.skip('skip')\n    def test_contract")
+    if scenario == "early_exit":
+        before = b"import os\nos._exit(0)\n"
+    if scenario == "shadow":
+        (root / "app").mkdir()
+        (root / "app" / "__init__.py").write_bytes(before)
+    app = root / "app.py"
+    app.write_bytes(before)
+    updates = [(root / "requirements.txt", BEFORE, AFTER), (app, before, after)]
+    options = dict(image=os.environ[IMAGE_ENV], timeout=90, exclude=(), wheelhouse=wheels,
+                   python_profile="unittest", regression=case,
+                   lookup_release=Releases(snapshot=tmp_path / "releases.json").lookup)
+    report = run_checks(root, updates, **options)
+    assert all(path.read_bytes() == raw for path, raw, _ in updates)
+    assert not (root / "regression.py").exists() and report["wheel_preparation"]["status"] == "prepared"
+    digest = hashlib.sha256(case).hexdigest()
+    assert report["regression_sha256"] == digest
+    if scenario == "passing":
+        assert report["status"] == "passed", report
+        assert confirm(root, updates, report, **options) == report["verified_inputs"]
+        suite = hashlib.sha256(b'["tests.test_version.VersionTest.test_contract"]').hexdigest()
+        for side in ("before", "after"):
+            _passed(report[side])
+            assert report[side]["regression_sha256"] == digest
+            assert report[side]["suite_sha256"] == suite
+        return
+    assert not confirm(root, updates, report, **options)
+    if scenario == "bad_after":
+        _passed(report["before"])
+        assert report["before"]["regression_sha256"] == digest
+        assert report["status"] == "failed" and report["reasons"] == ["after_failed"], report
+    else:
+        assert report["status"] == "blocked" and report["reasons"] == ["before_failed"], report
+        assert report["after"]["status"] == "not_run"

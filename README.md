@@ -13,15 +13,17 @@ Install this trusted checkout in a separate environment with `python -m pip inst
 Try the complete offline example first, or scan a checkout directly.
 
 ```bash
-depreach demo --output reports/demo
+depreach demo --extended --output reports/demo
 depreach ci /path/to/checkout --output reports/run-1
 depreach watch reports/run-1 --output reports/recheck-1
 ```
 
-The demo creates its own synthetic Python, npm and Go projects. Compare
-`reports/demo/before/index.html` with `reports/demo/after/index.html` and
-open `reports/demo/watch/watch.json` for the newly published fixture advisory.
-No application code, external services or model credentials are used.
+Open `reports/demo/index.html` for a walkthrough. Compare the synthetic
+Python, npm and Go projects before and after the updates. Recheck a saved
+SBOM, inspect a [Rust lock update](docs/AUTOFIX.md#cargo-lock-updates) and
+preview a [Python API change](docs/AUTOFIX.md#python-api-migrations).
+The demo runs offline without application execution or model credentials.
+Ordinary `depreach demo` keeps the original three-project example.
 
 The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.

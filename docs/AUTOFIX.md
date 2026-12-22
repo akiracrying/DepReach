@@ -171,6 +171,42 @@ failure. Concurrent editing and interrupted writes can still invalidate
 a multi-file change. Keep a clean copy. The top-level findings always
 describe the original checkout.
 
+### Cargo lock updates
+
+```bash
+depreach ci rust-app -o reports/rust-preview --offline \
+  --advisories trusted/osv.json --cargo-releases trusted/crates.json
+```
+
+Supply a JSON array with one unmodified [index entry](https://doc.rust-lang.org/cargo/reference/registry-index.html)
+per installed crate version and candidate. The snapshot is limited to 16 MiB.
+For online use replace the registry snapshot and `--offline` with
+`--allow-cargo`. DepReach sends lowercased crate names to `index.crates.io`.
+The loader uses the sparse index with a shared limit of 64 lookups and
+32 MiB for one invocation. It rejects redirects. No crate archive is fetched.
+
+The initial subset accepts one local package in `Cargo.toml`, a v3 or v4
+`Cargo.lock` and up to 63 distinct crates.io dependencies. Each package
+name maps to a single stable three-part release. DepReach checks all
+[version constraints](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html),
+the full recorded parent graph, yanked flags and current checksums.
+One unambiguous update can change a version and checksum while preserving
+the graph and dependency requirements. A repeat scan checks the proposed
+bytes and emits `proposed-sbom.json`. Features, MSRV, workspaces, patches,
+alternate registries, aliases, build, optional, dev and target-specific
+dependencies, qualified lock references and unknown fields can block a proposal.
+
+This is a metadata check. Deployment features and target remain unknown.
+`--require-complete` therefore blocks a write even after a successful
+rescan. Use `--apply` only in a disposable checkout. A custom trusted
+`--verify-image` can run Cargo in locked, offline mode with its own cached
+dependencies and tests. The built-in Python and Node checkers cannot
+verify Rust projects. To prepare a separate GitHub draft workflow with
+only the crates.io registry enabled, use `depreach init . --action-sha
+"$DEPREACH_ACTION_SHA" --cargo-draft "$CARGO_CHECKER_IMAGE"`. Supply a
+reviewed image digest. The generated job must verify both snapshots before
+delivery. `watch` accepts the same release options for metadata notifications.
+
 ## Test the project before writing
 
 ```bash
@@ -286,6 +322,67 @@ framework can use a separate trusted `--verify-image` checker.
 
 Generate a manual draft workflow with
 `depreach init . --action-sha "$DEPREACH_ACTION_SHA" --node-draft`.
+
+### Python API migrations
+
+When a dependency update renames a function, supply an independently
+reviewed rule in a trusted file outside the source and base checkouts.
+Try the preview on synthetic inputs created by the demo.
+
+```bash
+depreach demo --extended -o reports/example
+depreach ci reports/example/python-app --offline \
+  --advisories reports/example/extended-data/python-osv.json \
+  --releases reports/example/extended-data/pypi.json \
+  --python-migration reports/example/extended-data/rule.json \
+  -o reports/migration-preview
+```
+
+The rule below matches the exact bytes of the synthetic `app.py`.
+Use non-sensitive example values. The test artifact `regression.py`
+contains the supplied arguments and expected result.
+
+```json
+{
+  "schema": 1,
+  "purl": "pkg:pypi/demo@1.2.0",
+  "target_purl": "pkg:pypi/demo@1.3.0",
+  "file": "app.py",
+  "sha256": "d30e4bd68d17ac38ef5f6d2d3f85ff41055a6a3a9957cc607add7e16353b102e",
+  "module": "demo",
+  "old": "old",
+  "new": "new",
+  "wrapper": "convert",
+  "args": ["hello"],
+  "expected": "HELLO",
+  "reference": "https://example.org/upgrade"
+}
+```
+
+This mode supports one root `requirements.txt`, one version change and one
+root-level Python module up to 256 KiB. The imported name must match the
+distribution after normalization. The parser accepts simple synchronous
+functions, a single import with an optional alias, and direct calls
+inside the selected wrapper. Multiple imports, shadowed names, callbacks,
+conditional dispatch and ambiguous uses stop the proposal. Each change
+replaces just an attribute name. A second parse checks the syntax tree.
+`migration.json` records both digests, the version pair and up to 128 edits.
+Line and column are one-based UTF-8 coordinates. Byte ranges include
+the BOM if present and use zero-based offsets with an exclusive end.
+
+To write changes in a trusted disposable copy, include `--apply` and the
+[built-in Python checker](#built-in-python-checks) with wheel metadata
+and verified wheels for both versions. The demo supplies no real wheels.
+On each side, an isolated subprocess runs the generated test with a
+30-second timeout before the original suite. The checker verifies the
+application module origin, one successful case, test hash and matching
+original suite identities. These are checks on a trusted project.
+The runner cannot attest to the behavior of intentionally deceptive tests.
+A failure or unconfirmed result withholds both changes. If a later write
+fails, DepReach attempts to restore earlier writes. Keep a clean copy for
+recovery. The regression test stays in the artifacts. This mode currently
+supports local delivery only. The draft workflow never accepts application
+source edits.
 
 ## Delivery to a draft pull request
 

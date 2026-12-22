@@ -23,16 +23,16 @@ def _identity(purl):
     if not isinstance(purl, str):
         raise ValueError("A versioned package URL is required")
     package = PackageURL.from_string(purl)
-    if (package.type not in {"pypi", "npm"} or not package.version
-            or (package.type == "pypi" and package.namespace)):
-        raise ValueError("A versioned PyPI or npm package URL is required")
+    if (package.type not in {"pypi", "npm", "cargo"} or not package.version
+            or (package.type in {"pypi", "cargo"} and package.namespace)):
+        raise ValueError("A versioned PyPI, npm or Cargo package URL is required")
     return package
 
 
 def _release(value, ecosystem):
     if not isinstance(value, str) or len(value) > 80 or not _RELEASE.fullmatch(value):
         return None
-    if ecosystem == "npm" and value.count(".") != 2:
+    if ecosystem in {"npm", "cargo"} and value.count(".") != 2:
         return None
     return Version(value)
 
@@ -98,11 +98,33 @@ def _instances(rows, purl):
             ref = path["component_ref"]
             if paths.setdefault(ref, path) != path:
                 raise ValueError("Conflicting paths for the same installation")
+        if purl.startswith("pkg:cargo/") and str(row.get("manifest", "")).split("/")[-1] == "Cargo.lock":
+            for path in row.get("dependency_paths", []):
+                if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
+                    raise ValueError("Invalid Cargo path")
+                ref = path["component_ref"]
+                if paths.setdefault(ref, path) != path:
+                    raise ValueError("Conflicting paths for the same Cargo component")
     for ref in sorted(refs):
         path = paths.get(ref, {})
         item = {"component_ref": ref, "relationship": "unknown"}
         steps = path.get("steps")
         if path.get("status") == "resolved":
+            cargo = purl.startswith("pkg:cargo/")
+            if cargo:
+                if (not isinstance(steps, list) or not steps or len(steps) > 64
+                        or not all(isinstance(s, dict) and isinstance(s.get("to"), str) and s["to"]
+                                   and str(s.get("purl")).startswith("pkg:cargo/") for s in steps)
+                        or steps[0].get("from") != "depreach:root" or steps[-1]["to"] != ref
+                        or steps[-1]["purl"] != purl
+                        or any(a["to"] != b.get("from") for a, b in zip(steps, steps[1:]))):
+                    raise ValueError("Cargo path does not match finding")
+                item.update(relationship="direct" if len(steps) == 1 else "transitive",
+                            root_dependency=steps[0]["purl"], declaration_group="dependencies",
+                            review_other_parents=any(s.get("alternate_parents") for s in steps),
+                            partial=True)
+                yield item
+                continue
             if (not purl.startswith("pkg:npm/") or not isinstance(steps, list) or not steps
                     or not all(isinstance(s, dict) and isinstance(s.get("to"), str) and s["to"] for s in steps)
                     or instance_ref(steps[-1]["to"]) != ref

@@ -6,6 +6,7 @@ The output summarizes a test run. It is not an attestation from untrusted tests.
 import ast
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 import re
@@ -24,6 +25,8 @@ _PYTHON = "/usr/local/bin/python"
 _WHEELS = Path("/wheels")
 _WORK = Path("/work")
 _TMP = Path("/tmp")
+_REGRESSION = Path("/checker/regression.py")
+_REGRESSION_TIMEOUT = 30
 _VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*"
 _PIN = re.compile(rf"([a-z0-9]+(?:-[a-z0-9]+)*)==({_VERSION}) --hash=sha256:([a-f0-9]{{64}})")
 _WHEEL = re.compile(rf"([A-Za-z0-9._]+)-({_VERSION})(?:-[0-9][A-Za-z0-9._]*)?-(py2\.py3|py3)-none-any\.whl")
@@ -226,8 +229,13 @@ def _unittest(start):
     loader = unittest.TestLoader()
     top = _WORK if (start / "__init__.py").is_file() else start
     suite = loader.discover(str(start), top_level_dir=str(top))
+    _require(not loader.errors)
+    return _run_unit(suite)
+
+
+def _run_unit(suite):
     count = suite.countTestCases()
-    _require(not loader.errors and count > 0)
+    _require(count > 0)
     outcome = _UnitResults()
     with warnings.catch_warnings():
         # A plain TestCase returning a coroutine is not a successful async test.
@@ -236,6 +244,58 @@ def _unittest(start):
     _require(outcome.wasSuccessful() and not outcome.skipped and not outcome.expectedFailures
              and not outcome.unexpectedSuccesses and count == outcome.testsRun == len(outcome.passed))
     return outcome.passed
+
+
+def _regression_digest():
+    size = _regular_size(_REGRESSION, 16 * 1024)
+    data = _REGRESSION.read_bytes()
+    _require(len(data) == size)
+    return hashlib.sha256(data).hexdigest()
+
+
+def _regression(target, module):
+    """Run before project discovery, in a fresh interpreter with no inherited streams."""
+    digest = _regression_digest()
+    command = [_PYTHON, "-I", "-B", "-S", "/checker/run.py", "--regression", module, str(target)]
+    env = {"HOME": str(target.parent), "TMPDIR": str(target.parent), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    # A zero exit by itself (including an early os._exit(0)) proves nothing.
+    # The worker redirects stdout/stderr before importing even the application.
+    with tempfile.TemporaryFile(dir=target.parent) as proof:
+        subprocess.run(command, cwd=_WORK, env=env, shell=False, close_fds=True, start_new_session=True,
+                       check=True, timeout=_REGRESSION_TIMEOUT, stdin=subprocess.DEVNULL,
+                       stdout=proof, stderr=subprocess.DEVNULL)
+        proof.seek(0)
+        _require(proof.read(65) == digest.encode("ascii"))
+    return digest
+
+
+def _regression_worker(module, target):
+    """Load only the separately mounted TestCase. Never discover project tests here."""
+    _require(_container() and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", module))
+    _require(target.parent.parent == _TMP and target.name == "packages"
+             and stat.S_ISDIR(target.parent.lstat().st_mode) and stat.S_ISDIR(target.lstat().st_mode))
+    digest = _regression_digest()
+    sys.argv = [str(_REGRESSION)]
+    sys.path.extend((str(target), str(_WORK)))
+    expected = _WORK / (module + ".py")
+    _regular_size(expected, 16 * _MIB)
+    _require(module not in sys.modules)
+    project = importlib.util.find_spec(module)
+    _require(project and project.origin == str(expected))
+    spec = importlib.util.spec_from_file_location("_depreach_regression", _REGRESSION)
+    _require(spec and spec.loader)
+    example = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = example
+    spec.loader.exec_module(example)
+    cases = [item for item in vars(example).values() if isinstance(item, type)
+             and item.__module__ == spec.name and issubclass(item, unittest.TestCase)]
+    _require(len(cases) == 1)
+    loader = unittest.TestLoader()
+    _require(len(loader.getTestCaseNames(cases[0])) == 1)
+    suite = loader.loadTestsFromTestCase(cases[0])
+    _require(not loader.errors and len(_run_unit(suite)) == 1)
+    _require(getattr(sys.modules.get(module), "__file__", None) == str(expected))
+    return digest.encode("ascii")
 
 
 class _PytestResults:
@@ -283,13 +343,14 @@ def _pytest(start, private, target):
     return outcome.passed()
 
 
-def _check(profile):
+def _check(profile, module=None):
     _require(profile in ("pytest", "unittest"))
     pins = _verified_pins()
     _require(profile != "pytest" or "pytest" in pins)
     with tempfile.TemporaryDirectory(dir=_TMP) as directory:
         private = Path(directory)
         target = _install(private, pins)
+        regression = _regression(target, module) if module is not None else None
         os.environ.clear()
         os.environ.update(HOME=directory, TMPDIR=directory, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
         # -S plus direct path insertion avoids site initialization and .pth execution.
@@ -304,7 +365,10 @@ def _check(profile):
         _require(0 < len(ids) <= 1_000_000 and all(isinstance(item, str) and item for item in ids)
                  and len(set(ids)) == len(ids))
         raw = json.dumps(sorted(ids), ensure_ascii=True, separators=(",", ":")).encode("ascii")
-        return {"tests": len(ids), "suite_sha256": hashlib.sha256(raw).hexdigest()}
+        result = {"tests": len(ids), "suite_sha256": hashlib.sha256(raw).hexdigest()}
+        if regression is not None:
+            result["regression_sha256"] = regression
+        return result
 
 
 def _container():
@@ -315,7 +379,8 @@ def _container():
 
 
 def main():
-    if len(sys.argv) != 2 or not _container():
+    worker = len(sys.argv) == 4 and sys.argv[1] == "--regression"
+    if (len(sys.argv) not in (2, 3) and not worker) or not _container():
         return 1
     # Redirect descriptors, not just Python streams. Keep them muted through
     # interpreter shutdown, including test atexit handlers and child processes.
@@ -324,8 +389,11 @@ def main():
         with open(os.devnull, "wb") as silent:
             os.dup2(silent.fileno(), 1)
             os.dup2(silent.fileno(), 2)
-        result = _check(sys.argv[1])
-        payload = json.dumps(result, separators=(",", ":")).encode("ascii") + b"\n"
+        if worker:
+            payload = _regression_worker(sys.argv[2], Path(sys.argv[3]))
+        else:
+            result = _check(*sys.argv[1:])
+            payload = json.dumps(result, separators=(",", ":")).encode("ascii") + b"\n"
         _require(os.write(output, payload) == len(payload))
         return 0
     except BaseException:

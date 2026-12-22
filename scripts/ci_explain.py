@@ -62,14 +62,14 @@ def _packet(project, action, proposal, item, risks, checks):
         facts.append({"id": f"e{len(facts) + 1}", "kind": kind, "value": values})
 
     pkg = PackageURL.from_string(action["purl"])
-    if pkg.type not in ("pypi", "npm") or not pkg.version:
+    if pkg.type not in ("pypi", "npm", "cargo") or not pkg.version:
         raise ValueError("Invalid plan identity")
     add("candidate", ecosystem=pkg.type, installed_version=_version(pkg.version),
         candidate_version=_version(action.get("candidate_version")),
         plan_status=_choice(action["status"], PLAN), advisory_count=_count(action["advisories"]))
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
-    add("inventory", provider=_choice(project.get("provider"), ("pinned_requirements", "npm")),
+    add("inventory", provider=_choice(project.get("provider"), ("pinned_requirements", "npm", "cargo")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
         plain_pin=pkg.type == "pypi" and isinstance(action.get("pin_preview"), dict),

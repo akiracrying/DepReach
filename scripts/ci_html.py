@@ -129,7 +129,7 @@ def _sources(summary, *, risk_sources=None):
     for purpose, source in [("Advisories", summary.get("advisories", {})),
                             *(("Releases", item) for item in summary.get("releases", {}).values())]:
         name = source.get("source")
-        label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm"}.get(name, "Unknown")
+        label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm", "cargo": "crates.io"}.get(name, "Unknown")
         parts.append(f'<div class="source"><strong>{purpose} · {label}</strong> {_tag(source.get("mode"))}')
         if source.get("update"):
             parts.append(' Database refresh ' + _tag(source["update"]))
@@ -502,6 +502,18 @@ def _ci_overview(parts, summary, applied):
     if checks := summary.get("python_checks") or summary.get("node_checks"):
         parts.append(f'<p>Both copies passed the same {_text(checks["tests"])} tests '
                      f'with {_text(checks["profile"])}.</p>')
+    if change := summary.get("migration"):
+        parts.append(f'<section class="panel"><h2>Python API migration {_tag(change.get("status"))}</h2>')
+        if change.get("reason"):
+            parts.append(f'<p>Update stopped · {_words(change["reason"])}</p>')
+        if change.get("edits"):
+            parts.append(f'<p><code>{_text(change["file"])}</code> · '
+                         f'{_text(change["purl"])} → {_text(change["target_purl"])}</p><ol>')
+            for edit in change["edits"][:20]:
+                parts.append(f'<li>Line {_text(edit["line"])} · <code>{_text(edit["before"])}</code> → '
+                             f'<code>{_text(edit["after"])}</code></li>')
+            parts.append('</ol><p>See migration.json for all positions and regression.py for the extra test.</p>')
+        parts.append('</section>')
     reasons = summary.get("verification_reasons")
     if isinstance(reasons, list) and reasons:
         parts.append(f'<p class="verification-reasons">Verification stopped · {_reasons(reasons)}</p>')

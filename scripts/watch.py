@@ -194,7 +194,12 @@ def _release_status(registry, provider, target, python_version):
         return "release_lookup_failed"
     if release is None:
         return "release_not_found"
-    if target.type == "pypi":
+    if target.type == "cargo":
+        if release.get("name") != name or release.get("vers") != version:
+            return "release_identity_mismatch"
+        if release.get("yanked") is not False:
+            return "release_yanked_or_unknown"
+    elif target.type == "pypi":
         env = target_environment({"python_full_version": python_version})
         _, reason = python_fix._wheel(release, name, version, env, set(_compatible_tags(env)))
         if reason:
@@ -232,8 +237,8 @@ def _release_checks(report, manifest, plan, registries, provider, gaps):
         if action["status"] != "review_candidate":
             continue
         package = PackageURL.from_string(action["purl"])
-        registry = registries[package.type]
-        if registry.info["mode"] == "disabled":
+        registry = registries.get(package.type)
+        if registry is None or registry.info["mode"] == "disabled":
             continue
         target = package._replace(version=action["candidate_version"])
         if gaps or package.qualifiers or package.subpath:
@@ -276,7 +281,7 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
             signals.enrich(findings)
         if provider.info.get("update") == "failed":
             gaps.append("database_refresh_failed")
-        plan = build_plan([row for row in findings if row["purl"].startswith(("pkg:pypi/", "pkg:npm/"))])
+        plan = build_plan([row for row in findings if row["purl"].startswith(("pkg:pypi/", "pkg:npm/", "pkg:cargo/"))])
         checks.extend(_release_checks(report, manifest, plan, registries, provider, gaps))
         write_json(directory / "findings.json", findings)
         write_json(directory / "plan.json", plan)
@@ -347,6 +352,9 @@ def _run(args, output):
         stage = "releases"
         registries = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
                       "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
+        if args.cargo_releases or args.allow_cargo:
+            from scripts.cargo_registry import CargoReleases
+            registries["cargo"] = CargoReleases(snapshot=args.cargo_releases, network=args.allow_cargo)
         stage = "recheck"
         after, checks, events = _recheck(output, before, boms, provider, registries, pending=pending,
                                          mitigations=mitigations, policy=policy, signals=signals)
@@ -390,13 +398,16 @@ def main(argv=None):
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata")
     npm.add_argument("--allow-npm", action="store_true", help="Send candidate names and versions to npm")
+    cargo = parser.add_mutually_exclusive_group()
+    cargo.add_argument("--cargo-releases", type=Path, help="Local JSON array of crates.io sparse index records")
+    cargo.add_argument("--allow-cargo", action="store_true", help="Send crate names to index.crates.io")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation policy, required on subsequent rechecks")
     risk.add_arguments(parser, policy=False)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)
     risk.validate(parser, args)
-    if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):
-        parser.error("--offline cannot contact OSV, PyPI or npm")
+    if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm or args.allow_cargo):
+        parser.error("--offline cannot contact OSV, PyPI, npm or crates.io")
     try:
         output = args.output.absolute()
         check_path(output, allow_missing=True)

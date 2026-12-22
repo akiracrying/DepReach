@@ -158,6 +158,22 @@ class DependencyPaths:
         return [self.path(ref) for ref in finding["component_refs"]]
 
 
+def cargo_file(path, limit=16 * 1024 * 1024):
+    """Capture a bounded file without opening any path from a Cargo declaration."""
+    check_path(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise ValueError("Invalid Cargo input")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("Cargo input changed")
+        raw = stream.read(info.st_size + 1)
+    if len(raw) != info.st_size:
+        raise ValueError("Cargo input changed")
+    return raw
+
+
 def load_inventory(path, *, include_dev, python_version, target_os=None, target_cpu=None,
                    node_version=None, libc=None):
     """Return sanitized CycloneDX, coverage, paths, and optional private update inputs."""
@@ -210,5 +226,12 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
         bom = read_xml_inventory(path, include_dev=include_dev)
     else:
         bom = polyglot.read_lock(path, include_dev=include_dev)
+        if path.name == "Cargo.lock":
+            try:
+                project = cargo_file(path.with_name("Cargo.toml"), 1024 * 1024)
+            except FileNotFoundError:
+                pass
+            else:
+                bom["depreach"]["manifest_sha256"] = hashlib.sha256(project).hexdigest()
     coverage = bom.pop("depreach")
     return bom, coverage, DependencyPaths(bom), raw

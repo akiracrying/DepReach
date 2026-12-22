@@ -18,7 +18,8 @@ _BRANCH = "depreach/verified-updates"
 _TITLE = "Update dependencies checked by DepReach"
 _MARKER = "<!-- depreach:verified-updates:v1 -->"
 _SHA = re.compile(r"[0-9a-f]{40}")
-_INPUT = re.compile(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*(?:requirements(?:-[a-zA-Z0-9_-]+)?\.txt|package-lock\.json|npm-shrinkwrap\.json)")
+_INPUT = re.compile(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*(?:requirements(?:-[a-zA-Z0-9_-]+)?\.txt|"
+                    r"package-lock\.json|npm-shrinkwrap\.json|Cargo\.lock)")
 
 
 class DeliveryBlocked(Exception):
@@ -91,6 +92,8 @@ def _changes(root, proposals, report):
     for item in projects.values():
         _check(item["status"] == "scanned" and not item["lookup_issues"]
                and (item["completeness"] == "complete" or
+                    (item["provider"] == "cargo" and item["update"] == "proposed" and
+                     item["inventory_reasons"] == ["cargo_features_and_target_unknown"]) or
                     (item["provider"] == "pinned_requirements" and
                      item["inventory_reasons"] == ["transitive_closure_not_established"])),
                "coverage_incomplete")
@@ -99,7 +102,15 @@ def _changes(root, proposals, report):
     for path, before, after in proposals:
         name = path.relative_to(root).as_posix()
         _check(_INPUT.fullmatch(name) and name not in changes and name in projects, "unsupported_update_path")
-        kind = "pypi" if name.endswith(".txt") else "npm"
+        kind = "cargo" if path.name == "Cargo.lock" else "pypi" if name.endswith(".txt") else "npm"
+        if kind == "cargo":
+            from scripts.discovery import cargo_file
+            project = projects[name]
+            _check(project["provider"] == "cargo" and not report.get("python_checks") and not report.get("node_checks")
+                   and project.get("input_sha256") == hashlib.sha256(before).hexdigest()
+                   and project.get("manifest_sha256") == hashlib.sha256(
+                       cargo_file(path.with_name("Cargo.toml"), 1024 * 1024)).hexdigest(),
+                   "cargo_inputs_changed")
         _check(_known_source(report.get("releases", {}).get(kind, {}), kind), "unverified_releases")
         _check(projects[name]["update"] == "proposed" and before != after and len(after) <= 8 * 1024 * 1024,
                "unverified_change")

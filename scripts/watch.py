@@ -1,0 +1,373 @@
+"""Recheck immutable CI inventory evidence. No checkout, schedules or notifications."""
+import argparse
+import hashlib
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import requests
+from packageurl import PackageURL
+from packaging.requirements import Requirement
+
+from scripts import ci, ci_diff, npm_fix, python_fix
+from scripts.ci_data import Advisories, NpmReleases, Releases, _document
+from scripts.discovery import DependencyPaths, MAX_INPUTS, check_path
+from scripts.inventory import target_environment
+from scripts.mitigations import open_risks
+from scripts.package_metadata import _compatible_tags
+from scripts.polyglot import _cdx_package
+from scripts.remediation import build_plan
+from scripts.scan_summary import write_json
+
+
+def _require(condition):
+    if not condition:
+        raise ValueError("Invalid saved DepReach report")
+
+
+def _text(value):
+    _require(isinstance(value, str) and value and len(value) <= 8192 and value.isprintable())
+    return value
+
+
+def _strings(items):
+    _require(isinstance(items, list))
+    return [_text(item) for item in items]
+
+
+def _read(path):
+    check_path(path)
+    _require(path.stat().st_nlink == 1)
+    return _document(path)
+
+
+def _release_id(manifest, purl, target):
+    key = ["release_metadata_available", manifest, purl, target]
+    return hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+
+
+def _project_bom(bom, project):
+    """Keep package identities and recorded edges. Drop all opaque properties."""
+    _require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5")
+    clean = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+             "metadata": {}, "components": [], "dependencies": []}
+    refs, parents = set(), set()
+    by_package = defaultdict(list)
+    root = bom["metadata"].get("component")
+    if root is not None:
+        ref = _text(root["bom-ref"])
+        refs.add(ref)
+        name = _text(root["name"])
+        if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+", name):
+            name = "project"
+        clean["metadata"]["component"] = {"type": "application", "bom-ref": ref, "name": name}
+    _require(isinstance(bom["components"], list) and len(bom["components"]) == project["instances"])
+    for component in bom["components"]:
+        ref = _text(component["bom-ref"])
+        _require(ref not in refs and component["type"] == "library")
+        refs.add(ref)
+        if "purl" not in component:
+            _require("component_without_purl" in project["lookup_issues"])
+            clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
+            continue
+        _text(component["name"])
+        _text(component["version"])
+        pkg = _cdx_package(component)
+        _require(pkg is not None and pkg.to_string() == component["purl"])
+        by_package[component["purl"]].append(ref)
+        clean["components"].append({key: component[key] for key in
+                                    ("type", "bom-ref", "name", "version", "group", "purl") if key in component})
+    _require(sorted(by_package) == project["packages"])
+    _require(isinstance(bom["dependencies"], list))
+    for edge in bom["dependencies"]:
+        ref = _text(edge["ref"])
+        children = _strings(edge["dependsOn"])
+        _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
+        parents.add(ref)
+        clean["dependencies"].append({"ref": ref, "dependsOn": children})
+    return clean, by_package
+
+
+def _finding(row, packages):
+    """Retain only previous evidence needed for comparison and notification identity."""
+    path, purl = row["manifest"], row["purl"]
+    refs = sorted(_strings(row["component_refs"]))
+    _require(refs and refs == sorted(packages[path].get(purl, [])))
+    _require(row.get("fingerprint") == ci_diff.fingerprint(row))
+    item = {"manifest": path, "purl": purl, "component_refs": refs,
+            "cve": _text(row["cve"]), "aliases": _strings(row.get("aliases", [])),
+            "fingerprint": row["fingerprint"]}
+    for field in ("osv_fix_versions", "vdb_fix_versions"):
+        if field in row:
+            item[field] = _strings(row[field])
+    return item
+
+
+def _load(previous):
+    """Validate all report files before contacting a data provider.
+
+    A summary hash binds SBOM bytes to this run. This checks consistency, not
+    authenticity. Operators must supply their own trusted scan artifacts.
+    """
+    summary, digest = _read(previous / "summary.json")
+    _require(summary["format"] == "depreach.ci" and summary["schema_version"] == 1)
+    _require(summary["scope"] == "declarative_inventory" and summary["errors"] == [] and
+             summary["status"] in ("scanned", "observed", "incomplete", "policy_failed"))
+    _require(summary["coverage"] in ("complete_for_inputs", "partial"))
+    _require(isinstance(summary["include_dev"], bool))
+    for key in ("python_version", "target_os", "target_cpu", "node_version", "libc"):
+        if summary[key] is not None:
+            _text(summary[key])
+    _strings(summary["excluded_directories"])
+    _require(isinstance(summary["skipped"], list))
+    summary["skipped"] = [{"path": ci_diff._relative(item["path"]), "reason": _text(item["reason"])}
+                          for item in summary["skipped"]]
+    _require(summary["advisories"]["source"] in ("osv", "vdb"))
+    _require(isinstance(summary["projects"], list) and 0 < len(summary["projects"]) <= MAX_INPUTS)
+    _require(len(summary["projects"]) == summary["projects_scanned"])
+    boms, packages = {}, {}
+    reported = set(_strings(summary.get("reported_releases", [])))
+    _require(all(re.fullmatch(r"[a-f0-9]{64}", identity) for identity in reported))
+    for number, project in enumerate(summary["projects"], 1):
+        path = ci_diff._relative(project["manifest"])
+        directory = f"project-{number:04d}"
+        _require(path == project["manifest"] and path not in boms)
+        _require(project["artifacts"] == directory and project["status"] == "scanned")
+        _require(project["completeness"] in ("complete", "partial", "unknown"))
+        _text(project["provider"])
+        _strings(project["inventory_reasons"])
+        _strings(project["lookup_issues"])
+        _require(re.fullmatch(r"[a-f0-9]{64}", project["input_sha256"]))
+        if project.get("manifest_sha256") is not None:
+            _require(re.fullmatch(r"[a-f0-9]{64}", project["manifest_sha256"]))
+        _require(0 <= project["versions_checked"] <= len(project["packages"]))
+        bom, checksum = _read(previous / directory / "sbom.json")
+        _require(project["sbom_sha256"] == checksum)
+        boms[path], packages[path] = _project_bom(bom, project)
+        if project.get("update") in ("proposed", "incomplete_constraints"):
+            # A CI proposal already disclosed this exact candidate in its report.
+            proposal, _ = _read(previous / directory / "proposal.json")
+            for action in proposal["actions"]:
+                if action["status"] == "proposed":
+                    _require(action["purl"] in packages[path])
+                    reported.add(_release_id(path, action["purl"], _text(action["target_purl"])))
+    _require(summary["versions_checked"] == sum(project["versions_checked"] for project in summary["projects"]))
+    rows, _ = _read(previous / "findings.json")
+    _require(isinstance(rows, list) and len(rows) == summary["findings"])
+    findings = [_finding(row, packages) for row in rows]
+    counts = Counter(row["manifest"] for row in findings)
+    _require(all(counts[p["manifest"]] == p["findings"] for p in summary["projects"]))
+    pending = [_finding(row, packages) for row in summary.get("unconfirmed", [])]
+    return {"summary": summary, "findings": findings}, boms, pending, digest, reported
+
+
+def _hints(rows):
+    return sorted({value for row in rows for field in ("osv_fix_versions", "vdb_fix_versions")
+                   for value in row.get(field, [])})
+
+
+def _events(old, rows, pending):
+    """Deduplicate aliases per manifest and installed version, including past gaps."""
+    events, unconfirmed = {}, []
+    history = old + [{**row, "pending": True} for row in pending]
+    for group in ci_diff._groups(history, rows):
+        for purl in sorted(group["base"].keys() | group["head"].keys()):
+            before, after = group["base"][purl], group["head"][purl]
+            previous_hints, hints = _hints(before), _hints(after)
+            if not after:
+                # A changed database cannot prove that the installed risk is gone.
+                unconfirmed.extend({k: v for k, v in row.items() if k != "pending"} for row in before)
+                if all(row.get("pending") for row in before):
+                    continue
+                kind = "advisory_unconfirmed"
+            elif not before:
+                kind = "new_advisory"
+            elif hints != previous_hints:
+                kind = "fix_hints_changed"
+            else:
+                continue
+            row = (after or before)[0]
+            key = [kind, row["fingerprint"], previous_hints, hints]
+            identity = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+            events[identity] = {
+                "id": identity, "kind": kind, "manifest": row["manifest"], "purl": row["purl"],
+                "cve": row["cve"], "previous_fix_hints": previous_hints, "fix_hints": hints, "status": "open",
+            }
+    return [events[key] for key in sorted(events)], unconfirmed
+
+
+def _release_status(registry, provider, target, python_version):
+    """Only inspect published metadata. Never fetch an artifact or execute a build."""
+    name = f"{target.namespace}/{target.name}" if target.namespace else target.name
+    version = target.version
+    try:
+        release = registry.lookup(name, version)
+    except (ValueError, OSError, RuntimeError, requests.RequestException):
+        return "release_lookup_failed"
+    if release is None:
+        return "release_not_found"
+    if target.type == "pypi":
+        env = target_environment({"python_full_version": python_version})
+        _, reason = python_fix._wheel(release, name, version, env, set(_compatible_tags(env)))
+        if reason:
+            return reason
+        requirements = release["info"].get("requires_dist")
+        if not isinstance(requirements, list):
+            return "incomplete_release_metadata"
+        try:
+            for requirement in requirements:
+                Requirement(requirement)
+        except (ValueError, TypeError):
+            return "incomplete_release_metadata"
+    else:
+        if release.get("name") != name or release.get("version") != version:
+            return "release_identity_mismatch"
+        if any(release.get(field) for field in ("deprecated", "withdrawn", "yanked")):
+            return "deprecated_release"
+        dist = release.get("dist")
+        if not isinstance(dist, dict):
+            return "incomplete_release_metadata"
+        try:
+            npm_fix._dist(name, version, dist.get("tarball"), dist.get("integrity"))
+        except npm_fix._Blocked:
+            return "invalid_release_distribution"
+    try:
+        if provider.checked(target.to_string()):
+            return "candidate_has_findings"
+    except (ValueError, OSError, RuntimeError, requests.RequestException):
+        return "candidate_lookup_incomplete"
+    return "available"
+
+
+def _release_checks(report, manifest, plan, registries, provider, gaps):
+    for action in plan["actions"]:
+        if action["status"] != "review_candidate":
+            continue
+        package = PackageURL.from_string(action["purl"])
+        registry = registries[package.type]
+        if registry.info["mode"] == "disabled":
+            continue
+        target = package._replace(version=action["candidate_version"])
+        if gaps or package.qualifiers or package.subpath:
+            status = "incomplete_inputs"
+        else:
+            status = _release_status(registry, provider, target, report["python_version"])
+        yield {"manifest": manifest, "purl": action["purl"], "target_purl": target.to_string(),
+               "candidate_version": target.version, "status": status, "verification": "not_run"}
+
+
+def _release_events(checks, reported):
+    for check in checks:
+        if check["status"] != "available":
+            continue
+        identity = _release_id(check["manifest"], check["purl"], check["target_purl"])
+        if identity not in reported:
+            reported.add(identity)
+            yield {**check, "id": identity, "kind": "release_metadata_available", "status": "open",
+                   "next_action": "Rescan a clean checkout and test the proposed update."}
+
+
+def _recheck(output, before, boms, provider, registries):
+    old = before["summary"]
+    report = {key: old[key] for key in ("format", "schema_version", "excluded_directories", "skipped",
+                                       *ci_diff._CONTEXT)}
+    report.update(projects=[], errors=[], applied=[], advisories=provider.info, inventory_reused=True)
+    report["releases"] = {key: reg.info for key, reg in registries.items()}
+    rows, checks = [], []
+    for project in old["projects"]:
+        manifest = project["manifest"]
+        directory = output / project["artifacts"]
+        bom = boms[manifest]
+        write_json(directory / "sbom.json", bom)
+        # A missing version cannot be a bridge in a path to another package.
+        paths = DependencyPaths({**bom, "components": [c for c in bom["components"] if c.get("purl")]})
+        findings, checked, gaps = ci._matches(bom, paths, provider, manifest, inventory_paths=True)
+        if provider.info.get("update") == "failed":
+            gaps.append("database_refresh_failed")
+        plan = build_plan([row for row in findings if row["purl"].startswith(("pkg:pypi/", "pkg:npm/"))])
+        checks.extend(_release_checks(report, manifest, plan, registries, provider, gaps))
+        write_json(directory / "findings.json", findings)
+        write_json(directory / "plan.json", plan)
+        write_json(directory / "open-risks.json", open_risks(findings, plan))
+        summary = {k: project[k] for k in ("manifest", "artifacts", "provider", "input_sha256",
+                                           "status", "completeness", "inventory_reasons", "instances", "packages")}
+        summary.update(manifest_sha256=project.get("manifest_sha256"),
+                       sbom_sha256=hashlib.sha256((directory / "sbom.json").read_bytes()).hexdigest(),
+                       versions_checked=checked, findings=len(findings), lookup_issues=gaps, update="not_requested")
+        report["projects"].append(summary)
+        rows.extend(findings)
+    ci._summarize(report, rows, argparse.Namespace(new_only=False, require_complete=False, fail_on="never"))
+    if (any(p["lookup_issues"] for p in report["projects"]) or
+            any(check["status"] in ("release_lookup_failed", "candidate_lookup_incomplete") for check in checks)):
+        report.update(status="incomplete", coverage="partial", exit_code=3)
+    return {"summary": report, "findings": rows}, checks
+
+
+def _run(args, output):
+    watch = {"format": "depreach.watch", "schema_version": 1, "events": []}
+    stage = "previous_report"
+    try:
+        before, boms, pending, digest, reported = _load(args.previous.absolute())
+        watch["previous_summary_sha256"] = digest
+        stage = "advisories"
+        provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
+        stage = "releases"
+        registries = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
+                      "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
+        stage = "recheck"
+        after, checks = _recheck(output, before, boms, provider, registries)
+        stage = "comparison"
+        diff = ci_diff.compare_runs(before, after)
+        _require(not diff["resolved"])
+        events, unconfirmed = _events(before["findings"], after["findings"], pending)
+        events.extend(_release_events(checks, reported))
+        report = after["summary"]
+        report["reported_releases"] = sorted(reported)
+        report["unconfirmed"] = unconfirmed
+        if unconfirmed and report["status"] == "scanned":
+            report["status"] = "observed"
+        watch.update(status=report["status"], coverage=report["coverage"], events=events,
+                     release_checks=checks, unconfirmed=len(unconfirmed), exit_code=report["exit_code"])
+        stage = "export"
+        write_json(output / "diff.json", diff)
+        write_json(output / "findings.json", after["findings"])
+        write_json(output / "summary.json", report)
+    except Exception as exc:
+        watch.update(status="error", exit_code=4, coverage="unknown", events=[],
+                     error={"stage": stage, "kind": type(exc).__name__})
+    write_json(output / "watch.json", watch)
+    print(f"DepReach watch {watch['status']} | {len(watch['events'])} events | {watch['coverage']}")
+    return watch["exit_code"]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="depreach watch", description=__doc__, allow_abbrev=False)
+    parser.add_argument("previous", type=Path, help="Previous depreach ci or watch report directory")
+    parser.add_argument("-o", "--output", required=True, type=Path, help="New report directory")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--source", choices=("vdb", "osv"), default="vdb")
+    source.add_argument("--advisories", type=Path, help="Local OSV JSON snapshot")
+    pypi = parser.add_mutually_exclusive_group()
+    pypi.add_argument("--releases", type=Path, help="Local PyPI version metadata")
+    pypi.add_argument("--allow-pypi", action="store_true", help="Send candidate names and versions to PyPI")
+    npm = parser.add_mutually_exclusive_group()
+    npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata")
+    npm.add_argument("--allow-npm", action="store_true", help="Send candidate names and versions to npm")
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args(argv)
+    if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):
+        parser.error("--offline cannot contact OSV, PyPI or npm")
+    try:
+        output = args.output.absolute()
+        check_path(output, allow_missing=True)
+        output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        return _run(args, output)
+    except (ValueError, OSError):
+        print("DepReach could not create the watch report", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())

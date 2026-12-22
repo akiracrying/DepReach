@@ -290,6 +290,7 @@ pyrightconfig.json
 # End of https://www.toptal.com/developers/gitignore/api/python,pycharm
 
 # DepReach outputs and runtime
+.depreach-ci/
 reports/
 depreach_cache.db
 depreach.log

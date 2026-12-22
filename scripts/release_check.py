@@ -1,0 +1,217 @@
+"""Local release preflight. The workflow supplies a fresh main SHA and gates on required CI.
+
+Never import, install or extract an artifact, update refs or contact a registry.
+The SHA-256 manifest describes the exact two files that passed inspection.
+"""
+import argparse
+import base64
+import configparser
+import csv
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import zipfile
+import zlib
+from email.parser import BytesHeaderParser
+from pathlib import Path
+
+
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_TAG = re.compile(rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}")
+_SHA = re.compile(r"[0-9a-f]{40}")
+_MAX_ARCHIVE = 64 * 1024 * 1024
+_MAX_EXPANDED = 128 * 1024 * 1024
+_MAX_MEMBERS = 10000
+_FORBIDDEN = {".agents", ".codex", "agents.md"}
+
+
+class _Rejected(ValueError):
+    """A fixed diagnostic that never contains untrusted artifact content."""
+
+
+def _require(condition, reason):
+    if not condition:
+        raise _Rejected(reason)
+
+
+def _git(*args):
+    """Local read-only commands. Disable object replacement and promisor downloads."""
+    completed = subprocess.run(
+        ["git", "--no-replace-objects", *args], stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=True, timeout=15,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+    )
+    return completed.stdout
+
+
+def _regular(path, limit):
+    for location in (*reversed(path.absolute().parents), path.absolute()):
+        info = location.lstat()
+        _require(not (stat.S_ISLNK(info.st_mode)
+                      or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                 "Release input uses a link")
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit,
+             "Missing, linked, empty or oversized release file")
+    with path.open("rb") as source:
+        contents = source.read(limit + 1)
+    _require(len(contents) == info.st_size, "Release input changed while reading")
+    return contents
+
+
+def _member(name, seen):
+    parts = name.split("/")
+    _require("\\" not in name and ":" not in name and name.isprintable()
+             and all(part not in ("", ".", "..") and not part.endswith((".", " ")) for part in parts),
+             "Unsafe archive path")
+    _require(not _FORBIDDEN.intersection(part.casefold() for part in parts),
+             "Development files present in distribution")
+    _require(len(seen) < _MAX_MEMBERS and name.casefold() not in seen,
+             "Duplicate or excessive archive members")
+    seen.add(name.casefold())
+
+
+def _metadata(data, version):
+    headers = BytesHeaderParser().parsebytes(data)
+    _require(not headers.defects and headers.get_all("Name") == ["depreach"]
+             and headers.get_all("Version") == [version] and len(headers.get_all("Metadata-Version", [])) == 1,
+             "Package metadata does not match the release")
+
+
+def _source_hashes(files):
+    _require({"depreach.py", "scripts/__init__.py", "scripts/vulnerability_models.json",
+              "scripts/ci.py", "scripts/ai_review.py", "scripts/watch.py", "scripts/demo.py",
+              "scripts/ci_explain.py", "scripts/export_inventory.py", "scripts/npm_cli.cjs"} <= files.keys(),
+             "Distribution is missing runtime files")
+    return {path: hashlib.sha256(data).hexdigest() for path, data in files.items()
+            if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs)", path)}
+
+
+def _wheel(data, version):
+    files, seen = {}, set()
+    prefix = f"depreach-{version}.dist-info/"
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        _require(sum(row.file_size for row in archive.infolist()) <= _MAX_EXPANDED,
+                 "Wheel exceeds expanded size limit")
+        for row in archive.infolist():
+            path = row.filename
+            _member(path.removesuffix("/"), seen)
+            mode = stat.S_IFMT(row.external_attr >> 16)
+            _require(path == row.orig_filename and mode in (0, stat.S_IFDIR if row.is_dir() else stat.S_IFREG),
+                     "Wheel contains a link or unsupported file")
+            _require(".dist-info/" not in path or path.startswith(prefix), "Unexpected wheel metadata directory")
+            if not row.is_dir():
+                files[path] = archive.read(row)
+    info, wheel, record = (prefix + suffix for suffix in ("METADATA", "WHEEL", "RECORD"))
+    entrypoints = prefix + "entry_points.txt"
+    _require({info, wheel, record, entrypoints} <= files.keys(), "Wheel metadata is incomplete")
+    _metadata(files[info], version)
+    config = configparser.ConfigParser(interpolation=None)
+    config.optionxform = str
+    try:
+        config.read_string(files[entrypoints].decode("utf-8"))
+    except configparser.Error:
+        raise _Rejected("Invalid wheel entry points") from None
+    _require(config.sections() == ["console_scripts"] and not config.defaults()
+             and dict(config["console_scripts"]) == {"depreach": "depreach:main",
+                                                      "depreach-review": "scripts.ai_review:main"},
+             "Unexpected wheel entry points")
+    headers = BytesHeaderParser().parsebytes(files[wheel])
+    _require(headers.get_all("Tag") == ["py3-none-any"] and headers.get_all("Root-Is-Purelib") == ["true"],
+             "Unexpected wheel compatibility tag")
+    expected = {}
+    for path, body in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode().rstrip("=")
+        expected[path] = ("", "") if path == record else ("sha256=" + digest, str(len(body)))
+    for row in csv.reader(io.StringIO(files[record].decode("utf-8")), strict=True):
+        _require(len(row) == 3 and expected.pop(row[0], None) == tuple(row[1:]), "Wheel RECORD mismatch")
+    _require(not expected, "Wheel RECORD is incomplete")
+    return _source_hashes(files)
+
+
+def _sdist(data, version, notes_path, notes):
+    # Bound decompression before tar parsing, including extension and PAX headers.
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
+        contents = source.read(_MAX_EXPANDED + 1)
+    _require(len(contents) <= _MAX_EXPANDED, "Source archive exceeds expanded size limit")
+    root = f"depreach-{version}"
+    files, seen = {}, set()
+    with tarfile.open(fileobj=io.BytesIO(contents), mode="r:") as archive:
+        for row in archive:
+            _member(row.name, seen)
+            _require((row.name == root and row.isdir()) or row.name.startswith(root + "/"),
+                     "Unexpected source distribution directory")
+            if row.isdir():
+                continue
+            _require(row.isreg() and not row.issparse(), "Source distribution contains a link or unsupported file")
+            with archive.extractfile(row) as source:
+                files[row.name[len(root) + 1:]] = source.read()
+    _require({"PKG-INFO", "pyproject.toml", notes_path} <= files.keys(), "Source distribution is incomplete")
+    _metadata(files["PKG-INFO"], version)
+    if "depreach.egg-info/PKG-INFO" in files:
+        _metadata(files["depreach.egg-info/PKG-INFO"], version)
+    _require(files[notes_path].replace(b"\r\n", b"\n") == notes, "Source distribution release notes differ")
+    return _source_hashes(files)
+
+
+def _artifacts(dist, version, notes_path, notes):
+    base = f"depreach-{version}"
+    wheel, sdist = base + "-py3-none-any.whl", base + ".tar.gz"
+    _require(not dist.is_symlink() and {p.name for p in dist.iterdir()} == {wheel, sdist},
+             "Expected exactly one version-matched wheel and one source distribution")
+    output = []
+    for filename in (wheel, sdist):
+        data = _regular(dist / filename, _MAX_ARCHIVE)
+        if filename == wheel:
+            sources = _wheel(data, version)
+        else:
+            _require(sources == _sdist(data, version, notes_path, notes),
+                     "Runtime files differ between the wheel and source distribution")
+        output.append({"name": filename, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    return output
+
+
+def check_release(tag, sha, main_sha, dist=None):
+    _require(len(tag) <= 64 and _TAG.fullmatch(tag), "Expected a canonical vX.Y.Z tag")
+    _require(_SHA.fullmatch(sha) and sha != "0" * 40 and sha == main_sha,
+             "The release commit must equal the current main SHA")
+    for ref in ("HEAD", f"refs/tags/{tag}"):
+        commit = _git("rev-parse", "--verify", ref + "^{commit}").strip()
+        _require(commit == sha.encode("ascii"), "The release tag and HEAD must resolve to the release commit")
+    notes_path = f"docs/releases/{tag}.md"
+    notes = _regular(Path(notes_path), 1024 * 1024).replace(b"\r\n", b"\n")
+    _require(notes.decode("utf-8-sig").strip() and _git("show", f"HEAD:{notes_path}") == notes,
+             "Release notes must be nonempty and committed at HEAD")
+    artifacts = _artifacts(Path(dist), tag[1:], notes_path, notes) if dist is not None else []
+    return {"tag": tag, "sha": sha, "release_notes": notes_path,
+            "notes_sha256": hashlib.sha256(notes).hexdigest(), "artifacts": artifacts}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--main-sha", required=True)
+    parser.add_argument("--dist", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        result = check_release(args.tag, args.sha, args.main_sha, args.dist)
+    except _Rejected as exc:
+        print(f"Release check failed. {exc}", file=sys.stderr)
+        return 2
+    except (OSError, EOFError, ValueError, RuntimeError, subprocess.SubprocessError,
+            zipfile.BadZipFile, tarfile.TarError, csv.Error, zlib.error) as exc:
+        print(f"Release check failed ({type(exc).__name__})", file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

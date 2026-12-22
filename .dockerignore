@@ -1,0 +1,12 @@
+# Send only the package inputs to the builder.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!MANIFEST.in
+!depreach.py
+!scripts/
+scripts/**
+!scripts/*.py
+!scripts/npm_cli.cjs
+!scripts/vulnerability_models.json

@@ -1,0 +1,211 @@
+"""Bounded repository walk and declarative inventory adapters."""
+import hashlib
+import os
+import re
+import stat
+from collections import defaultdict, deque
+from pathlib import Path
+
+from scripts import polyglot
+from scripts.npm_constraints import validate_lock
+from scripts.npm_inventory import npm_sbom, read_npm_inventory
+from scripts.npm_paths import InstallationPaths
+from scripts.python_locks import read_python_lock
+
+EXCLUDED = frozenset({".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox", "__pycache__",
+                      ".mypy_cache", ".ruff_cache", ".pytest_cache", ".cache", ".gradle",
+                      "node_modules", "vendor", "target", "dist", "build", ".depreach-ci"})
+PYTHON = {"uv.lock", "poetry.lock", "Pipfile.lock"}
+NPM = {"npm-shrinkwrap.json", "package-lock.json"}
+MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
+             "Cargo.toml": {"Cargo.lock"}, "Pipfile": {"Pipfile.lock"},
+             "composer.json": {"composer.lock"}, "Gemfile": {"Gemfile.lock"},
+             "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
+             "go.sum": {"go.mod"},
+             "bun.lock": set(), "bun.lockb": set(),
+             "mix.lock": set(), "pubspec.lock": set(), "Package.resolved": set()}
+MAX_FILES = 250000
+MAX_INPUTS = 500
+MAX_DEPTH = 48
+
+
+def redirected(info):
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def check_path(path, *, allow_missing=False):
+    for parent in (*reversed(path.parents), path):
+        try:
+            if redirected(parent.lstat()):
+                raise ValueError("Linked paths are not supported")
+        except FileNotFoundError:
+            if not allow_missing:
+                raise
+            break
+
+
+def _reader(name):
+    if name == "pip-inspect.json":
+        return "environment"
+    if name in {"pom.xml", "packages.config"} or name.endswith((".csproj", ".fsproj", ".vbproj")):
+        return "xml"
+    if name == "pnpm-lock.yaml":
+        return "pnpm"
+    if name == "yarn.lock":
+        return "yarn"
+    if name in NPM:
+        return "npm"
+    if name in PYTHON or re.fullmatch(r"requirements(?:-.+)?\.txt", name):
+        return "python"
+    if polyglot.supports_lock(name):
+        return "other"
+    return None
+
+
+def discover(root: Path, *, skip=()):
+    inputs, gaps = [], []
+    check_path(root)
+    if not root.is_dir():
+        raise ValueError("Expected repository directory")
+    pending = [(root, 0)]
+    visited = 0
+
+    def gap(path, reason):
+        gaps.append({"path": path.relative_to(root).as_posix(), "reason": reason})
+
+    while pending:
+        parent, depth = pending.pop()
+        files = set()
+        try:
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > MAX_FILES:
+                        raise ValueError("Repository entry limit exceeded")
+                    path = parent / entry.name
+                    if entry.name in EXCLUDED or path in skip:
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    if redirected(info):
+                        gap(path, "linked_entry_skipped")
+                    elif stat.S_ISDIR(info.st_mode):
+                        if depth >= MAX_DEPTH:
+                            gap(path, "depth_limit")
+                        else:
+                            pending.append((path, depth + 1))
+                    elif stat.S_ISREG(info.st_mode):
+                        files.add(entry.name)
+                    elif _reader(entry.name) or entry.name in MANIFESTS:
+                        gap(path, "not_regular_file")
+        except OSError:
+            gap(parent, "directory_read_error")
+        for name in sorted(files):
+            path = parent / name
+            if name == "package-lock.json" and "npm-shrinkwrap.json" in files:
+                continue
+            if name in MANIFESTS and not MANIFESTS[name].intersection(files):
+                gap(path, "unsupported_or_missing_lock")
+            elif name.endswith((".csproj", ".fsproj", ".vbproj")) and "packages.lock.json" in files:
+                continue
+            elif _reader(name):
+                inputs.append(path)
+                if len(inputs) > MAX_INPUTS:
+                    raise ValueError("Repository input limit exceeded")
+    return sorted(inputs, key=lambda p: p.as_posix()), sorted(gaps, key=lambda i: i["path"])
+
+
+class DependencyPaths:
+    """One shortest recorded path per component, with reachable alternate parents."""
+    def __init__(self, bom):
+        self.root = bom["metadata"].get("component", {}).get("bom-ref")
+        # A local project without a registry identity cannot substantiate a registry path.
+        self.components = {c["bom-ref"]: c for c in bom["components"] if c.get("purl")}
+        edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
+        self.parents = defaultdict(set)
+        self.previous = {self.root: None}
+        pending = deque([self.root])
+        while pending:
+            parent = pending.popleft()
+            for child in sorted(edges.get(parent, [])):
+                if child not in self.components or child == parent:
+                    continue
+                self.parents[child].add(parent)
+                if child not in self.previous:
+                    self.previous[child] = parent
+                    pending.append(child)
+
+    def path(self, ref):
+        result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if ref not in self.previous:
+            result["reasons"].append("no_dependency_path_from_root")
+            return result
+        steps = []
+        while ref != self.root:
+            if len(steps) >= 64:
+                result["reasons"].append("path_depth_limit")
+                return result
+            parent = self.previous[ref]
+            alternatives = sorted(self.parents[ref] - {parent})
+            steps.append({"from": parent, "to": ref, "purl": self.components[ref]["purl"],
+                          "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)})
+            ref = parent
+        result.update(status="resolved", steps=steps[::-1])
+        return result
+
+    def for_finding(self, finding):
+        return [self.path(ref) for ref in finding["component_refs"]]
+
+
+def load_inventory(path, *, include_dev, python_version, target_os=None, target_cpu=None,
+                   node_version=None, libc=None):
+    """Return sanitized CycloneDX, coverage, paths, and optional private update inputs."""
+    reader = _reader(path.name)
+    check_path(path)
+    raw = None
+    if reader == "npm":
+        for sibling in NPM | {"package.json"}:
+            file = path.parent / sibling
+            check_path(file, allow_missing=True)
+            if file.exists() and (not file.is_file() or file.stat().st_size > 32 * 1024 * 1024):
+                raise ValueError("Invalid npm input")
+        inv = read_npm_inventory(path.parent, omit_dev=not include_dev, target_os=target_os, target_cpu=target_cpu)
+        inv["issues"].extend(validate_lock(inv, node_version=node_version, libc=libc))
+        inv["tree_complete"] = not inv["issues"]
+        inv["version_range_validation"] = "checked_supported_ranges"
+        inv["selection"].update(node_version=node_version, libc=libc)
+        bom = npm_sbom(inv)
+        # Raw npm metadata may include registry credentials and absolute paths.
+        bom["metadata"].pop("properties")
+        for component in bom["components"]:
+            component.pop("properties")
+        coverage = {key: inv[key] for key in ("input_sha256", "selection", "installed_tree_verified",
+                                               "source_artifacts_verified", "version_range_validation")}
+        coverage.update(provider="npm", evidence="lockfile", include_dev=include_dev,
+                        reasons=sorted({issue["reason"] for issue in inv["issues"]}),
+                        completeness="complete" if inv["tree_complete"] else "partial")
+        return bom, coverage, InstallationPaths(inv), inv
+    if reader == "python":
+        bom = read_python_lock(path, environment={"python_full_version": python_version}, include_dev=include_dev)
+        if path.name.startswith("requirements"):
+            raw = path.read_bytes()
+        meta = bom["depreach"]
+        meta["evidence"] = "declaration" if raw is not None else "lockfile"
+        meta["input_sha256"] = hashlib.sha256(raw if raw is not None else path.read_bytes()).hexdigest()
+        if path.name == "uv.lock" and (path.parent / "pyproject.toml").is_file():
+            meta["manifest_sha256"] = hashlib.sha256((path.parent / "pyproject.toml").read_bytes()).hexdigest()
+    elif reader == "environment":
+        from scripts.python_environment import read_environment
+        bom = read_environment(path, python_version=python_version)
+    elif reader == "pnpm":
+        from scripts.pnpm_lock import read_pnpm_lock
+        bom = read_pnpm_lock(path, include_dev=include_dev)
+    elif reader == "yarn":
+        from scripts.yarn_lock import read_yarn_lock
+        bom = read_yarn_lock(path, include_dev=include_dev)
+    elif reader == "xml":
+        from scripts.xml_inventory import read_xml_inventory
+        bom = read_xml_inventory(path, include_dev=include_dev)
+    else:
+        bom = polyglot.read_lock(path, include_dev=include_dev)
+    coverage = bom.pop("depreach")
+    return bom, coverage, DependencyPaths(bom), raw

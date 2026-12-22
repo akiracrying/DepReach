@@ -1,0 +1,4 @@
+interface:
+  display_name: "DepReach Sprint"
+  short_description: "Deliver a DepReach task with tests and review"
+  default_prompt: "Use $depreach-sprint to take the next ready DepReach task through implementation, tests and review."

@@ -1,0 +1,212 @@
+"""Offline AutoFix preview. Never resolve, execute or modify the target project."""
+import argparse
+import hashlib
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+
+from packageurl import PackageURL
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
+
+from scripts.npm_paths import instance_ref
+
+# Exclude VDB's unfixed and not-affected sentinels. An affected range alone
+# (especially an inclusive bound) is never an instruction to upgrade.
+_SENTINELS = {Version("99.99.9"), Version("88.88.8")}
+_RELEASE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*")
+_PIN = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([0-9.]+)(?:\s+#.*)?\s*")
+
+
+def _identity(purl):
+    if not isinstance(purl, str):
+        raise ValueError("A versioned package URL is required")
+    package = PackageURL.from_string(purl)
+    if (package.type not in {"pypi", "npm"} or not package.version
+            or (package.type == "pypi" and package.namespace)):
+        raise ValueError("A versioned PyPI or npm package URL is required")
+    return package
+
+
+def _release(value, ecosystem):
+    if not isinstance(value, str) or len(value) > 80 or not _RELEASE.fullmatch(value):
+        return None
+    if ecosystem == "npm" and value.count(".") != 2:
+        return None
+    return Version(value)
+
+
+def _package_key(package):
+    name = canonicalize_name(package.name) if package.type == "pypi" else package.name
+    return package._replace(name=name, version=None)
+
+
+def _version_key(package):
+    if package.type == "pypi":
+        try:
+            return Version(package.version)
+        except InvalidVersion:
+            pass
+    return package.version
+
+
+def version_hint(purl, prefix, hint):
+    """Filter VDB hints to newer, plain releases of the exact queried package."""
+    try:
+        package = _identity(purl)
+        source = PackageURL.from_string(prefix)
+        if source.version or _package_key(source) != _package_key(package):
+            return None
+    except (ValueError, TypeError):
+        return None
+    current = _release(package.version, package.type)
+    target = _release(hint, package.type)
+    if current and target and target > current and target not in _SENTINELS:
+        return hint
+    return None
+
+
+def _pins(raw):
+    """Only preview simple files. Never follow includes or discard hashes/markers."""
+    pins = {}
+    for number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = _PIN.fullmatch(line)
+        if not match or not _release(match[2], "pypi") or line.rstrip().endswith("\\"):
+            return None
+        name = canonicalize_name(match[1])
+        if name in pins:
+            return None
+        pins[name] = (number, match[1], match[2])
+    return pins
+
+
+def _instances(rows, purl):
+    """Identify each direct declaration to inspect, even for duplicate PURLs."""
+    refs = set()
+    paths = {}
+    for row in rows:
+        for ref in row.get("component_refs", []):
+            if not isinstance(ref, str):
+                raise ValueError("Invalid component reference")
+            refs.add(ref)
+        for path in row.get("installation_paths", []):
+            if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
+                raise ValueError("Invalid installation path")
+            ref = path["component_ref"]
+            if paths.setdefault(ref, path) != path:
+                raise ValueError("Conflicting paths for the same installation")
+    for ref in sorted(refs):
+        path = paths.get(ref, {})
+        item = {"component_ref": ref, "relationship": "unknown"}
+        steps = path.get("steps")
+        if path.get("status") == "resolved":
+            if (not purl.startswith("pkg:npm/") or not isinstance(steps, list) or not steps
+                    or not all(isinstance(s, dict) and isinstance(s.get("to"), str) and s["to"] for s in steps)
+                    or instance_ref(steps[-1]["to"]) != ref
+                    or steps[0].get("from") != "" or steps[-1].get("purl") != purl
+                    or any(a.get("to") != b.get("from") for a, b in zip(steps, steps[1:]))):
+                raise ValueError("Installation path does not match finding")
+            item.update(relationship="direct" if len(steps) == 1 else "transitive",
+                        root_dependency=steps[0].get("declared_name"),
+                        declaration_group=steps[0].get("kind"),
+                        review_other_parents=any(s.get("alternate_parents") for s in steps),
+                        partial=bool(path.get("truncated") or not path.get("tree_complete")))
+        yield item
+
+
+def build_plan(findings, requirements=None):
+    """Group only identical installed package versions, retaining every advisory."""
+    if not isinstance(findings, list):
+        raise ValueError("Expected a JSON array of DepReach findings")
+    groups = defaultdict(list)
+    for row in findings:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid finding")
+        package = _identity(row.get("purl"))
+        if row.get("installed_version", package.version) != package.version:
+            raise ValueError("Installed version disagrees with PURL")
+        for key in ("component_refs", "installation_paths", "vdb_fix_versions", "osv_fix_versions"):
+            if not isinstance(row.get(key, []), list):
+                raise ValueError(f"{key} must be an array")
+        groups[_package_key(package), _version_key(package)].append(row)
+
+    pins = _pins(requirements) if requirements is not None else None
+    actions = []
+    for (identity, _), rows in sorted(groups.items(), key=lambda pair: pair[1][0]["purl"]):
+        purl = rows[0]["purl"]
+        package = _identity(purl)
+        prefix = identity.to_string()
+        advisories = []
+        for row in rows:
+            field = "osv_fix_versions" if row.get("source") == "osv" else "vdb_fix_versions"
+            hints = {version_hint(purl, prefix, v) for v in row.get(field, [])}
+            advisories.append({"id": row.get("cve"), field: sorted(hints - {None})})
+        action = {"purl": purl, "advisories": advisories, "instances": list(_instances(rows, purl)),
+                  "candidate_version": None, "verification": "not_run"}
+        actions.append(action)
+        options = [a.get("vdb_fix_versions", a.get("osv_fix_versions")) for a in advisories]
+        if not all(options):
+            action.update(status="no_version_evidence",
+                          next_action="Review the advisory and documented mitigations. Track upstream and rescan.")
+            continue
+        candidates = {hint for values in options for hint in values}
+        if len(candidates) != 1:
+            action.update(status="conflicting_versions",
+                          next_action="Reconcile release branches and advisories before changing a pin.")
+            continue
+        candidate = candidates.pop()
+        target = Version(candidate) if package.type == "pypi" else candidate
+        if (identity, target) in groups:
+            action.update(status="candidate_has_findings",
+                          next_action="Review the findings for this target version before considering it.")
+            continue
+        action.update(status="review_candidate", candidate_version=candidate,
+                      next_action="Verify the release and constraints, re-resolve, run tests and rescan every instance.")
+        if any(i["relationship"] == "transitive" for i in action["instances"]):
+            action["next_action"] = ("Check each root dependency for an update that selects this leaf. "
+                                     "Rebuild the lockfile, test and rescan all copies.")
+        if requirements is not None and package.type == "pypi":
+            pin = pins.get(identity.name) if pins is not None else None
+            if pin and pin[2] == package.version and not package.qualifiers and not package.subpath:
+                action["pin_preview"] = {"line": pin[0], "before": f"{pin[1]}=={pin[2]}",
+                                         "after": f"{pin[1]}=={candidate}"}
+            else:
+                action["pin_preview_unavailable"] = ("unsupported_requirements" if pins is None
+                                                     else "no_matching_plain_pin")
+    plan = {"schema_version": 1, "mode": "dry_run", "scope": "reported_findings_only",
+            "candidate_source": "unverified_vdb_fix_version", "actions": actions}
+    sources = {f.get("source", "vdb") for f in findings}
+    if "osv" in sources:
+        plan["candidate_source"] = "unverified_osv_fix_version" if len(sources) == 1 else "mixed_hints"
+    if requirements is not None:
+        plan["requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
+    return plan
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="depreach fix", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--dry-run", action="store_true", required=True, help="Preview only. No changes are applied.")
+    parser.add_argument("-i", "--input", required=True, type=Path, help="Saved DepReach JSON findings")
+    parser.add_argument("--requirements", type=Path, help="Optional plain pinned requirements for a line preview")
+    parser.add_argument("-o", "--output", type=Path, help="New plan JSON file. Defaults to stdout.")
+    args = parser.parse_args(argv)
+    try:
+        raw = args.input.read_bytes()
+        plan = build_plan(json.loads(raw), args.requirements.read_bytes() if args.requirements else None)
+        plan["report_sha256"] = hashlib.sha256(raw).hexdigest()
+        payload = json.dumps(plan, indent=2, allow_nan=False)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as output:
+                output.write(payload + "\n")
+        else:
+            print(payload)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

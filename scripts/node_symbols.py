@@ -235,7 +235,7 @@ class NodeSymbols:
         return {**record,'status':'unresolved','reason':resolved.get('reason','value_is_not_a_modeled_function')}
 
 
-def audit_node_symbols(resolver,modules,templates,output_dir,*,provenance=None):
+def audit_node_symbols(resolver,modules,templates,output_dir,*,provenance=None,entry_files=(),complete=True):
     output=Path(output_dir);output.mkdir(exist_ok=False)
     engine=NodeSymbols(resolver,modules,templates)
     counts,reasons,application_counts,application_reasons=Counter(),Counter(),Counter(),Counter()
@@ -286,5 +286,14 @@ def audit_node_symbols(resolver,modules,templates,output_dir,*,provenance=None):
              'boundaries':['entrypoint_execution','receiver_and_return_flow','callback_forwarding','module_initialization_cycles',
                            'custom_loaders_and_compilers','immutable_vulnerability_target_mapping']}
     if provenance: summary.update(provenance)
+    if entry_files:
+        from scripts.node_entrypoints import entrypoint_report
+        report = entrypoint_report(engine, entry_files, complete=complete and not omitted)
+        report["input_sha256"] = summary.get("input_sha256")
+        artifact = output / 'entrypoints.json'
+        artifact.write_text(json.dumps(report, indent=2), encoding='utf-8')
+        summary['entrypoint_manifest'] = str(artifact.resolve())
+        summary['entrypoint_summary'] = {key: value for key, value in report.items() if key != 'paths'}
+        summary['entrypoint_analysis_complete'] = not (report['reasons'] or report['truncated'])
     (output/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
     return summary

@@ -6,6 +6,32 @@ reviews an existing JSON report through OpenAI, DeepSeek or Claude. It appends
 severity, call paths or scan exit codes. AI opinions are triage suggestions,
 not proof of exploitability or a reason to suppress an incomplete finding.
 
+## Explain an update from a CI run
+
+The development CLI has a separate command for update candidates. Preview
+the exact outgoing bodies first. A preview uses neither credentials nor the
+network. The example uses an illustrative model identifier.
+
+```bash
+depreach explain reports/run-1 --provider openai --model MODEL_ID \
+  --dry-run --limit 3 --max-input-chars 24000 --max-tokens 500 \
+  --max-total-tokens 1500 --output reports/explanations-preview.json
+```
+
+Inspect `entries[].body`. Evidence is restricted to structured fields from
+the plan, metadata checks, rescan, open risks and application tests. Requests
+exclude code, paths, package names, free-form descriptions, URLs and owners.
+Use the one-based project and action indices to locate an item locally.
+To request opinions, supply a model available to your account, configure
+the provider credential, remove `--dry-run` and choose a new output file.
+
+The response must cite known evidence IDs. It cannot change a finding,
+authorize an update or trigger a PR. Limits reserve the maximum output
+per call, including failed attempts. Input characters and output tokens
+bound usage. They do not establish a currency budget. A partial response
+keeps `status: partial` and `scan_exit_code`. Always gate on the original
+CI command. Inspect suggestions independently before acting.
+
 ## Preview before sending
 
 From C:/Projects/DepReach, choose new output paths:
@@ -22,7 +48,10 @@ credentials. `YOUR_MODEL_ID` is a placeholder: use an actual model ID available
 in your provider account. No default model is silently selected.
 
 The input contains bounded advisory text, package identity, static statuses,
-mapped symbols, modeled paths, reasons and available patch provenance. By default source
+mapped symbols, modeled paths, reasons and available patch provenance. Source
+issues are summarized separately for blocking and nonblocking gaps. Only known
+reason codes, counts and a recognized scope explanation are included for those
+fields. Unknown reasons are grouped under `unknown_source_issue`. By default source
 files are not opened. Common file/source/root fields and credential-like keys
 are excluded from structured evidence. Existing reports can still contain
 sensitive information in arbitrary prose: inspect the preview before sending

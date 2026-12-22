@@ -1,0 +1,285 @@
+{
+  "py-marker": {
+    "requirements.txt": [
+      "Case_Name==1.1.0; python_version < '3.12'",
+      "skip-me==1.0; python_version >= '3.12'"
+    ]
+  },
+  "py-fixed": {
+    "requirements.txt": [
+      "case-name==1.2.0"
+    ]
+  },
+  "py-unresolved": {
+    "requirements.txt": [
+      "-r additional.txt",
+      "case-name>=1.0",
+      "safe==1.0.0"
+    ],
+    "additional.txt": [
+      "case-name==1.1.0"
+    ]
+  },
+  "py-range-gap": {
+    "requirements.txt": [
+      "unspecified==1.0.0"
+    ]
+  },
+  "py-chain": {
+    "pyproject.toml": [
+      "[project]",
+      "name = \"sample\"",
+      "version = \"1.0.0\"",
+      "dependencies = [\"bridge\"]"
+    ],
+    "uv.lock": [
+      "version = 1",
+      "[[package]]",
+      "name = \"sample\"",
+      "version = \"1.0.0\"",
+      "source = { virtual = \".\" }",
+      "dependencies = [{ name = \"bridge\" }]",
+      "[[package]]",
+      "name = \"bridge\"",
+      "version = \"1.0.0\"",
+      "source = { registry = \"https://pypi.org/simple\" }",
+      "dependencies = [{ name = \"case-name\" }]",
+      "[[package]]",
+      "name = \"case-name\"",
+      "version = \"1.1.0\"",
+      "source = { registry = \"https://pypi.org/simple\" }"
+    ]
+  },
+  "py-ambiguous": {
+    "pyproject.toml": [
+      "[project]",
+      "name = \"sample\"",
+      "version = \"1.0.0\"",
+      "dependencies = [\"case-name\"]"
+    ],
+    "uv.lock": [
+      "version = 1",
+      "[[package]]",
+      "name = \"sample\"",
+      "version = \"1.0.0\"",
+      "source = { virtual = \".\" }",
+      "dependencies = [{ name = \"case-name\" }]",
+      "[[package]]",
+      "name = \"case-name\"",
+      "version = \"1.1.0\"",
+      "source = { registry = \"https://pypi.org/simple\" }",
+      "[[package]]",
+      "name = \"case-name\"",
+      "version = \"1.2.0\"",
+      "source = { registry = \"https://pypi.org/simple\" }"
+    ]
+  },
+  "py-conflict": {
+    "pyproject.toml": [
+      "[project]",
+      "name = \"sample\"",
+      "version = \"1.0.0\"",
+      "dependencies = [\"case-name>=1.2.0\"]"
+    ],
+    "uv.lock": [
+      "version = 1",
+      "[[package]]",
+      "name = \"sample\"",
+      "version = \"1.0.0\"",
+      "source = { virtual = \".\" }",
+      "dependencies = [{ name = \"case-name\" }]",
+      "[[package]]",
+      "name = \"case-name\"",
+      "version = \"1.1.0\"",
+      "source = { registry = \"https://pypi.org/simple\" }"
+    ]
+  },
+  "npm-direct": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "leaf": "^1"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "leaf": "^1"
+          }
+        },
+        "node_modules/leaf": {
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "npm-duplicate": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "left": "1",
+        "right": "1"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "left": "1",
+            "right": "1"
+          }
+        },
+        "node_modules/left": {
+          "version": "1.0.0",
+          "dependencies": {
+            "leaf": "^1"
+          }
+        },
+        "node_modules/right": {
+          "version": "1.0.0",
+          "dependencies": {
+            "leaf": "^1"
+          }
+        },
+        "node_modules/left/node_modules/leaf": {
+          "version": "1.0.0"
+        },
+        "node_modules/right/node_modules/leaf": {
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "npm-split": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "left": "1",
+        "right": "1"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "left": "1",
+            "right": "1"
+          }
+        },
+        "node_modules/left": {
+          "version": "1.0.0",
+          "dependencies": {
+            "leaf": "^1"
+          }
+        },
+        "node_modules/right": {
+          "version": "1.0.0",
+          "dependencies": {
+            "leaf": "^1"
+          }
+        },
+        "node_modules/left/node_modules/leaf": {
+          "version": "1.1.0"
+        },
+        "node_modules/right/node_modules/leaf": {
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "npm-orphan": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "missing": "1"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "missing": "1"
+          }
+        },
+        "node_modules/leaf": {
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "npm-conflict": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "leaf": "^2"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "leaf": "^2"
+          }
+        },
+        "node_modules/leaf": {
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "npm-fixed": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "leaf": "^1"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "leaf": "^1"
+          }
+        },
+        "node_modules/leaf": {
+          "version": "1.1.0"
+        }
+      }
+    }
+  },
+  "npm-alias-gap": {
+    "package.json": {
+      "name": "sample",
+      "dependencies": {
+        "aliasdemo": "1"
+      }
+    },
+    "package-lock.json": {
+      "lockfileVersion": 3,
+      "packages": {
+        "": {
+          "name": "sample",
+          "dependencies": {
+            "aliasdemo": "1"
+          }
+        },
+        "node_modules/aliasdemo": {
+          "version": "1.0.0"
+        }
+      }
+    }
+  }
+}

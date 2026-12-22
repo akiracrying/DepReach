@@ -96,6 +96,7 @@ def _source_hashes(files):
               "scripts/review_catalog.py", "scripts/pub_lock.py", "scripts/swift_lock.py",
               "scripts/cargo_registry.py", "scripts/cargo_fix.py", "scripts/python_pin_graph.py",
               "scripts/doctor_sources.py", "scripts/doctor.py",
+              "scripts/uv_contract.py", "scripts/uv_fix.py", "scripts/uv_resolver.py",
               "scripts/migration.py", "scripts/python_migrate.py",
               "scripts/demo_extended.py", "scripts/demo_report.py",
               "scripts/node_reviewed.py", "scripts/npm_cli.cjs"} <= files.keys(),

@@ -61,7 +61,7 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
 
 
 def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
-            pin_manifest=None, pin_lookup=None):
+            pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -72,7 +72,16 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             target.with_name("package.json").write_bytes(manifest.read_bytes())
         if pin_manifest is not None:
             target.with_name("requirements.in").write_bytes(pin_manifest)
+        if uv_manifest is not None:
+            target.with_name("pyproject.toml").write_bytes(uv_manifest)
         after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+    if uv_manifest is not None:
+        from scripts.uv_fix import _graph
+        if (coverage.get("manifest_sha256") != hashlib.sha256(uv_manifest).hexdigest()
+                or coverage["provider"] != "uv.lock" or coverage["completeness"] != "complete"
+                or coverage["input_sha256"] != evidence["after_sha256"]):
+            raise ValueError("Unexpected uv inventory")
+        _graph(after, uv_expected)
     if pin_manifest is not None:
         graph = coverage.get("pin_graph", {})
         if coverage.get("manifest_sha256") != hashlib.sha256(pin_manifest).hexdigest():
@@ -106,7 +115,11 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
 
 
 def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options, provider, registries,
-            *, candidates=None, python_checker=False, require_checks=False):
+            *, candidates=None, python_checker=False, require_checks=False, uv_resolver=None):
+    if uv_resolver and inventory["provider"] == "uv.lock":
+        from scripts import uv_fix
+        return uv_fix.prepare(path, directory, bom, inventory, plan, findings, gaps, options,
+                              provider, registries["pypi"], uv_resolver)
     npm, cargo = inventory["provider"] == "npm", inventory["provider"] == "cargo"
     registry = registries.get("cargo" if cargo else "npm" if npm else "pypi")
     if (data is None and not cargo) or not registry or registry.info["mode"] == "disabled":

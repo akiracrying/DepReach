@@ -87,7 +87,7 @@ def _instances(rows, purl):
     """Identify each direct declaration to inspect, even for duplicate PURLs."""
     refs = set()
     paths = {}
-    native_refs = set()
+    native_refs = {}
     cargo = purl.startswith("pkg:cargo/")
     pypi = purl.startswith("pkg:pypi/")
     for row in rows:
@@ -102,12 +102,13 @@ def _instances(rows, purl):
             if paths.setdefault(ref, path) != path:
                 raise ValueError("Conflicting paths for the same installation")
         name = str(row.get("manifest", "")).split("/")[-1]
-        if (cargo and name == "Cargo.lock") or (pypi and name == "requirements.txt"):
+        if (cargo and name == "Cargo.lock") or (pypi and name in {"requirements.txt", "uv.lock"}):
             for path in row.get("dependency_paths", []):
                 if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
                     raise ValueError("Invalid dependency path")
                 ref = path["component_ref"]
-                native_refs.add(ref)
+                if native_refs.setdefault(ref, name) != name:
+                    raise ValueError("Conflicting dependency roots")
                 if paths.setdefault(ref, path) != path:
                     raise ValueError("Conflicting paths for the same component")
     for ref in sorted(refs):
@@ -117,16 +118,18 @@ def _instances(rows, purl):
         if path.get("status") == "resolved":
             if ref in native_refs:
                 prefix = "pkg:cargo/" if cargo else "pkg:pypi/"
+                uv = native_refs[ref] == "uv.lock"
+                root = "python:root" if uv else "depreach:root"
                 if (not isinstance(steps, list) or not steps or len(steps) > (64 if cargo else 128)
                         or not all(isinstance(s, dict) and isinstance(s.get("to"), str) and s["to"]
                                  and str(s.get("purl")).startswith(prefix) for s in steps)
-                        or steps[0].get("from") != "depreach:root" or steps[-1]["to"] != ref
+                        or steps[0].get("from") != root or steps[-1]["to"] != ref
                         or steps[-1]["purl"] != purl
                         or any(a["to"] != b.get("from") for a, b in zip(steps, steps[1:]))):
                     raise ValueError("Dependency path does not match finding")
                 item.update(relationship="direct" if len(steps) == 1 else "transitive",
                             root_dependency=steps[0]["purl"],
-                            declaration_group="dependencies" if cargo else "requirements.in",
+                            declaration_group="project.dependencies" if uv else "dependencies" if cargo else "requirements.in",
                             review_other_parents=any(s.get("alternate_parents") for s in steps),
                             partial=True)
                 yield item

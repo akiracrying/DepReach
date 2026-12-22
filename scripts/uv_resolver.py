@@ -65,12 +65,27 @@ def _binary(path):
     return info
 
 
+def _wheel_link(cache, link):
+    """Recognize uv's POSIX PyPI wheel index without walking through its link."""
+    relative = link.relative_to(cache).parts
+    if (len(relative) != 4 or relative[0:2] != ("wheels-v8", "pypi")
+            or not _NAME.fullmatch(relative[2]) or not re.fullmatch(r"[a-zA-Z0-9._+-]{1,255}", relative[3])):
+        return False
+    # Accept only uv's direct relative path up to this exact cache, then
+    # down to one ordinary archive directory. No chains or absolute links.
+    raw = os.readlink(link)
+    if not re.fullmatch(r"\.\./\.\./\.\./archive-v0/[a-zA-Z0-9_-]{1,128}", raw):
+        return False
+    target = cache / "archive-v0" / raw.rsplit("/", 1)[1]
+    return stat.S_ISDIR(_path(target, "uv_invalid_cache").st_mode)
+
+
 def _cache(path, deadline):
     code = "uv_invalid_cache"
     original = _path(path, code)
     _require(stat.S_ISDIR(original.st_mode) and path != path.parent, code)
     # A trusted cache can have hard-linked regular files shared with other
-    # environments. Refuse symbolic links, junctions and special files.
+    # environments. Only uv's internal POSIX wheel pointers are allowed.
     pending = [(path, 0)]
     count = 0
     try:
@@ -85,6 +100,9 @@ def _cache(path, deadline):
                     if count % 256 == 0:
                         _require(time.monotonic() < deadline, "uv_timeout")
                     info = entry.stat(follow_symlinks=False)
+                    if os.name == "posix" and stat.S_ISLNK(info.st_mode):
+                        _require(_wheel_link(path, Path(entry.path)), code)
+                        continue
                     _require(not redirected(info), code)
                     if stat.S_ISDIR(info.st_mode):
                         pending.append((entry.path, depth + 1))

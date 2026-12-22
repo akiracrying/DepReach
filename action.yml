@@ -119,6 +119,9 @@ outputs:
   report-path:
     description: Absolute path to reports in the temporary directory for this job.
     value: ${{ steps.scan.outputs.report }}
+  artifact-name:
+    description: Run-local artifact name for downloading this report in a dependent job.
+    value: ${{ steps.scan.outputs.artifact }}
   ai-status:
     description: Explanation status if requested. Independent of the scanner exit code.
     value: ${{ steps.explain.outputs.status }}

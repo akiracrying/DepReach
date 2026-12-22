@@ -1,5 +1,6 @@
 """Generate a pinned CI configuration offline. Never read or edit an existing workflow."""
 import argparse
+import hashlib
 import re
 import stat
 import sys
@@ -228,17 +229,38 @@ def _workflows(args, root, included):
     if not args.autofix:
         return {_DRAFT if args.draft_image else _GITHUB: _github(args)}
     from scripts.ci_profile import detect_profile
-    from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
     profile, reason = detect_profile(root)
-    if profile not in ("unittest", "pytest", "node:test"):
+    profiles = {"": profile} if profile in ("unittest", "pytest", "node:test") else {}
+    if not profiles and reason in ("multiple_projects", "unsupported_project"):
+        from scripts.ci_components import detect_components
+        profiles, reason = detect_components(root)
+    if not profiles:
         print(f"Read-only workflow only ({reason}). Review inventory and tests before enabling drafts.",
               file=sys.stderr)
         return {_GITHUB: _github(args)}
 
-    scan, update = argparse.Namespace(**vars(args)), argparse.Namespace(**vars(args))
+    scan = argparse.Namespace(**vars(args))
     # Only the trusted workflow needs a scheduled trigger. Let that job
     # attempt repairs regardless of the initial PR severity threshold.
     scan.daily = False
+    jobs = {}
+    for directory, profile in profiles.items():
+        workflow = _draft(args, scan, profile)
+        job = workflow["jobs"]["propose"]
+        if directory:
+            job["name"] = "Verify " + directory
+            job["steps"][-1]["with"]["project-directory"] = directory
+            key = "project_" + hashlib.sha256(directory.encode("ascii")).hexdigest()
+        else:
+            key = "propose"
+        jobs[key] = job
+    workflow["jobs"] = jobs
+    return {_GITHUB: _github(scan), _DRAFT: workflow}
+
+
+def _draft(args, scan, profile):
+    from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
+    update = argparse.Namespace(**vars(args))
     update.fail_on = "never"
     update.fail_on_kev = False
     update.new_only = False
@@ -253,7 +275,7 @@ def _workflows(args, root, included):
         registry = "PyPI"
     print(f"Selected {profile}. The separate draft workflow permits {registry} downloads, "
           "isolated project tests and a GitHub write token.", file=sys.stderr)
-    return {_GITHUB: _github(scan), _DRAFT: _github(update)}
+    return _github(update)
 
 
 def _existing(path):

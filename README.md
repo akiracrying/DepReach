@@ -65,8 +65,9 @@ For a source checkout or an unstamped package, add
 `--action-sha "$DEPREACH_ACTION_SHA"` with the full SHA of a reviewed
 DepReach commit available on GitHub. Review the YAML before adding
 `--write`. The draft job enables registry
-downloads, isolated tests and write permissions. Unknown project types
-get a read-only workflow.
+downloads, isolated tests and write permissions. For [independent services](docs/CI.md#independent-services-in-one-repository),
+the generator keeps one repository scan and creates separate draft jobs
+for up to eight Python and npm projects. Ambiguous layouts get a read-only workflow.
 
 Add a saved `pip-inspect.json` or use
 `depreach inventory` when declared ranges omit installed Python versions.

@@ -73,7 +73,7 @@ jobs:
           docker pull "$PYTHON_IMAGE"
           export DEPREACH_PYTHON_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$PYTHON_IMAGE")"
           test -n "$DEPREACH_PYTHON_SMOKE_IMAGE"
-          python -m pytest tests/test_python_checker_smoke.py -q -rs
+          python -m pytest tests/test_python_checker_smoke.py tests/test_component_smoke.py -q -rs
       - name: Check built-in Node verification with synthetic npm tarballs
         if: matrix.python == '3.11'
         env:
@@ -152,6 +152,20 @@ jobs:
             for name in depreach depreach-updates; do
               grep -F "akiracrying/DepReach@$GITHUB_SHA" "onboarding/.github/workflows/$name.yml"
             done
+            mkdir -p multi/services
+            for service in api worker; do
+              mkdir "multi/services/$service"
+              cp onboarding/requirements.txt onboarding/test_demo.py "multi/services/$service/"
+            done
+            depreach init multi --autofix --daily --write
+            python -I - <<'PY'
+          import yaml
+          from pathlib import Path
+          flow = yaml.safe_load(Path("multi/.github/workflows/depreach-updates.yml").read_bytes())
+          jobs = list(flow["jobs"].values())
+          assert len(jobs) == 2
+          assert {j["steps"][-1]["with"]["project-directory"] for j in jobs} == {"services/api", "services/worker"}
+          PY
           fi
           depreach demo --extended --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json

@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import datetime
-from itertools import count
+from itertools import chain, count
 from pathlib import PurePosixPath, PureWindowsPath
 
 from packageurl import PackageURL
@@ -300,13 +300,20 @@ def compare_runs(base: dict, head: dict, *, same_run=False) -> dict:
     before, after = base["summary"], head["summary"]
     old_projects, old_packages = _inventory(before, old_rows, "base", gaps)
     projects, packages = _inventory(after, rows, "head", gaps)
-    _coverage(before, after, old_projects, projects, gaps)
+    if before.get("project_directory") != after.get("project_directory"):
+        # Service-local manifests and installation refs cannot identify the
+        # same dependency across different services or a whole-repo scan.
+        gaps.add((None, "directory_scope_changed"))
+        groups = chain(_groups(old_rows, []), _groups([], rows))
+    else:
+        _coverage(before, after, old_projects, projects, gaps)
+        groups = _groups(old_rows, rows)
     same = _same_source(before, after, same_run)
     result = {"schema_version": 1, "same_source": same, "comparable": same and not gaps,
               "coverage_regressions": [{"manifest": path, "reason": reason}
                                        for path, reason in sorted(gaps, key=lambda x: (x[0] or "", x[1]))],
               **{name: [] for name in _CATEGORIES}}
-    for group in _groups(old_rows, rows):
+    for group in groups:
         _partition(group, result, old_packages, packages)
     for key in _CATEGORIES:
         result[key].sort(key=lambda row: (row["manifest"], row["purl"], row["fingerprint"],

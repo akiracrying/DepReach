@@ -7,12 +7,14 @@ import base64
 import hashlib
 import os
 import re
+import unicodedata
 from pathlib import Path
 from urllib.parse import quote
 
 import requests
 
-from scripts.isolated_tests import excluded_name, file_set_digest, git_blob as _blob
+from scripts.discovery import check_path, declaration_bytes
+from scripts.isolated_tests import _valid_suite, excluded_name, file_set_digest, git_blob as _blob
 
 _BRANCH = "depreach/verified-updates"
 _TITLE = "Update dependencies checked by DepReach"
@@ -51,6 +53,71 @@ class GitHub:
 def _sha(value):
     _check(isinstance(value, str) and _SHA.fullmatch(value), "invalid_git_object")
     return value
+
+
+def _component(root, workspace, proposals, report):
+    """Bind the service-relative report to one supported file in this checkout."""
+    from scripts.ci_components import valid_path
+
+    directory = report["project_directory"]
+    _check(valid_path(directory) and workspace.is_absolute() and not str(workspace).startswith(("\\\\", "//"))
+           and ".." not in workspace.parts and root.parts == (workspace / directory).parts,
+           "invalid_component_directory")
+    check_path(root)
+    _check(root.resolve(strict=True).relative_to(workspace.resolve(strict=True)).parts == tuple(directory.split("/")),
+           "invalid_component_directory")
+    _check(report.get("status", "scanned") in ("scanned", "observed")
+           and report.get("coverage", "partial") in ("complete_for_inputs", "partial")
+           and report["errors"] == report["skipped"] == [], "verification_incomplete")
+    _check(len(proposals) == len(report["projects"]) == 1, "update_count")
+    path, before, _ = proposals[0]
+    project = report["projects"][0]
+    if project["provider"] == "pinned_requirements":
+        name, key, profiles = "requirements.txt", "python_checks", ("unittest", "pytest")
+    else:
+        _check(project["provider"] == "npm", "unsupported_component")
+        name, key, profiles = "package-lock.json", "node_checks", ("node:test",)
+    _check(path.parts == (*root.parts, name) and project["manifest"] == name, "unsupported_update_path")
+    _check(report.keys() & {"python_checks", "node_checks"} == {key}
+           and report[key]["profile"] in profiles and _valid_suite(report[key]), "verification_incomplete")
+    _check((project["completeness"] == "complete" and not project["inventory_reasons"])
+           or (key == "python_checks" and project["completeness"] == "partial"
+               and project["inventory_reasons"] == ["transitive_closure_not_established"]), "coverage_incomplete")
+    check_path(path)
+    _check(path.lstat().st_nlink == 1 and project["input_sha256"] == hashlib.sha256(before).hexdigest(),
+           "checkout_changed")
+    return directory
+
+
+def _component_tree(tree, directory):
+    """Project the exact Git subtree into the service-relative paths tested by the checker."""
+    prefix = directory + "/"
+    parts = directory.split("/")
+    ancestors = {"/".join(parts[:n]) for n in range(1, len(parts) + 1)}
+    folded, folded_prefix = {name.casefold() for name in ancestors}, prefix.casefold()
+    seen, directories, selected = set(), set(), []
+    for item in tree:
+        path = item["path"]
+        _check(all(p not in ("", ".", "..") and "\0" not in p for p in path.split("/")), "invalid_tree_path")
+        # Reject aliases of the selected path without inspecting sibling file contents.
+        key = unicodedata.normalize("NFC", path).casefold().replace("\\", "/")
+        key = "/".join(p.rstrip(". ") for p in key.split("/"))
+        if key not in folded and not key.startswith(folded_prefix):
+            continue
+        _check((path in ancestors or path.startswith(prefix)) and key not in seen
+               and "\\" not in path and all(not p.endswith((".", " ")) for p in path.split("/")), "invalid_tree_path")
+        seen.add(key)
+        _sha(item["sha"])
+        if item["type"] == "tree":
+            _check(item["mode"] == "040000", "unsupported_tree_entry")
+            directories.add(path)
+        else:
+            _check(item["type"] == "blob" and item["mode"] in ("100644", "100755"), "unsupported_tree_entry")
+        if path not in ancestors:
+            selected.append({**item, "path": path[len(prefix):]})
+    _check(ancestors <= directories and all((prefix + item["path"]).rsplit("/", 1)[0] in directories
+                                           for item in selected), "incomplete_remote_tree")
+    return selected
 
 
 def _confirm_tree(tree, entries, verified):
@@ -104,7 +171,6 @@ def _changes(root, proposals, report):
         _check(_INPUT.fullmatch(name) and name not in changes and name in projects, "unsupported_update_path")
         kind = "cargo" if path.name == "Cargo.lock" else "pypi" if name.endswith(".txt") else "npm"
         if kind == "cargo":
-            from scripts.discovery import declaration_bytes
             project = projects[name]
             _check(project["provider"] == "cargo" and not report.get("python_checks") and not report.get("node_checks")
                    and project.get("input_sha256") == hashlib.sha256(before).hexdigest()
@@ -114,41 +180,65 @@ def _changes(root, proposals, report):
         _check(_known_source(report.get("releases", {}).get(kind, {}), kind), "unverified_releases")
         _check(projects[name]["update"] == "proposed" and before != after and len(after) <= 8 * 1024 * 1024,
                "unverified_change")
-        _check(path.read_bytes() == before, "checkout_changed")
+        current = declaration_bytes(path) if "project_directory" in report else path.read_bytes()
+        _check(current == before, "checkout_changed")
         changes[name] = (before, after)
     return changes
 
 
-def _deliver(api, repository, base, expected, run_id, changes, verified):
-    _check(api.request("GET", "")["default_branch"] == base and base != _BRANCH, "wrong_base_branch")
+def _deliver(api, repository, base, expected, run_id, changes, verified, *, directory=""):
+    branch_name, title, marker = _BRANCH, _TITLE, _MARKER
+    prefix = scope = ""
+    if directory:
+        identity = hashlib.sha256(directory.encode("ascii")).hexdigest()
+        branch_name += "-" + identity
+        title += " in " + directory
+        marker = f"<!-- depreach:verified-updates:v1:{identity} -->"
+        prefix = directory + "/"
+        scope = f"Tests covered only `{directory}`. "
+    repo = api.request("GET", "")
+    _check(repo["default_branch"] == base and base != branch_name, "wrong_base_branch")
+    if directory:
+        _check(repo["full_name"] == repository and not repo.get("fork"), "invalid_actions_context")
+
+    def ref(name, *, missing_ok=False):
+        current = api.request("GET", "/git/ref/heads/" + quote(name, safe="/"), missing_ok=missing_ok)
+        if current is None and missing_ok:
+            return None
+        if directory:
+            _check(current["ref"] == "refs/heads/" + name and current["object"]["type"] == "commit",
+                   "invalid_git_object")
+        return _sha(current["object"]["sha"])
 
     def check_base():
-        current = api.request("GET", "/git/ref/heads/" + quote(base, safe="/"))
-        _check(current["object"]["sha"] == expected, "base_changed_rescan_required")
+        _check(ref(base) == expected, "base_changed_rescan_required")
 
     def check_head(sha):
-        current = api.request("GET", "/git/ref/heads/" + _BRANCH)
-        _check(current["object"]["sha"] == sha, "branch_changed")
+        _check(ref(branch_name) == sha, "branch_changed")
 
     check_base()
     owner = repository.split("/")[0]
-    params = {"state": "all", "head": f"{owner}:{_BRANCH}", "per_page": 2, "sort": "created", "direction": "desc"}
+    params = {"state": "all", "head": f"{owner}:{branch_name}", "per_page": 2, "sort": "created", "direction": "desc"}
     pulls = api.request("GET", "/pulls", params=params)
+    if directory:
+        _check(isinstance(pulls, list) and all(p["state"] == "closed" for p in pulls[1:]), "pull_request_ownership")
     prior = pulls[0] if pulls else None
-    branch = api.request("GET", "/git/ref/heads/" + _BRANCH, missing_ok=True)
-    tip = _sha(branch["object"]["sha"]) if branch else None
+    tip = ref(branch_name, missing_ok=True)
     if prior and prior["state"] == "closed":
-        _check(prior.get("merged_at") and not branch, "prior_pull_request_closed_or_branch_retained")
+        _check(prior.get("merged_at") and not tip, "prior_pull_request_closed_or_branch_retained")
         prior = None
     old_tip = tip
 
-    def check_pull(pull, sha, marker=old_tip):
+    def check_pull(pull, sha, recorded_tip=old_tip):
         _check(sha and pull["state"] == "open" and pull["draft"] is True and pull["base"]["ref"] == base
-               and pull["head"]["ref"] == _BRANCH and pull["head"]["repo"]["full_name"] == repository
+               and pull["head"]["ref"] == branch_name and pull["head"]["repo"]["full_name"] == repository
                and pull["head"]["sha"] == sha and pull["user"]["login"] == "github-actions[bot]"
-               and _MARKER in (pull.get("body") or ""),
+               and marker in (pull.get("body") or ""),
                "pull_request_ownership")
-        _check(f"<!-- depreach:head:{marker} -->" in pull["body"], "unrecognized_branch_tip")
+        if directory:
+            _check(pull["base"]["repo"]["full_name"] == repository and pull["title"] == title
+                   and pull["body"].startswith(marker + "\n") and scope in pull["body"], "pull_request_ownership")
+        _check(f"<!-- depreach:head:{recorded_tip} -->" in pull["body"], "unrecognized_branch_tip")
 
     if prior:
         check_pull(prior, tip)
@@ -156,23 +246,31 @@ def _deliver(api, repository, base, expected, run_id, changes, verified):
     if tip:
         _check(prior and f"<!-- depreach:head:{tip} -->" in prior["body"], "unrecognized_branch_tip")
         commit = api.request("GET", "/commits/" + tip)
-        _check((commit.get("committer") or {}).get("login") == "github-actions[bot]"
-               and commit["commit"]["message"].startswith(_TITLE + "\n\n" + _MARKER + "\n"),
+        _check((not directory or commit["sha"] == tip)
+               and (commit.get("committer") or {}).get("login") == "github-actions[bot]"
+               and commit["commit"]["message"].startswith(title + "\n\n" + marker + "\n"),
                "branch_ownership")
     original = api.request("GET", "/git/commits/" + expected)
     base_tree = _sha(original["tree"]["sha"])
     tree = api.request("GET", "/git/trees/" + base_tree, params={"recursive": "1"})
     _check(tree.get("truncated") is False, "incomplete_remote_tree")
-    files = {f["path"]: f for f in tree["tree"]}
+    source = tree["tree"]
+    if directory:
+        _check(original["sha"] == expected and tree["sha"] == base_tree, "incomplete_remote_tree")
+        source = _component_tree(source, directory)
+    files = {f["path"]: f for f in source}
     entries = []
     for path, (before, after) in sorted(changes.items()):
         file = files.get(path, {})
         _check(file.get("mode") == "100644" and file.get("type") == "blob" and file.get("sha") == _blob(before),
                "base_file_mismatch")
         entries.append({"path": path, "mode": "100644", "type": "blob", "sha": _blob(after)})
-    _confirm_tree(tree["tree"], entries, verified)
-    fingerprint = hashlib.sha256((expected + "".join(e["path"] + "\0" + e["sha"] for e in entries)).encode()).hexdigest()
-    message = f"{_TITLE}\n\n{_MARKER}\n{fingerprint}"
+    _confirm_tree(source, entries, verified)
+    for entry in entries:
+        entry["path"] = prefix + entry["path"]
+    payload = expected + "".join(e["path"] + "\0" + e["sha"] for e in entries)
+    fingerprint = hashlib.sha256(((directory + "\0" if directory else "") + payload).encode()).hexdigest()
+    message = f"{title}\n\n{marker}\n{fingerprint}"
     same = tip and commit["commit"]["message"].strip() == message
     if same and prior:
         check_base()
@@ -182,7 +280,7 @@ def _deliver(api, repository, base, expected, run_id, changes, verified):
     if not same:
         check_base()
         for entry in entries:
-            content = changes[entry["path"]][1]
+            content = changes[entry["path"].removeprefix(prefix)][1]
             response = api.request("POST", "/git/blobs", body={
                 "content": base64.b64encode(content).decode("ascii"), "encoding": "base64"})
             _check(response["sha"] == entry["sha"], "uploaded_blob_mismatch")
@@ -195,27 +293,27 @@ def _deliver(api, repository, base, expected, run_id, changes, verified):
         if tip:
             check_head(tip)
             check_pull(api.request("GET", endpoint), tip)
-            api.request("PATCH", "/git/refs/heads/" + _BRANCH, body={"sha": new, "force": False})
+            api.request("PATCH", "/git/refs/heads/" + branch_name, body={"sha": new, "force": False})
         else:
-            api.request("POST", "/git/refs", body={"ref": "refs/heads/" + _BRANCH, "sha": new})
+            api.request("POST", "/git/refs", body={"ref": "refs/heads/" + branch_name, "sha": new})
         tip = new
     check_base()
     check_head(tip)
     link = f"https://github.com/{repository}/actions/runs/{run_id}"
-    body = (f"{_MARKER}\n<!-- depreach:head:{tip} -->\n\nUpdated {len(entries)} dependency file(s) against \x60{expected}\x60. "
-            f"The original and proposed snapshots passed the configured checks. "
+    body = (f"{marker}\n<!-- depreach:head:{tip} -->\n\nUpdated {len(entries)} dependency file(s) against \x60{expected}\x60. "
+            f"The original and proposed snapshots passed the configured checks. {scope}"
             f"[Review scan results and remaining findings]({link}) before merging.")
     if prior:
         check_pull(api.request("GET", endpoint), tip)
         number = int(prior["number"])
         opened = api.request("PATCH", f"/pulls/{number}", body={"body": body})
     else:
-        opened = api.request("POST", "/pulls", body={"head": _BRANCH, "base": base,
-                                                     "draft": True, "title": _TITLE, "body": body})
+        opened = api.request("POST", "/pulls", body={"head": branch_name, "base": base,
+                                                     "draft": True, "title": title, "body": body})
         number = int(opened["number"])
     check_base()
     check_head(tip)
-    check_pull(opened, tip, marker=tip)
+    check_pull(opened, tip, recorded_tip=tip)
     _check(int(opened["number"]) == number, "pull_request_ownership")
     return {"status": "updated" if prior else "created", "pull_request": number,
             "head_sha": tip, "base_sha": expected}
@@ -230,13 +328,18 @@ def submit(root, proposals, report):
         repository = os.environ["GITHUB_REPOSITORY"]
         token = os.environ["DEPREACH_GITHUB_TOKEN"]
         base, run_id = os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_RUN_ID"]
-        _check(Path(os.environ["GITHUB_WORKSPACE"]).resolve() == root.resolve()
-               and re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", repository)
+        workspace = Path(os.environ["GITHUB_WORKSPACE"])
+        _check(re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", repository)
                and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_./-]*", base) and ".." not in base
                and run_id.isdigit() and token, "invalid_actions_context")
+        if "project_directory" in report:
+            directory = _component(root, workspace, proposals, report)
+        else:
+            _check(workspace.resolve() == root.resolve(), "invalid_actions_context")
+            directory = ""
         changes = _changes(root, proposals, report)
         return _deliver(GitHub(repository, token), repository, base, _sha(os.environ["GITHUB_SHA"]), run_id,
-                        changes, report["verified_inputs"])
+                        changes, report["verified_inputs"], directory=directory)
     except DeliveryBlocked as exc:
         return {"status": "blocked", "reason": str(exc)}
     except (OSError, requests.RequestException, ValueError, KeyError, TypeError, AttributeError, IndexError):

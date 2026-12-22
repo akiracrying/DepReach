@@ -69,6 +69,11 @@ downloads, isolated tests and write permissions. For [independent services](docs
 the generator keeps one repository scan and creates separate draft jobs
 for up to eight Python and npm projects. Ambiguous layouts get a read-only workflow.
 
+Add `--ai-preview` to include an [offline explanation preview](docs/AI_REVIEW.md#explanations-in-github-actions)
+in the job artifact. Open `ai-review.html` to see the evidence, then
+review the exact request bodies in `ai-review.json`. Live review needs
+a separate credential and an explicit choice of model.
+
 Add a saved `pip-inspect.json` or use
 `depreach inventory` when declared ranges omit installed Python versions.
 Use [AutoFix](docs/AUTOFIX.md#verified-proposals) to evaluate Python pin and

@@ -97,6 +97,21 @@ inputs:
   github-token:
     description: Explicit GitHub Actions token for the optional draft job.
     default: ''
+  ai-mode:
+    description: Optional explanation. Use off, preview (no model call), or review (manual or scheduled default branch only).
+    default: 'off'
+  ai-scope:
+    description: Explain updates or supply-chain events from a base comparison.
+    default: 'updates'
+  ai-provider:
+    description: Provider for optional explanations. Choose openai, deepseek or claude.
+    default: 'openai'
+  ai-model:
+    description: Model identifier. Required for live review.
+    default: ''
+  ai-key:
+    description: Provider credential for the separate live review step. Never supply on pull requests.
+    default: ''
 outputs:
   exit-code:
     description: DepReach scanner exit code.
@@ -104,6 +119,9 @@ outputs:
   report-path:
     description: Absolute path to reports in the temporary directory for this job.
     value: ${{ steps.scan.outputs.report }}
+  ai-status:
+    description: Explanation status if requested. Independent of the scanner exit code.
+    value: ${{ steps.explain.outputs.status }}
 runs:
   using: composite
   steps:
@@ -374,6 +392,65 @@ runs:
                 summary.write((report / "summary.md").read_text(encoding="utf-8"))
         except OSError:
             print("::warning::DepReach summary unavailable")
+    - name: Explain selected evidence without changing the scan
+      id: explain
+      if: >-
+        always() && inputs.ai-mode != 'off' &&
+        (steps.scan.outputs.status == '0' || steps.scan.outputs.status == '1' || steps.scan.outputs.status == '3')
+      continue-on-error: true
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
+        DEPREACH_AI_MODE: ${{ inputs.ai-mode }}
+        DEPREACH_AI_SCOPE: ${{ inputs.ai-scope }}
+        DEPREACH_AI_PROVIDER: ${{ inputs.ai-provider }}
+        DEPREACH_AI_MODEL: ${{ inputs.ai-model }}
+        DEPREACH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        DEPREACH_AI_KEY: >-
+          ${{ inputs.ai-mode == 'review' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+              && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+              && github.server_url == 'https://github.com' && inputs.ai-key || '' }}
+      run: |
+        import json, os, subprocess
+        from pathlib import Path
+
+        config = os.environ
+        options = json.loads(config["SCAN_OPTIONS"])
+        work = Path(options["work"])
+        python = work / "venv" / "bin" / "python"
+        # The scanner, project tests, upload and status steps never receive this input.
+        clean = options["env"]
+        for key in ("DEPREACH_AI_MODE", "DEPREACH_AI_SCOPE", "DEPREACH_AI_PROVIDER", "DEPREACH_AI_MODEL",
+                    "DEPREACH_DEFAULT_BRANCH", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF_TYPE",
+                    "GITHUB_REF_NAME", "GITHUB_SERVER_URL"):
+            clean[key] = config.get(key, "")
+        mode = clean["DEPREACH_AI_MODE"]
+        if (mode == "review" and clean["GITHUB_ACTIONS"] == "true"
+                and clean["GITHUB_SERVER_URL"] == "https://github.com"
+                and clean["GITHUB_EVENT_NAME"] in ("schedule", "workflow_dispatch")
+                and clean["GITHUB_REF_TYPE"] == "branch" and clean["DEPREACH_DEFAULT_BRANCH"]
+                and clean["GITHUB_REF_NAME"] == clean["DEPREACH_DEFAULT_BRANCH"]):
+            clean["DEPREACH_AI_KEY"] = config.get("DEPREACH_AI_KEY", "")
+        status = "blocked"
+        if mode == "preview" or clean.get("DEPREACH_AI_KEY"):
+            try:
+                result = subprocess.run([python, "-I", "-B", "-m", "scripts.action_explain", work / "report"],
+                                        env=clean, cwd=work, timeout=110, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if result.returncode == 0:
+                    status = "preview" if mode == "preview" else "completed"
+                elif result.returncode == 3:
+                    status = "partial"
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                status = "unavailable"
+        with open(config["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("status=" + status, file=output)
+        with open(config["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print("\n### Optional explanation\n\nStatus · **" + status + "**", file=summary)
+            if status in ("preview", "completed", "partial"):
+                print("\nSee `ai-review.html` and `ai-review.json` in the scan artifact.", file=summary)
+            print("\nThe explanation has no effect on scan policy or delivery.", file=summary)
     - name: Upload DepReach reports
       if: always() && steps.scan.outputs.report != ''
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

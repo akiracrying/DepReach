@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import requests
@@ -224,6 +225,8 @@ def _ask(provider, body, packet, timeout):
     key = os.environ.get(variable)
     if not key:
         return {"status": "error", "reason": "missing_credentials"}
+    if key in json.dumps(body):
+        return {"status": "error", "reason": "invalid_request"}
     headers = {"Authorization": "Bearer " + key} if provider != "claude" else {
         "x-api-key": key, "anthropic-version": "2023-06-01"}
     try:
@@ -279,6 +282,40 @@ def _explain(args, exit_code, packets, omitted):
             "input_chars": chars, "reserved_output_tokens": tokens, "omitted": dict(omitted), "entries": entries}
 
 
+@contextmanager
+def _outputs(*paths):
+    """Reserve every destination before using credentials or a provider budget."""
+    for path in paths:
+        check_path(path, allow_missing=True)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise FileExistsError
+    names = [path.resolve() for path in paths]
+    if len(set(names)) != len(names) or any(a in b.parents for a in names for b in names):
+        raise ValueError("Overlapping explanation outputs")
+    created = []
+    try:
+        with ExitStack() as stack:
+            streams = []
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                check_path(path.parent)
+                stream = stack.enter_context(path.open("x", encoding="utf-8", newline="\n"))
+                streams.append(stream)
+                created.append((path, os.fstat(stream.fileno())))
+            yield streams
+    except Exception:
+        for path, earlier in created:
+            try:
+                if os.path.samestat(earlier, path.lstat()):
+                    path.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach explain", description=__doc__, allow_abbrev=False)
     parser.add_argument("run", type=Path, help="Saved depreach ci report directory")
@@ -287,6 +324,7 @@ def main(argv=None):
     parser.add_argument("--provider", required=True, choices=ai_review.PROVIDERS)
     parser.add_argument("--model", required=True)
     parser.add_argument("--output", required=True, type=Path, help="New advisory JSON file")
+    parser.add_argument("--html", type=Path, help="Also write a new offline HTML page with cited evidence")
     parser.add_argument("--dry-run", action="store_true", help="Preview request bodies without credentials or network")
     parser.add_argument("--limit", type=int, default=5, help="Maximum requests, no retries (default 5)")
     parser.add_argument("--max-tokens", type=int, default=500, help="Maximum output tokens per request")
@@ -304,16 +342,20 @@ def main(argv=None):
         if args.scope == "supply-chain":
             from scripts.supply_explain import packets as load_packets
         exit_code, packets, omitted = load_packets(args.run.absolute(), args.limit)
-        output = args.output.absolute()
-        check_path(output, allow_missing=True)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with output.open("x", encoding="utf-8") as file:
+        files = [args.output.absolute()]
+        if args.html:
+            from scripts.explain_html import render
+            files.append(args.html.absolute())
+        with _outputs(*files) as streams:
             report = _explain(args, exit_code, packets, omitted)
-            json.dump(report, file, indent=2)
+            json.dump(report, streams[0], indent=2)
+            if args.html:
+                streams[1].write(render(report))
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, RecursionError):
         print("DepReach could not read the CI evidence or write a new explanation file", file=sys.stderr)
         return 4
-    print(f"DepReach explanation {report['status']} | {len(report['entries'])} entries")
+    count = len(report["entries"])
+    print(f"DepReach explanation {report['status']} | {count} {'entry' if count == 1 else 'entries'}")
     return 0
 
 

@@ -192,12 +192,19 @@ def test_comparison_inputs_remain_single_arguments(runner, monkeypatch):
     assert command[command.index("--base-root") + 1] == base
 
 
+def test_search_requires_registry_opt_in(runner, monkeypatch):
+    monkeypatch.setenv("SEARCH_ALTERNATIVES", "true")
+    with pytest.raises(SystemExit):
+        run_step(monkeypatch)
+
+
 def test_registry_opt_in_on_pull_request_does_not_enable_delivery(runner, monkeypatch):
     monkeypatch.setenv("ALLOW_NPM", "true")
+    monkeypatch.setenv("SEARCH_ALTERNATIVES", "true")
     monkeypatch.setenv("ALLOW_PYPI", "true")
     monkeypatch.setenv("ADVISORIES", str(runner.parent / "trusted.json"))
     command, _ = run_step(monkeypatch, token="draft-test-token")
-    assert {"--allow-npm", "--allow-pypi", "--advisories"} <= set(command)
+    assert {"--allow-npm", "--allow-pypi", "--advisories", "--search-alternatives"} <= set(command)
     assert not {"--github-draft", "--offline", "--verify-image"} & set(command)
 
 

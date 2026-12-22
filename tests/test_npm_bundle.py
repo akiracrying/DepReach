@@ -180,6 +180,26 @@ def test_offline_forwarding_immutable_path_and_exit_code(launcher, bundle):
     assert args[args.index("--python") + 1] == "3.11"
 
 
+@pytest.mark.parametrize("flag", [
+    ["--npm-reviewed-targets", "trusted targets.json"], ["--npm-reviewed-targets=trusted.json"]
+])
+def test_reviewed_node_targets_request_parsers_from_the_bundled_wheel(launcher, bundle, flag):
+    from urllib.parse import unquote, urlsplit
+
+    run, _ = launcher
+    directory, _ = bundle
+    result = run("ci", "--offline", *flag)
+    assert result.returncode == 37 and result.stderr == ""
+    args = json.loads(result.stdout)["args"]
+    prefix = "depreach[node] @ "
+    requirement = args[args.index("--from") + 1]
+    assert requirement.startswith(prefix)
+    parsed = urlsplit(requirement[len(prefix):])
+    assert parsed.scheme == "file" and not (parsed.netloc or parsed.query or parsed.fragment)
+    assert unquote(parsed.path) == unquote(urlsplit((directory / artifacts.WHEEL).as_uri()).path)
+    assert args[args.index("depreach") + 1:] == ["ci", "--offline", *flag]
+
+
 def test_default_command_and_uv_offline_flag(launcher):
     run, _ = launcher
     result = run(offline_env=True)

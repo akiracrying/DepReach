@@ -25,9 +25,27 @@ No application code, external services or model credentials are used.
 
 The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.
+Use [`depreach init`](docs/CI.md#generate-a-pipeline) to generate a pinned
+GitHub or GitLab pipeline. To preview a read-only GitHub check and an
+optional daily draft workflow for a supported project, supply the full
+SHA of a reviewed DepReach revision containing the action.
+
+```bash
+depreach init . --action-sha "$DEPREACH_ACTION_SHA" --autofix --daily --new-only --fail-on high
+```
+
+Review the YAML before adding `--write`. The draft job enables registry
+downloads, isolated tests and write permissions. Unknown project types
+get a read-only workflow.
+
+Add a saved `pip-inspect.json` or use
+`depreach inventory` when declared ranges omit installed Python versions.
 Use [AutoFix](docs/AUTOFIX.md#verified-proposals) to evaluate Python pin and
-npm leaf updates, rescan proposed versions and optionally test both copies
-in a local container. Draft PR delivery needs a separate trusted workflow.
+npm leaf or parent updates, rescan proposed versions and optionally test both copies
+in a local container. Use the [built-in Python checks](docs/AUTOFIX.md#built-in-python-checks)
+or [Node.js checks](docs/AUTOFIX.md#built-in-nodejs-checks) to compare
+the same unittest, pytest or node:test suite before and after the change.
+Draft PR delivery needs a separate trusted workflow.
 These commands require this source revision until a release includes them.
 See the [container instructions](docs/CONTAINER.md), [local npm package](docs/NPM_CLI.md)
 and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run).
@@ -36,7 +54,8 @@ and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run
 
 - **SBOM** — CycloneDX via cyclonedx-py for Python; an additional npm lockfile command preserves installation instances
 - **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`. The [source audit](docs/NPM.md) verifies package bytes, parses JS/TS, resolves supported imports and identifies function targets. `--entry-file main.cjs` traces static call candidates. JS/TS advisory reachability remains unsupported
-- **Vulnerability lookup** — Local VDB (e.g. appthreat-vulnerability-db)
+- **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
+- **Vulnerability lookup** — Local VDB, offline OSV snapshots and opt-in OSV queries
 - **Reachability** — Qualified Python symbols, scoped imports and re-exports, simple instances and inheritance, exact old-side patch context, and call-chain evidence
 - **Caching** — SQLite cache keyed by project and dependency source contents, patch contents, analysis options and analyzer version
 - **HTML report** — Interactive dependency graph, filter by package, zoom, “hide clean”

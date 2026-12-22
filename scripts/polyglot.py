@@ -23,6 +23,7 @@ PROVIDERS = {
     "Cargo.lock": "cargo", "composer.lock": "composer", "packages.lock.json": "nuget",
     "go.mod": "gomod", "Gemfile.lock": "bundler", "gradle.lockfile": "gradle",
     "bom.json": "cyclonedx", "sbom.json": "cyclonedx", "cyclonedx.json": "cyclonedx",
+    "spdx.json": "spdx",
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -34,7 +35,9 @@ _ROOT = "depreach:root"
 
 def _provider(path):
     name = Path(path).name
-    return "cyclonedx" if name.endswith((".cdx.json", ".cyclonedx.json")) else PROVIDERS.get(name)
+    if name.endswith(".spdx.json"):
+        return "spdx"
+    return "cyclonedx" if name.endswith((".cdx.json", ".cyclonedx.json", ".sbom.json")) else PROVIDERS.get(name)
 
 
 def supports_lock(path):
@@ -107,7 +110,7 @@ class _Inventory:
     def export(self, raw):
         if not self.components:
             self.reasons.add("no_versioned_components")
-        evidence = {"gomod": "declaration", "cyclonedx": "sbom"}.get(self.provider, "lockfile")
+        evidence = {"gomod": "declaration", "cyclonedx": "sbom", "spdx": "sbom"}.get(self.provider, "lockfile")
         inventory = {
             "provider": self.provider, "evidence": evidence, "include_dev": self.include_dev,
             "completeness": "unknown" if not self.components else "partial" if self.reasons else "complete",
@@ -141,12 +144,17 @@ def read_lock(path: Path, *, include_dev=True):
     if len(raw) > _LIMIT:
         raise ValueError("Dependency inventory exceeds 16 MiB")
     data = raw.decode("utf-8-sig")
-    inventory = _Inventory(provider, include_dev)
     try:
-        if provider in ("composer", "nuget", "cyclonedx"):
+        if provider in ("composer", "nuget", "cyclonedx", "spdx"):
             data = _object(json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_constant))
+            if provider == "cyclonedx" and (path.name in {"sbom.json", "bom.json"} or path.name.endswith(".sbom.json")):
+                if "spdxVersion" in data or "sbom" in data:
+                    if "bomFormat" in data:
+                        raise ValueError("Ambiguous SBOM format")
+                    provider = "spdx"
         elif provider == "cargo":
             data = tomllib.loads(data)
+        inventory = _Inventory(provider, include_dev)
         _READERS[provider](inventory, data)
     except RecursionError as exc:
         raise ValueError("Dependency inventory nesting limit exceeded") from exc
@@ -500,5 +508,12 @@ def _cyclonedx(inv, data):
         inv.reasons.add("sbom_dependency_graph_incomplete")
 
 
-_READERS = {"cargo": _cargo, "composer": _composer, "nuget": _nuget,
+def _spdx(inv, data):
+    from scripts.spdx import read_spdx
+    if "bomFormat" in data:
+        raise ValueError("Ambiguous SBOM format")
+    read_spdx(inv, data)
+
+
+_READERS = {"cargo": _cargo, "composer": _composer, "nuget": _nuget, "spdx": _spdx,
             "gomod": _gomod, "gradle": _gradle, "bundler": _bundler, "cyclonedx": _cyclonedx}

@@ -8,10 +8,20 @@ from collections import Counter
 from itertools import chain, islice
 
 from scripts.discovery import check_path
+from scripts.html_report import _reviewed_static_html
 from scripts.scan_summary import atomic_output
 
 _LIMIT = 1000
 _ARTIFACT_BYTES = 8_000_000
+
+WATCH_LABELS = {
+    "new_advisory": "New advisory",
+    "advisory_unconfirmed": "Advisory no longer confirmed",
+    "severity_changed": "Severity changed",
+    "fix_hints_changed": "Suggested fixes changed",
+    "mitigation_expired": "Mitigation review overdue",
+    "release_metadata_available": "Release metadata available",
+}
 
 _STYLE = """
 :root{color-scheme:light;--ink:#152945;--muted:#52647b;--line:#dbe4ec;--teal:#086f6e}
@@ -45,13 +55,20 @@ details[open] summary{border-bottom:1px solid var(--line)}.body{padding:16px 20p
 .label{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;margin:14px 0 4px}
 code,.mono{font:13px/1.6 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;white-space:normal}
 .path{margin:5px 0;padding:8px 12px;border-left:3px solid #52b6ac;background:#eff8f8}
+.reviewed-static{border-left:3px solid var(--teal);padding:0 12px 8px;overflow-wrap:anywhere}
+.reviewed-static summary{padding:10px 0}.reviewed-static ol{padding-left:22px}.reviewed-static li{margin:6px 0}
+.reviewed-static p{font-size:13px;color:var(--muted);margin-top:8px}
 input,select{background:white;color:var(--ink);padding:10px 12px;border-radius:7px;border:1px solid #b6c6d6;font:inherit}
 input{flex:1;min-width:180px}input:focus,select:focus,summary:focus-visible{outline:3px solid #9eddd5}
 .filters{margin:14px 0}.section{margin-top:28px}summary .tag{margin:0 6px}
+.watch-event,.unconfirmed-finding{display:grid;grid-template-columns:1fr 1.4fr;gap:12px}
+.watch-event code,.unconfirmed-finding code{display:block}
+.watch-event strong{color:var(--teal)}.watch-event[data-kind="mitigation_expired"] strong{color:#925315}
+#watch-scope{max-width:84ch;margin-top:8px}#watch-unconfirmed .panel{border-left:4px solid #d3923e}
 footer{padding:25px 0;font-size:13px;color:var(--muted)}[hidden]{display:none}
 @media(max-width:640px){.stats{grid-template-columns:1fr 1fr}.stats div{padding:12px}
 main,header>div{padding:16px}.filters{gap:7px}.filters>*{width:100%}.body,summary,.panel{padding:14px}
-.decision{grid-template-columns:1fr;gap:5px}.action{gap:4px}.action strong{width:100%}
+.decision,.watch-event,.unconfirmed-finding{grid-template-columns:1fr;gap:5px}.action{gap:4px}.action strong{width:100%}
 .proposal{padding-left:10px}.bar,.row{gap:8px}.tag{max-width:100%}}
 """
 _SCRIPT = """
@@ -169,8 +186,18 @@ def _proposed(action, eligible):
 
 def _proposal(evidence, eligible):
     parts = ['<div class="proposal">']
+    if search := evidence.get("registry_search"):
+        detail = "Limited release window" if search.get("truncated") else "Registry metadata"
+        parts.append(f'<p>{detail} · Requests {_text(search.get("network_requests", search.get("requests")))}'
+                     f' · Cache hits {_text(search.get("cache_hits", 0))}</p>')
+        if search.get("reason"):
+            parts.append(f'<p>{_words(search["reason"])}</p>')
     if evidence.get("verification") == "metadata_only":
         parts.append('<p>Release checks ' + _tag("metadata_only") + ' · Package archives were not verified.</p>')
+    elif evidence.get("verification") == "verified_wheels":
+        parts.append('<p>Verified wheel hashes and resolved dependencies offline with pip for both runs.</p>')
+    elif evidence.get("verification") == "verified_tarballs":
+        parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
     if evidence.get("reason") or evidence.get("kind"):
         parts.append(f'<p>Update stopped · {_words(evidence.get("reason") or evidence["kind"])}</p>')
     direct = evidence.get("direct_reasons", [])
@@ -207,14 +234,15 @@ def _proposal(evidence, eligible):
     return "".join(parts) + '</div>'
 
 
-def _project(output, project, applied, risks, proposals):
+def _project(output, project, applied, risks, proposals, *, recheck=False):
     name = project["manifest"]
     reasons = project.get("inventory_reasons", []) + project.get("lookup_issues", [])
     update = project.get("update", "failed")
+    status = (f'{_text(project.get("versions_checked"))} versions checked' if recheck else
+              f'{_tag(update)} {_tag("written" if name in applied else "not_written")}')
     parts = [f'<article class="project"><div class="row"><div><code>{_text(name)}</code>'
              f'<p class="sub">{_reasons(reasons)}</p></div>'
-             f'<div>{_tag(project.get("completeness", "error"))} {_tag(update)} '
-             f'{_tag("written" if name in applied else "not_written")}</div></div>']
+             f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
         directory = project["artifacts"]
         if project.get("findings"):
@@ -226,7 +254,7 @@ def _project(output, project, applied, risks, proposals):
                     key = name, item["purl"], advisory
                     if key in risks:
                         risks[key] = item
-        if update not in ("not_requested", "incomplete_inputs"):
+        if not recheck and update not in ("not_requested", "incomplete_inputs"):
             evidence = _artifact(output, directory, "proposal.json")
             if evidence is None:
                 parts.append('<p>Update details unavailable. See proposal.json.</p>')
@@ -260,16 +288,21 @@ def _decision(row, risk, proposal, applied):
             f'<div><small>Checkout</small>{_tag(written)}</div></div>')
 
 
-def _finding(row, risk, proposal, applied):
+def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
         level = "UNKNOWN"
     title = f'{_text(row.get("package"))} <code>{_text(row.get("installed_version"))}</code>'
     body = [f'<details class="finding" data-level="{level}"><summary>{_tag(level)} {title} '
             f' · {_text(row.get("cve"))}</summary><div class="body">',
-            f'<code>{_text(row["manifest"])}</code><p>{_text(row.get("description", ""), 4096)}</p>',
-            '<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied),
-            '<div class="label">Dependency evidence</div>']
+            f'<code>{_text(row["manifest"])}</code><p>{_text(row.get("description", ""), 4096)}</p>']
+    if recheck:
+        body.append('<div class="label">Saved package identity</div>' + f'<code>{_text(row["purl"])}</code>')
+        if risk and risk.get("candidate_version"):
+            body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
+    else:
+        body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    body.append('<div class="label">Dependency evidence</div>')
     paths = row.get("installation_paths", row.get("dependency_paths", []))
     for path in paths[:10]:
         steps = path.get("steps", [])
@@ -282,8 +315,10 @@ def _finding(row, risk, proposal, applied):
         body.append('<p>Path unavailable</p>')
     if len(paths) > 10:
         body.append('<p>Showing 10 paths. See findings.json for the full list.</p>')
+    body.append(_reviewed_static_html(row))
     if risk:
-        body.append('<div class="label">Original recommendation</div>' + _tag(risk["fix_status"]))
+        recommendation = "Current recommendation" if recheck else "Original recommendation"
+        body.append(f'<div class="label">{recommendation}</div>' + _tag(risk["fix_status"]))
         body.append('<p>' + _words(risk["next_action"]["kind"]).capitalize() + '</p>')
         detail = risk.get("mitigation")
         if detail:
@@ -304,26 +339,77 @@ def _section(parts, rows, budget, reference):
         parts.append(detail)
 
 
-def write_report(output, summary, rows):
-    """Render bounded finding details. JSON remains the complete record."""
-    source = summary.get("advisories", {})
-    applied = set(summary["applied"])
+def _watch_identity(item):
+    advisory = f'<strong>{_text(item["cve"])}</strong>' if item.get("cve") else ""
+    return (f'<div>{advisory}<code>{_text(item["purl"])}</code>'
+            f'<small>{_text(item["manifest"])}</small></div>')
+
+
+def _watch_hints(values):
+    if not values:
+        return "No hint"
+    return ", ".join(_text(value, 80) for value in values[:5]) + ("…" if len(values) > 5 else "")
+
+
+def _change(event):
+    kind = event["kind"] if event["kind"] in WATCH_LABELS else "other"
+    label = WATCH_LABELS.get(kind, "Other change")
+    if kind == "severity_changed":
+        detail = f'{_tag(event["previous_severity"])} → {_tag(event["severity"])}'
+    elif kind == "fix_hints_changed":
+        detail = f'{_watch_hints(event["previous_fix_hints"])} → {_watch_hints(event["fix_hints"])}'
+    elif kind == "release_metadata_available":
+        detail = f'<code>{_text(event["target_purl"])}</code>Test this version on a fresh checkout.'
+    elif kind == "mitigation_expired":
+        detail = "Review the mitigation and confirm whether it remains effective."
+    elif kind == "advisory_unconfirmed":
+        detail = "The earlier risk remains open."
+    elif kind == "new_advisory":
+        detail = "Advisory hint · " + _watch_hints(event["fix_hints"])
+    else:
+        detail = "See watch.json for details."
+    return (f'<article class="row watch-event" data-kind="{kind}"><div><strong>{label}</strong>'
+            f'<p>{detail}</p></div>{_watch_identity(event)}</article>')
+
+
+def _unconfirmed(row):
+    return ('<article class="row unconfirmed-finding"><div>Open risk'
+            f'<p>Last reported severity {_tag(row.get("severity", "unavailable"))}</p></div>'
+            f'{_watch_identity(row)}</article>')
+
+
+def _watch_overview(parts, summary, watch):
+    events, pending = watch["events"], summary["unconfirmed"]
+    parts.append('<p id="watch-scope">DepReach rechecked the versions in a saved software bill of materials. '
+                 'The checkout was not scanned or changed. No application tests ran and no pull requests '
+                 'were created or updated. Runtime reachability was not assessed.</p>'
+                 '<div class="stats" id="watch-summary">')
+    for label, count in (("Versions checked", summary["versions_checked"]), ("Current findings", summary["findings"]),
+                         ("Changes", len(events)), ("Unconfirmed findings", len(pending))):
+        parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
+    parts.append('</div>')
+    if summary["coverage"] != "complete_for_inputs":
+        parts.append('<p>Coverage is partial. Review the saved inventory and lookup gaps below.</p>')
+    parts.append(_sources(summary))
+    parts.append('<section id="watch-changes" class="section"><h2>Changes since the previous report</h2>'
+                 '<div class="panel">')
+    if events:
+        _section(parts, map(_change, events), 1_200_000, "watch.json")
+    else:
+        parts.append('<p>No changes were observed in the available evidence.</p>')
+    parts.append('</div></section>')
+    if pending:
+        parts.append('<section id="watch-unconfirmed" class="section"><h2>Unconfirmed findings still open</h2>'
+                     '<p>The provider could not confirm these earlier findings. Check the original advisories '
+                     'before closing any risk.</p><div class="panel">')
+        _section(parts, map(_unconfirmed, pending), 1_000_000, "summary.json")
+        parts.append('</div></section>')
+
+
+def _ci_overview(parts, summary, applied):
     policy = "triggered" if summary["policy"]["triggered"] else summary["policy"]["fail_on"]
-    csp = (f"default-src 'none'; script-src 'sha256-{_hash(_SCRIPT)}'; "
-           f"style-src 'sha256-{_hash(_STYLE)}'; base-uri 'none'; form-action 'none'")
-    parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
-             f'<meta http-equiv="Content-Security-Policy" content="{csp}">',
-             '<meta name="viewport" content="width=device-width, initial-scale=1">',
-             f'<title>DepReach · Dependency review</title><style>{_STYLE}</style></head><body>',
-             '<header><div><span class="brand"><svg width="26" height="28" viewBox="0 0 28 28" aria-hidden="true">'
-             '<path d="M5 5L22 14L5 23Z" stroke="#7ee0cf" fill="none" stroke-width="2"/>'
-             '<g fill="#7ee0cf"><circle cx="5" cy="5" r="4"/><circle cx="22" cy="14" r="4"/>'
-             '<circle cx="5" cy="23" r="4"/></g></svg>DepReach</span>',
-             f'<small>{_text(source.get("source","unknown").upper())} · {_text(source.get("mode"))}</small></div></header>',
-             '<main><div class="title"><h1>Dependency review</h1>',
-             f'<div class="bar">{_tag(summary["status"])} {_tag(summary["coverage"])}</div></div>',
-             '<p class="sub">Version matches in the original inputs. Runtime reachability was not assessed.</p>',
-             '<div class="stats">']
+    parts.append('<p class="sub">Version matches in the original inputs. Runtime reachability was not assessed.</p>'
+                 '<div class="stats">')
     for label, count in (("Scanned inputs", summary["projects_scanned"]), ("Versions checked", summary["versions_checked"]),
                          ("Findings", summary["findings"]), ("Skipped inputs", len(summary["skipped"]))):
         parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
@@ -336,38 +422,80 @@ def write_report(output, summary, rows):
     parts.append(f'</div><div class="bar"><span>Policy {_tag(policy)}</span>'
                  f'<span>Application tests {_tag(summary.get("verification", "not_run"))}</span>'
                  f'<span>Files written {_tag(len(applied))}</span><span>Draft PR {draft}</span></div>')
+    if checks := summary.get("python_checks") or summary.get("node_checks"):
+        parts.append(f'<p>Both copies passed the same {_text(checks["tests"])} tests '
+                     f'with {_text(checks["profile"])}.</p>')
+    reasons = summary.get("verification_reasons")
+    if isinstance(reasons, list) and reasons:
+        parts.append(f'<p class="verification-reasons">Verification stopped · {_reasons(reasons)}</p>')
     parts.append(_sources(summary))
     if summary.get("comparison"):
         comparison = summary["comparison"]
         parts.append('<div class="panel">Compared with base · ' + ' · '.join(
             f'{_text(comparison[key])} {_words(key)}' for key in
             ("new", "added_instances", "resolved", "unchanged", "uncertain", "coverage_regressions")) + '</div>')
-    parts.append('<h2 class="section">Inventory and update status</h2><div class="panel">')
+
+
+def write_report(output, summary, rows, *, watch=None):
+    """Render bounded finding details. JSON remains the complete record."""
+    source = summary.get("advisories", {})
+    applied = set(summary["applied"])
+    recheck = watch is not None
+    title = "Saved SBOM recheck" if recheck else "Dependency review"
+    csp = (f"default-src 'none'; script-src 'sha256-{_hash(_SCRIPT)}'; "
+           f"style-src 'sha256-{_hash(_STYLE)}'; base-uri 'none'; form-action 'none'")
+    parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
+             f'<meta http-equiv="Content-Security-Policy" content="{csp}">',
+             '<meta name="viewport" content="width=device-width, initial-scale=1">',
+             f'<title>DepReach · {title}</title><style>{_STYLE}</style></head><body>',
+             '<header><div><span class="brand"><svg width="26" height="28" viewBox="0 0 28 28" aria-hidden="true">'
+             '<path d="M5 5L22 14L5 23Z" stroke="#7ee0cf" fill="none" stroke-width="2"/>'
+             '<g fill="#7ee0cf"><circle cx="5" cy="5" r="4"/><circle cx="22" cy="14" r="4"/>'
+             '<circle cx="5" cy="23" r="4"/></g></svg>DepReach</span>',
+             f'<small>{_text(source.get("source","unknown").upper())} · {_text(source.get("mode"))}</small></div></header>',
+             f'<main><div class="title"><h1>{title}</h1>',
+             f'<div class="bar">{_tag(summary["status"])} {_tag(summary["coverage"])}</div></div>']
+    if recheck:
+        _watch_overview(parts, summary, watch)
+    else:
+        _ci_overview(parts, summary, applied)
+    inventory = "Saved inventory" if recheck else "Inventory and update status"
+    parts.append(f'<h2 class="section">{inventory}</h2><div class="panel">')
     risks = {(row["manifest"], row["purl"], row["cve"]): None for row in islice(rows, _LIMIT)}
     proposals = {(name, purl): None for name, purl, _ in risks}
-    projects = (_project(output, p, applied, risks, proposals) for p in summary["projects"])
+    projects = (_project(output, p, applied, risks, proposals, recheck=recheck) for p in summary["projects"])
     skipped = (f'<div class="row"><code>{_text(gap["path"])}</code>{_tag(gap["reason"])}</div>'
                for gap in summary["skipped"])
     errors = (f'<div class="row">{_tag("error")} {_text(error["stage"])} · {_text(error["kind"])}</div>'
               for error in summary["errors"])
-    _section(parts, chain(errors, projects, skipped), 1_500_000, "summary.json")
+    _section(parts, chain(errors, projects, skipped), 1_000_000 if recheck else 1_500_000, "summary.json")
     if not summary["projects"] and not summary["skipped"]:
         parts.append("<p>No supported dependency inputs were scanned.</p>")
-    parts.append('</div><div class="title section"><h2>Findings</h2><small id="count" aria-live="polite"></small></div>')
+    parts.append('</div>')
+    if recheck:
+        parts.append('<section id="watch-current">')
+    label = "Current findings" if recheck else "Findings"
+    parts.append(f'<div class="title section"><h2>{label}</h2><small id="count" aria-live="polite"></small></div>')
     if rows:
-        parts.append('<p class="sub">Original risks remain open here, even after a successful proposal rescan or write.</p>'
+        note = ("SARIF includes only current findings. Verify any update on a fresh checkout." if recheck else
+                "Original risks remain open here, even after a successful proposal rescan or write.")
+        parts.append(f'<p class="sub">{note}</p>'
                      '<div class="filters"><input type="search" id="search" aria-label="Search findings" '
                      'placeholder="Search by package, advisory or file"><select id="level" aria-label="Severity">'
                      '<option value="">All severities</option><option>CRITICAL</option><option>HIGH</option>'
                      '<option>MEDIUM</option><option>LOW</option><option>UNKNOWN</option></select></div>'
                      '<p id="no-match" class="panel" hidden>No displayed findings match these filters.</p>')
-    elif summary["errors"] or not summary["versions_checked"]:
+    elif recheck and summary["unconfirmed"]:
+        parts.append('<p class="panel">All earlier unconfirmed findings remain open. See the list above.</p>')
+    elif summary["errors"] or not summary["versions_checked"] or (recheck and summary["status"] == "incomplete"):
         parts.append('<p class="panel">No results to display. Check scan errors and coverage.</p>')
     else:
         parts.append('<p class="panel">No matches for the versions checked against this source.</p>')
     cards = (_finding(row, risks.get((row["manifest"], row["purl"], row["cve"])),
-                      proposals.get((row["manifest"], row["purl"])), applied) for row in rows)
-    _section(parts, cards, 6_000_000, "findings.json")
+                      proposals.get((row["manifest"], row["purl"])), applied, recheck=recheck) for row in rows)
+    _section(parts, cards, 4_000_000 if recheck else 6_000_000, "findings.json")
+    if recheck:
+        parts.append('</section>')
     parts.append('<footer>DepReach · See summary.json for input hashes and policy details.</footer></main>'
                  f'<script>{_SCRIPT}</script></body></html>')
     with atomic_output(output / "index.html") as temporary:

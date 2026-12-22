@@ -28,6 +28,49 @@ is bounded to 100 paths, 24 steps per path, 512 KiB of path evidence,
 `truncated` before using any result. No path is evidence of exploitability.
 The JS/TS advisory verdict stays `unsupported` with `is_reachable: null`.
 
+## Reviewed targets
+
+For static triage against a published advisory, use a protected catalog of
+reviewed functions and the exact npm tarballs from the lock. Install this
+checkout with `python -m pip install ".[node]"`. First populate a trusted
+cache separately, on a machine authorized to download the package archives.
+Then run the scanner against the local inputs.
+
+```bash
+python -m scripts.npm_inventory --input app --output reports/materialized \
+  --sources --source-cache trusted/archives
+depreach ci app --offline --advisories trusted/osv.json \
+  --npm-entry-file main.cjs --npm-archive-cache trusted/archives \
+  --npm-reviewed-targets trusted/reviewed.json -o reports/reviewed
+```
+
+The second command never fetches a missing archive. It verifies integrity,
+extracts fresh sources in a temporary directory, and checks that the bytes
+parsed match the capture made at extraction. The CLI passes newly computed
+paths in memory. Previous reports are never trusted as evidence. Source
+analysis in this mode is limited to 256 registry instances per npm input.
+An unsupported source, missing archive or unavailable parser leaves
+coverage incomplete. The optional `node` extra is required for parsing.
+
+The [synthetic catalog fixture](../tests/test_node_reviewed.py) shows
+the schema. A document has `schema_version` 1, `review` with a written
+`basis` and HTTPS `references`, and a `targets` array. Each entry names
+one advisory, exact versioned PURL, relative JS file, qualified function
+name, starting byte and two SHA-256 values for the definition and module.
+Use `advisory`, `purl`, `relative_file`, `qualified_name`, `start_byte`,
+`source_sha256` and `module_source_sha256`. Hash unmodified source bytes.
+Review each release separately, including renamed functions. The scanner
+does not validate the reviewer's conclusions or visit reference URLs.
+
+`reviewed_static_evidence` records the catalog fingerprint, matching
+installation, and a bounded witness from the chosen entry file. SARIF
+exposes it in `properties.reviewedStaticEvidence`. A match means there
+is a modeled static path to that exact target. Runtime conditions and
+exploitability remain unassessed. A missing path yields no negative
+conclusion. A path for one installation says nothing about another copy.
+The standalone command also accepts `--scan --entry-file main.cjs
+--reviewed-targets FILE --cache-only` with a populated local VDB.
+
 ## Installation evidence
 
 The development checkout adds an installation path per reported locked

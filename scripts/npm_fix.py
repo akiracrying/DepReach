@@ -21,6 +21,8 @@ _NAME = r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*"
 _LOCATION = re.compile(rf"node_modules/{_NAME}(?:/node_modules/{_NAME})*")
 _INSTALL = {"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"}
 _CONDITIONS = ("engines", "os", "cpu", "libc")
+_RESERVED = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.I)
+_UNSUPPORTED = {"acceptDependencies", "workspaces", "overrides", "resolutions", "bin", "binary", "devEngines"}
 
 
 class _Blocked(Exception):
@@ -44,15 +46,46 @@ def _dist(name, version, url, integrity):
            "invalid_sha512_integrity")
 
 
+def _safe_part(part):
+    return (part not in {".", ".."} and not part.endswith((".", " "))
+            and not _RESERVED.fullmatch(part) and re.fullmatch(r"[a-zA-Z0-9_@.+ -]{1,214}", part))
+
+
+def _empty_bundles(row):
+    return all(row.get(key, []) == [] for key in ("bundleDependencies", "bundledDependencies"))
+
+
+def _empty_extra_dependencies(row):
+    # A missing property and its correctly typed empty value add no edges.
+    return _empty_bundles(row) and all(row.get(key, {}) == {} for key in (
+        "optionalDependencies", "peerDependencies", "peerDependenciesMeta"))
+
+
+def _supported_metadata(row):
+    # Shared by leaf and parent proposals, the lock reader and archive checks.
+    # These directories are descriptive only. Never resolve or open a path.
+    directories = row.get("directories", {})
+    if (_UNSUPPORTED.intersection(row) or not isinstance(directories, dict)
+            or directories.keys() - {"test", "lib", "doc"}):
+        return False
+    for path in directories.values():
+        if not isinstance(path, str) or len(path) > 1024:
+            return False
+        parts = path.removeprefix("./").removesuffix("/").split("/")
+        if len(parts) > 32 or any(not _safe_part(p) or p.startswith((".", " "))
+                                  or p.lower() in {"node_modules", "package.json", "npm-shrinkwrap.json"}
+                                  for p in parts):
+            return False
+    return True
+
+
 def _check_leaf(row):
-    for key in ("dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta",
-                "acceptDependencies", "workspaces", "bundleDependencies", "bundledDependencies"):
-        _check(key not in row or row[key] in ({}, []), "non_leaf_package")
+    _check(row.get("dependencies", {}) == {} and _empty_extra_dependencies(row), "non_leaf_package")
     scripts = row.get("scripts", {})
     _check(isinstance(scripts, dict) and not _INSTALL.intersection(scripts)
-           and not row.get("hasInstallScript") and not row.get("gypfile"), "install_script")
-    _check(not any(row.get(k) for k in ("link", "inBundle", "hasShrinkwrap", "bin", "directories",
-                                        "patched", "packageExtensionsApplied", "npmExtensionApplied")),
+           and row.get("hasInstallScript", False) is False and row.get("gypfile", False) is False, "install_script")
+    _check(_supported_metadata(row) and all(row.get(k, False) is False for k in (
+           "link", "inBundle", "hasShrinkwrap", "patched", "packageExtensionsApplied", "npmExtensionApplied")),
            "unsupported_package_shape")
 
 
@@ -174,10 +207,10 @@ def _baseline(inventory, lock, digest, node_version, libc):
     _check(data.get("lockfileVersion") == inventory["lockfile_version"] == 3
            and "dependencies" not in data, "unsupported_lockfile_version")
     root = data["packages"][""]
-    _check(not inventory["root_overrides"] and not root.get("overrides"), "root_overrides_unsupported")
-    _check(not inventory["root_has_bundles"] and not root.get("bundleDependencies")
-           and not root.get("bundledDependencies"), "root_bundles_unsupported")
-    _check(not inventory["root_workspaces"] and not root.get("workspaces"), "root_workspaces_unsupported")
+    _check(not inventory["root_overrides"] and "overrides" not in root, "root_overrides_unsupported")
+    _check(not inventory["root_has_bundles"] and _empty_bundles(root), "root_bundles_unsupported")
+    _check(not inventory["root_workspaces"] and "workspaces" not in root, "root_workspaces_unsupported")
+    _check(_supported_metadata(root), "unsupported_package_shape")
     selection = inventory["selection"]
     _check(all(k not in selection or selection[k] == v for k, v in (("node_version", node_version), ("libc", libc))),
            "selection_changed")

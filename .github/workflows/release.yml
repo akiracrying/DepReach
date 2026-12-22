@@ -53,6 +53,7 @@ jobs:
           depreach-review --help
           python -I -m scripts.npm_inventory --help
           depreach inventory --help
+          depreach init --help
           depreach demo --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
           mkdir sample

@@ -97,6 +97,27 @@ def test_prerelease_branch_boundaries_and_hint_ambiguity():
     blocked(propose([release("1.1")], rows=[issue("1.1rc1")]), "no_version_evidence")
 
 
+@pytest.mark.parametrize("rows,reason", [
+    ([issue("1.1"), issue("1.2")], "ambiguous_fixed_branch"),
+    ([issue("1.1"), issue("1.2", source="vdb")], "ambiguous_fixed_branch"),
+    ([issue("1.1"), issue("1.1.0", identifier="OTHER")], "ambiguous_release_identity"),
+    ([issue("1.1"), issue("1.1.0", identifier="OTHER"), issue("1.2", identifier="THIRD")],
+     "ambiguous_release_identity"),
+    ([issue("1.1.0")], "missing_fixed_release_metadata"),
+])
+def test_snapshot_boundaries_are_unambiguous_before_any_lookup(rows, reason):
+    result = propose([release("1.1"), release("1.2")], rows=rows,
+                     lookup=lambda _: pytest.fail("unexpected lookup"))
+    blocked(result, reason)
+
+
+def test_consistent_repeat_evidence_allows_a_different_advisory_to_raise_the_floor():
+    rows = [issue("1.1"), issue("1.1", source="vdb"), issue("1.2", identifier="OTHER")]
+    after, report = propose([release("1.2")], rows=rows)
+    assert after == b"demo==1.2\n"
+    assert [f["source"] for f in report["actions"][0]["advisory_floors"]] == ["osv", "vdb", "osv"]
+
+
 def test_reverse_constraint_and_extra_marker_can_select_next_release():
     raw = RAW + b"api==2.0\nbase==1.0\n"
     releases = [release("2.0", "api", dependencies=["base[tls]"]),

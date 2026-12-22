@@ -87,7 +87,11 @@ def _metadata(data, version):
 def _source_hashes(files):
     _require({"depreach.py", "scripts/__init__.py", "scripts/vulnerability_models.json",
               "scripts/ci.py", "scripts/ai_review.py", "scripts/watch.py", "scripts/demo.py",
-              "scripts/ci_explain.py", "scripts/export_inventory.py", "scripts/npm_cli.cjs"} <= files.keys(),
+              "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",
+              "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
+              "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
+              "scripts/watch_events.py", "scripts/spdx.py",
+              "scripts/node_reviewed.py", "scripts/npm_cli.cjs"} <= files.keys(),
              "Distribution is missing runtime files")
     return {path: hashlib.sha256(data).hexdigest() for path, data in files.items()
             if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs)", path)}

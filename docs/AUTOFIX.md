@@ -143,7 +143,16 @@ also support a bounded search of up to 64 combinations per project.
 
 The initial hint stays in `plan.json`. Read `proposal.json` for the selected
 versions, failed attempts, verification scope and reasons for stopping.
-The live registry options query exact versions only.
+The live registry options query exact versions by default. To extend that
+search, pass `--search-alternatives` with `--allow-pypi` or `--allow-npm`.
+The extra option can disclose package names, including the names of
+blocking npm parents. It requests version listings from the enabled
+registry and queries version-specific metadata. Extra searches share a
+limit of 64 lookups and 64 MiB of serialized metadata per scan. After
+120 seconds the scanner stops starting new lookups. Each project search
+is limited to 32 lookups. Check `registry_search` for the search scope,
+truncation, reasons for stopping and a digest of the candidate records.
+The chosen release belongs to that window. Other releases may exist.
 
 Neither path downloads or builds target packages for metadata checks.
 A registry digest is a claim about a file until the installer verifies its
@@ -195,6 +204,88 @@ excludes hidden files, common credential names and build outputs. This
 can omit project configuration needed by tests. It cannot recognize secrets
 embedded in arbitrary source files. A Docker container shares the host
 kernel. Never use a privileged runner or hand a Docker socket to project code.
+
+### Built-in Python checks
+
+For a project with one plain, fully pinned root `requirements.txt`, use
+`--verify-python unittest` or `--verify-python pytest`. The built-in profile
+uses the pinned Linux CPython 3.11 image below. The local CLI requires it
+to be present already. The generated GitHub workflow pulls it by digest.
+
+```bash
+docker pull docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+depreach ci work --offline --advisories trusted/osv.json \
+  --releases trusted/pypi.json --wheelhouse trusted/wheels \
+  --verify-python unittest --output reports/python-checked
+```
+
+- Supply [PyPI release JSON](https://docs.pypi.org/api/json/) for every
+  original and proposed pin. Each needs one matching, non-yanked universal
+  `py3-none-any` or `py2.py3-none-any` wheel with a SHA-256 digest. Keep
+  the wheel directory outside the checkout. The staging limit is 64 distinct
+  releases, 50 MiB per wheel and 180 MiB across both copies.
+- For online staging, replace `--releases` and `--wheelhouse` with
+  `--allow-pypi --download-wheels` and remove `--offline`. This sends
+  package identities to PyPI and fetches archives from `files.pythonhosted.org`.
+  The local wheelhouse mode never downloads missing archives.
+- Each copy gets a separate temporary environment. Inside the container,
+  the checker verifies the hashes, identity and pure-Python wheel layout.
+  It rejects native libraries, bytecode, `.pth` files and direct dependency
+  URLs. [pip hash checking](https://pip.pypa.io/en/stable/topics/secure-installs/)
+  and offline resolution check both sets against actual wheel metadata.
+  Missing registry `requires_dist` data leaves the proposal waiting for
+  these checks. A known missing pin still blocks the update.
+- Discovery starts in `tests/` when present, otherwise at the project root.
+  Pytest and its dependencies must be in the pins. Project `addopts` and
+  plugin autoload are disabled. The tests and `conftest.py` can run code.
+  Empty suites, skips, expected failures, deselection, duplicate IDs and
+  a different set of test IDs block the update. A passing run records
+  the count and hash of the test IDs in `verification.json`.
+
+Use only a trusted checkout on a dedicated Linux worker. A project test
+can influence its own result. Matching IDs do not measure coverage or
+prove that a change preserves behavior outside the suite. Add `--apply`
+for an explicitly writable copy, or generate a manual draft workflow with
+`depreach init . --action-sha "$DEPREACH_ACTION_SHA" --python-draft unittest`.
+
+### Built-in Node.js checks
+
+For a pure JS project with one root `package-lock.json` v3, select
+`--verify-node`. The checker uses [Node's test runner](https://nodejs.org/docs/latest-v24.x/api/test.html)
+in a pinned Linux x64 glibc image with Node 24.22.3. The scanner sets the
+same target when checking the original and updated lock.
+
+```bash
+docker pull docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+depreach ci work --offline --advisories trusted/osv.json \
+  --npm-releases trusted/npm.json --npm-archive-cache trusted/archives \
+  --verify-node --output reports/node-checked
+```
+
+Supply the [archive cache](NPM.md#reviewed-targets) for **all** installations
+on both sides. For online staging remove `--offline`, `--npm-releases`
+and `--npm-archive-cache` and pass `--allow-npm --download-npm-archives`.
+The checker supports canonical public npm tarball URLs, SHA-512 integrity,
+ordinary gzip USTAR archives, production and development dependencies
+and nested installation paths. It validates manifests and constraints,
+then reconstructs the two trees at the exact locked paths. No npm scripts
+run. Workspaces, peers, optional dependencies, overrides, aliases, install
+hooks, binaries and nonstandard archive layouts are unsupported. The
+checker requires portable ASCII paths and rejects nested `package.json`
+files and extended PAX records. Each
+tree is limited to 512 packages. Both trees together allow 128 MiB of
+compressed archives, 384 MiB of expanded data and 50,000 entries.
+
+Tests must be declared in `*.test.js`, `*.test.cjs` or `*.test.mjs`
+files or in JS files directly under `test/`. Hidden directories and
+`node_modules` are excluded. Empty files, empty suites, duplicate names
+within a suite, skips, TODO tests, failures, timeouts and changes to the
+set of test IDs all block the update. The evidence covers this specific
+runner and dependency tree. Projects needing a build step or a custom
+framework can use a separate trusted `--verify-image` checker.
+
+Generate a manual draft workflow with
+`depreach init . --action-sha "$DEPREACH_ACTION_SHA" --node-draft`.
 
 ## Delivery to a draft pull request
 

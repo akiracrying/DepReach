@@ -109,6 +109,26 @@ def test_parent_copy_with_distinct_leaf_version_must_still_satisfy_new_range(tmp
     assert json.loads(after)["packages"][branch + "/" + LEAF] == leaf(version="1.0.5")
 
 
+@pytest.mark.parametrize("installed,allowed,outside", [
+    ("2.0.0", "2.9.0", "3.0.0"),
+    ("2.0.0", "2.9.0", "20.1.0"),
+    ("0.1.0", "0.1.2", "0.2.0"),
+    ("0.1.0", "0.1.2", "0.10.0"),
+    ("0.0.1", "0.0.2", "1.0.0"),
+])
+def test_wildcard_root_cannot_expand_parent_release_line(tmp_path, installed, allowed, outside):
+    inv, raw = project(tmp_path, root_range="*", entries={
+        PARENT: {**leaf("parent", installed), "dependencies": parent()["dependencies"]},
+    })
+    records = [parent(installed), release("leaf", "1.1.0"), parent(outside, NEW)]
+    checked = []
+    _, blocked = propose(tmp_path, inv, raw, records=records, lookup=lambda key: checked.append(key) or [])
+    assert checked == ["pkg:npm/leaf@1.1.0"]
+    assert blocked["attempts"] == 0 and blocked["reason"] == "no_compatible_parent_release"
+    after, report = propose(tmp_path, inv, raw, records=[*records, parent(allowed, NEW)])
+    assert report["attempts"] == 1 and json.loads(after)["packages"][PARENT]["version"] == allowed
+
+
 def test_two_parents_move_together_or_not_at_all(tmp_path):
     inv, raw = project(tmp_path, more={"right": "2", "accepts": "1"}, entries={
         "node_modules/right": {**leaf("right", "2.0.0"), "dependencies": parent()["dependencies"]},

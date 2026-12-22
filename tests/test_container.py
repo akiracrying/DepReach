@@ -19,11 +19,11 @@ def test_container_source_is_allowlisted_and_runtime_is_unprivileged():
              if s and not s.startswith("#")]
     assert rules == ["**", "!pyproject.toml", "!README.md", "!LICENSE", "!MANIFEST.in", "!depreach.py",
                      "!scripts/", "scripts/**", "!scripts/*.py", "!scripts/npm_cli.cjs",
-                     "!scripts/vulnerability_models.json"]
+                     "!scripts/check_node.cjs", "!scripts/vulnerability_models.json"]
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"^FROM python:3\.11-slim-bookworm@sha256:[a-f0-9]{64} AS base$", text, re.M)
     assert "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH=" in text
-    assert "COPY scripts/*.py scripts/npm_cli.cjs scripts/vulnerability_models.json ./scripts/" in text
+    assert "COPY scripts/*.py scripts/npm_cli.cjs scripts/check_node.cjs scripts/vulnerability_models.json ./scripts/" in text
     assert "pip check" in text
     assert "COPY . " not in text and "ADD " not in text
     runtime = text.split("FROM base AS runtime\n")[1]

@@ -13,6 +13,12 @@ and source builds. The target platform must have compatible wheels for all
 dependencies. A cached offline run uses `--offline`. Cache preparation and
 npm installation are separate operations.
 
+When `ci` receives `--npm-reviewed-targets`, the launcher requests
+the `node` extra from the same local wheel. Cache those additional
+parser wheels before running a [reviewed target check](NPM.md#reviewed-targets)
+offline. The standard inventory and built-in Node test workflow do not
+need this extra.
+
 ## Build and install a local archive
 
 Use a trusted checkout. The following commands assume a fresh output directory,

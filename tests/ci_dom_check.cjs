@@ -22,6 +22,9 @@ function openReport(file) {
   return w;
 }
 
+module.exports = {openReport};
+if (require.main !== module) return;
+
 const w = openReport(process.argv[2]), d = w.document;
 const search = d.getElementById('search'), level = d.getElementById('level');
 const results = () => [...d.querySelectorAll('.finding')].filter(row => !row.hidden);

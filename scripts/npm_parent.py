@@ -14,6 +14,9 @@ from scripts.npm_constraints import satisfies, validate_lock
 from scripts.remediation import version_hint
 
 
+_STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
 def _index(records):
     fix._check(isinstance(records, list), "missing_release_snapshot")
     result = {}
@@ -61,7 +64,8 @@ def _parent_source(purl, packages, instances, reachable, records, leaf):
     name = f"{identity.namespace}/{identity.name}" if identity.namespace else identity.name
     version = identity.version
     fix._check(identity.type == "npm" and not identity.qualifiers and not identity.subpath
-               and re.fullmatch(fix._NAME, name) and satisfies(version, "*"), "unsupported_parent_identity")
+               and re.fullmatch(fix._NAME, name) and _STABLE.fullmatch(version) and satisfies(version, "*"),
+               "unsupported_parent_identity")
     source = records.get(name, {}).get(version)
     fix._check(source is not None, "missing_parent_source_metadata")
     fix._check_leaf(_without_dependencies(source))
@@ -88,9 +92,12 @@ def _parent_source(purl, packages, instances, reachable, records, leaf):
 
 
 def _candidates(identity, versions):
+    """Keep the installed major, or its minor for pre-1.0 parents, even under a wildcard."""
+    major, minor, _ = identity.version.split(".")
+    branch = f"{major}.{minor}." if major == "0" else f"{major}."
     prefix = identity._replace(version=None).to_string()
-    allowed = [v for v in versions if version_hint(identity.to_string(), prefix, v)
-               and satisfies(v, ">" + identity.version)]
+    allowed = [v for v in versions if v.startswith(branch) and _STABLE.fullmatch(v)
+               and version_hint(identity.to_string(), prefix, v) and satisfies(v, ">" + identity.version)]
     return sorted(allowed, key=lambda version: tuple(int(part) for part in version.split(".")))
 
 

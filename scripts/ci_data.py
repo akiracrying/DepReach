@@ -2,7 +2,8 @@
 import hashlib
 import json
 import re
-from functools import lru_cache
+import time
+from collections import OrderedDict
 from urllib.parse import quote
 
 import requests
@@ -36,6 +37,8 @@ def _fetch_json(url, payload=None):
     """Fixed endpoints only. Do not send ambient credentials or follow redirects."""
     with requests.Session() as session:
         session.trust_env = False
+        if url.startswith("https://pypi.org/simple/"):
+            session.headers["Accept"] = "application/vnd.pypi.simple.v1+json"
         with session.request("GET" if payload is None else "POST", url, json=payload,
                              stream=True, allow_redirects=False, timeout=(5, 15)) as response:
             if response.status_code == 404 and payload is None:
@@ -146,9 +149,87 @@ class Advisories:
         return rows
 
 
-class Releases:
+class CandidateSearch:
+    """Reserve a bounded metadata window shared by both registries for this scan."""
+    def __init__(self):
+        self.started = None
+        self.calls = 0
+        self.index = {}
+        self.remaining_bytes = 64 * 1024 * 1024
+
+    def _reserve(self):
+        now = time.monotonic()
+        if self.started is None:
+            self.started = now
+        if self.calls >= 64 or self.remaining_bytes <= 0 or now - self.started >= 120:
+            raise RuntimeError("Alternative search limit")
+        self.calls += 1
+
+    def _bounded(self, data):
+        self.remaining_bytes -= len(json.dumps(data, separators=(",", ":"), allow_nan=False).encode())
+        if self.remaining_bytes < 0:
+            raise RuntimeError("Alternative search byte limit")
+        return data
+
+    def collect(self, registry, build_records, data, plan):
+        started = self.calls
+        stats_usage = {"cache_hits": 0}
+
+        def fetch(url):
+            if registry.info["source"] == "pypi":
+                valid = re.fullmatch(r"https://pypi\.org/simple/[a-z0-9][a-z0-9-]*/", url)
+            else:
+                valid = re.fullmatch(r"https://registry\.npmjs\.org/(?:@[a-z0-9][a-z0-9._-]*%2F)?[a-z0-9][a-z0-9._-]*", url)
+            if not valid:
+                raise ValueError("Invalid registry endpoint")
+            if url not in self.index:
+                self._reserve()
+                self.index[url] = self._bounded(_fetch_json(url))
+            else:
+                stats_usage["cache_hits"] += 1
+            return self.index[url]
+
+        def metadata(name, version):
+            previous = self.calls
+            result = registry.lookup(name, version, search=self)
+            if self.calls == previous:
+                stats_usage["cache_hits"] += 1
+            return result
+
+        if registry.info["mode"] != "network":
+            raise ValueError("Explicit registry access required")
+        records, stats = build_records(data, plan, fetch=fetch, lookup_release=metadata)
+        stats.update(stats_usage, network_requests=self.calls - started)
+        if records:
+            encoded = json.dumps(records, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            stats["records_sha256"] = hashlib.sha256(encoded).hexdigest()
+        return records, stats
+
+
+class _ReleaseCache:
+    """Reserve alternative-search budget only on a new registry lookup."""
+    def __init__(self):
+        self._records = OrderedDict()
+
+    def lookup(self, name, version, *, search=None):
+        key = name, version
+        if key in self._records:
+            self._records.move_to_end(key)
+            return self._records[key]
+        if search is not None:
+            search._reserve()
+        record = self._lookup(name, version)
+        if search is not None:
+            search._bounded(record)
+        self._records[key] = record
+        if len(self._records) > 10_000:
+            self._records.popitem(last=False)
+        return record
+
+
+class Releases(_ReleaseCache):
     def __init__(self, *, snapshot=None, network=False):
-        self.lookup = lru_cache(maxsize=10000)(self._lookup)
+        super().__init__()
         self.data = {}
         self.info = {"source": "pypi", "mode": "network" if network else "disabled"}
         if snapshot is not None:
@@ -177,10 +258,10 @@ class Releases:
         return self.data.get((name, version))
 
 
-class NpmReleases:
+class NpmReleases(_ReleaseCache):
     """Version metadata for registry.npmjs.org only, never fetch a tarball URL."""
     def __init__(self, *, snapshot=None, network=False):
-        self.lookup = lru_cache(maxsize=10000)(self._lookup)
+        super().__init__()
         self.data = {}
         self.info = {"source": "npm", "mode": "network" if network else "disabled"}
         if snapshot is not None:

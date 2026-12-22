@@ -36,6 +36,24 @@ jobs:
           export DEPREACH_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-smoke:local)"
           test -n "$DEPREACH_SMOKE_IMAGE"
           python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke -q
+      - name: Check built-in Python verification with synthetic wheels and no registry access inside the test containers
+        if: matrix.python == '3.11'
+        env:
+          PYTHON_IMAGE: docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+        run: |
+          docker pull "$PYTHON_IMAGE"
+          export DEPREACH_PYTHON_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$PYTHON_IMAGE")"
+          test -n "$DEPREACH_PYTHON_SMOKE_IMAGE"
+          python -m pytest tests/test_python_checker_smoke.py -q -rs
+      - name: Check built-in Node verification with synthetic npm tarballs
+        if: matrix.python == '3.11'
+        env:
+          NODE_IMAGE: docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+        run: |
+          docker pull "$NODE_IMAGE"
+          export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$NODE_IMAGE")"
+          test -n "$DEPREACH_NODE_SMOKE_IMAGE"
+          python -m pytest tests/test_node_checker_smoke.py -q -rs
       - name: Check the CLI image with a read-only offline checkout
         if: matrix.python == '3.11'
         run: |
@@ -61,11 +79,17 @@ jobs:
           python -m twine check --strict "$RUNNER_TEMP"/dist/*
           python - "$RUNNER_TEMP"/dist/* <<'PY'
           import sys, tarfile, zipfile
-          from pathlib import PurePosixPath
+          from pathlib import Path, PurePosixPath
 
+          required = {p.as_posix() for p in Path("scripts").iterdir()
+                      if p.is_file() and p.suffix in {".py", ".cjs", ".json"}}
+          required.add("depreach.py")
           for path in sys.argv[1:]:
               with zipfile.ZipFile(path) if path.endswith(".whl") else tarfile.open(path) as archive:
                   names = archive.namelist() if path.endswith(".whl") else archive.getnames()
+                  present = set(names) if path.endswith(".whl") else {name.partition("/")[2] for name in names}
+                  if missing := required - present:
+                      raise SystemExit(f"Missing package files in {path} {sorted(missing)}")
                   for name in names:
                       if {".agents", ".codex", "AGENTS.md"}.intersection(PurePosixPath(name).parts):
                           raise SystemExit(f"Unexpected development file in {path}: {name}")
@@ -77,7 +101,14 @@ jobs:
           source wheel-test/bin/activate
           python -m pip install dist/*.whl
           python -m pip check
+          python -I - <<'PY'
+          from scripts import ci_profile, checked_modules, checked_wheels, isolated_tests
+          for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
+              assert checker.read_bytes()
+          PY
           depreach --help
+          depreach inventory --help
+          depreach init --help
           depreach demo --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
           echo '[]' > empty.json
@@ -171,12 +202,14 @@ jobs:
           python -m pip install .
           python tests/test_ci_ui.py reports/ci-report-ui
           node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
+          python -m tests.test_watch_report reports/watch-ui
+          node tests/watch_dom_check.cjs reports/watch-ui
 
   node_resolution:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: ['22', '24']
+        node: ['22', '24.22.3']
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -194,6 +227,9 @@ jobs:
           DEPREACH_NODE_ORACLE_REPORT: reports/node-oracle.jsonl
           DEPREACH_NODE_BINDING_ORACLE_REPORT: reports/node-binding-oracle.jsonl
         run: python -m pytest tests/test_node_resolution.py tests/test_node_imports.py tests/test_javascript_bindings.py tests/test_node_symbols.py -q
+      - name: Check test discovery and suite comparison on the pinned Node runtime
+        if: matrix.node == '24.22.3'
+        run: python -m pytest tests/test_check_node.py -q -rs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

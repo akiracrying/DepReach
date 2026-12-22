@@ -237,7 +237,8 @@ def npm_sbom(inventory):
             "components": components, "dependencies": [{"ref": name, "dependsOn": sorted(targets)} for name, targets in sorted(adjacency.items())]}
 
 
-def scan_npm_inventory(inventory, output_dir, source_context=None, *, module_resolution=None):
+def scan_npm_inventory(inventory, output_dir, source_context=None, *, module_resolution=None,
+                       reviewed_catalog=None, reviewed_capture=None):
     """Run or resume SCA using an already captured inventory and SBOM."""
     from scripts.composition_analysis import check_vulnerabilities_from_sbom
     from scripts.reachability_result import result
@@ -268,6 +269,9 @@ def scan_npm_inventory(inventory, output_dir, source_context=None, *, module_res
                 "binding_resolution_scope": module_resolution.get("binding_resolution_scope"),
                 "exported_value_resolution_implemented": module_resolution.get("exported_value_resolution_implemented", False),
                 "symbol_summary": module_resolution.get("symbol_summary"), "call_graph_implemented": False}
+    if reviewed_catalog is not None:
+        from scripts.node_evidence import attach
+        attach(findings, inventory, reviewed_capture, reviewed_catalog)
     write_json(report, findings)
     summary = build_summary(sbom, report, matched=len(findings), reported=len(findings),
                             npm_inventory=inventory, source_context=source_context)
@@ -297,8 +301,19 @@ def main(argv=None):
     parser.add_argument("--syntax", action="store_true", help="Extract JS/TS AST facts, including dependency sources; requires the node extra")
     parser.add_argument("--sources", action="store_true", help="Fetch and verify locked npm tarballs without installing packages")
     parser.add_argument("--source-cache", default="data/npm-archives")
+    parser.add_argument("--cache-only", action="store_true", help="Use only cached npm archives for source analysis")
+    parser.add_argument("--reviewed-targets", type=Path, help="Trusted reviewed JS targets for --scan with --entry-file")
     parser.add_argument("--jobs", type=int, default=6)
     args = parser.parse_args(argv)
+    catalog, capture = None, None
+    if args.reviewed_targets:
+        if not args.scan or not args.entry_file:
+            parser.error("--reviewed-targets requires --scan and --entry-file")
+        from scripts.node_reviewed import load_reviewed
+        try:
+            catalog, capture = load_reviewed(args.reviewed_targets.absolute()), {}
+        except (ValueError, OSError):
+            parser.error("Invalid or unsafe reviewed target catalog")
     if args.entry_file:
         from scripts.node_entrypoints import validate_entry_files
         try:
@@ -332,7 +347,8 @@ def main(argv=None):
     source_context = None
     if args.sources:
         from scripts.npm_sources import prepare_npm_sources
-        source_context = prepare_npm_sources(inventory, output / "sources", archive_cache=args.source_cache, jobs=args.jobs)
+        source_context = prepare_npm_sources(inventory, output / "sources", archive_cache=args.source_cache,
+                                             jobs=args.jobs, offline=args.cache_only, bind_sources=catalog is not None)
         manifest_path = output / "dependency-sources.json"
         manifest_path.write_text(json.dumps(source_context, indent=2), encoding="utf-8")
         inventory["source_manifest"] = str(manifest_path.resolve())
@@ -353,7 +369,8 @@ def main(argv=None):
         from scripts.node_imports import audit_node_imports
         try:
             resolution_context = audit_node_imports(inventory, source_context, output / "module-resolution",
-                conditions=args.condition, resolve_symbols=args.resolve_symbols, entry_files=args.entry_file)
+                conditions=args.condition, resolve_symbols=args.resolve_symbols, entry_files=args.entry_file,
+                capture_entrypoints=capture)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.error("Node module lookup failed: " + str(exc))
         inventory["module_resolution_manifest"] = str((output / "module-resolution/summary.json").resolve())
@@ -367,7 +384,8 @@ def main(argv=None):
                 print("Entry file path candidates: " + json.dumps(resolution_context["symbol_summary"]["entrypoint_summary"]["counts"], sort_keys=True))
     print(f"npm instances: {len(inventory['instances'])}; edges: {len(inventory['edges'])}; omitted: {len(inventory['omitted'])}; issues: {len(inventory['issues'])}")
     if args.scan:
-        findings = scan_npm_inventory(inventory, output, source_context, module_resolution=resolution_context)
+        findings = scan_npm_inventory(inventory, output, source_context, module_resolution=resolution_context,
+                                      reviewed_catalog=catalog, reviewed_capture=capture)
         print(f"Package/advisory findings: {len(findings)}; JavaScript/TypeScript reachability is unsupported.")
         if findings:
             return 3

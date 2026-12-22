@@ -5,21 +5,23 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 from packageurl import PackageURL
 from packaging.requirements import Requirement
 
-from scripts import ci, ci_diff, npm_fix, python_fix
+from scripts import ci, ci_diff, ci_html, npm_fix, python_fix
 from scripts.ci_data import Advisories, NpmReleases, Releases, _document
 from scripts.discovery import DependencyPaths, MAX_INPUTS, check_path
 from scripts.inventory import target_environment
-from scripts.mitigations import open_risks
+from scripts.mitigations import validate_policy
 from scripts.package_metadata import _compatible_tags
 from scripts.polyglot import _cdx_package
 from scripts.remediation import build_plan
-from scripts.scan_summary import write_json
+from scripts.scan_summary import atomic_output, write_json
+from scripts.watch_events import compare_project, previous_mitigations, severity
 
 
 def _require(condition):
@@ -99,10 +101,19 @@ def _finding(row, packages):
     item = {"manifest": path, "purl": purl, "component_refs": refs,
             "cve": _text(row["cve"]), "aliases": _strings(row.get("aliases", [])),
             "fingerprint": row["fingerprint"]}
+    if level := severity(row):
+        item["severity"] = level
     for field in ("osv_fix_versions", "vdb_fix_versions"):
         if field in row:
             item[field] = _strings(row[field])
     return item
+
+
+def _by_project(findings):
+    result = defaultdict(list)
+    for row in findings:
+        result[row["manifest"]].append(row)
+    return result
 
 
 def _load(previous):
@@ -125,6 +136,8 @@ def _load(previous):
     summary["skipped"] = [{"path": ci_diff._relative(item["path"]), "reason": _text(item["reason"])}
                           for item in summary["skipped"]]
     _require(summary["advisories"]["source"] in ("osv", "vdb"))
+    if "mitigations_sha256" in summary:
+        _require(re.fullmatch(r"[a-f0-9]{64}", summary["mitigations_sha256"]))
     _require(isinstance(summary["projects"], list) and 0 < len(summary["projects"]) <= MAX_INPUTS)
     _require(len(summary["projects"]) == summary["projects_scanned"])
     boms, packages = {}, {}
@@ -146,7 +159,7 @@ def _load(previous):
         bom, checksum = _read(previous / directory / "sbom.json")
         _require(project["sbom_sha256"] == checksum)
         boms[path], packages[path] = _project_bom(bom, project)
-        if project.get("update") in ("proposed", "incomplete_constraints"):
+        if project.get("update") in ("proposed", "incomplete_constraints", "requires_wheel_validation"):
             # A CI proposal already disclosed this exact candidate in its report.
             proposal, _ = _read(previous / directory / "proposal.json")
             for action in proposal["actions"]:
@@ -154,48 +167,21 @@ def _load(previous):
                     _require(action["purl"] in packages[path])
                     reported.add(_release_id(path, action["purl"], _text(action["target_purl"])))
     _require(summary["versions_checked"] == sum(project["versions_checked"] for project in summary["projects"]))
-    rows, _ = _read(previous / "findings.json")
+    rows, checksum = _read(previous / "findings.json")
+    _require(summary.get("findings_sha256", checksum) == checksum)
     _require(isinstance(rows, list) and len(rows) == summary["findings"])
     findings = [_finding(row, packages) for row in rows]
-    counts = Counter(row["manifest"] for row in findings)
-    _require(all(counts[p["manifest"]] == p["findings"] for p in summary["projects"]))
-    pending = [_finding(row, packages) for row in summary.get("unconfirmed", [])]
-    return {"summary": summary, "findings": findings}, boms, pending, digest, reported
-
-
-def _hints(rows):
-    return sorted({value for row in rows for field in ("osv_fix_versions", "vdb_fix_versions")
-                   for value in row.get(field, [])})
-
-
-def _events(old, rows, pending):
-    """Deduplicate aliases per manifest and installed version, including past gaps."""
-    events, unconfirmed = {}, []
-    history = old + [{**row, "pending": True} for row in pending]
-    for group in ci_diff._groups(history, rows):
-        for purl in sorted(group["base"].keys() | group["head"].keys()):
-            before, after = group["base"][purl], group["head"][purl]
-            previous_hints, hints = _hints(before), _hints(after)
-            if not after:
-                # A changed database cannot prove that the installed risk is gone.
-                unconfirmed.extend({k: v for k, v in row.items() if k != "pending"} for row in before)
-                if all(row.get("pending") for row in before):
-                    continue
-                kind = "advisory_unconfirmed"
-            elif not before:
-                kind = "new_advisory"
-            elif hints != previous_hints:
-                kind = "fix_hints_changed"
-            else:
-                continue
-            row = (after or before)[0]
-            key = [kind, row["fingerprint"], previous_hints, hints]
-            identity = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
-            events[identity] = {
-                "id": identity, "kind": kind, "manifest": row["manifest"], "purl": row["purl"],
-                "cve": row["cve"], "previous_fix_hints": previous_hints, "fix_hints": hints, "status": "open",
-            }
-    return [events[key] for key in sorted(events)], unconfirmed
+    by_project = _by_project(findings)
+    pending = _by_project(_finding(row, packages) for row in summary.get("unconfirmed", []))
+    mitigations = {}
+    for project in summary["projects"]:
+        path = project["manifest"]
+        _require(len(by_project[path]) == project["findings"])
+        risks, checksum = _read(previous / project["artifacts"] / "open-risks.json")
+        _require(project.get("open_risks_sha256", checksum) == checksum)
+        mitigations[path] = previous_mitigations(risks, by_project[path], pending[path],
+                                                 legacy="open_risks_sha256" not in project)
+    return {"summary": summary, "findings": findings}, boms, pending, digest, reported, mitigations
 
 
 def _release_status(registry, provider, target, python_version):
@@ -269,13 +255,15 @@ def _release_events(checks, reported):
                    "next_action": "Rescan a clean checkout and test the proposed update."}
 
 
-def _recheck(output, before, boms, provider, registries):
+def _recheck(output, before, boms, provider, registries, *, pending, mitigations, policy):
     old = before["summary"]
     report = {key: old[key] for key in ("format", "schema_version", "excluded_directories", "skipped",
                                        *ci_diff._CONTEXT)}
     report.update(projects=[], errors=[], applied=[], advisories=provider.info, inventory_reused=True)
     report["releases"] = {key: reg.info for key, reg in registries.items()}
-    rows, checks = [], []
+    rows, checks, events, unconfirmed = [], [], {}, []
+    by_project = _by_project(before["findings"])
+    today = datetime.now(timezone.utc).date()
     for project in old["projects"]:
         manifest = project["manifest"]
         directory = output / project["artifacts"]
@@ -290,11 +278,18 @@ def _recheck(output, before, boms, provider, registries):
         checks.extend(_release_checks(report, manifest, plan, registries, provider, gaps))
         write_json(directory / "findings.json", findings)
         write_json(directory / "plan.json", plan)
-        write_json(directory / "open-risks.json", open_risks(findings, plan))
+        changes, risks, missing = compare_project(
+            by_project[manifest], findings, pending[manifest], plan,
+            previous=mitigations[manifest], policy=policy, today=today,
+            old_complete=not project["lookup_issues"], complete=not gaps)
+        unconfirmed.extend(missing)
+        events.update((event["id"], event) for event in changes)
+        write_json(directory / "open-risks.json", risks)
         summary = {k: project[k] for k in ("manifest", "artifacts", "provider", "input_sha256",
                                            "status", "completeness", "inventory_reasons", "instances", "packages")}
         summary.update(manifest_sha256=project.get("manifest_sha256"),
                        sbom_sha256=hashlib.sha256((directory / "sbom.json").read_bytes()).hexdigest(),
+                       open_risks_sha256=hashlib.sha256((directory / "open-risks.json").read_bytes()).hexdigest(),
                        versions_checked=checked, findings=len(findings), lookup_issues=gaps, update="not_requested")
         report["projects"].append(summary)
         rows.extend(findings)
@@ -302,37 +297,71 @@ def _recheck(output, before, boms, provider, registries):
     if (any(p["lookup_issues"] for p in report["projects"]) or
             any(check["status"] in ("release_lookup_failed", "candidate_lookup_incomplete") for check in checks)):
         report.update(status="incomplete", coverage="partial", exit_code=3)
-    return {"summary": report, "findings": rows}, checks
+    report["unconfirmed"] = unconfirmed
+    if unconfirmed and report["status"] == "scanned":
+        report["status"] = "observed"
+    return {"summary": report, "findings": rows}, checks, [events[key] for key in sorted(events)]
+
+
+def _markdown(report, watch):
+    """Keep package names, identifiers and policy text out of job summaries."""
+    events = Counter(event["kind"] for event in watch["events"])
+    lines = ["## DepReach · Saved SBOM recheck", "",
+             "The checkout was not scanned or changed. No application tests ran and no pull requests were created or updated.",
+             "", "| Projects | Versions checked | Current findings | Changes | Unconfirmed findings |",
+             "|---|---|---|---|---|",
+             f'| {len(report["projects"])} | {report["versions_checked"]:d} | {report["findings"]:d} | '
+             f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
+    if report["coverage"] != "complete_for_inputs":
+        lines += ["Coverage is partial. Review the saved inventory and lookup gaps in summary.json.", ""]
+    if report["unconfirmed"]:
+        lines += ["Unconfirmed findings remain open. Check the original advisories before closing any risk.", ""]
+    if events:
+        lines.extend(f"- {label} · {events[kind]}" for kind, label in ci_html.WATCH_LABELS.items() if events[kind])
+        lines.append("")
+    lines.append("See index.html and watch.json for changes. SARIF includes only current findings.")
+    return "\n".join(lines) + "\n"
 
 
 def _run(args, output):
     watch = {"format": "depreach.watch", "schema_version": 1, "events": []}
     stage = "previous_report"
     try:
-        before, boms, pending, digest, reported = _load(args.previous.absolute())
+        before, boms, pending, digest, reported, mitigations = _load(args.previous.absolute())
         watch["previous_summary_sha256"] = digest
+        stage = "mitigations"
+        policy = None
+        if args.mitigations:
+            policy, policy_digest = _read(args.mitigations.absolute())
+            validate_policy(policy)
+        elif "mitigations_sha256" in before["summary"] or any(mitigations.values()):
+            raise ValueError("Supply the trusted mitigation policy for this run")
         stage = "advisories"
         provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
         stage = "releases"
         registries = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
                       "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
         stage = "recheck"
-        after, checks = _recheck(output, before, boms, provider, registries)
+        after, checks, events = _recheck(output, before, boms, provider, registries, pending=pending,
+                                         mitigations=mitigations, policy=policy)
         stage = "comparison"
         diff = ci_diff.compare_runs(before, after)
         _require(not diff["resolved"])
-        events, unconfirmed = _events(before["findings"], after["findings"], pending)
         events.extend(_release_events(checks, reported))
         report = after["summary"]
         report["reported_releases"] = sorted(reported)
-        report["unconfirmed"] = unconfirmed
-        if unconfirmed and report["status"] == "scanned":
-            report["status"] = "observed"
+        if args.mitigations:
+            report["mitigations_sha256"] = policy_digest
         watch.update(status=report["status"], coverage=report["coverage"], events=events,
-                     release_checks=checks, unconfirmed=len(unconfirmed), exit_code=report["exit_code"])
+                     release_checks=checks, unconfirmed=len(report["unconfirmed"]), exit_code=report["exit_code"])
         stage = "export"
         write_json(output / "diff.json", diff)
         write_json(output / "findings.json", after["findings"])
+        report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
+        write_json(output / "results.sarif", ci._sarif(after["findings"]))
+        with atomic_output(output / "summary.md") as temporary:
+            temporary.write_text(_markdown(report, watch), encoding="utf-8")
+            ci_html.write_report(output, report, after["findings"], watch=watch)
         write_json(output / "summary.json", report)
     except Exception as exc:
         watch.update(status="error", exit_code=4, coverage="unknown", events=[],
@@ -355,6 +384,7 @@ def main(argv=None):
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata")
     npm.add_argument("--allow-npm", action="store_true", help="Send candidate names and versions to npm")
+    parser.add_argument("--mitigations", type=Path, help="Trusted mitigation policy, required on subsequent rechecks")
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)
     if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):

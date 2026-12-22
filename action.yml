@@ -83,16 +83,16 @@ inputs:
     description: Download hash-checked universal wheels from files.pythonhosted.org for built-in Python checks.
     default: 'false'
   verify-node:
-    description: Run built-in node:test checks for a root npm v3 lock in a trusted Docker image.
+    description: Run built-in node:test checks for a root npm v3 or single-project pnpm v9 lock in a trusted Docker image.
     default: 'false'
   download-npm-archives:
-    description: Download verified archives from registry.npmjs.org for built-in Node checks.
+    description: Download verified archives from registry.npmjs.org for Node checks, including the pinned CLI for pnpm.
     default: 'false'
   github-draft:
     description: Submit verified updates in a scheduled or manually dispatched default-branch job.
     default: 'false'
   project-directory:
-    description: Run a verified draft job for a single detected Python or npm service under the workspace.
+    description: Run a verified draft job for a single detected Python, npm or pnpm service under the workspace.
     default: ''
   github-token:
     description: Explicit GitHub Actions token for the optional draft job.

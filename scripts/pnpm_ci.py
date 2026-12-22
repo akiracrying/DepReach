@@ -10,10 +10,20 @@ from scripts.scan_summary import write_json
 
 # Local resolution inputs this narrowly scoped profile cannot model.
 _CONFIG = frozenset({
-    ".npmrc", ".pnpmrc", ".pnpmfile.cjs", ".pnpmfile.js", ".pnpmfile.mjs", "pnpmfile.cjs",
-    "pnpm-workspace.yaml", "pnpm-workspace.yml", "pnpm-lock.yml", "shrinkwrap.yaml",
-    "npm-shrinkwrap.json", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb",
+    ".npmrc", "npm-shrinkwrap.json", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb",
 })
+
+
+def pnpm_setting(name):
+    """Unmodeled manager inputs, including workspace and branch-specific lock files."""
+    key = name.casefold().rstrip(". ")
+    return (key in {".pnpmrc", "shrinkwrap.yaml"}
+            or key.startswith((".pnpmfile.", "pnpmfile.", "pnpm-workspace."))
+            or key.startswith("pnpm-lock.") and key != "pnpm-lock.yaml")
+
+
+def conflicts(name):
+    return name.casefold().rstrip(". ") in _CONFIG or pnpm_setting(name)
 
 
 def supported_layout(path):
@@ -23,9 +33,8 @@ def supported_layout(path):
     found = set()
     with os.scandir(path.parent) as entries:
         for index, entry in enumerate(entries):
-            name = entry.name.casefold()
-            if (index >= 10_000 or name in _CONFIG
-                    or (name.startswith("pnpm-lock.") and name != "pnpm-lock.yaml")):
+            name = entry.name.casefold().rstrip(". ")
+            if index >= 10_000 or conflicts(name):
                 return False
             if name in {"package.json", "pnpm-lock.yaml"}:
                 if entry.name != name or name in found:

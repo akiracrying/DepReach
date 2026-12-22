@@ -25,6 +25,7 @@ read `uv.lock` without running uv.
 ```bash
 depreach doctor /path/to/checkout
 depreach doctor . --json --advisories /data/osv.json --releases /data/pypi.json
+depreach doctor . --require-autofix --python-version 3.11 --advisories /data/osv.json
 ```
 
 `doctor` checks offline scan inputs, inventory coverage and the automatic
@@ -41,9 +42,16 @@ snapshot covers all versions in a checkout or is current.
 | 3 | Missing or empty advisory data, discovery gaps, no versioned dependencies or a missing required checker profile |
 | 4 | An invalid or unreadable local input or unavailable VDB support |
 
-`--require-autofix` also requires a supported test profile. The profile is
-a static hint for `init`. Image availability, archive verification and
-actual test results remain runtime checks. For a paired Python project,
+`--require-autofix` requires a supported checker for every project. For a
+pnpm project at the repository root, look for `autofix.profile` set to
+`node:test` and `autofix.reason` set to `pnpm_node_test_import`.
+For [independent services](#independent-services-in-one-repository),
+`autofix.profile` is `components` and `autofix.profiles` counts services per checker
+without exposing directory names. An unsupported service can leave
+`offline_scan_ready` true while this command returns 3.
+
+These are static hints for `init`. Image availability, archive verification,
+tests and draft delivery remain unchecked. For a paired Python project,
 `pin_graph.status` shows whether [release metadata](AUTOFIX.md#trace-python-pins)
 was supplied and whether the graph was reconstructed. A missing local VDB
 can be expected on a new runner. A normal online `ci` run can refresh it.
@@ -93,18 +101,23 @@ file. The command never pushes, registers a schedule or requests a token.
 1. The generator looks for supported projects with tests. It can
    select Python pins with or without [one wheel hash per package](AUTOFIX.md#update-a-python-pin-and-its-wheel-hash)
    and unittest or [pinned pytest](AUTOFIX.md#built-in-python-checks),
-   including the explicit `src` layout, or an npm v3 lock with
-   [node:test](AUTOFIX.md#built-in-nodejs-checks) and nested JavaScript
-   or native TypeScript tests. It uses
-   file names and static signals. Actual checks run later, inside Docker.
+   including the explicit `src` layout. For [node:test](AUTOFIX.md#built-in-nodejs-checks)
+   it recognizes npm v3 and [single-importer pnpm v9 locks](AUTOFIX.md#frozen-pnpm-installs-in-the-node-checker)
+   with JavaScript or native TypeScript tests. For pnpm, `packageManager`
+   must be absent or exactly `pnpm@11.25.0`. The only supported root
+   scripts are `test` and `test:unit` running `node --test`. Detection reads
+   files. Actual checks run later, inside Docker.
 2. The PR workflow has read access. `--new-only --fail-on high` gates new
    high or critical findings. A separate default-branch workflow can open
    draft PRs. Each job scans its project with `fail-on: never` so that
    existing findings can be repaired. The job permits registry downloads,
    tests and a GitHub token with write permissions. Review all package
-   names before enabling public registry access.
+   names before enabling public registry access. Node jobs explicitly set
+   `allow-npm` and `download-npm-archives`. For pnpm this includes a
+   separate download of the pinned CLI archive.
 3. If detection is inconclusive, the generator prints a reason and emits
-   just the read-only scan. `--daily` adds a
+   just the read-only scan without write permissions or a draft job.
+   `--daily` adds a
    [scheduled trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
    at 05:17 UTC to the draft workflow when available, otherwise to the
    full scan. Omitting it leaves draft delivery manual.
@@ -121,8 +134,8 @@ its own `ai-status`. A provider failure cannot turn a failed policy green.
 
 ### Independent services in one repository
 
-For example, consider a Python API and a Node.js client, each with
-its own dependency file and tests.
+For example, a Python API, an npm client and a pnpm worker can each
+have their own dependency file and tests.
 
 ```text
 services/api/requirements.txt
@@ -130,12 +143,16 @@ services/api/tests/test_contract.py
 web/package.json
 web/package-lock.json
 web/test/contract.test.js
+worker/package.json
+worker/pnpm-lock.yaml
+worker/test/contract.test.ts
 ```
 
 The same `init . --autofix --daily --new-only --fail-on high` command
 previews two files. The read-only workflow scans the whole checkout.
-The second workflow has a job for `services/api` and another for `web`.
-Each gets its own checker, registry and [draft branch](AUTOFIX.md#drafts-for-independent-services).
+The second workflow has three jobs, one per service. The API uses
+PyPI. Both Node jobs use the public npm registry. Each job has a
+separate [draft branch](AUTOFIX.md#drafts-for-independent-services).
 The selected directory is fixed in the reviewed YAML. The scanner checks
 the current layout and test profile again before querying registries,
 before running tests and before preparing a draft.
@@ -143,7 +160,7 @@ before running tests and before preparing a draft.
 Use this only for services that can build and run tests in isolation.
 Cross-service compatibility and changes to shared code require their
 own checks. Detection accepts one to eight disjoint directories under
-the root with one supported Python or npm input each. Use up to four
+the root with one supported Python, npm or pnpm input each. Use up to four
 path segments with ASCII letters, digits, hyphens and underscores.
 Each segment starts with a letter or digit. The generator declines
 ambiguous layouts, including nested projects, a root lock file alongside
@@ -173,8 +190,8 @@ default `--fail-on never` allows verification even when the initial scan
 reports findings. A stricter threshold can stop this job before it prepares
 a draft. Set the blocking threshold in the separate read-only PR workflow.
 See [draft delivery](AUTOFIX.md#delivery-to-a-draft-pull-request).
-Use `--node-draft` for npm only. In read-only or custom-image GitHub
-workflows, explicitly describe the deployment environment with
+Use `--node-draft` for a single npm or pnpm project. In read-only or
+custom-image GitHub workflows, describe the deployment environment with
 `--node-version 22.14.0 --target-os linux --target-cpu x64 --libc glibc`
 when applicable. These values determine npm environment constraints.
 The scanner does not guess the deployment platform from the runner.

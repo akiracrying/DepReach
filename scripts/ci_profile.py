@@ -10,6 +10,7 @@ from pathlib import Path
 
 from scripts import checked_modules, checked_wheels, isolated_tests
 from scripts.discovery import check_path, discover, redirected
+from scripts.pnpm_ci import pnpm_setting
 from scripts.python_pin_graph import roots_compatible
 
 
@@ -19,16 +20,21 @@ _UNIT = re.compile(r"(?m)^[ \t]*(?:import[ \t]+unittest\b|from[ \t]+unittest[ \t
 _UNIT_CASE = re.compile(r"(?m)^[ \t]*class[ \t]+\w+[ \t]*\([ \t]*(?:unittest\.)?(?:IsolatedAsyncio)?TestCase\b")
 _PY_SKIP = re.compile(r"\b(?:skip|skipIf|skipUnless|skipif|xfail|expectedFailure)[ \t]*(?:\(|$)", re.M)
 _NODE_IMPORT = re.compile(
-    r"""(?m)^[ \t]*(?:(?:(?:const|let|var)[ \t]+(?:test|\{[\w, \t]+\})[ \t]*=[ \t]*)?"""
+    r"""(?m)^[ \t]*(?:(?:(?:const|let|var)[ \t]+(test|\{[\w, \t]+\})[ \t]*=[ \t]*)?"""
     r"""require[ \t]*\([ \t]*['"]node:test['"][ \t]*\)|"""
-    r"""import[ \t]+(?:test(?:[ \t]*,[ \t]*\{[\w, \t]+\})?|\{[\w, \t]+\})[ \t]+from[ \t]+['"]node:test['"])"""
+    r"""import[ \t]+(test(?:[ \t]*,[ \t]*\{[\w, \t]+\})?|\{[\w, \t]+\})[ \t]+from[ \t]+['"]node:test['"])"""
 )
 _NODE_CALL = re.compile(
-    r"""(?m)(?:^|[;{]|=>)[ \t]*(?:await[ \t]+)?(?:test|it|"""
-    r"""require\([ \t]*['"]node:test['"][ \t]*\)(?:\.(?:test|it))?)[ \t]*\("""
+    r"""(?m)(?:^|[;{]|=>)[ \t]*(?:await[ \t]+)?(?:(test|it)|"""
+    r"""require[ \t]*\([ \t]*['"]node:test['"][ \t]*\)(?:\.(?:test|it))?)[ \t]*\("""
 )
 _NODE_SKIP = re.compile(r"""\.[ \t]*(?:skip|todo|only)[ \t]*\(|\b(?:skip|todo|only)['"]?\s*:""")
-_OTHER_RUNNERS = {"jest", "@jest/globals", "mocha", "vitest", "ava", "jasmine", "tap"}
+_NODE_COMMAND = re.compile(r"[ \t]*node[ \t]+--test[ \t]*")
+_NODE_IGNORED = re.compile(
+    r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\(?:.|\Z))*(?:"|\Z)|"""
+    r"""'(?:[^'\\]|\\(?:.|\Z))*(?:'|\Z)|\x60(?:[^\x60\\]|\\(?:.|\Z))*(?:\x60|\Z)""", re.S)
+_OTHER_RUNNERS = {"jest", "@jest/globals", "mocha", "vitest", "ava", "jasmine", "tap", "tape",
+                  "@playwright/test", "cypress", "qunit", "uvu", "nodeunit"}
 _CONFIG = {".npmrc", ".pypirc", "pip.ini", "pip.conf"}
 # Keep unknown patch, CPU and kernel details out of automatic decisions.
 _CHECKER_ENV = {"python_version": "3.11", "implementation_name": "cpython",
@@ -56,15 +62,46 @@ def _node(root, lock):
             or not isinstance(manager, str) or not manager.startswith("npm@")
             or any(row.get("private", False) is not False for key, row in packages.items() if key)):
         return None, "unsupported_npm_lock"
+    return _node_runner(manifest, "npm_node_test_import")
+
+
+def _node_runner(manifest, reason):
     # A private application may still use public registry dependencies.
     scripts = manifest.get("scripts", {})
     if ("pretest" in scripts or "posttest" in scripts
             or "test" in scripts and (not isinstance(scripts["test"], str)
-                                      or not re.fullmatch(r"[ \t]*node[ \t]+--test[ \t]*", scripts["test"]))
+                                      or not _NODE_COMMAND.fullmatch(scripts["test"]))
             or _OTHER_RUNNERS.intersection(manifest.get("dependencies", {}))
             or _OTHER_RUNNERS.intersection(manifest.get("devDependencies", {}))):
         return None, "unsupported_test_runner"
-    return "node:test", "npm_node_test_import"
+    return "node:test", reason
+
+
+def _pnpm(root, lock):
+    """Reuse the proposal's data-only subset without loading releases or archives."""
+    try:
+        from scripts import pnpm_ci, pnpm_fix
+        from scripts.checked_pnpm import CLI
+        from scripts.pnpm_changes import Lock
+
+        if not pnpm_ci.supported_layout(lock):
+            return None, "unsupported_pnpm_lock"
+        manifest = pnpm_fix._manifest(_read(root / "package.json", _MIB), checked_modules._NODE)
+        if (manifest.get("type", "commonjs") not in ("module", "commonjs")
+                or manifest.get("packageManager", f"pnpm@{CLI.version}") != f"pnpm@{CLI.version}"):
+            return None, "unsupported_pnpm_lock"
+        data = Lock(_read(lock, 2 * _MIB)).data
+        pnpm_fix._graph(data, manifest)
+        # A tarball cannot declare two distinct names or versions at once.
+        integrity = {row["resolution"]["integrity"] for row in data["packages"].values()}
+        if len(integrity) != len(data["packages"]):
+            return None, "unsupported_pnpm_lock"
+        if any(not _NODE_COMMAND.fullmatch(command) for command in manifest.get("scripts", {}).values()):
+            return None, "unsupported_test_runner"
+        return _node_runner(manifest, "pnpm_node_test_import")
+    except (checked_modules._Blocked, ImportError, FileNotFoundError, KeyError, ValueError, TypeError,
+            AttributeError, IndexError, RecursionError, OverflowError):
+        return None, "unsupported_pnpm_lock"
 
 
 def _python(lock):
@@ -107,7 +144,7 @@ def _candidate(path, root, profile, start):
     return path.parent == start and path.name.startswith("test")
 
 
-def _test_files(root, profile):
+def _test_files(root, profile, *, pnpm=False):
     # Match the worker's file exclusions and preference for a tests/ directory.
     start = root / "tests"
     check_path(start, allow_missing=True)
@@ -125,6 +162,10 @@ def _test_files(root, profile):
             for entry in listing:
                 visited += 1
                 if visited > 25000 or entry.name.lower() in _CONFIG:
+                    raise ValueError
+                if pnpm and (pnpm_setting(entry.name) or entry.name.casefold().startswith(
+                        ("jest.config.", "vitest.config.", ".mocharc", "ava.config.", "playwright.config.",
+                         "cypress.config.", ".yarnrc"))):
                     raise ValueError
                 path = folder / entry.name
                 # Windows DirEntry.stat can report a zero link count.
@@ -147,7 +188,15 @@ def _test_files(root, profile):
 def _signals(source, profile):
     # Literal, common forms only. Never import, evaluate or log test sources.
     if profile == "node:test":
-        return _NODE_IMPORT.search(source) and _NODE_CALL.search(source) and not _NODE_SKIP.search(source)
+        # Ignore examples in comments, strings and templates. Only literal node:test
+        # specifiers are relevant here. The worker must still prove actual execution.
+        code = _NODE_IGNORED.sub(lambda m: m[0] if m[0] in ("'node:test'", '"node:test"') else " ", source)
+        bindings = set()
+        for item in _NODE_IMPORT.finditer(code):
+            names = item[1] or item[2] or ""
+            bindings.update(token.strip(" \t{}") for token in names.split(","))
+        return (not _NODE_SKIP.search(source)
+                and any(call[1] is None or call[1] in bindings for call in _NODE_CALL.finditer(code)))
     if _PY_SKIP.search(source) or not _PY_TEST.search(source):
         return False
     return profile == "pytest" or (_UNIT.search(source) and _UNIT_CASE.search(source)
@@ -158,7 +207,7 @@ def detect_profile(root: Path) -> tuple[str | None, str]:
     """Return a profile and a fixed, non-identifying reason, or safely abstain."""
     try:
         root = Path(root).absolute()
-        if ".." in root.parts:
+        if ".." in root.parts or str(root).startswith(("\\\\", "//")):
             return None, "unsafe_project"
         # Discovery can inspect tool-only pyproject.toml files. Do not send it
         # into the workflow directory, even when it contains a manifest name.
@@ -171,11 +220,13 @@ def detect_profile(root: Path) -> tuple[str | None, str]:
             profile, reason = _python(inputs[0])
         elif inputs == [root / "package-lock.json"]:
             profile, reason = _node(root, inputs[0])
+        elif inputs == [root / "pnpm-lock.yaml"]:
+            profile, reason = _pnpm(root, inputs[0])
         else:
             return None, "unsupported_project"
         if profile is None:
             return None, reason
-        files = _test_files(root, profile)
+        files = _test_files(root, profile, pnpm=inputs[0].name == "pnpm-lock.yaml")
         if not files:
             return None, "no_supported_tests"
         budget = 4 * _MIB

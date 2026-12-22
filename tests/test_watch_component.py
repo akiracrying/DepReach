@@ -1,4 +1,5 @@
 """Recheck one synthetic service after removing the checkout from the report path."""
+import hashlib
 from copy import deepcopy
 
 import pytest
@@ -6,6 +7,7 @@ from packaging.markers import default_environment
 
 from scripts import ci, ci_diff
 from tests.test_ci_profile import _npm, _python
+from tests.test_pnpm_profile import _project as _pnpm
 from tests.test_watch import advisory, read, recheck, write
 
 
@@ -114,6 +116,51 @@ def test_saved_scope_requires_one_matching_root_inventory(tmp_path, change):
         summary["projects"][0].update(provider="npm", manifest="package-lock.json")
     write(original / "summary.json", summary)
     _, state = recheck(original, [], code=4)
+    assert state["error"]["stage"] == "previous_report" and not state["events"]
+
+
+@pytest.mark.parametrize("provider", ["npm", "pnpm"])
+@pytest.mark.parametrize("change", ["provider", "root", "instance", "identity"])
+def test_scoped_npm_and_pnpm_share_purls_but_not_instance_refs(tmp_path, monkeypatch, provider, change):
+    root = tmp_path / "workspace"
+    _npm(root / "npm")
+    _pnpm(root / "pnpm")
+    original = tmp_path / "scan"
+    empty = write(tmp_path / "empty.json", [])
+    assert ci.main([str(root), "--advisories", str(empty), "--project-directory", provider,
+                    "--github-draft", "--verify-node", "--allow-npm", "--download-npm-archives",
+                    "-o", str(original)]) == 0
+    # No findings can pin the manifest name. Both the scan and watch SBOM
+    # still have to identify the original provider and its installed copies.
+    replay, _ = recheck(original, [], "replay")
+    recheck(replay, [], "repeat")
+    summary = read(replay / "summary.json")
+    project, = summary["projects"]
+    assert project["provider"] == provider and project["findings"] == 0
+    if change == "provider":
+        if provider == "npm":
+            project.update(provider="pnpm", manifest="pnpm-lock.yaml")
+        else:
+            project.update(provider="npm", manifest="package-lock.json")
+    else:
+        path = replay / project["artifacts"] / "sbom.json"
+        bom = read(path)
+        if change == "root":
+            old = bom["metadata"]["component"]["bom-ref"]
+            new = "depreach:root" if provider == "npm" else "npm-instance:root"
+        else:
+            old = next(c["bom-ref"] for c in bom["components"] if c["name"] == "demo")
+            use_npm = (provider == "npm") == (change == "identity")
+            new = "npm-instance:node_modules/other" if use_npm else "depreach:pnpm:" + "a" * 64
+        # Also update all edge endpoints and the SBOM hash so only the
+        # provider-specific identity contract can reveal the mismatch.
+        original_bytes = path.read_bytes()
+        assert old != new and old.encode() in original_bytes
+        path.write_bytes(original_bytes.replace(old.encode(), new.encode()))
+        project["sbom_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    write(replay / "summary.json", summary)
+    monkeypatch.setattr("scripts.watch.Advisories", lambda *a, **k: pytest.fail("Validate scope first"))
+    _, state = recheck(replay, [], "rejected", code=4)
     assert state["error"]["stage"] == "previous_report" and not state["events"]
 
 

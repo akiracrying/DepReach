@@ -251,7 +251,8 @@ def _workflows(args, root, included):
     scan.daily = False
     jobs = {}
     for directory, profile in profiles.items():
-        workflow = _draft(args, scan, profile)
+        pnpm = profile == "node:test" and (root / directory / "pnpm-lock.yaml").is_file()
+        workflow = _draft(args, scan, profile, pnpm=pnpm)
         job = workflow["jobs"]["propose"]
         if directory:
             job["name"] = "Verify " + directory
@@ -264,7 +265,7 @@ def _workflows(args, root, included):
     return {_GITHUB: _github(scan), _DRAFT: workflow}
 
 
-def _draft(args, scan, profile):
+def _draft(args, scan, profile, *, pnpm=False):
     from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
     update = argparse.Namespace(**vars(args))
     update.fail_on = "never"
@@ -275,7 +276,7 @@ def _draft(args, scan, profile):
         update.node_draft, update.draft_image = True, NODE_IMAGE
         scan.node_target = {"node-version": NODE_VERSION, "target-os": "linux",
                             "target-cpu": "x64", "libc": "glibc"}
-        registry = "npm"
+        registry = "npm registry (including the pinned pnpm CLI)" if pnpm else "npm"
     else:
         update.python_draft, update.draft_image = profile, PYTHON_IMAGE
         registry = "PyPI"
@@ -331,7 +332,8 @@ def main(argv=None):
     mode.add_argument("--python-draft", choices=("unittest", "pytest"),
                       help="Manual GitHub draft workflow with built-in Python 3.11 checks, PyPI downloads and write permissions")
     mode.add_argument("--node-draft", action="store_true",
-                      help="Manual GitHub draft workflow with built-in node:test, npm downloads and write permissions")
+                      help="Manual GitHub draft workflow with built-in node:test, npm registry downloads "
+                           "(including the pinned pnpm CLI for pnpm v9) and write permissions")
     parser.add_argument("--write", action="store_true", help="Create a new workflow file instead of printing YAML")
     args = parser.parse_args(argv)
     _validate(parser, args)

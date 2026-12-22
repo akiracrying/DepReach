@@ -330,7 +330,8 @@ The first command prepares an in-memory update. The second requires a
 and already present on the runner. Use a disposable working copy. A custom
 checker should validate both sets of packages and run the project's
 tests. A successful custom check records its exit status. DepReach
-itself checks registry metadata only in this mode.
+itself checks registry metadata only in this mode. For built-in archive
+verification or draft delivery, use [frozen pnpm installs](#frozen-pnpm-installs-in-the-node-checker).
 
 DepReach compares the root `package.json` requirements with the lock.
 For each package, it matches the declared SHA-512 to the exact release and
@@ -462,8 +463,9 @@ each run. Output is suppressed. `verification.json` records both snapshot
 hashes, the image, command and outcomes. The scanner recomputes both
 snapshots from the checkout and proposed bytes after testing. Each side
 must carry a passing check and a zero exit code. A broken baseline, timeout or test
-regression blocks writing. With no `--verify-image`, `--apply` performs
-metadata checks and rescan only. With no eligible change, no tests run.
+regression blocks writing. Some update profiles allow `--apply` after
+metadata checks and a rescan alone. A pnpm write always requires a
+checker. With no eligible change, no tests run.
 
 Use a dedicated worker and a clean, secret-free checkout. The snapshot
 excludes hidden files, common credential names and build outputs. This
@@ -594,7 +596,8 @@ depreach ci work --offline --advisories trusted/osv.json \
 Supply the [archive cache](NPM.md#reviewed-targets) for **all** installations
 on both sides. For online staging remove `--offline`, `--npm-releases`
 and `--npm-archive-cache` and pass `--allow-npm --download-npm-archives`.
-The checker supports canonical public npm tarball URLs, SHA-512 integrity,
+
+For npm v3, the checker supports canonical public npm URLs, SHA-512 integrity,
 ordinary gzip USTAR archives, production and development dependencies
 and nested installation paths. It validates manifests and constraints,
 then reconstructs the two trees at the exact locked paths. No npm scripts
@@ -618,7 +621,7 @@ set of test IDs all block the update. The evidence covers this specific
 runner and dependency tree. Projects needing a build step or a custom
 framework can use a separate trusted `--verify-image` checker.
 
-Generate a manual npm draft workflow with
+Generate a manual npm or pnpm draft workflow with
 `depreach init . --action-sha "$DEPREACH_ACTION_SHA" --node-draft`.
 
 ### Frozen pnpm installs in the Node checker
@@ -663,6 +666,9 @@ archive, unsupported install feature or differing test suite prevents
 the write. `verification.json` records both registry digests.
 `node_checks` in `summary.json` links them to the manager, checker, lock
 and test suite. A successful proposal records `pnpm_frozen_install`.
+Changing either checker script (`check_pnpm.cjs` or `check_node.cjs`)
+after verification invalidates the result. Rerun the scan and both
+checks before using the proposal.
 
 ### Python API migrations
 
@@ -727,8 +733,18 @@ source edits.
 
 ## Delivery to a draft pull request
 
-Enable only in a dedicated, trusted job. The following template belongs in
-the consuming repository after the action revision is available. Replace
+For a supported pnpm project, use [automatic setup](CI.md#automatic-setup-on-github)
+or `--node-draft`. The generated job uses `--github-draft` with
+`--verify-node --allow-npm --download-npm-archives` and the pinned Node
+image. It fetches the [pnpm CLI and package archives](#frozen-pnpm-installs-in-the-node-checker)
+before running both frozen installs. Only `pnpm-lock.yaml` can change.
+Before contacting GitHub for delivery, DepReach checks the tested
+snapshots, lockfiles, registry digests and checker hashes again. Missing
+evidence, partial inventory or a failed suite prevents a write.
+
+The custom image template below is for Python and npm. It cannot authorize
+a pnpm draft. Use a dedicated, trusted job in the consuming repository
+after the action revision is available. Replace
 `REVIEWED_COMMIT_SHA` with a reviewed full SHA. Configure a trusted
 `DEPREACH_CHECK_IMAGE` repository variable containing a registry reference
 pinned by digest. Public registry metadata lookup is enabled explicitly.
@@ -802,9 +818,11 @@ The [automatic setup](CI.md#independent-services-in-one-repository)
 supplies `project-directory` to the Action and `--project-directory`
 to the underlying CLI only in an authorized draft job. These jobs
 use a built-in Python or Node.js checker. The checker receives the
-service directory alone. The scanner checks its tested files against
-the same Git subtree and prefixes the one proposed manifest path before
-creating a commit. A sibling's files cannot substitute for that subtree.
+service directory alone. Each job may propose one file at that service's
+root, either `requirements.txt`, `package-lock.json` or `pnpm-lock.yaml`.
+The scanner checks the tested files against the same Git subtree and
+prefixes the proposal path with the service directory before creating a
+commit. A sibling's files cannot substitute for that subtree.
 
 The branch is `depreach/verified-updates-` followed by the full SHA-256
 of the slash-separated service path. This keeps both the branch and

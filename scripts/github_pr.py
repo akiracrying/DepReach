@@ -21,7 +21,7 @@ _TITLE = "Update dependencies checked by DepReach"
 _MARKER = "<!-- depreach:verified-updates:v1 -->"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _INPUT = re.compile(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*(?:requirements(?:-[a-zA-Z0-9_-]+)?\.txt|"
-                    r"package-lock\.json|npm-shrinkwrap\.json|Cargo\.lock)")
+                    r"package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|Cargo\.lock)")
 
 
 class DeliveryBlocked(Exception):
@@ -74,6 +74,8 @@ def _component(root, workspace, proposals, report):
     project = report["projects"][0]
     if project["provider"] == "pinned_requirements":
         name, key, profiles = "requirements.txt", "python_checks", ("unittest", "pytest")
+    elif project["provider"] == "pnpm":
+        name, key, profiles = "pnpm-lock.yaml", "node_checks", ("node:test",)
     else:
         _check(project["provider"] == "npm", "unsupported_component")
         name, key, profiles = "package-lock.json", "node_checks", ("node:test",)
@@ -89,6 +91,23 @@ def _component(root, workspace, proposals, report):
     return directory
 
 
+def _tree_key(path):
+    key = unicodedata.normalize("NFC", path).casefold().replace("\\", "/")
+    return "/".join(p.rstrip(". ") for p in key.split("/"))
+
+
+def _check_pnpm_layout(tree, directory):
+    """Include hidden manager inputs and inherited workspace configuration in the remote check."""
+    from scripts.pnpm_ci import conflicts
+
+    scope = _tree_key(directory or "")
+    for item in tree:
+        parent, _, name = _tree_key(item["path"]).rpartition("/")
+        if parent == scope or not parent or scope.startswith(parent + "/"):
+            _check(not conflicts(name) and (parent == scope or name not in {"package.json", "pnpm-lock.yaml"}),
+                   "unsupported_pnpm_layout")
+
+
 def _component_tree(tree, directory):
     """Project the exact Git subtree into the service-relative paths tested by the checker."""
     prefix = directory + "/"
@@ -100,8 +119,7 @@ def _component_tree(tree, directory):
         path = item["path"]
         _check(all(p not in ("", ".", "..") and "\0" not in p for p in path.split("/")), "invalid_tree_path")
         # Reject aliases of the selected path without inspecting sibling file contents.
-        key = unicodedata.normalize("NFC", path).casefold().replace("\\", "/")
-        key = "/".join(p.rstrip(". ") for p in key.split("/"))
+        key = _tree_key(path)
         if key not in folded and not key.startswith(folded_prefix):
             continue
         _check((path in ancestors or path.startswith(prefix)) and key not in seen
@@ -183,7 +201,38 @@ def _check_hashed_change(project, report, proposals, before, after):
            "invalid_hashed_update")
 
 
-def _changes(root, proposals, report):
+def _check_pnpm_change(root, project, report, proposals, pnpm_proof):
+    """Recreate both frozen registries and project snapshots before contacting GitHub."""
+    from scripts import isolated_tests
+    from scripts.checked_pnpm import CLI
+
+    reason = "unverified_pnpm_update"
+    _check(len(proposals) == len(report["projects"]) == 1 and project["manifest"] == "pnpm-lock.yaml"
+           and project["provider"] == "pnpm" and not project["inventory_reasons"]
+           and project.get("checker") == "pnpm_node_test"
+           and report.get("coverage") == "complete_for_inputs" and not report.get("python_checks")
+           and isinstance(pnpm_proof, tuple) and len(pnpm_proof) == 2, reason)
+    path, before, after = proposals[0]
+    tests, options = pnpm_proof
+    _check(path == root / "pnpm-lock.yaml" and options.get("node_profile") is True
+           and options.get("image") == isolated_tests.NODE_IMAGE and not options.get("python_profile")
+           and not options.get("regression") and callable(options.get("lookup_release")), reason)
+    verified = isolated_tests.confirm(root, proposals, tests, **options)
+    _check(verified and report.get("verified_inputs") == verified, reason)
+    stage, result = tests["module_preparation"], tests["after"]
+    _check(project["input_sha256"] == hashlib.sha256(before).hexdigest()
+           and project.get("manifest_sha256") == hashlib.sha256(
+               declaration_bytes(root / "package.json", 1024 * 1024)).hexdigest()
+           and report.get("node_checks") == {
+               "profile": "node:test", "tests": result["tests"], "suite_sha256": result["suite_sha256"],
+               "manager": f"pnpm@{CLI.version}", "pnpm_checker_sha256": tests["pnpm_checker_sha256"],
+               "registry_sha256": {s: stage[s]["manifest_sha256"] for s in ("before", "after")},
+               "lock_sha256": {"before": hashlib.sha256(before).hexdigest(),
+                               "after": hashlib.sha256(after).hexdigest()},
+           } and _valid_suite(report["node_checks"]), reason)
+
+
+def _changes(root, proposals, report, *, pnpm_proof=None):
     from scripts.hashed_fix import requested
 
     _check(report.get("verification") == "passed" and report.get("exit_code") == 0
@@ -206,6 +255,11 @@ def _changes(root, proposals, report):
         _check(_INPUT.fullmatch(name) and name not in changes and name in projects, "unsupported_update_path")
         kind = "cargo" if path.name == "Cargo.lock" else "pypi" if name.endswith(".txt") else "npm"
         project = projects[name]
+        pnpm = path.name == "pnpm-lock.yaml" or project.get("provider") == "pnpm"
+        if pnpm:
+            _check_pnpm_change(root, project, report, proposals, pnpm_proof)
+        else:
+            _check(pnpm_proof is None, "unverified_pnpm_update")
         if kind == "pypi":
             _check(isinstance(before, bytes) and isinstance(after, bytes), "unverified_change")
         hashed = project.get("hash_mode") == "declared" or (kind == "pypi" and (requested(before) or requested(after)))
@@ -222,7 +276,7 @@ def _changes(root, proposals, report):
         _check(_known_source(report.get("releases", {}).get(kind, {}), kind), "unverified_releases")
         _check(projects[name]["update"] == "proposed" and before != after and len(after) <= 8 * 1024 * 1024,
                "unverified_change")
-        current = declaration_bytes(path) if hashed or "project_directory" in report else path.read_bytes()
+        current = declaration_bytes(path) if hashed or pnpm or "project_directory" in report else path.read_bytes()
         _check(current == before, "checkout_changed")
         changes[name] = (before, after)
     return changes
@@ -297,8 +351,11 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
     tree = api.request("GET", "/git/trees/" + base_tree, params={"recursive": "1"})
     _check(tree.get("truncated") is False, "incomplete_remote_tree")
     source = tree["tree"]
-    if directory:
+    if directory or "pnpm-lock.yaml" in changes:
         _check(original["sha"] == expected and tree["sha"] == base_tree, "incomplete_remote_tree")
+    if "pnpm-lock.yaml" in changes:
+        _check_pnpm_layout(source, directory)
+    if directory:
         source = _component_tree(source, directory)
     files = {f["path"]: f for f in source}
     entries = []
@@ -361,7 +418,7 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
             "head_sha": tip, "base_sha": expected}
 
 
-def submit(root, proposals, report):
+def submit(root, proposals, report, *, pnpm_proof=None):
     """Read the explicit Actions token only in an authorized draft job."""
     try:
         _check(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_EVENT_NAME") in
@@ -379,7 +436,7 @@ def submit(root, proposals, report):
         else:
             _check(workspace.resolve() == root.resolve(), "invalid_actions_context")
             directory = ""
-        changes = _changes(root, proposals, report)
+        changes = _changes(root, proposals, report, pnpm_proof=pnpm_proof)
         return _deliver(GitHub(repository, token), repository, base, _sha(os.environ["GITHUB_SHA"]), run_id,
                         changes, report["verified_inputs"], directory=directory)
     except DeliveryBlocked as exc:

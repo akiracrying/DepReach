@@ -29,6 +29,28 @@ def _inventory(path, version, lookup):
         return {"status": "invalid"}
 
 
+def _selection(root, inputs):
+    # As in init --autofix, use an all-or-nothing fallback for independent
+    # services. Never emit directory names, even on a successful match.
+    directory = root.resolve()
+    profile, reason = detect_profile(directory)
+    if profile and (len(inputs) != 1 or inputs[0].parent != root):
+        return None, "unsupported_project", {}
+    if (profile or reason not in {"multiple_projects", "unsupported_project"}
+            or not inputs or any(path.parent == root for path in inputs)):
+        return profile, reason, {}
+    from scripts.ci_components import detect_components
+    selected, reason = detect_components(directory)
+    if not selected:
+        return None, reason, {}
+    # Workflow setup omits .github/workflows. A profile covering only part
+    # of the inventory cannot satisfy --require-autofix.
+    locations = {path.parent.relative_to(root).as_posix() for path in inputs}
+    if len(selected) != len(inputs) or set(selected) != locations:
+        return None, "unsupported_project", {}
+    return "components", reason, dict(sorted(Counter(selected.values()).items()))
+
+
 def _preflight(args):
     source = inspect_source(advisories=args.advisories)
     root = args.root.absolute()
@@ -53,7 +75,7 @@ def _preflight(args):
             errors = True
             result["releases"] = {"status": "invalid"}
             hints.append("Check --releases for a single PyPI release document or an array of unique releases.")
-    profile, reason = None, "unsafe_project"
+    profile, reason, profiles = None, "unsafe_project", {}
     try:
         inputs, gaps = discover(root, skip={p.absolute() for p in (args.advisories, args.releases) if p})
     except (OSError, ValueError, RecursionError):
@@ -85,8 +107,9 @@ def _preflight(args):
             hints.append("Resolve missing metadata and unsatisfied Python constraints before preparing an update.")
         # Discovery already checked all original ancestors. Normalize a
         # legitimate sibling checkout such as ../app before profile selection.
-        profile, reason = detect_profile(root.resolve())
-        if profile in ("pytest", "unittest") and not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version):
+        profile, reason, profiles = _selection(root, inputs)
+        if ({"pytest", "unittest"}.intersection({profile, *profiles})
+                and not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version)):
             profile, reason = None, "unsupported_checker_python"
         if graph_states - {"resolved", "not_requested"}:
             profile, reason = None, "incomplete_pin_graph"
@@ -94,10 +117,17 @@ def _preflight(args):
         if reason == "unsupported_python_path":
             hints.append('Check the pytest pythonpath. Only ["src"] with pinned pytest, regular Python '
                          'packages and unambiguous import names is supported.')
-        hints.append("Use a read-only scan. Automatic selection needs one supported root project and tests.")
+        hints.append("Use a read-only scan. Automatic selection needs a supported root project or independent "
+                     "services. Each project must have supported tests.")
     else:
-        hints.append("Use init --autofix with a reviewed Action SHA. Docker and the actual tests are checked at runtime.")
+        hints.append("Use init --autofix with a reviewed Action SHA. Docker, tests and draft delivery are unchecked.")
+        if any(project.get("provider") == "pnpm" for project in result["projects"]):
+            from scripts.checked_pnpm import CLI
+            hints.append(f"The pnpm checker also needs a verified pnpm@{CLI.version} CLI archive alongside the "
+                         "package tarballs. This check does not download or verify archives.")
     result["autofix"] = {"profile": profile, "reason": reason, "checks": "not_run"}
+    if profile == "components":
+        result["autofix"]["profiles"] = profiles
     ready = (not errors and source["status"] == "ready" and result["discovery"]["status"] == "ready"
              and all(p["status"] == "ready" for p in result["projects"]))
     result["offline_scan_ready"] = ready
@@ -122,6 +152,8 @@ def _display(report):
                   f"packages linked · {imports['missing_imports']} missing imports")
     check = report["autofix"]
     print(f"Draft profile  {check['profile'] or 'read-only'} · {check['reason']} · tests not run")
+    if check.get("profiles"):
+        print("  Services     " + " · ".join(f"{count} {name}" for name, count in check["profiles"].items()))
     for hint in report["hints"]:
         print("  " + hint)
 
@@ -132,7 +164,7 @@ def main(argv=None):
     parser.add_argument("--advisories", type=Path, help="Local OSV snapshot instead of VDB")
     parser.add_argument("--releases", type=Path, help="Local PyPI metadata for paired requirements")
     parser.add_argument("--python-version", default=platform.python_version())
-    parser.add_argument("--require-autofix", action="store_true", help="Require a supported automatic checker profile")
+    parser.add_argument("--require-autofix", action="store_true", help="Require a supported checker for every project")
     parser.add_argument("--json", action="store_true", help="Print a machine-readable readiness report")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[1-9]\.[0-9]{1,2}(?:\.[0-9]{1,3})?", args.python_version):

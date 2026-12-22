@@ -53,15 +53,18 @@ export CycloneDX, JSON and SARIF, and support base versus head comparison.
 Provide SPDX or CycloneDX from a build, and optionally
 [prioritize findings with KEV and EPSS](docs/CI.md#prioritize-findings-with-kev-and-epss).
 Use [`depreach init`](docs/CI.md#generate-a-pipeline) to generate a pinned
-GitHub or GitLab pipeline. To preview a read-only GitHub check and an
-optional daily draft workflow for a supported project, supply the full
-SHA of a reviewed DepReach revision containing the action.
+GitHub or GitLab pipeline. With a trusted build that bundles its Action
+revision, preview a read-only pull request check and a separate daily
+draft workflow in one command.
 
 ```bash
-depreach init . --action-sha "$DEPREACH_ACTION_SHA" --autofix --daily --new-only --fail-on high
+depreach init . --autofix --daily --new-only --fail-on high
 ```
 
-Review the YAML before adding `--write`. The draft job enables registry
+For a source checkout or an unstamped package, add
+`--action-sha "$DEPREACH_ACTION_SHA"` with the full SHA of a reviewed
+DepReach commit available on GitHub. Review the YAML before adding
+`--write`. The draft job enables registry
 downloads, isolated tests and write permissions. Unknown project types
 get a read-only workflow.
 

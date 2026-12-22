@@ -107,6 +107,9 @@ jobs:
       - name: Build and check sdist and wheel
         run: |
           python -m pip install build twine
+          if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
+            python -I scripts/action_pin.py --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+          fi
           python -m build --outdir "$RUNNER_TEMP/dist"
           python -m twine check --strict "$RUNNER_TEMP"/dist/*
           python - "$RUNNER_TEMP"/dist/* <<'PY'
@@ -141,6 +144,15 @@ jobs:
           depreach --help
           depreach inventory --help
           depreach init --help
+          if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
+            mkdir onboarding
+            echo 'demo==1.0' > onboarding/requirements.txt
+            printf 'import unittest\nclass Demo(unittest.TestCase):\n    def test_api(self): pass\n' > onboarding/test_demo.py
+            depreach init onboarding --autofix --daily --new-only --write
+            for name in depreach depreach-updates; do
+              grep -F "akiracrying/DepReach@$GITHUB_SHA" "onboarding/.github/workflows/$name.yml"
+            done
+          fi
           depreach demo --extended --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
           echo '[]' > empty.json
@@ -206,6 +218,10 @@ jobs:
           cd consumer
           npm install --offline --ignore-scripts --no-audit --no-fund ../npm-preview/*.tgz
           launcher=./node_modules/.bin/depreach
+          if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
+            "$launcher" init ../sample --daily > generated.yml
+            grep -F "akiracrying/DepReach@$GITHUB_SHA" generated.yml
+          fi
           "$launcher" doctor ../sample --advisories "$RUNNER_TEMP/feed.json" --releases "$RUNNER_TEMP/releases.json" --json
           "$launcher" ci ../sample --offline --advisories ../empty.json --releases ../releases.json -o npm-run
           cmp ../scan/findings.json npm-run/findings.json
@@ -216,6 +232,18 @@ jobs:
           status=0
           "$launcher" ci ../sample --offline --advisories match.json --fail-on any -o gated || status=$?
           test "$status" -eq 1
+      - name: Check the pinned Action from an offline uv hardlink install
+        if: github.repository == 'akiracrying/DepReach'
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m pip install --only-binary=:all: --no-deps uv==0.14.0
+          export UV_CACHE_DIR="$RUNNER_TEMP/uv-dist-cache"
+          uv venv --no-config --offline --no-python-downloads --python "$(command -v python)" uv-dist
+          uv pip install --python uv-dist/bin/python --no-config --offline --no-index --link-mode hardlink \
+            --only-binary :all: --find-links wheels dist/*.whl
+          uv-dist/bin/python -I -c 'from pathlib import Path; from scripts import action_pin as p; assert Path(p.__file__).with_name("action_commit.json").stat().st_nlink > 1'
+          uv-dist/bin/depreach init sample --daily > uv-pinned.yml
+          cmp consumer/generated.yml uv-pinned.yml
 
   action_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

@@ -88,6 +88,7 @@ def _source_hashes(files):
     _require({"depreach.py", "scripts/__init__.py", "scripts/vulnerability_models.json",
               "scripts/ci.py", "scripts/ai_review.py", "scripts/watch.py", "scripts/demo.py",
               "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",
+              "scripts/action_pin.py",
               "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
               "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
               "scripts/watch_events.py", "scripts/spdx.py",
@@ -177,7 +178,7 @@ def _sdist(data, version, notes_path, notes):
     return _source_hashes(files)
 
 
-def _artifacts(dist, version, notes_path, notes):
+def _artifacts(dist, version, notes_path, notes, sha):
     base = f"depreach-{version}"
     wheel, sdist = base + "-py3-none-any.whl", base + ".tar.gz"
     _require(not dist.is_symlink() and {p.name for p in dist.iterdir()} == {wheel, sdist},
@@ -191,6 +192,11 @@ def _artifacts(dist, version, notes_path, notes):
             _require(sources == _sdist(data, version, notes_path, notes),
                      "Runtime files differ between the wheel and source distribution")
         output.append({"name": filename, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    # Local bundles can be unstamped. Publication requires both checked archives
+    # to contain the exact Action revision established by the Git preflight.
+    stamp = b'{"repository":"akiracrying/DepReach","sha":"' + sha.encode("ascii") + b'"}\n'
+    _require(sources.get("scripts/action_commit.json") == hashlib.sha256(stamp).hexdigest(),
+             "Bundled GitHub Action revision does not match the release commit")
     return output
 
 
@@ -205,7 +211,7 @@ def check_release(tag, sha, main_sha, dist=None):
     notes = _regular(Path(notes_path), 1024 * 1024).replace(b"\r\n", b"\n")
     _require(notes.decode("utf-8-sig").strip() and _git("show", f"HEAD:{notes_path}") == notes,
              "Release notes must be nonempty and committed at HEAD")
-    artifacts = _artifacts(Path(dist), tag[1:], notes_path, notes) if dist is not None else []
+    artifacts = _artifacts(Path(dist), tag[1:], notes_path, notes, sha) if dist is not None else []
     return {"tag": tag, "sha": sha, "release_notes": notes_path,
             "notes_sha256": hashlib.sha256(notes).hexdigest(), "artifacts": artifacts}
 

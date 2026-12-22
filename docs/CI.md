@@ -50,9 +50,18 @@ can be expected on a new runner. A normal online `ci` run can refresh it.
 
 ## Generate a pipeline
 
-These commands print YAML by default. Supply the full SHA of a reviewed
-DepReach commit available on GitHub, or the digest of a CLI image you
-built and published from the [container instructions](CONTAINER.md).
+These commands print YAML by default. For GitHub, a trusted wheel or
+sdist from the official build workflow carries the exact Action commit
+in `scripts/action_commit.json`. The npm launcher uses the same wheel.
+The generator reads the revision from its own installation. It never
+looks up a branch, a tag or the scanned project's Git history. Trust the
+package source before using its revision.
+
+Use `--action-sha` with the full SHA of a reviewed DepReach commit to
+override this default. It is required for a plain source checkout,
+an unstamped distribution or unreadable revision metadata. For GitLab,
+use the digest of a CLI image you built and published from the
+[container instructions](CONTAINER.md).
 
 ```bash
 depreach init /path/to/checkout --action-sha "$DEPREACH_ACTION_SHA" --new-only --fail-on high
@@ -72,8 +81,7 @@ The Action rejects this option with `allow-pypi` or draft delivery.
 ### Automatic setup on GitHub
 
 ```bash
-depreach init . --action-sha "$DEPREACH_ACTION_SHA" --autofix --daily \
-  --new-only --fail-on high
+depreach init . --autofix --daily --new-only --fail-on high
 ```
 
 Run this in a trusted checkout. It previews the workflow files as

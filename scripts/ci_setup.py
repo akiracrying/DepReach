@@ -88,6 +88,12 @@ def _validate(parser, args):
             args.draft_image = NODE_IMAGE
         if args.image is not None:
             parser.error("--image is for GitLab. Use --action-sha for GitHub.")
+        if args.action_sha is None:
+            from scripts.action_pin import read_pin
+            try:
+                args.action_sha = read_pin()
+            except (OSError, ValueError):
+                parser.error("Cannot read the bundled GitHub revision. Supply a reviewed --action-sha.")
         if not re.fullmatch(r"[a-fA-F0-9]{40}", args.action_sha or "") or args.action_sha == "0" * 40:
             parser.error("GitHub requires --action-sha with a reviewed full 40-digit commit SHA.")
         if args.draft_image is not None and not _image(args.draft_image):
@@ -265,7 +271,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
-    parser.add_argument("--action-sha", help="Reviewed full GitHub commit SHA of akiracrying/DepReach")
+    parser.add_argument("--action-sha", help="Reviewed full GitHub commit SHA of akiracrying/DepReach. "
+                        "Defaults to the exact commit bundled in an official build.")
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")

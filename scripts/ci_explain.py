@@ -49,6 +49,8 @@ BLOCKERS = {
     "missing_fixed_release_metadata", "incomplete_release_metadata", "incomplete_constraints",
     "no_compatible_release", "pinned_dependency_conflict", "unsupported_constraints", "parent_attempt_limit",
     "advisory_lookup_unavailable", "parent_range_conflict", "parent_has_findings",
+    "dependency_shape_changed", "incompatible_release_branch", "installed_release_mismatch",
+    "unsupported_dependency_graph", "dependency_range_mismatch",
 }
 
 
@@ -109,6 +111,11 @@ def _packet(project, action, proposal, item, risks, checks):
         add("snapshot_selection", minimum_version=_version(item.get("minimum_version")),
             selected_version=_version(item.get("candidate_version")) if item.get("status") == "proposed" else None,
             boundary_count=_count(item.get("advisory_floors")), rejected_count=_count(proposal.get("rejections")))
+    if (proposal.get("strategy") == "unchanged_npm_dependencies" and pkg.type == "npm"
+            and item.get("status") == "proposed" and rescan.get("status") == "passed"):
+        count = item.get("dependency_count")
+        if type(count) is int and 1 <= count <= 10000:
+            add("unchanged_requirements", child_count=count, installation_count=_count(item.get("locations")))
     if proposal.get("strategy") == "parent_upgrade" and pkg.type == "npm":
         parents = [row for row in proposal.get("actions", []) if row.get("role") == "parent"]
         add("parent_updates", parent_count=_count(parents),

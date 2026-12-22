@@ -281,6 +281,33 @@ It is intended for review. The scanner computes the edited bytes separately.
 | Python | A file of simple numeric, exact pins. Every reported advisory for a changed pin provides a usable version hint. A compatible non-yanked wheel exists. The new version has no matches in the same source. The pinned dependencies satisfy the known direct and reverse constraints. Missing release metadata or dependencies block writing |
 | npm | A v3 npm lock with every installation available. Public registry metadata and canonical SHA-512 integrity are required. Incoming ranges and peers must accept the new versions. Every affected copy is updated together. The reconstructed graph must preserve locations and edges |
 
+### Update an npm package with its own dependencies
+
+Suppose `wrapper@1.0.0` has an advisory and depends on `leaf@2.3.4`
+and `shared@3.1.0`. If the fixed `wrapper@1.1.0` keeps those requirements,
+DepReach can update each affected installation, including copies nested
+behind different parents. Supply both exact registry release records in
+`--npm-releases` or allow the two metadata lookups with `--allow-npm`.
+No alternative version search is needed for this case.
+
+The `unchanged_npm_dependencies` strategy handles one affected package
+version in a complete v3 lock. Each incoming range must allow the new
+version within the same major, or the same minor for a zero major.
+Ordinary child declarations must match exactly, even when a wider range
+would select the same version. Each copy must resolve to the same children
+at the same physical paths as before. Different copies may resolve
+different compatible versions. Existing copies of the fixed release
+must agree with its registry metadata. The checker also compares development
+and production scope. Aliases, peers, optional edges and install hooks
+block this strategy.
+
+Only `version`, `resolved` and `integrity` change in the affected entries.
+The inventory is rebuilt and rescanned. Check `proposal.json` for the
+installation locations and `dependency_count` per updated package. Metadata
+checks cannot establish the contents of an archive. Use the
+[built-in Node check](#built-in-nodejs-checks) to verify actual archives
+and run the project tests before accepting the change.
+
 ### When the first version does not fit
 
 The scanner first tries the advisory target. Local release snapshots can

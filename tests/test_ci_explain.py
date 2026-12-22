@@ -246,6 +246,26 @@ def test_npm_leaf_projection_omits_parent_and_paths_and_limits_aggregate_input(r
     assert read(output)["omitted"] == {"input_budget": 1}
 
 
+@pytest.mark.parametrize("count,rescan,expected", [
+    (2, "passed", True), ("2", "passed", False), (True, "passed", False), (10001, "passed", False),
+    (0, "passed", False), (2, "not_run", False), (2, "failed", False),
+])
+def test_stable_npm_graph_only_reports_counts_after_rescan(count, rescan, expected):
+    purl = f"pkg:npm/{SECRET}@1.0.0"
+    plan = {"purl": purl, "status": "review_candidate", "advisories": [{"id": SECRET}],
+            "candidate_version": "1.1.0"}
+    proposal = {"strategy": "unchanged_npm_dependencies", "rescan": {"status": rescan}}
+    item = {"status": "proposed", "locations": [SECRET, SECRET], "dependency_count": count,
+            "dependencies": {SECRET: "^1.0.0"}}
+    packet = ci_explain._packet({"provider": "npm", "update": "proposed"}, plan, proposal, item, [], {})
+    assert SECRET not in json.dumps(packet)
+    facts = {row["kind"]: row["value"] for row in packet["evidence"]}
+    if expected:
+        assert facts["unchanged_requirements"] == {"child_count": 2, "installation_count": 2}
+    else:
+        assert "unchanged_requirements" not in facts
+
+
 def test_python_snapshot_selection_preserves_the_original_hint_and_actual_version(run):
     path = run / "project-0001/proposal.json"
     proposal = read(path)

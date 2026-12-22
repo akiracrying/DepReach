@@ -91,6 +91,7 @@ def _source_hashes(files):
               "scripts/action_pin.py", "scripts/ci_components.py", "scripts/action_explain.py", "scripts/explain_html.py",
               "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
               "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
+              "scripts/npm_fix.py", "scripts/npm_parent.py", "scripts/npm_stable.py", "scripts/ci_proposals.py",
               "scripts/watch_events.py", "scripts/spdx.py",
               "scripts/risk.py", "scripts/risk_data.py", "scripts/risk_fetch.py",
               "scripts/python_reviewed.py", "scripts/python_wheel_sources.py", "scripts/python_witness.py",

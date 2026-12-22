@@ -241,6 +241,9 @@ def _proposal(evidence, eligible):
             parts.append(f' → <code class="target">{_text(action["target_purl"])}</code>')
             if action.get("locations"):
                 parts.append(f'<small>Installations · {len(action["locations"])}</small>')
+            if evidence.get("strategy") == "unchanged_npm_dependencies":
+                parts.append(f'<small>Unchanged child requirements · {_text(action["dependency_count"])}. '
+                             'All installation paths preserved.</small>')
         elif action.get("status") == "proposed" and evidence.get("transitive_resolution") in (
                 "uv_offline", "closed_go_requirements"):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))

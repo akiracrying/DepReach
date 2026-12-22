@@ -15,7 +15,8 @@ network. The example uses an illustrative model identifier.
 ```bash
 depreach explain reports/run-1 --provider openai --model MODEL_ID \
   --dry-run --limit 3 --max-input-chars 24000 --max-tokens 500 \
-  --max-total-tokens 1500 --output reports/explanations-preview.json
+  --max-total-tokens 1500 --output reports/explanations-preview.json \
+  --html reports/explanations-preview.html
 ```
 
 Inspect `entries[].body`. Evidence is restricted to structured fields from
@@ -31,6 +32,60 @@ per call, including failed attempts. Input characters and output tokens
 bound usage. They do not establish a currency budget. A partial response
 keeps `status: partial` and `scan_exit_code`. Always gate on the original
 CI command. Inspect suggestions independently before acting.
+
+### Read the offline page
+
+The optional `--html` page shows each decision alongside the facts sent
+to the model. Select a citation to jump to the corresponding fact in
+that entry. The page has no scripts or external resources. Preview mode
+shows the evidence without an opinion. A completed review can accompany
+a failing scan. Use the scanner exit code for policy.
+
+Choose new, distinct output paths. DepReach reserves both files before
+making any provider request. A conflict at either path stops the command.
+
+## Explanations in GitHub Actions
+
+Start with `depreach init . --ai-preview` in a trusted, revision-pinned
+installation. Add `--autofix --daily` to preview verified update jobs too.
+Or set `ai-mode: preview` on an existing scan step. Download the artifact
+and inspect `ai-review.html` and `ai-review.json`. Preview uses the
+`openai` request format by default and sends nothing to a model.
+
+Live review requires a trusted manual or scheduled job on the default
+branch of a GitHub.com repository. The following example is a step for
+such a job. Replace the commit and model placeholders. Use a provider
+secret dedicated to reviews. Keep that secret out of pull request jobs.
+GitHub requires [explicit secret inputs for composite actions](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#secrets-context).
+
+```yaml
+- uses: akiracrying/DepReach@REVIEWED_COMMIT_SHA
+  with:
+    ai-mode: review
+    ai-provider: openai
+    ai-model: YOUR_MODEL_ID
+    ai-key: ${{ secrets.DEPREACH_AI_KEY }}
+```
+
+Set `ai-provider` to `openai`, `deepseek` or `claude`. The default
+`ai-scope` is `updates`. Choose `supply-chain` when a comparison with
+`base-root` is available. The explanation runs after the scan in a
+separate process. The model receives structured evidence only. A model
+response cannot request another operation or change the scan result.
+
+Each invocation allows up to three requests, 24,000 total input characters,
+500 output tokens per request and 1,500 reserved output tokens in total.
+Budgets apply separately to each service job. The step allows 110 seconds
+for the helper. The summary can be up to 32 MiB and each explanation
+file up to 1 MiB. Live keys must contain 8 to 4,096 printable ASCII
+characters without spaces. Provider billing depends on the selected
+service and model.
+
+The `ai-status` output can be `preview`, `completed`, `partial`,
+`blocked` or `unavailable`. It is empty if the step did not run.
+Model responses stay in the review files. The job summary shows the status.
+Missing credentials, invalid responses and timeouts leave `exit-code`
+and the original scan artifacts intact.
 
 ## Explain an npm lock change
 

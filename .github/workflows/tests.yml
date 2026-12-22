@@ -168,7 +168,8 @@ jobs:
           PY
           fi
           depreach demo --extended --output demo
-          depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
+          depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json --html preview.html
+          test -s preview.html
           echo '[]' > empty.json
           depreach fix --dry-run -i empty.json
           mkdir sample
@@ -272,7 +273,7 @@ jobs:
           printf 'demo==1.0\nleaf==1.2\n' > sample/requirements.txt
           echo 'demo>=1' > sample/requirements.in
           echo '[{"info":{"name":"demo","version":"1.0","requires_dist":["leaf>=1"]}},{"info":{"name":"leaf","version":"1.2","requires_dist":[]}}]' > sample/pypi.json
-          echo '[]' > "$RUNNER_TEMP/osv.json"
+          echo '[{"id":"DEMO-LEAF","affected":[{"package":{"ecosystem":"PyPI","name":"leaf"},"versions":["1.2"]}]}]' > "$RUNNER_TEMP/osv.json"
           python -I tests/supply_example.py "$RUNNER_TEMP/previous/sample/web" sample/web
       - id: local-action
         uses: ./
@@ -282,16 +283,23 @@ jobs:
           fail-on-supply-chain: 'true'
           pypi-releases: sample/pypi.json
           python-version: '3.12.1'
+          ai-mode: preview
       - name: Check action output
         env:
           REPORT: ${{ steps.local-action.outputs.report-path }}
+          AI_STATUS: ${{ steps.local-action.outputs.ai-status }}
         run: |
           test -s "$REPORT/index.html"
           test -s "$REPORT/results.sarif"
+          test -s "$REPORT/ai-review.html"
+          test "$AI_STATUS" = preview
           python -I - <<'PY'
           import json, os
           from pathlib import Path
           result = json.loads((Path(os.environ["REPORT"]) / "summary.json").read_text())
+          preview = json.loads((Path(os.environ["REPORT"]) / "ai-review.json").read_bytes())
+          assert preview["dry_run"] and preview["entries"] and preview["scan_exit_code"] == result["exit_code"]
+          assert preview["advisory_only"] and not preview["includes_code"]
           assert result["python_version"] == "3.12.1"
           changes = result["supply_chain"]
           assert changes["fail_on"] and changes["coverage"] == "complete_for_inputs"
@@ -362,6 +370,8 @@ jobs:
           node tests/watch_dom_check.cjs reports/watch-ui
           python -m tests.test_risk_html reports/risk-ui
           node tests/risk_dom_check.cjs reports/risk-ui
+          python -m tests.test_explain_view reports/explain-ui
+          node tests/explain_dom_check.cjs reports/explain-ui
 
   node_resolution:
     runs-on: ubuntu-latest

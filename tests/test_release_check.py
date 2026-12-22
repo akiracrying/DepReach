@@ -30,6 +30,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
          **{f"scripts/{module}.py": b"pass" for module in
             ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",
              "action_pin", "ci_components", "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
+             "action_explain", "explain_html",
              "python_reviewed", "python_wheel_sources", "python_witness",
              "review_catalog", "pub_lock", "swift_lock",
              "cargo_registry", "cargo_fix", "python_pin_graph",

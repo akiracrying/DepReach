@@ -15,7 +15,7 @@ from scripts.inventory import target_environment
 
 ACTION = Path(__file__).resolve().parents[1] / "action.yml"
 SPEC = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
-SETUP, PREPARE, SCAN, UPLOAD, FINISH = SPEC["runs"]["steps"]
+SETUP, PREPARE, SCAN, EXPLAIN, UPLOAD, FINISH = SPEC["runs"]["steps"]
 IMAGE = "sha256:" + "a" * 64
 DRAFT_CONTEXT = {
     "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF_TYPE", "GITHUB_SERVER_URL",
@@ -33,14 +33,18 @@ def test_composite_action_contract():
     assert UPLOAD["if"] == "always() && steps.scan.outputs.report != ''"
     assert FINISH["if"] == "always() && steps.scan.outputs.status != ''"
     assert FINISH["env"]["SCAN_STATUS"] == "${{ steps.scan.outputs.status }}"
-    for step in (PREPARE, SCAN, FINISH):
+    for step in (PREPARE, SCAN, EXPLAIN, FINISH):
         assert step["working-directory"] == "${{ runner.temp }}"
         assert step["shell"] == "python -I {0}"
         assert "${{" not in step["run"]
     assert PREPARE["env"]["DEFAULT_BRANCH"] == "${{ github.event.repository.default_branch }}"
     assert PREPARE["env"]["REQUEST_DRAFT"] == "${{ inputs.github-draft }}"
     for key in SPEC["inputs"].keys() - {"github-draft", "github-token"}:
-        assert PREPARE["env"][key.replace("-", "_").upper()] == "${{ inputs." + key + " }}"
+        if key.startswith("ai-"):
+            assert "inputs." + key not in str([SETUP, PREPARE, SCAN, UPLOAD, FINISH])
+            assert "inputs." + key in EXPLAIN["env"]["DEPREACH_" + key.replace("-", "_").upper()]
+        else:
+            assert PREPARE["env"][key.replace("-", "_").upper()] == "${{ inputs." + key + " }}"
     assert SPEC["inputs"]["github-token"]["default"] == ""
     assert "github-token" not in str(PREPARE)
     token = SCAN["env"]["DRAFT_TOKEN"]

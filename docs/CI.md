@@ -106,6 +106,16 @@ file. The command never pushes, registers a schedule or requests a token.
    at 05:17 UTC to the draft workflow when available, otherwise to the
    full scan. Omitting it leaves draft delivery manual.
 
+### Optional explanations
+
+Add `--ai-preview` when generating GitHub workflows. DepReach includes
+`ai-review.html` and `ai-review.json` in the artifact after a scan with
+exit code 0, 1 or 3. If you also use `--fail-on-supply-chain`, the PR
+preview explains lockfile changes. Other runs explain update plans.
+This option makes no model requests and adds no provider credentials.
+The [review step](AI_REVIEW.md#explanations-in-github-actions) reports
+its own `ai-status`. A provider failure cannot turn a failed policy green.
+
 ### Independent services in one repository
 
 For example, consider a Python API and a Node.js client, each with

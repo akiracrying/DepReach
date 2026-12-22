@@ -71,6 +71,8 @@ def _validate(parser, args):
         parser.error("--autofix selects the checker. Use an explicit draft mode for a separate update workflow.")
     if (args.daily or args.autofix) and args.platform != "github":
         parser.error("--daily and --autofix are for GitHub workflows.")
+    if args.ai_preview and args.platform != "github":
+        parser.error("--ai-preview requires a GitHub workflow.")
     settings = {"node-version": args.node_version, "target-os": args.target_os,
                 "target-cpu": args.target_cpu, "libc": args.libc}
     args.node_target = {key: value for key, value in settings.items() if value is not None}
@@ -122,6 +124,8 @@ def _risk_inputs(args):
 def _github(args):
     action = _ACTION + args.action_sha.lower()
     policy = {"fail-on": args.fail_on, **args.node_target, **_risk_inputs(args)}
+    if args.ai_preview:
+        policy["ai-mode"] = "preview"
     if args.python_version:
         policy["python-version"] = args.python_version
     if args.pypi_releases:
@@ -169,6 +173,8 @@ def _github(args):
             comparison["new-only"] = "true"
         if args.fail_on_supply_chain:
             comparison["fail-on-supply-chain"] = "true"
+            if args.ai_preview:
+                comparison["ai-scope"] = "supply-chain"
         # checkout can clean an existing destination. Never let a PR choose
         # that destination via a tracked directory or a dangling symlink.
         steps.extend([
@@ -314,6 +320,8 @@ def main(argv=None):
                              "lookups, archive downloads, isolated tests and write permissions.")
     parser.add_argument("--daily", action="store_true",
                         help="Include a daily 05:17 UTC trigger for the full scan or separate draft workflow")
+    parser.add_argument("--ai-preview", action="store_true",
+                        help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
     mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "

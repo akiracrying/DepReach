@@ -318,6 +318,32 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
     return {"summary": report, "findings": rows}, checks, [events[key] for key in sorted(events)]
 
 
+def _event_policy(report, events, args):
+    """Gate this recheck's deduplicated changes, never the saved observation."""
+    selected = sorted(set(args.fail_on_event))
+    if not selected and not args.require_complete:
+        return
+    counts = Counter(event["kind"] for event in events)
+    _require(counts.keys() <= ci_html.WATCH_LABELS.keys())
+    matched = {kind: counts[kind] for kind in sorted(counts) if "any" in selected or kind in selected}
+    blocked = args.require_complete and (report["coverage"] != "complete_for_inputs" or bool(report["unconfirmed"])
+                                        or report.get("risk", {}).get("coverage") == "partial")
+    report["event_policy"] = {"fail_on_event": selected, "require_complete": args.require_complete,
+                              "matched": matched, "coverage_blocked": blocked}
+    # Preserve observation failures and incomplete lookups even on a policy hit.
+    if report["exit_code"] == 0:
+        if blocked:
+            report.update(status="incomplete", exit_code=3)
+        elif matched:
+            report.update(status="policy_failed", exit_code=1)
+
+
+def _policy_counts(policy, separator=" · "):
+    gate = "blocked" if policy["coverage_blocked"] else "passed" if policy["require_complete"] else "off"
+    count = sum(policy["matched"].values())
+    return f'{count} matched {"event" if count == 1 else "events"}{separator}coverage gate {gate}'
+
+
 def _markdown(report, watch):
     """Keep package names, identifiers and policy text out of job summaries."""
     events = Counter(event["kind"] for event in watch["events"])
@@ -327,6 +353,8 @@ def _markdown(report, watch):
              "|---|---|---|---|---|",
              f'| {len(report["projects"])} | {report["versions_checked"]:d} | {report["findings"]:d} | '
              f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
+    if policy := watch.get("event_policy"):
+        lines += [f"**Event policy** · {_policy_counts(policy)}", ""]
     if report["coverage"] != "complete_for_inputs":
         lines += ["Coverage is partial. Review the saved inventory and lookup gaps in summary.json.", ""]
     if report["unconfirmed"]:
@@ -372,6 +400,9 @@ def _run(args, output):
         report["reported_releases"] = sorted(reported)
         if args.mitigations:
             report["mitigations_sha256"] = policy_digest
+        _event_policy(report, events, args)
+        if "event_policy" in report:
+            watch["event_policy"] = report["event_policy"]
         watch.update(status=report["status"], coverage=report["coverage"], events=events,
                      release_checks=checks, unconfirmed=len(report["unconfirmed"]), exit_code=report["exit_code"])
         stage = "export"
@@ -386,8 +417,10 @@ def _run(args, output):
     except Exception as exc:
         watch.update(status="error", exit_code=4, coverage="unknown", events=[],
                      error={"stage": stage, "kind": type(exc).__name__})
+        _event_policy(watch, [], args)
     write_json(output / "watch.json", watch)
-    print(f"DepReach watch {watch['status']} | {len(watch['events'])} events | {watch['coverage']}")
+    detail = " | " + _policy_counts(watch["event_policy"], " | ") if "event_policy" in watch else ""
+    print(f"DepReach watch {watch['status']} | {len(watch['events'])} events | {watch['coverage']}{detail}")
     return watch["exit_code"]
 
 
@@ -408,6 +441,10 @@ def main(argv=None):
     cargo.add_argument("--cargo-releases", type=Path, help="Local JSON array of crates.io sparse index records")
     cargo.add_argument("--allow-cargo", action="store_true", help="Send crate names to index.crates.io")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation policy, required on subsequent rechecks")
+    parser.add_argument("--fail-on-event", action="append", default=[], choices=(*ci_html.WATCH_LABELS, "any"),
+                        help="Exit 1 for matching changes in this recheck. Repeat to select more kinds.")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="Exit 3 for gaps in inventory, lookups or risk data, or for unconfirmed findings")
     risk.add_arguments(parser, policy=False)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)

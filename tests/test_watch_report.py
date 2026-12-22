@@ -95,6 +95,20 @@ def test_persistent_unconfirmed_risks_never_render_as_clean(tmp_path):
     assert "| 1 | 3 | 0 | 0 | 3 |" in summary and "remain open" in summary
 
 
+def test_watch_policy_marks_each_selected_event_and_surfaces_gaps(tmp_path):
+    assert 'id="watch-policy"' not in fixture(tmp_path).read_text(encoding="utf-8")
+    options = [str(tmp_path / "output"), "--offline", "--advisories", str(tmp_path / "db.json"),
+               "--mitigations", str(tmp_path / "policy.json"), "--fail-on-event", "advisory_unconfirmed"]
+    for code, extra in [(1, []), (3, ["--require-complete"])]:
+        out = tmp_path / f"gated-{code}"
+        assert watch.main([*options, *extra, "-o", str(out)]) == code
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert 'id="watch-policy"' in html and 'Advisory no longer confirmed · <strong>2 matched' in html
+        assert html.count(">Policy match<") == 2
+        assert ("Check incomplete." in html) == (code == 3)
+        assert ("CI stopped on the marked changes." in html) == (code == 1)
+
+
 def test_event_values_are_inert_and_text_is_bounded_even_for_large_summaries(tmp_path):
     report = fixture(tmp_path)
     out = report.parent
@@ -112,6 +126,14 @@ def test_event_values_are_inert_and_text_is_bounded_even_for_large_summaries(tmp
     assert "&lt;script&gt;unexpected()" in html and "unexpected" not in watch._markdown(summary, state)
     assert html.count("Display limit reached") == 2 and report.stat().st_size < 8_000_000
     assert html.count("<article ") == html.count("</article>") and html.endswith("</body></html>")
+
+    match = next(e for e in _read(out / "watch.json")["events"] if e["kind"] == "mitigation_expired")
+    state["events"].append(match)
+    state["event_policy"] = {"fail_on_event": ["mitigation_expired"], "matched": {"mitigation_expired": 1},
+                             "require_complete": False, "coverage_blocked": False}
+    ci_html.write_report(out, summary, findings, watch=state)
+    html = report.read_text(encoding="utf-8")
+    assert html.index("Policy match") < html.index("Display limit reached")
 
 
 def test_incomplete_recheck_keeps_artifacts_and_original_exit(tmp_path):

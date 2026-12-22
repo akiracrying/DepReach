@@ -2,6 +2,7 @@
 import json
 
 from scripts.ci_html import _hash
+from scripts.demo_extended import control_is_preview
 from scripts.scan_summary import atomic_output
 
 
@@ -55,7 +56,7 @@ def _facts(root):
                rust_before["findings"], len(rust_before["applied"]), rust_after["findings"],
                len(migration["edits"]))
     # The narrative describes fixed, authored examples. Avoid publishing it for a different outcome.
-    if numbers != (3, 2, 1, 1, 1, 1, 0, 1) or migration["status"] != "preview":
+    if numbers != (3, 2, 1, 1, 1, 1, 0, 1) or migration["status"] != "preview" or not control_is_preview(root):
         raise ValueError("Unexpected demo outcome")
     return numbers
 
@@ -73,7 +74,7 @@ def write_overview(root):
 <g fill="#7ee0cf"><circle cx="5" cy="5" r="4"/><circle cx="22" cy="14" r="4"/>
 <circle cx="5" cy="23" r="4"/></g></svg>DepReach</span><small>Offline demo · Synthetic advisories</small></div></header>
 <main><h1>From a finding to an update</h1>
-<p>Explore three update scenarios. Each report was generated locally.
+<p>Explore four scenarios, including what happens when no fixed version is available. Each report was generated locally.
 The demo checks dependency metadata and rescans the edited files. Application tests did not run.</p>
 <section class="panel"><div class="row"><div><span class="kicker">01 · Python, npm and Go</span>
 <h2>One repository, three dependency trees</h2></div><span class="pill">Partial coverage</span></div>
@@ -107,6 +108,16 @@ need to select the new version before the rescan can clear the finding.</p>
 <nav class="links" aria-label="Migration evidence"><a href="migration/index.html">Review API change</a>
 <a href="migration/migration.json">Edit coordinates</a></nav></section>
 </div>
+<section class="panel"><div class="row"><div><span class="kicker">04 · No fixed release</span>
+<h2>Propose a temporary control</h2></div><span class="pill">Risk open</span></div>
+<p>No fix is available for <code>demo-render 1.0.0</code>. A reviewed rule proposes turning off document previews.
+Applying the change requires isolated tests before and after the edit. The risk remains open.</p>
+<div class="route"><b>Document previews</b><code>on → off</code><span class="pill">Proposed only</span></div>
+<p class="sub">Project unchanged · Tests not run · Effect unverified</p>
+<nav class="links" aria-label="Temporary control evidence">
+<a class="button" href="control/index.html">Review the proposal →</a>
+<a href="control/mitigation-control.json">Change details</a>
+<a href="control/project-0001/open-risks.json">Open risk record</a></nav></section>
 <footer>These are fictional packages and examples. A clean rescan covers the supplied advisories only.
 The reports make no claim about runtime exploitability.</footer>
 </main></body></html>"""

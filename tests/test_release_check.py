@@ -34,6 +34,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
              "doctor_sources", "doctor",
              "uv_contract", "uv_fix", "uv_resolver",
              "offline_install", "offline_bundle", "wheelhouse",
+             "flag_control", "flag_rule", "flag_edit",
              "migration", "python_migrate",
              "demo_extended", "demo_report",
              "risk", "risk_data", "risk_fetch")}}

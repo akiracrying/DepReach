@@ -204,6 +204,7 @@ def _summarize(report, rows, args, *, diff=None):
     elif (not report["versions_checked"] or (gaps and args.require_complete) or risk_incomplete
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
+          or report.get("mitigation_control", {}).get("status") == "blocked"
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
     elif report["policy"]["triggered"] or kev_triggered:
@@ -227,6 +228,10 @@ def _markdown(report):
     if migration := report.get("migration"):
         lines += ["", f"Python API migration · {migration['status']} · {len(migration['edits'])} call edits",
                   "See migration.json for the version pair, source digests and edit coordinates."]
+    if control := report.get("mitigation_control"):
+        outcome = "No temporary control was applied." if control["status"] == "blocked" else "The advisory remains open."
+        lines += ["", f"Temporary control · {control['status']} · project tests {control['project_tests']}",
+                  outcome + " See mitigation-control.json for the decision."]
     if checks := report.get("python_checks") or report.get("node_checks"):
         lines += ["", f"Verified the same {checks['tests']} tests with {checks['profile']} in both copies."]
     if report.get("verification") in ("failed", "blocked"):
@@ -311,6 +316,7 @@ def _record_verification(report, output, root, proposals):
 
 def _run(args, root, output):
     report = _new_report(args)
+    control, policy = None, None
     rows, proposals, diff = [], [], None
     stage = "discovery"
     try:
@@ -340,9 +346,13 @@ def _run(args, root, output):
                                             args.python_entrypoint, (root, args.base_root), output)
             stage = "mitigations"
             from scripts.mitigations import validate_policy
-            policy = None
             if args.mitigations:
+                if args.mitigation_rule:
+                    from scripts.flag_control import policy_digest
+                    approved = policy_digest(args.mitigations, root)
                 policy, report["mitigations_sha256"] = _document(args.mitigations)
+                if args.mitigation_rule and approved != report["mitigations_sha256"]:
+                    raise ValueError("Mitigation policy changed before scan")
                 validate_policy(policy)
             stage = "advisories"
             provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
@@ -378,6 +388,14 @@ def _run(args, root, output):
                                 {"summary": report, "findings": rows}, same_run=True)
             write_json(output / "diff.json", diff)
         regression = None
+        if args.mitigation_rule:
+            stage = "mitigation_rule"
+            from scripts.flag_control import Control
+            if proposals:
+                raise ValueError("A control must be a separate change")
+            control = Control(root, args, report, rows, policy)
+            if control.proposal is not None:
+                proposals.append(control.proposal)
         if args.python_migration:
             stage = "migration"
             regression = migration.prepare(root, output, report, proposals, recipe)
@@ -420,7 +438,10 @@ def _run(args, root, output):
             write_json(output / "verification.json", tests)
             if args.python_migration:
                 migration.record(output, report, tests)
-            _record_verification(report, output, root, expected)
+            if control:
+                control.record(report, expected)
+            else:
+                _record_verification(report, output, root, expected)
             _summarize(report, rows, args, diff=diff)
         if (any(p.get("update") == "requires_wheel_validation" for p in report["projects"])
                 and report["exit_code"] == 0):
@@ -432,8 +453,13 @@ def _run(args, root, output):
             if args.python_migration and report["migration"]["status"] != "verified":
                 raise ValueError("Unverified migration")
             _check_inputs(root, skip, report, args)
-            apply_updates(proposals)
-            report["applied"] = [p.relative_to(root).as_posix() for p, _, _ in proposals]
+            if control and (control.evidence["status"] != "verified" or not control.confirm(report, proposals)):
+                control.evidence.update(status="blocked", reason="control_inputs_changed")
+            else:
+                apply_updates(proposals)
+                report["applied"] = [p.relative_to(root).as_posix() for p, _, _ in proposals]
+                if control:
+                    control.evidence["status"] = "applied"
         if args.github_draft and proposals and report["exit_code"] == 0:
             stage = "delivery"
             from scripts.github_pr import submit
@@ -444,7 +470,11 @@ def _run(args, root, output):
                 report["errors"].append({"stage": stage, "kind": report["delivery"]["reason"]})
     except Exception as exc:
         report["errors"].append({"stage": stage, "kind": type(exc).__name__})
+        if control and stage in {"verification", "apply"}:
+            control.evidence.update(status="blocked", reason="control_" + stage + "_failed")
     _summarize(report, rows, args, diff=diff)
+    if control:
+        write_json(output / "mitigation-control.json", control.evidence)
     try:
         write_report(output, report, rows)
     except Exception as exc:
@@ -529,6 +559,8 @@ def main(argv=None):
                         help="Allow verified downloads from files.pythonhosted.org for built-in Python checks")
     parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds per check, default 300")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation records for open risks")
+    parser.add_argument("--mitigation-rule", type=Path,
+                        help="External reviewed rule for a single temporary JSON feature switch")
     risk.add_arguments(parser, policy=True)
     parser.add_argument("--omit-dev", action="store_true")
     parser.add_argument("--python-version")
@@ -553,6 +585,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
+    if args.mitigation_rule:
+        if not args.mitigations:
+            parser.error("--mitigation-rule requires a trusted --mitigations policy")
+        if (args.github_draft or args.base_root or args.verify_python or args.verify_node or args.omit_dev
+                or args.python_migration or args.releases or args.allow_pypi or args.npm_releases
+                or args.allow_npm or args.cargo_releases or args.allow_cargo):
+            parser.error("Use a dedicated full project scan and custom checker for a temporary control")
+        if args.apply and not args.verify_image:
+            parser.error("Applying a temporary control requires --verify-image")
     if args.python_migration:
         if args.github_draft or args.verify_node or (args.verify_image and not args.verify_python):
             parser.error("--python-migration supports local preview or built-in Python checks only")
@@ -622,7 +663,7 @@ def main(argv=None):
         parser.error("Use a dedicated --verify-image for Cargo checks")
     if args.github_draft and (not args.verify_image or args.offline or args.omit_dev or args.base_root):
         parser.error("--github-draft requires --verify-image and a full online default-branch scan")
-    if (args.apply or args.verify_image) and not (args.releases or args.allow_pypi or args.npm_releases
+    if (args.apply or args.verify_image) and not (args.mitigation_rule or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")
     if not 1 <= args.verify_timeout <= 3600:

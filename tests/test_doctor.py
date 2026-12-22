@@ -105,6 +105,16 @@ def test_node_checker(repo, capsys):
     assert result["autofix"]["profile"] == "node:test"
 
 
+def test_sibling_checkout_has_the_same_checker_profile(repo, monkeypatch, capsys):
+    sibling = repo.parent / "consumer"
+    sibling.mkdir()
+    monkeypatch.chdir(sibling)
+    assert doctor.main(["../private-name", "--advisories", str(repo.parent / "alerts.json"), "--json",
+                        "--python-version", "3.11", "--require-autofix"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["autofix"]["profile"] == "unittest"
+
+
 def test_absent_tests_and_no_files_are_distinct(repo, capsys):
     root = repo.parent / "empty"
     root.mkdir()

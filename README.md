@@ -24,6 +24,8 @@ Open `reports/demo/index.html` for a walkthrough. Compare the synthetic
 Python, npm and Go projects before and after the updates. Recheck a saved
 SBOM, inspect a [Rust lock update](docs/AUTOFIX.md#cargo-lock-updates) and
 preview a [Python API change](docs/AUTOFIX.md#python-api-migrations).
+The fourth scenario proposes disabling document previews while the
+application waits for an upstream fix.
 The demo runs offline without application execution or model credentials.
 Ordinary `depreach demo` keeps the original three-project example.
 
@@ -32,6 +34,11 @@ advisory source, supported inputs and the suggested test profile without a
 network connection. For Python, pair `requirements.in` with exact pins and
 [PyPI release metadata](docs/AUTOFIX.md#trace-python-pins) to identify
 the direct dependency behind a vulnerable package.
+
+When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
+A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).
+The finding stays open for rechecks. Configure a [watch policy](docs/CI.md#stop-ci-on-a-change)
+to stop CI on a newly available candidate or an overdue mitigation.
 
 The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.

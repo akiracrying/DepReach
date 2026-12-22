@@ -93,6 +93,22 @@ def _effective(location, packages):
     return location, packages[location]
 
 
+def _source_kind(location, original, record):
+    if original.get("link") or "node_modules" not in PurePosixPath(location).parts:
+        return "workspace"
+    if record.get("inBundle"):
+        return "bundled"
+    resolved = record.get("resolved")
+    if isinstance(resolved, str):
+        try:
+            if urlsplit(resolved).hostname == "registry.npmjs.org":
+                return "registry_tarball"
+        except ValueError:
+            # Retain version and script evidence even with a malformed URL.
+            pass
+    return "other_or_unspecified"
+
+
 def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target_os=None, target_cpu=None):
     root = Path(directory).resolve()
     # npm-shrinkwrap.json takes precedence when both files exist.
@@ -162,13 +178,13 @@ def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target
         else:
             issues.append({"reason": "exact_package_version_missing", "location": location, "version": version})
         resolved = record.get("resolved")
-        source_kind = "workspace" if original.get("link") or "node_modules" not in PurePosixPath(location).parts else "registry_tarball" if isinstance(resolved, str) and urlsplit(resolved).hostname == "registry.npmjs.org" else "bundled" if record.get("inBundle") else "other_or_unspecified"
+        source_kind = _source_kind(location, original, record)
         for key, target in (("os", target_os), ("cpu", target_cpu)):
             if record.get(key) and target is None:
                 issues.append({"reason": "target_platform_unspecified", "location": location, "dimension": key, "constraint": record[key]})
         instance = {"location": location, "source_location": source_location, "name": name, "version": version,
                     "purl": purl, "source_kind": source_kind, "resolved": resolved, "integrity": record.get("integrity"),
-                    "link": bool(original.get("link")), "flags": flags,
+                    "link": bool(original.get("link")), "in_bundle": bool(record.get("inBundle")), "flags": flags,
                     "conditions": {key: record[key] for key in ("os", "cpu", "libc", "engines") if key in record},
                     "has_install_script": bool(record.get("hasInstallScript")),
                     "declared_dependencies": {field: _declarations(record, field) for field in DEPENDENCY_FIELDS}}

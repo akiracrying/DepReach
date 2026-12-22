@@ -32,6 +32,36 @@ bound usage. They do not establish a currency budget. A partial response
 keeps `status: partial` and `scan_exit_code`. Always gate on the original
 CI command. Inspect suggestions independently before acting.
 
+## Explain an npm lock change
+
+Start with a [base comparison](CI.md#review-npm-lock-changes-before-a-cve).
+You can review a supply event even when there are no advisory matches.
+
+```bash
+depreach explain reports/review --scope supply-chain --provider openai \
+  --model MODEL_ID --dry-run --output reports/change-preview.json
+```
+
+The command checks the stored digests of the comparison and the base
+summary. Keep the whole report in a trusted artifact store. Hashes cannot
+authenticate a replaced report if its summary was also replaced.
+Each request covers one event. The model receives categories and
+counts, including whether the versions match, comparison coverage and
+the change policy outcome. Package identities, paths, URLs, hashes,
+version strings, script text and raw diagnostics stay local.
+
+The three JSON files (`summary.json`, `base/summary.json` and
+`supply-chain.json`) must each fit in 32 MiB. An oversized report can
+still be inspected locally. Lowering `--limit` reduces the number of
+requests, but does not bypass validation of the whole comparison.
+
+Use the one-based `event_index` in `supply-chain.json` and
+`project_index` in `summary.json` to locate the original observations.
+An explanation can suggest reviewing the source, inspecting install
+hooks or independently verifying the artifact. It cannot change a
+policy decision or establish that a package is malicious. Use the
+same request budgets and explicit provider opt-in as for updates.
+
 ## Preview before sending
 
 From C:/Projects/DepReach, choose new output paths:

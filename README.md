@@ -40,6 +40,10 @@ A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#
 The finding stays open for rechecks. Configure a [watch policy](docs/CI.md#stop-ci-on-a-change)
 to stop CI on a newly available candidate or an overdue mitigation.
 
+With a base checkout, review [npm supply chain changes](docs/CI.md#review-npm-lock-changes-before-a-cve)
+even when no advisory matches. A new install script, a changed source or
+different integrity for the same release can stop the pull request check.
+
 The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.
 Provide SPDX or CycloneDX from a build, and optionally

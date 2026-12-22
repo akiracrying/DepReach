@@ -19,7 +19,7 @@ from scripts.inventory import target_environment
 from scripts.mitigations import validate_policy
 from scripts.package_metadata import _compatible_tags
 from scripts.polyglot import _cdx_package
-from scripts.remediation import build_plan
+from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.scan_summary import atomic_output, write_json
 from scripts.watch_events import compare_project, previous_mitigations, severity
 
@@ -205,6 +205,11 @@ def _release_status(registry, provider, target, python_version):
             return "release_identity_mismatch"
         if release.get("yanked") is not False:
             return "release_yanked_or_unknown"
+    elif target.type == "golang":
+        if release.get("Path") != name or release.get("Version") != version:
+            return "release_identity_mismatch"
+        if not (release.get("Sum") and release.get("GoModSum")):
+            return "incomplete_release_metadata"
     elif target.type == "pypi":
         env = target_environment({"python_full_version": python_version})
         _, reason = python_fix._wheel(release, name, version, env, set(_compatible_tags(env)))
@@ -287,7 +292,7 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
             signals.enrich(findings)
         if provider.info.get("update") == "failed":
             gaps.append("database_refresh_failed")
-        plan = build_plan([row for row in findings if row["purl"].startswith(("pkg:pypi/", "pkg:npm/", "pkg:cargo/"))])
+        plan = build_plan([row for row in findings if row["purl"].startswith(PLAN_PREFIXES)])
         checks.extend(_release_checks(report, manifest, plan, registries, provider, gaps))
         write_json(directory / "findings.json", findings)
         write_json(directory / "plan.json", plan)
@@ -389,6 +394,9 @@ def _run(args, output):
         if args.cargo_releases or args.allow_cargo:
             from scripts.cargo_registry import CargoReleases
             registries["cargo"] = CargoReleases(snapshot=args.cargo_releases, network=args.allow_cargo)
+        if args.go_releases:
+            from scripts.go_releases import GoReleases
+            registries["golang"] = GoReleases(args.go_releases.absolute(), outside=(args.previous.absolute(), output))
         stage = "recheck"
         after, checks, events = _recheck(output, before, boms, provider, registries, pending=pending,
                                          mitigations=mitigations, policy=policy, signals=signals)
@@ -440,6 +448,7 @@ def main(argv=None):
     cargo = parser.add_mutually_exclusive_group()
     cargo.add_argument("--cargo-releases", type=Path, help="Local JSON array of crates.io sparse index records")
     cargo.add_argument("--allow-cargo", action="store_true", help="Send crate names to index.crates.io")
+    parser.add_argument("--go-releases", type=Path, help="Local trusted go mod download -json capture")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation policy, required on subsequent rechecks")
     parser.add_argument("--fail-on-event", action="append", default=[], choices=(*ci_html.WATCH_LABELS, "any"),
                         help="Exit 1 for matching changes in this recheck. Repeat to select more kinds.")

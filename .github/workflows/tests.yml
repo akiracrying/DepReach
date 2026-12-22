@@ -30,6 +30,12 @@ jobs:
       - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
+      - name: Compare Go package imports with a local synthetic module proxy
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
+          test -x "$DEPREACH_GO_SMOKE_BINARY"
+          python -m pytest tests/test_go_native.py -q -rs
       - name: Verify the offline uv resolver with a prepared cache and a synthetic advisory
         if: matrix.python == '3.11'
         run: |

@@ -5,6 +5,24 @@ iteration reads a saved DepReach findings array and produces a **review plan**.
 It does not contact a registry, run project commands, edit packages, open PRs
 or mark findings resolved. AI credentials are unnecessary.
 
+## Go module update plans
+
+For `go.mod` and a [captured package list](CI.md#go-package-imports),
+look for `plan.json` in the project directory. A stable, newer fix hint
+in the same major version can produce a review candidate. DepReach
+normalizes the optional `v` on the hint and checks the module's major
+version suffix. Unresolved version evidence, conflicting hints or a
+reported finding for the target prevent a recommendation.
+
+Follow `instances[].root_dependency` to the first imported module.
+Several imported packages from the same module can belong to a direct
+dependency. An indirect declaration in `go.mod` alone cannot establish
+its parent. Use the recorded package path to choose what to update.
+Confirm the [selected versions](https://go.dev/ref/mod#minimal-version-selection)
+in a trusted build, run tests and rescan the resulting package list.
+The plan itself is read-only. You can [track a candidate release](CI.md#recheck-go-module-availability)
+using a saved download receipt.
+
 ## Trace Python pins
 
 When `requirements.in` sits beside `requirements.txt`, CI can follow a

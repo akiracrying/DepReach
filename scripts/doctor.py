@@ -21,6 +21,8 @@ def _inventory(path, version, lookup):
                   "reasons": sorted(set(coverage["reasons"]))}
         if "pin_graph" in coverage:
             result["pin_graph"] = coverage["pin_graph"]
+        if "go_imports" in coverage:
+            result["go_imports"] = coverage["go_imports"]
         return result
     except Exception:
         # Never output exception text or an untrusted file name.
@@ -71,6 +73,11 @@ def _preflight(args):
             hints.append("Check the unreadable or malformed dependency inputs before scanning.")
         if any(project["status"] == "empty" for project in projects):
             hints.append("At least one input has no exact package versions for the selected environment.")
+        if any(project.get("provider") == "gomod" for project in projects):
+            hints.append("Go module requirements are lower bounds. For import paths, scan a separate "
+                         "go-deps.json from go list -deps -json in your trusted build.")
+        if any("go_imports" in p and p["completeness"] != "complete" for p in projects):
+            hints.append("Check Go export errors, missing imports and replacements in the build environment.")
         graph_states = {p["pin_graph"]["status"] for p in projects if "pin_graph" in p}
         if "not_requested" in graph_states and args.releases is None:
             hints.append("Supply --releases with trusted PyPI metadata to trace requirements.in to pinned versions.")
@@ -107,6 +114,9 @@ def _display(report):
         if "pin_graph" in item:
             graph = item["pin_graph"]
             print(f"       Python graph · {graph['status']} · {graph['reachable']} of {graph['pins']} pins linked")
+        if imports := item.get("go_imports"):
+            print(f"       Go imports · {imports['connected_packages']} of {imports['external_packages']} "
+                  f"packages linked · {imports['missing_imports']} missing imports")
     check = report["autofix"]
     print(f"Draft profile  {check['profile'] or 'read-only'} · {check['reason']} · tests not run")
     for hint in report["hints"]:

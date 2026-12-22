@@ -55,8 +55,10 @@ def _choice(value, choices):
     return value if isinstance(value, str) and value in choices else "unknown"
 
 
-def _version(value):
+def _version(value, ecosystem=None):
     # No package names, source identifiers, hashes or local version tags.
+    if ecosystem == "golang":
+        return value if isinstance(value, str) and re.fullmatch(r"v[0-9]{1,5}(?:\.[0-9]{1,5}){2}", value) else None
     return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){0,3}", value) else None
 
 
@@ -72,14 +74,14 @@ def _packet(project, action, proposal, item, risks, checks):
         facts.append({"id": f"e{len(facts) + 1}", "kind": kind, "value": values})
 
     pkg = PackageURL.from_string(action["purl"])
-    if pkg.type not in ("pypi", "npm", "cargo") or not pkg.version:
+    if pkg.type not in ("pypi", "npm", "cargo", "golang") or not pkg.version:
         raise ValueError("Invalid plan identity")
-    add("candidate", ecosystem=pkg.type, installed_version=_version(pkg.version),
-        candidate_version=_version(action.get("candidate_version")),
+    add("candidate", ecosystem=pkg.type, installed_version=_version(pkg.version, pkg.type),
+        candidate_version=_version(action.get("candidate_version"), pkg.type),
         plan_status=_choice(action["status"], PLAN), advisory_count=_count(action["advisories"]))
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
-    add("inventory", provider=_choice(project.get("provider"), ("pinned_requirements", "npm", "cargo")),
+    add("inventory", provider=_choice(project.get("provider"), ("pinned_requirements", "npm", "cargo", "go-list", "gomod")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
         plain_pin=pkg.type == "pypi" and isinstance(action.get("pin_preview"), dict),

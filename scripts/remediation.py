@@ -10,7 +10,10 @@ from packageurl import PackageURL
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from scripts import go_list
 from scripts.npm_paths import instance_ref
+
+PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/")
 
 # Exclude VDB's unfixed and not-affected sentinels. An affected range alone
 # (especially an inclusive bound) is never an instruction to upgrade.
@@ -23,16 +26,16 @@ def _identity(purl):
     if not isinstance(purl, str):
         raise ValueError("A versioned package URL is required")
     package = PackageURL.from_string(purl)
-    if (package.type not in {"pypi", "npm", "cargo"} or not package.version
+    if (package.type not in {"pypi", "npm", "cargo", "golang"} or not package.version
             or (package.type in {"pypi", "cargo"} and package.namespace)):
-        raise ValueError("A versioned PyPI, npm or Cargo package URL is required")
+        raise ValueError("A versioned PyPI, npm, Cargo or Go package URL is required")
     return package
 
 
 def _release(value, ecosystem):
     if not isinstance(value, str) or len(value) > 80 or not _RELEASE.fullmatch(value):
         return None
-    if ecosystem in {"npm", "cargo"} and value.count(".") != 2:
+    if ecosystem in {"npm", "cargo", "golang"} and value.count(".") != 2:
         return None
     return Version(value)
 
@@ -51,13 +54,41 @@ def _version_key(package):
     return package.version
 
 
+def _go_module(package):
+    """Keep broad SBOM identities visible, but require a valid external module for advice."""
+    if package.type != "golang" or not package.namespace or package.qualifiers or package.subpath:
+        return None
+    module = package.namespace + "/" + package.name
+    if (not go_list._path(module) or "+" in module or not go_list._HOST.fullmatch(module.partition("/")[0])
+            or not go_list._version(module, package.version)):
+        return None
+    return module
+
+
+def _go_hint(package, hint):
+    module = _go_module(package)
+    if not module or not isinstance(hint, str):
+        return None
+    current = _release(package.version[1:], "golang")
+    plain = hint.removeprefix("v")
+    target = _release(plain, "golang")
+    if (current and target and current.major == target.major and target > current
+            and target not in _SENTINELS and go_list._version(module, "v" + plain)):
+        return "v" + plain
+    return None
+
+
 def version_hint(purl, prefix, hint):
-    """Filter VDB hints to newer, plain releases of the exact queried package."""
+    """Filter advisory hints to newer, plain releases of the exact queried package."""
     try:
         package = _identity(purl)
         source = PackageURL.from_string(prefix)
         if source.version or _package_key(source) != _package_key(package):
             return None
+        if package.type == "golang":
+            if package.to_string() != purl or source.to_string() != prefix:
+                return None
+            return _go_hint(package, hint)
     except (ValueError, TypeError):
         return None
     current = _release(package.version, package.type)
@@ -83,8 +114,70 @@ def _pins(raw):
     return pins
 
 
+def _go_context(manifest, path, ref, purl):
+    """Classify one recorded package path without inventing module graph edges."""
+    steps = path.get("steps")
+    if (path.get("status") != "resolved" or path.get("truncated")
+            or not isinstance(steps, list) or not 1 <= len(steps) <= 64):
+        return {}
+    imports = manifest == "go-deps.json"
+    previous, seen, modules = "depreach:root", set(), {}
+    for step in steps:
+        if not isinstance(step, dict) or step.get("from") != previous:
+            return {}
+        target, value = step.get("to"), step.get("purl")
+        if not isinstance(target, str) or target in seen or not isinstance(value, str):
+            return {}
+        try:
+            package = PackageURL.from_string(value)
+            module = _go_module(package)
+            if not module or package.to_string() != value or modules.setdefault(module, value) != value:
+                return {}
+        except (TypeError, ValueError):
+            return {}
+        if imports:
+            name = target.removeprefix("go-import:")
+            if (name == target or not go_list._path(name)
+                    or not (name == module or name.startswith(module + "/"))):
+                return {}
+        elif not re.fullmatch(r"depreach:gomod:[1-9][0-9]*", target):
+            return {}
+        previous = target
+        seen.add(target)
+    if previous != ref or steps[-1]["purl"] != purl:
+        return {}
+    return {"relationship": "direct" if len(modules) == 1 else "transitive",
+            "root_dependency": steps[0]["purl"], "declaration_group": "imports" if imports else "require",
+            "review_other_parents": any(s.get("alternate_parents") or s.get("omitted_parent_count") for s in steps),
+            "partial": True}
+
+
+def _go_instances(rows, purl):
+    paths, refs = {}, set()
+    for row in rows:
+        current = {ref for ref in row.get("component_refs", []) if isinstance(ref, str) and ref}
+        refs.update(current)
+        name = str(row.get("manifest", "")).split("/")[-1]
+        if name not in ("go-deps.json", "go.mod"):
+            continue
+        for path in row.get("dependency_paths", []):
+            if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
+                continue
+            ref = path["component_ref"]
+            if ref in current and paths.setdefault(ref, (name, path)) != (name, path):
+                paths[ref] = None
+    for ref in sorted(refs):
+        item = {"component_ref": ref, "relationship": "unknown"}
+        if route := paths.get(ref):
+            item.update(_go_context(*route, ref, purl))
+        yield item
+
+
 def _instances(rows, purl):
     """Identify each direct declaration to inspect, even for duplicate PURLs."""
+    if purl.startswith("pkg:golang/"):
+        yield from _go_instances(rows, purl)
+        return
     refs = set()
     paths = {}
     native_refs = {}
@@ -190,13 +283,17 @@ def build_plan(findings, requirements=None):
             continue
         candidate = candidates.pop()
         target = Version(candidate) if package.type == "pypi" else candidate
-        if (identity, target) in groups:
+        if (identity, target) in groups or (package.type == "golang" and (identity, candidate[1:]) in groups):
             action.update(status="candidate_has_findings",
                           next_action="Review the findings for this target version before considering it.")
             continue
         action.update(status="review_candidate", candidate_version=candidate,
                       next_action="Verify the release and constraints, re-resolve, run tests and rescan every instance.")
-        if any(i["relationship"] == "transitive" for i in action["instances"]):
+        if package.type == "golang":
+            action["next_action"] = ("Recheck the selected Go build list and verify the release. "
+                                     "Update go.mod and go.sum in a trusted build, run tests, "
+                                     "re-export the dependency graph and rescan.")
+        elif any(i["relationship"] == "transitive" for i in action["instances"]):
             action["next_action"] = ("Check each root dependency for an update that selects this leaf. "
                                      "Rebuild the lockfile, test and rescan all copies.")
         if requirements is not None and package.type == "pypi":

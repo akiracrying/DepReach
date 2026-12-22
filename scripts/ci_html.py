@@ -129,7 +129,8 @@ def _sources(summary, *, risk_sources=None):
     for purpose, source in [("Advisories", summary.get("advisories", {})),
                             *(("Releases", item) for item in summary.get("releases", {}).values())]:
         name = source.get("source")
-        label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm", "cargo": "crates.io"}.get(name, "Unknown")
+        label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm",
+                 "cargo": "crates.io", "go": "Go modules"}.get(name, "Unknown")
         parts.append(f'<div class="source"><strong>{purpose} · {label}</strong> {_tag(source.get("mode"))}')
         if source.get("update"):
             parts.append(' Database refresh ' + _tag(source["update"]))
@@ -265,6 +266,10 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
              f'<p class="sub">{_reasons(reasons)}</p></div>'
              f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
+        if imports := project.get("go_imports"):
+            parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
+                         f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
+                         f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
         graph = project.get("pin_graph")
         if graph:
             parts.append(f'<p>Python dependency graph {_tag(graph["status"])} · '
@@ -369,15 +374,24 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
-    body.append('<div class="label">Dependency evidence</div>')
+    is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")
+    if is_go_list:
+        body.append('<div class="label">Go package imports</div>'
+                    '<p>These imports lead to a module version listed in an advisory. '
+                    'Calls to affected functions were not assessed.</p>')
+    else:
+        body.append('<div class="label">Dependency evidence</div>')
     paths = row.get("installation_paths", row.get("dependency_paths", []))
     for path in paths[:10]:
         steps = path.get("steps", [])
-        explanation = " → ".join(_text(step["purl"], 180) for step in steps[:24]) if steps else _reasons(path["reasons"])
+        if is_go_list and steps:
+            explanation = " → ".join(_text(step["to"].removeprefix("go-import:"), 180) for step in steps[:24])
+        else:
+            explanation = " → ".join(_text(step["purl"], 180) for step in steps[:24]) if steps else _reasons(path["reasons"])
         if len(steps) > 24 or path.get("truncated"):
             explanation += " → …"
-        body.append(f'<div class="path"><code>{explanation}</code><br>'
-                    f'<small>{_text(path["component_ref"])}</small></div>')
+        identity = row["purl"] if is_go_list and steps else path["component_ref"]
+        body.append(f'<div class="path"><code>{explanation}</code><br><small>{_text(identity)}</small></div>')
     if not paths:
         body.append('<p>Path unavailable</p>')
     if len(paths) > 10:

@@ -22,6 +22,7 @@ except ImportError:  # Python 3.10
 PROVIDERS = {
     "Cargo.lock": "cargo", "composer.lock": "composer", "packages.lock.json": "nuget",
     "go.mod": "gomod", "Gemfile.lock": "bundler", "gradle.lockfile": "gradle",
+    "go-deps.json": "go-list",
     "bom.json": "cyclonedx", "sbom.json": "cyclonedx", "cyclonedx.json": "cyclonedx",
     "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
 }
@@ -85,8 +86,8 @@ class _Inventory:
         if not include_dev and provider not in {"composer", "pub"}:
             self.reasons.add("dev_scope_not_distinguishable")
 
-    def add(self, package, **properties):
-        ref = f"depreach:{self.provider}:{len(self.components) + 1}"
+    def add(self, package, *, ref=None, **properties):
+        ref = ref or f"depreach:{self.provider}:{len(self.components) + 1}"
         row = {"type": "library", "bom-ref": ref, "purl": package.to_string(),
                "name": package.name, "version": package.version}
         if package.namespace:
@@ -155,6 +156,12 @@ def read_lock(path: Path, *, include_dev=True):
         elif provider == "cargo":
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
+        if provider == "go-list":
+            from scripts import go_graph, go_list
+            metrics = go_graph.project(inventory, go_list.parse(data), _ROOT)
+            result = inventory.export(raw)
+            result["depreach"].update(evidence="go_package_imports", go_imports=metrics)
+            return result
         _READERS[provider](inventory, data)
     except RecursionError as exc:
         raise ValueError("Dependency inventory nesting limit exceeded") from exc

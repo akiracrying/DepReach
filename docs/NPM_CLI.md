@@ -4,8 +4,32 @@ Build a private npm archive from the same checked universal wheel used by
 Python consumers. The archive has no lifecycle scripts. It includes a Node
 launcher and the DepReach wheel. It has no public registry name.
 
-The prototype requires Node 22 or later, Python 3.11 and
-[uv](https://docs.astral.sh/uv/guides/tools/) installed on the runner.
+Use Node 22 or later. Choose an installed Python environment or uv.
+
+## Run with an existing Python environment
+
+Set `DEPREACH_PYTHON` to the absolute path of a trusted CPython 3.10–3.12
+virtual environment's interpreter, outside the application and any
+`node_modules` tree. Install the exact wheel and its dependencies in that
+environment in advance. An [offline bundle](OFFLINE.md) can provision it.
+
+```bash
+export DEPREACH_PYTHON=/opt/scanner/bin/python
+./node_modules/.bin/depreach doctor . --advisories /data/osv.json
+./node_modules/.bin/depreach ci . --offline --advisories /data/osv.json
+```
+
+The launcher verifies the bundled wheel SHA-256, runtime source files,
+resources and installed metadata before dispatch. Editable installs
+are unsupported. The Python process starts in isolation with site startup
+hooks disabled. A missing interpreter or mismatched installation exits 4
+without a fallback installation. Prepare the `node` extra for reviewed
+JavaScript and TypeScript targets.
+
+## Run with uv
+
+Leave `DEPREACH_PYTHON` unset and provide Python 3.11 and
+[uv](https://docs.astral.sh/uv/guides/tools/) on the runner.
 The launcher verifies the bundled wheel's SHA-256, then calls `uv tool run`
 in an isolated environment. On first use uv can fetch Python dependencies
 from configured package indexes. The launcher disables Python downloads

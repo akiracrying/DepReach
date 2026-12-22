@@ -23,7 +23,7 @@ PROVIDERS = {
     "Cargo.lock": "cargo", "composer.lock": "composer", "packages.lock.json": "nuget",
     "go.mod": "gomod", "Gemfile.lock": "bundler", "gradle.lockfile": "gradle",
     "bom.json": "cyclonedx", "sbom.json": "cyclonedx", "cyclonedx.json": "cyclonedx",
-    "spdx.json": "spdx",
+    "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -82,7 +82,7 @@ class _Inventory:
         self.components = []
         self.edges = defaultdict(set)
         self.reasons = set()
-        if not include_dev and provider != "composer":
+        if not include_dev and provider not in {"composer", "pub"}:
             self.reasons.add("dev_scope_not_distinguishable")
 
     def add(self, package, **properties):
@@ -145,7 +145,7 @@ def read_lock(path: Path, *, include_dev=True):
         raise ValueError("Dependency inventory exceeds 16 MiB")
     data = raw.decode("utf-8-sig")
     try:
-        if provider in ("composer", "nuget", "cyclonedx", "spdx"):
+        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift"):
             data = _object(json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_constant))
             if provider == "cyclonedx" and (path.name in {"sbom.json", "bom.json"} or path.name.endswith(".sbom.json")):
                 if "spdxVersion" in data or "sbom" in data:
@@ -438,6 +438,10 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
+    if package.type in ("pub", "swift"):
+        from scripts.osv import mobile_coordinate
+        if not mobile_coordinate(package._replace(version=version)):
+            return None
     if package.type == "pypi" and version:
         try:
             Version(_string(version))
@@ -515,5 +519,16 @@ def _spdx(inv, data):
     read_spdx(inv, data)
 
 
-_READERS = {"cargo": _cargo, "composer": _composer, "nuget": _nuget, "spdx": _spdx,
+def _pub(inv, data):
+    from scripts.pub_lock import read_pub
+    read_pub(inv, data)
+
+
+def _swift(inv, data):
+    from scripts.swift_lock import read_swift
+    read_swift(inv, data)
+
+
+_READERS = {"pub": _pub, "swift": _swift,
+            "cargo": _cargo, "composer": _composer, "nuget": _nuget, "spdx": _spdx,
             "gomod": _gomod, "gradle": _gradle, "bundler": _bundler, "cyclonedx": _cyclonedx}

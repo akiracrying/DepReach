@@ -91,6 +91,9 @@ def _source_hashes(files):
               "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
               "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
               "scripts/watch_events.py", "scripts/spdx.py",
+              "scripts/risk.py", "scripts/risk_data.py", "scripts/risk_fetch.py",
+              "scripts/python_reviewed.py", "scripts/python_wheel_sources.py", "scripts/python_witness.py",
+              "scripts/review_catalog.py", "scripts/pub_lock.py", "scripts/swift_lock.py",
               "scripts/node_reviewed.py", "scripts/npm_cli.cjs"} <= files.keys(),
              "Distribution is missing runtime files")
     return {path: hashlib.sha256(data).hexdigest() for path, data in files.items()

@@ -180,6 +180,8 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
+| `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Transitive parents remain unknown |
+| `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps |
 | `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded |
 | `pom.xml` | Maven declarations including simple local properties and managed versions. Parent inheritance, mediation and imported BOMs can change the resolved set |
 | `packages.config`, `*.csproj`, `*.fsproj`, `*.vbproj` | NuGet declarations. Project references require a single exact version such as `[1.2.3]`. A sibling NuGet lock takes precedence over project files |
@@ -213,9 +215,18 @@ A complete inventory here means coverage of the modeled input. The scanner
 does not certify the deployed runtime. Findings use `unsupported` with
 `is_reachable: null`. The [Python source analysis](PYTHON_REACHABILITY.md)
 command is separate and should run only on a trusted checkout.
-For npm, the [reviewed target mode](NPM.md#reviewed-targets) optionally
-adds version-specific static evidence. The policy still checks all
-matching advisory versions.
+The [npm](NPM.md#reviewed-targets) and [Python](PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci)
+review modes optionally add version-specific static evidence. The policy
+still checks all matching advisory versions.
+
+The [Pub](https://raw.githubusercontent.com/package-url/purl-spec/main/types/pub-definition.json)
+and [Swift](https://raw.githubusercontent.com/package-url/purl-spec/main/types/swift-definition.json)
+package URLs carry the identities used for rechecks. When choosing `--source osv`,
+remember that [SwiftURL package names](https://ossf.github.io/osv-schema/)
+include the GitHub owner and repository, even for private libraries.
+DepReach constructs `https://github.com/OWNER/REPOSITORY` from the
+accepted components. Use a local snapshot or VDB if this must stay private.
+The scanner never follows the repository URL.
 
 ### Installed Python versions
 
@@ -259,6 +270,59 @@ and return an error. Explicit
 versions and supported ranges are checked separately. Unsupported ordering,
 inconsistent aliases and missing package identities produce gaps. An empty
 test dataset cannot establish that dependencies are safe.
+
+## Prioritize findings with KEV and EPSS
+
+These inputs are optional. [CISA KEV](https://github.com/cisagov/kev-data)
+records CVEs known to have been exploited. [FIRST EPSS](https://www.first.org/epss/faq)
+estimates the probability that a published CVE will see exploitation
+activity in the next 30 days. The percentile ranks that score relative to
+other scores. Neither signal establishes a call path or exploitation in
+your application.
+
+```bash
+depreach ci work --offline --advisories trusted/osv.json \
+  --kev trusted/known_exploited_vulnerabilities.json \
+  --epss trusted/epss_scores.csv.gz --fail-on-kev --output reports/prioritized
+```
+
+Keep the approved inputs outside the scanned checkout. The GitHub Action
+accepts absolute `kev` and `epss` paths. Use a KEV JSON catalog with a
+valid record count and a [daily EPSS CSV](https://www.first.org/epss/data)
+with the model version and score date header. A single gzip member with
+the `.gz` suffix is also supported. The scanner records dates, SHA-256
+hashes and record counts. Invalid files and future dates stop the scan.
+
+For fresh data, `--fetch-kev` or `--fetch-epss` requests the entire
+corresponding file from the CISA GitHub mirror or FIRST's daily download
+host. These requests send no package or CVE list. The EPSS URL can redirect
+once to a dated file on the same host. Its date must agree with the file
+header. Download options conflict with `--offline` and a local file for
+the same source. Package advisory and release lookups have their own
+network settings.
+
+```bash
+depreach init . --action-sha "$DEPREACH_ACTION_SHA" --autofix --daily \
+  --new-only --fetch-kev --fetch-epss --fail-on-kev --fail-on high
+```
+
+The read-only workflow blocks a new KEV match or a new finding at the
+severity threshold. This includes additional npm installations. A separate
+generated update job keeps the signals but disables those two gates to
+attempt repairs. No EPSS threshold is applied. Use `--risk-max-age-days`
+to override the 14-day UTC limit. With `--fail-on-kev` a stale KEV file
+returns code 3. `--require-complete` also rejects stale data, unmapped
+findings or missing EPSS scores when those inputs are enabled.
+
+Open `index.html` and filter by KEV to inspect listed findings. JSON and
+SARIF keep the matching CVEs and dates. For an advisory with several CVE
+aliases, the report shows the highest available EPSS and that CVE's
+percentile. A missing score remains unknown. The report counts findings
+without mapped CVEs separately. A CVE absent from one KEV snapshot may
+still pose a risk.
+
+Watch accepts the same snapshot options. Supply them again to refresh the
+signals. It does not import historical scores or CI policy from old reports.
 
 ## Policies and artifacts
 

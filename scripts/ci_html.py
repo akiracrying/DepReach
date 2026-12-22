@@ -61,6 +61,10 @@ code,.mono{font:13px/1.6 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;
 input,select{background:white;color:var(--ink);padding:10px 12px;border-radius:7px;border:1px solid #b6c6d6;font:inherit}
 input{flex:1;min-width:180px}input:focus,select:focus,summary:focus-visible{outline:3px solid #9eddd5}
 .filters{margin:14px 0}.section{margin-top:28px}summary .tag{margin:0 6px}
+.filters label{display:flex;align-items:center;gap:8px;cursor:pointer}
+#kev-only{flex:none;min-width:0;width:17px;height:17px;margin:0;accent-color:var(--teal)}
+#risk-summary .sub,.risk-detail{margin-top:8px}.risk-detail{border-left:3px solid var(--line);padding-left:12px}
+.finding[data-kev="listed"] .kev{background:#ffe5e3;color:#9e2829}
 .watch-event,.unconfirmed-finding{display:grid;grid-template-columns:1fr 1.4fr;gap:12px}
 .watch-event code,.unconfirmed-finding code{display:block}
 .watch-event strong{color:var(--teal)}.watch-event[data-kind="mitigation_expired"] strong{color:#925315}
@@ -74,6 +78,7 @@ main,header>div{padding:16px}.filters{gap:7px}.filters>*{width:100%}.body,summar
 _SCRIPT = """
 const search = document.getElementById('search');
 const level = document.getElementById('level');
+const kevOnly = document.getElementById('kev-only');
 const cards = Array.from(document.querySelectorAll('.finding'), card => ({
   card, text: card.textContent.toLowerCase()
 }));
@@ -81,7 +86,8 @@ function filter(){
   let count = 0;
   const query = search.value.toLowerCase().trim();
   for(const {card, text} of cards){
-    const show = (!level.value || card.dataset.level===level.value) && text.includes(query);
+    const show = (!level.value || card.dataset.level===level.value) && text.includes(query)
+      && (!kevOnly || !kevOnly.checked || card.dataset.kev==='listed');
     card.hidden = !show;
     if(show) count++;
   }
@@ -91,6 +97,7 @@ function filter(){
 if(search && level){
   search.addEventListener('input', filter);
   level.addEventListener('change', filter);
+  if(kevOnly) kevOnly.addEventListener('change', filter);
   filter();
 }
 """
@@ -117,7 +124,7 @@ def _hash(content):
     return base64.b64encode(hashlib.sha256(content.encode()).digest()).decode()
 
 
-def _sources(summary):
+def _sources(summary, *, risk_sources=None):
     parts = ['<details class="sources"><summary>Data sources</summary><div class="body">']
     for purpose, source in [("Advisories", summary.get("advisories", {})),
                             *(("Releases", item) for item in summary.get("releases", {}).values())]:
@@ -133,6 +140,12 @@ def _sources(summary):
         if source.get("sha256"):
             parts.append(f'<code>SHA-256 · {_text(source["sha256"])}</code>')
         parts.append('</div>')
+    for key, label in (("kev", "CISA KEV"), ("epss", "FIRST EPSS")):
+        if source := (risk_sources or {}).get(key):
+            parts.append(f'<div class="source"><strong>{label}</strong> · {_text(source.get("records"))} records'
+                         f'<p>Snapshot date · {_text(source.get("date"))} · Age in days · {_text(source.get("age_days"))}'
+                         f' · Version · {_text(source.get("version"))}</p>'
+                         f'<code>SHA-256 · {_text(source.get("sha256"))}</code></div>')
     return "".join(parts) + '</div></details>'
 
 
@@ -288,14 +301,55 @@ def _decision(row, risk, proposal, applied):
             f'<div><small>Checkout</small>{_tag(written)}</div></div>')
 
 
+def _percentage(value):
+    if type(value) in (float, int) and 0 <= value <= 1:
+        return f"{value * 100:.6g}%" if value else "0%"
+    return None
+
+
+def _risk_display(signals):
+    """Keep CVE-level evidence distinct from the update decision and static paths."""
+    if not signals:
+        return "", "", ""
+    kev, epss = signals["kev"], signals["epss"]
+    badges, detail = [], []
+    cves = signals["cves"]
+    if cves:
+        mapped = ", ".join(_text(cve, 80) for cve in cves[:5])
+        detail.append(f'<p>Mapped CVEs · {mapped}{"…" if len(cves) > 5 else ""}</p>')
+    else:
+        detail.append("<p>No mapped CVE</p>")
+    status = kev.get("status")
+    if status not in ("listed", "not_listed", "unknown", "not_checked"):
+        status = "unknown"
+    if status != "not_checked":
+        badges.append(f'<span class="tag kev">KEV {_words(status)}</span>')
+    if status == "listed":
+        for match in kev["matches"][:5]:
+            detail.append(f'<p>KEV · {_text(match.get("cve"), 80)} · Added {_text(match.get("date_added"), 32)}</p>')
+        if len(kev["matches"]) > 5:
+            detail.append("<p>Showing 5 KEV matches. See findings.json for the full list.</p>")
+    if epss.get("status") != "not_checked":
+        score = _percentage(epss.get("max_probability")) if epss.get("status") == "scored" else None
+        if score and epss.get("cve"):
+            percentile = _percentage(epss.get("percentile")) or "unknown"
+            detail.append(f'<p>Highest EPSS · {_text(epss["cve"], 80)} · {score} probability'
+                          f' · Percentile · {percentile} · CVEs scored · {_text(epss.get("scored"))}</p>')
+        else:
+            score = "unknown"
+        badges.append(f'<span class="tag epss">EPSS {score}</span>')
+    return f' data-kev="{status}"', " ".join(badges), '<div class="risk-detail">' + "".join(detail) + '</div>'
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
         level = "UNKNOWN"
     title = f'{_text(row.get("package"))} <code>{_text(row.get("installed_version"))}</code>'
-    body = [f'<details class="finding" data-level="{level}"><summary>{_tag(level)} {title} '
-            f' · {_text(row.get("cve"))}</summary><div class="body">',
-            f'<code>{_text(row["manifest"])}</code><p>{_text(row.get("description", ""), 4096)}</p>']
+    attrs, badges, evidence = _risk_display(None if recheck else row.get("risk"))
+    body = [f'<details class="finding" data-level="{level}"{attrs}><summary>{_tag(level)} {title} '
+            f' · {_text(row.get("cve"))}{badges}</summary><div class="body">',
+            f'<code>{_text(row["manifest"])}</code><p>{_text(row.get("description", ""), 4096)}</p>', evidence]
     if recheck:
         body.append('<div class="label">Saved package identity</div>' + f'<code>{_text(row["purl"])}</code>')
         if risk and risk.get("candidate_version"):
@@ -406,8 +460,31 @@ def _watch_overview(parts, summary, watch):
         parts.append('</div></section>')
 
 
+def _risk_overview(parts, signals, new_only):
+    sources = signals["sources"]
+    parts.append('<section id="risk-summary" class="panel"><div class="bar">')
+    if signals.get("coverage"):
+        parts.append(f'<span>CVE coverage {_tag(signals["coverage"])}</span>')
+    for key, label in (("kev", "KEV matches"), ("epss", "Findings with EPSS")):
+        if key in sources:
+            parts.append(f'<span>{label} <strong>{_text(signals[key + "_findings"])}</strong></span>')
+            if sources[key].get("stale"):
+                parts.append(f'<span class="tag partial">{key.upper()} snapshot is stale</span>')
+    parts.append(f'<span>Without a mapped CVE <strong>{_text(signals["unmapped_findings"])}</strong></span>')
+    if signals.get("missing_scores"):
+        parts.append(f'<span>Missing EPSS scores <strong>{_text(signals["missing_scores"])}</strong></span>')
+    if signals.get("fail_on_kev"):
+        state = "triggered" if signals.get("triggered") else "not_triggered"
+        scope = " for new findings and instances" if new_only else ""
+        parts.append(f'<span>KEV policy{scope} {_tag(state)}</span>')
+    parts.append('</div><p class="sub">Counts cover all findings. KEV and EPSS help prioritize review. '
+                 'They do not establish reachability.</p></section>')
+
+
 def _ci_overview(parts, summary, applied):
+    signals = summary.get("risk") or {}
     policy = "triggered" if summary["policy"]["triggered"] else summary["policy"]["fail_on"]
+    policy_label = "Severity policy" if signals.get("fail_on_kev") else "Policy"
     parts.append('<p class="sub">Version matches in the original inputs. Runtime reachability was not assessed.</p>'
                  '<div class="stats">')
     for label, count in (("Scanned inputs", summary["projects_scanned"]), ("Versions checked", summary["versions_checked"]),
@@ -419,7 +496,7 @@ def _ci_overview(parts, summary, applied):
         draft += f' #{_text(delivery["pull_request"])}'
     if delivery.get("reason"):
         draft += ' · ' + _words(delivery["reason"])
-    parts.append(f'</div><div class="bar"><span>Policy {_tag(policy)}</span>'
+    parts.append(f'</div><div class="bar"><span>{policy_label} {_tag(policy)}</span>'
                  f'<span>Application tests {_tag(summary.get("verification", "not_run"))}</span>'
                  f'<span>Files written {_tag(len(applied))}</span><span>Draft PR {draft}</span></div>')
     if checks := summary.get("python_checks") or summary.get("node_checks"):
@@ -428,7 +505,9 @@ def _ci_overview(parts, summary, applied):
     reasons = summary.get("verification_reasons")
     if isinstance(reasons, list) and reasons:
         parts.append(f'<p class="verification-reasons">Verification stopped · {_reasons(reasons)}</p>')
-    parts.append(_sources(summary))
+    if signals:
+        _risk_overview(parts, signals, summary["policy"].get("new_only"))
+    parts.append(_sources(summary, risk_sources=signals.get("sources")))
     if summary.get("comparison"):
         comparison = summary["comparison"]
         parts.append('<div class="panel">Compared with base · ' + ' · '.join(
@@ -479,11 +558,15 @@ def write_report(output, summary, rows, *, watch=None):
     if rows:
         note = ("SARIF includes only current findings. Verify any update on a fresh checkout." if recheck else
                 "Original risks remain open here, even after a successful proposal rescan or write.")
+        kev_filter = ""
+        if not recheck and (summary.get("risk") or {}).get("kev_findings"):
+            kev_filter = '<label><input id="kev-only" type="checkbox">KEV matches only</label>'
         parts.append(f'<p class="sub">{note}</p>'
                      '<div class="filters"><input type="search" id="search" aria-label="Search findings" '
                      'placeholder="Search by package, advisory or file"><select id="level" aria-label="Severity">'
                      '<option value="">All severities</option><option>CRITICAL</option><option>HIGH</option>'
-                     '<option>MEDIUM</option><option>LOW</option><option>UNKNOWN</option></select></div>'
+                     '<option>MEDIUM</option><option>LOW</option><option>UNKNOWN</option></select>'
+                     f'{kev_filter}</div>'
                      '<p id="no-match" class="panel" hidden>No displayed findings match these filters.</p>')
     elif recheck and summary["unconfirmed"]:
         parts.append('<p class="panel">All earlier unconfirmed findings remain open. See the list above.</p>')

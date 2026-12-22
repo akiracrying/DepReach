@@ -6,11 +6,8 @@ No module, registry path or reference in a record is opened here.
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import stat
-from urllib.parse import urlsplit
 
 from packageurl import PackageURL
 
@@ -18,15 +15,13 @@ from scripts.node_entrypoints import MAX_DEPTH, MAX_ENTRIES, MAX_PATHS
 from scripts.node_resolution import MAX_SOURCE_FILE_BYTES
 from scripts.npm_inventory import VERSION
 from scripts.npm_paths import instance_ref
-from scripts.polyglot import _invalid_constant, _unique
+from scripts.review_catalog import _ID, _SHA, _exact, _reference, _text, read_catalog
 
 
 MAX_BYTES = 1024 * 1024
 MAX_TARGETS = 2048
 MAX_WITNESSES = 16
 MAX_EVIDENCE_BYTES = 128 * 1024
-_SHA = re.compile(r"[a-f0-9]{64}")
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.]*-[A-Za-z0-9][A-Za-z0-9:_.-]*")
 _FUNCTION = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*")
 _PART = re.compile(r"[A-Za-z0-9_@.~+$-]+")
 _PACKAGE = re.compile(r"(?:@[A-Za-z0-9_~-][A-Za-z0-9_.~-]*/)?[A-Za-z0-9_~-][A-Za-z0-9_.~-]*")
@@ -50,11 +45,6 @@ class _Target:
 class ReviewedCatalog:
     sha256: str
     targets: tuple[_Target, ...]
-
-
-def _text(value, limit, pattern=None):
-    return (isinstance(value, str) and 0 < len(value) <= limit and value.isprintable()
-            and value == value.strip() and (pattern is None or bool(pattern.fullmatch(value))))
 
 
 def _relative(value):
@@ -81,45 +71,13 @@ def _package(purl):
     return None
 
 
-def _reference(url):
-    if not _text(url, 1024) or not url.isascii() or not url.startswith("https://") or " " in url or "\\" in url:
-        return False
-    try:
-        parts = urlsplit(url)
-        return bool(parts.hostname and parts.username is None and parts.password is None and parts.port in {443, None}
-                    and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
-                            for label in parts.hostname.split(".")))
-    except ValueError:
-        return False
-
-
-def _exact(value, fields):
-    return isinstance(value, dict) and len(value) == len(fields) and value.keys() == fields
-
-
 def _offset(value, minimum=0):
     return type(value) is int and minimum <= value <= MAX_SOURCE_FILE_BYTES
 
 
 def load_reviewed(path: Path) -> ReviewedCatalog:
     """Load one explicitly selected review document. Reference URLs are provenance only."""
-    path = Path(path).absolute()
-    for location in (*reversed(path.parents), path):
-        info = location.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError("Linked reviewed npm catalog")
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES:
-        raise ValueError("Expected bounded regular reviewed npm catalog")
-    with path.open("rb") as stream:
-        if not os.path.samestat(info, os.fstat(stream.fileno())):
-            raise ValueError("Reviewed npm catalog changed")
-        raw = stream.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES:
-        raise ValueError("Reviewed npm catalog size limit exceeded")
-    try:
-        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique, parse_constant=_invalid_constant)
-    except (ValueError, RecursionError):
-        raise ValueError("Invalid reviewed npm JSON") from None
+    data, raw = read_catalog(path, max_bytes=MAX_BYTES)
     if (not _exact(data, {"schema_version", "targets", "review"})
             or type(data["schema_version"]) is not int or data["schema_version"] != 1
             or not isinstance(data["targets"], list) or not 1 <= len(data["targets"]) <= MAX_TARGETS):

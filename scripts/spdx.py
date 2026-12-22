@@ -11,7 +11,7 @@ _DOCUMENT = "SPDXRef-DOCUMENT"
 _MAX_PACKAGES = 50_000
 _MAX_RELATIONSHIPS = 100_000
 _MAX_REFS = 128
-_TYPES = {"cargo", "composer", "gem", "golang", "maven", "npm", "nuget", "pypi"}
+_TYPES = {"cargo", "composer", "gem", "golang", "maven", "npm", "nuget", "pypi", "pub", "swift"}
 _PREFIXES = {"golang": "go", "gem": "rubygems", "cargo": "crates.io", "composer": "packagist"}
 
 
@@ -46,9 +46,9 @@ def _coordinate(row, locator):
         if kind in {"gem", "maven", "composer", "nuget"} and not _VERSION.fullmatch(
                 package.version.removeprefix("v")):
             return None
-        if namespace and kind not in {"golang", "npm", "maven", "composer"}:
+        if namespace and kind not in {"golang", "npm", "maven", "composer", "swift"}:
             return None
-        if namespace and kind != "golang" and "/" in namespace:
+        if namespace and kind not in {"golang", "swift"} and "/" in namespace:
             return None
         if namespace and (("@" in namespace) != (kind == "npm")):
             return None

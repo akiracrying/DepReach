@@ -116,6 +116,11 @@ def _reviewed_chain(finding, witness):
             or not isinstance(ref, str) or not isinstance(refs, list) or len(refs) > 1024 or ref not in refs
             or not witness.get("purl") or witness["purl"] != finding.get("purl")):
         return ""
+    python = finding["reviewed_static_evidence"].get("scope") == "reviewed_python_static_paths"
+    if python and (not ref.startswith("python:") or refs != [ref]
+                   or not isinstance(witness["purl"], str) or not witness["purl"].startswith("pkg:pypi/")):
+        return ""
+    previous = None
     path = [f'<li>Entry <code>{_reviewed_text(entry)}</code></li>']
     for index, step in enumerate(steps):
         if not isinstance(step, dict) or not isinstance(step.get("target"), dict):
@@ -123,13 +128,25 @@ def _reviewed_chain(finding, witness):
         target = step["target"]
         location, module = target.get("instance"), target.get("relative_file")
         symbol = target.get("symbol") or target.get("qualified_name")
-        if not isinstance(location, str) or not isinstance(module, str) or not isinstance(symbol, str):
-            return ""
         final = index == len(steps) - 1
-        if final and (not location or len(location) > 512 or instance_ref(location) != ref
-                      or target.get("instance_ref") != ref or target.get("purl") != witness["purl"]):
+        if not isinstance(module, str) or not isinstance(symbol, str):
             return ""
-        prefix = _reviewed_text(location) + "/" if location else ""
+        if python:
+            caller = step.get("caller")
+            if (not isinstance(caller, dict) or (index and previous != caller)
+                    or (not index and (caller.get("symbol") != entry or caller.get("purl") is not None))
+                    or (final and target.get("purl") != witness["purl"])):
+                return ""
+            previous = target
+            location = target.get("purl")
+            prefix = _reviewed_text(location) + " · " if location else ""
+        else:
+            if not isinstance(location, str):
+                return ""
+            if final and (not location or len(location) > 512 or instance_ref(location) != ref
+                          or target.get("instance_ref") != ref or target.get("purl") != witness["purl"]):
+                return ""
+            prefix = _reviewed_text(location) + "/" if location else ""
         label = "Reviewed target " if final else ""
         path.append(f'<li>{label}<code>{prefix}{_reviewed_text(module)}</code> · '
                     f'<code>{_reviewed_text(symbol, 288)}</code></li>')
@@ -150,7 +167,8 @@ def _reviewed_static_html(finding):
     label = "unsupported" if state == "unsupported" else "unknown"
     if chain:
         label = "static path"
-    body = [f'<details class="reviewed-static"><summary>Reviewed npm evidence · {label}</summary>',
+    ecosystem = "Python" if evidence.get("scope") == "reviewed_python_static_paths" else "npm"
+    body = [f'<details class="reviewed-static"><summary>Reviewed {ecosystem} evidence · {label}</summary>',
             '<p>Runtime reachability and exploit conditions were not assessed.</p>']
     if chain:
         body.append(chain)

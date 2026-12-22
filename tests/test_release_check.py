@@ -31,6 +31,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
             ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",
              "action_pin", "ci_components", "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
              "action_explain", "explain_html",
+             "npm_fix", "npm_parent", "npm_stable", "ci_proposals",
              "python_reviewed", "python_wheel_sources", "python_witness",
              "python_coverage", "python_covered_lines", "python_test_evidence",
              "review_catalog", "pub_lock", "swift_lock",

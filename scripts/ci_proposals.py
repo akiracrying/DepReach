@@ -141,10 +141,18 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
         raw = path.read_bytes()
         direct = npm_fix.propose_updates(data, raw, plan, **lookups,
                                          node_version=options["node_version"], libc=options["libc"])
+        if direct[1].get("reason") == "non_leaf_package" and len(plan["actions"]) == 1:
+            # Only the two exact releases are needed. Never search for or
+            # substitute a different version to make the child graph fit.
+            from scripts import npm_stable
+            direct = npm_stable.propose_updates(data, raw, plan, **lookups,
+                                                node_version=options["node_version"], libc=options["libc"])
     else:
         raw = data
         direct = python_fix.propose_updates(raw, plan, **lookups, python_version=options["python_version"])
-    if not cargo:
+    if npm and direct[1].get("strategy") == "unchanged_npm_dependencies":
+        updated, evidence = direct
+    elif not cargo:
         updated, evidence = _alternatives(raw, data, plan, options, provider, registry, direct,
                                           npm=npm, candidates=candidates)
     status = evidence["status"]

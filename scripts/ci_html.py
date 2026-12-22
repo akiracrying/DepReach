@@ -500,6 +500,9 @@ def _unconfirmed(row):
 
 def _watch_overview(parts, summary, watch):
     events, pending = watch["events"], summary["unconfirmed"]
+    if summary.get("inventory_precedes_update"):
+        parts.append('<p class="panel">This inventory predates an applied change. '
+                     'Scan the updated checkout to replace it.</p>')
     parts.append('<p id="watch-scope">DepReach rechecked the versions in a saved software bill of materials. '
                  'The checkout was not scanned or changed. No application tests ran and no pull requests '
                  'were created or updated. Runtime reachability was not assessed.</p>'

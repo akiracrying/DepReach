@@ -190,6 +190,10 @@ jobs:
           depreach ci sample --offline --advisories empty.json --releases releases.json -o scan
           python -c "import json; assert json.load(open('scan/summary.json'))['projects'][0]['pin_graph']['status'] == 'resolved'"
           depreach watch scan --offline --advisories empty.json -o rescan
+          mkdir services
+          cp -r rescan services/sample
+          depreach fleet services -o fleet
+          python -c "import json; d=json.load(open('fleet/fleet.json')); assert d['services'][0]['source']=='watch' and d['counts']['available']==1"
           python -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
           depreach-review --help
           python -m scripts.npm_inventory --help
@@ -377,6 +381,8 @@ jobs:
           node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
           python -m tests.test_watch_report reports/watch-ui
           node tests/watch_dom_check.cjs reports/watch-ui
+          python -m tests.test_fleet_ui reports/fleet-ui
+          node tests/fleet_dom_check.cjs reports/fleet-ui
           python -m tests.test_risk_html reports/risk-ui
           node tests/risk_dom_check.cjs reports/risk-ui
           python -m tests.test_explain_view reports/explain-ui

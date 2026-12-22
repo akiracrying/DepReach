@@ -546,6 +546,63 @@ The generator keeps this gate in the pull request job. Use `--new-only`
 to also restrict the severity policy to new findings. Daily, manual and
 draft jobs without a base do not inherit the change gate.
 
+## Compare saved reports across services
+
+Use `fleet` in an aggregation job after collecting the latest trusted
+`ci` or `watch` artifacts. It needs no checkout, model key or network.
+Extract one complete run per directory, for example `runs/api/summary.json`
+and `runs/ui/summary.json` with their original supporting files alongside.
+Choose a new output directory outside the input tree.
+
+```bash
+depreach fleet runs -o fleet-review --expect-service api --expect-service ui \
+  --fail-on high --require-complete
+```
+
+Repeat `--expect-service` for every job you expect. A missing download then
+appears as an unavailable service even when every other job is clean.
+The command includes additional folders. Without an expected list it can
+only assess the folders supplied. Use short labels of up to 63 ASCII
+letters, digits, dots, underscores or hyphens, beginning with a letter
+or digit. Reserved device names, trailing dots, case collisions, links,
+loose files and invalid service reports cannot produce a clean run.
+
+- `index.html` groups the exact versioned package URL and advisory ID.
+  Expand a group to see the service, manifest, installed instance count,
+  candidate and mitigation state. An alias alone cannot merge two groups.
+  The queue prioritizes groups with current findings, recorded KEV listings,
+  highest current severity and number of services. EPSS is the largest
+  recorded current score. Service runs may have different dates and feeds.
+- `fleet.json` holds all accepted rows. `counts.findings` counts current
+  findings per manifest, `counts.groups` includes unconfirmed-only groups,
+  and `counts.kev` and `counts.critical` count current groups. The service
+  section records the input summary digest, original exit code, reported
+  test and draft status and coverage gaps. `summary.md` gives totals only.
+- An update made during a run leaves its original inventory in the report.
+  A subsequent `watch` retains this warning, even after several rechecks.
+  Run `ci` again on the changed checkout. A draft also needs review, merge
+  and deployment before a new inventory can represent the deployed service.
+
+The fleet policy is independent of the original exit codes. A damaged or
+missing service returns **4** while keeping valid sibling results.
+`--require-complete` returns **3** for partial coverage, including applied
+changes awaiting rescan or unconfirmed findings. Otherwise `--fail-on`
+returns **1** for matching current findings (`any`, `high` or `critical`).
+The default `never` is observational. Unknown severity counts for `any`.
+The JSON policy flag still records a match when a higher-priority error wins.
+
+Use immutable artifacts from a trusted source. The reader checks internal
+hashes of inventories, findings and open risks. Replacing an entire run,
+including its summary, is outside that protection. Limit input to 100 services,
+5,000 projects, 20,000 current and unconfirmed rows combined, 32 MiB per JSON
+file and 256 MiB read in total. The HTML marks any display truncation at
+2,000 groups, 5,000 rows or 8 MiB. Keep JSON and HTML private as they include
+service names, package identities and manifest paths.
+
+Try `depreach demo --extended -o example` and
+`depreach fleet example/services -o review` for a disconnected example
+covering four services, six projects and a saved inventory recheck.
+
 ## Recheck without a checkout
 
 ```bash

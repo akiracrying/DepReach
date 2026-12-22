@@ -17,7 +17,7 @@ def test_demo_offline(tmp_path, monkeypatch):
     assert "verification" not in before
     assert (folder / "before/index.html").is_file()
     assert (folder / "after/index.html").is_file()
-    assert not {"index.html", "control-app", "control", "extended-data", "migration", "rust"} & {
+    assert not {"index.html", "control-app", "control", "extended-data", "migration", "rust", "fleet", "services"} & {
         path.name for path in folder.iterdir()
     }
     assert (folder / "example/api/requirements.txt").read_bytes() == b"demo-client==1.0.1\n"

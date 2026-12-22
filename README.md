@@ -16,6 +16,7 @@ Try the complete offline example first, or scan a checkout directly.
 
 ```bash
 depreach demo --extended --output reports/demo
+depreach fleet reports/demo/services --output reports/fleet
 depreach ci /path/to/checkout --output reports/run-1
 depreach watch reports/run-1 --output reports/recheck-1
 ```
@@ -26,6 +27,9 @@ SBOM, inspect a [Rust lock update](docs/AUTOFIX.md#cargo-lock-updates) and
 preview a [Python API change](docs/AUTOFIX.md#python-api-migrations).
 The fourth scenario proposes disabling document previews while the
 application waits for an upstream fix.
+The [fleet overview](docs/CI.md#compare-saved-reports-across-services) combines
+four service reports. Open `reports/fleet/index.html` to see where each
+affected version occurs and which inventories need a fresh scan.
 The demo runs offline without application execution or model credentials.
 Ordinary `depreach demo` keeps the original three-project example.
 

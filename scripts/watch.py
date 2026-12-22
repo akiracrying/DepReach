@@ -116,18 +116,20 @@ def _by_project(findings):
     return result
 
 
-def _load(previous):
+def _load(previous, *, read=None):
     """Validate all report files before contacting a data provider.
 
     A summary hash binds SBOM bytes to this run. This checks consistency, not
     authenticity. Operators must supply their own trusted scan artifacts.
     """
-    summary, digest = _read(previous / "summary.json")
+    read = read or _read
+    summary, digest = read(previous / "summary.json")
     _require(summary["format"] == "depreach.ci" and summary["schema_version"] == 1)
     _require(summary["scope"] == "declarative_inventory" and summary["errors"] == [] and
              summary["status"] in ("scanned", "observed", "incomplete", "policy_failed"))
     _require(summary["coverage"] in ("complete_for_inputs", "partial"))
     _require(isinstance(summary["include_dev"], bool))
+    _require(type(summary.get("inventory_precedes_update", False)) is bool)
     for key in ("python_version", "target_os", "target_cpu", "node_version", "libc"):
         if summary[key] is not None:
             _text(summary[key])
@@ -164,12 +166,12 @@ def _load(previous):
         if project.get("manifest_sha256") is not None:
             _require(re.fullmatch(r"[a-f0-9]{64}", project["manifest_sha256"]))
         _require(0 <= project["versions_checked"] <= len(project["packages"]))
-        bom, checksum = _read(previous / directory / "sbom.json")
+        bom, checksum = read(previous / directory / "sbom.json")
         _require(project["sbom_sha256"] == checksum)
         boms[path], packages[path] = _project_bom(bom, project)
         if project.get("update") in ("proposed", "incomplete_constraints", "requires_wheel_validation"):
             # A CI proposal already disclosed this exact candidate in its report.
-            proposal, _ = _read(previous / directory / "proposal.json")
+            proposal, _ = read(previous / directory / "proposal.json")
             for action in proposal["actions"]:
                 # The candidate was observed even when a later constraint
                 # check prevented applying it. Rechecking it is not a new release.
@@ -181,7 +183,7 @@ def _load(previous):
                     _require(action["purl"] in packages[path])
                     reported.add(_release_id(path, action["purl"], _text(action["target_purl"])))
     _require(summary["versions_checked"] == sum(project["versions_checked"] for project in summary["projects"]))
-    rows, checksum = _read(previous / "findings.json")
+    rows, checksum = read(previous / "findings.json")
     _require(summary.get("findings_sha256", checksum) == checksum)
     _require(isinstance(rows, list) and len(rows) == summary["findings"])
     findings = [_finding(row, packages) for row in rows]
@@ -191,7 +193,7 @@ def _load(previous):
     for project in summary["projects"]:
         path = project["manifest"]
         _require(len(by_project[path]) == project["findings"])
-        risks, checksum = _read(previous / project["artifacts"] / "open-risks.json")
+        risks, checksum = read(previous / project["artifacts"] / "open-risks.json")
         _require(project.get("open_risks_sha256", checksum) == checksum)
         mitigations[path] = previous_mitigations(risks, by_project[path], pending[path],
                                                  legacy="open_risks_sha256" not in project)
@@ -286,6 +288,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
     if "project_directory" in old:
         report["project_directory"] = old["project_directory"]
     report.update(projects=[], errors=[], applied=[], advisories=provider.info, inventory_reused=True)
+    if old.get("applied") or old.get("inventory_precedes_update"):
+        report["inventory_precedes_update"] = True
     report["releases"] = {key: reg.info for key, reg in registries.items()}
     rows, checks, events, unconfirmed = [], [], {}, []
     by_project = _by_project(before["findings"])
@@ -370,6 +374,8 @@ def _markdown(report, watch):
              f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
     if directory := report.get("project_directory"):
         lines += [f"This recheck covers only the saved inventory for service `{directory}`.", ""]
+    if report.get("inventory_precedes_update"):
+        lines += ["This inventory predates an applied change. Scan the updated checkout to replace it.", ""]
     if policy := watch.get("event_policy"):
         lines += [f"**Event policy** · {_policy_counts(policy)}", ""]
     if report["coverage"] != "complete_for_inputs":

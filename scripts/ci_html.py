@@ -418,7 +418,7 @@ def _watch_hints(values):
     return ", ".join(_text(value, 80) for value in values[:5]) + ("…" if len(values) > 5 else "")
 
 
-def _change(event):
+def _change(event, matched=()):
     kind = event["kind"] if event["kind"] in WATCH_LABELS else "other"
     label = WATCH_LABELS.get(kind, "Other change")
     if kind == "severity_changed":
@@ -435,7 +435,8 @@ def _change(event):
         detail = "Advisory hint · " + _watch_hints(event["fix_hints"])
     else:
         detail = "See watch.json for details."
-    return (f'<article class="row watch-event" data-kind="{kind}"><div><strong>{label}</strong>'
+    marker = '<small class="tag">Policy match</small>' if kind in matched else ""
+    return (f'<article class="row watch-event" data-kind="{kind}"><div><strong>{label}</strong>{marker}'
             f'<p>{detail}</p></div>{_watch_identity(event)}</article>')
 
 
@@ -457,11 +458,33 @@ def _watch_overview(parts, summary, watch):
     parts.append('</div>')
     if summary["coverage"] != "complete_for_inputs":
         parts.append('<p>Coverage is partial. Review the saved inventory and lookup gaps below.</p>')
-    parts.append(_sources(summary))
+    matched = ()
+    if policy := watch.get("event_policy"):
+        selected = policy["fail_on_event"]
+        kinds = [label for kind, label in WATCH_LABELS.items() if kind in selected]
+        scope = "All changes" if "any" in selected else ", ".join(kinds) or "No event types selected"
+        matched = policy["matched"]
+        count = sum(matched.values())
+        parts.append(f'<section class="panel" id="watch-policy"><h2>Event policy</h2>'
+                     f'<p>{scope} · <strong>{count} matched</strong></p>')
+        if summary["exit_code"] == 3:
+            parts.append('<p>Check incomplete. Review gaps and unconfirmed findings before acting on changes.</p>')
+        elif summary["exit_code"] == 1:
+            parts.append('<p>CI stopped on the marked changes. Save this report for the next recheck.</p>')
+        elif policy["require_complete"]:
+            parts.append('<p>Coverage check passed.</p>')
+        parts.append('</section>')
+    signals = summary.get("risk", {})
+    if signals:
+        _risk_overview(parts, signals, False)
+    parts.append(_sources(summary, risk_sources=signals.get("sources")))
     parts.append('<section id="watch-changes" class="section"><h2>Changes since the previous report</h2>'
                  '<div class="panel">')
     if events:
-        _section(parts, map(_change, events), 1_200_000, "watch.json")
+        if matched:
+            # Keep actionable changes on screen even when the display is truncated.
+            events = sorted(events, key=lambda event: event["kind"] not in matched)
+        _section(parts, (_change(event, matched) for event in events), 1_200_000, "watch.json")
     else:
         parts.append('<p>No changes were observed in the available evidence.</p>')
     parts.append('</div></section>')
@@ -515,6 +538,16 @@ def _ci_overview(parts, summary, applied):
     if checks := summary.get("python_checks") or summary.get("node_checks"):
         parts.append(f'<p>Both copies passed the same {_text(checks["tests"])} tests '
                      f'with {_text(checks["profile"])}.</p>')
+    if control := summary.get("mitigation_control"):
+        outcome = "No temporary control was applied." if control["status"] == "blocked" else "The advisory remains open."
+        parts.append(f'<section class="panel"><h2>Temporary control {_tag(control["status"])}</h2>'
+                     f'<p>Project tests {_tag(control["project_tests"])} · effect {_tag(control["effect"])}</p>'
+                     f'<p>{outcome} A configuration change cannot prove runtime protection.</p>')
+        if control.get("reason"):
+            parts.append(f'<p>Change stopped · {_words(control["reason"])}</p>')
+        if control.get("review_by"):
+            parts.append(f'<p>Review by {_text(control["review_by"])}</p>')
+        parts.append('</section>')
     if change := summary.get("migration"):
         parts.append(f'<section class="panel"><h2>Python API migration {_tag(change.get("status"))}</h2>')
         if change.get("reason"):

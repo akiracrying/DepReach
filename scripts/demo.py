@@ -60,7 +60,8 @@ def _fixture(root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach demo", description=__doc__, allow_abbrev=False)
-    parser.add_argument("--extended", action="store_true", help="Include Cargo, Python API migration and an HTML overview")
+    parser.add_argument("--extended", action="store_true",
+                        help="Include a Cargo update, Python API migration, temporary control and HTML overview")
     parser.add_argument("--output", "-o", type=Path, required=True, help="A new directory for the example and reports")
     args = parser.parse_args(argv)
     root = args.output.absolute()

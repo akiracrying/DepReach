@@ -565,3 +565,73 @@ The review date is inclusive in UTC. An expired or ambiguous entry does
 not suppress a finding. Measures are displayed as data. No commands or
 remote links are executed. Use `depreach watch` with a refreshed data
 source to detect changed fix hints and candidate metadata.
+
+### Disable one reviewed feature flag
+
+Use this only when the application owner has confirmed which feature to
+disable and how to check for regressions. Keep two files outside the
+checkout, protected from changes by the project and its pull requests.
+The first is the current mitigation policy above. The second authorizes
+one exact edit for one manifest, installed version and advisory.
+
+For example, the owner might review changing `{"features":{"exporter":true}}`
+to `{"features":{"exporter":false}}` in a copy. Replace the three placeholders
+below with the 64 lowercase hexadecimal digits of each file's SHA-256.
+Hash the original, the reviewed result and the exact policy bytes, retaining
+whitespace, line endings and the final newline. Store this rule separately.
+
+```json
+{
+  "schema_version": 1,
+  "manifest": "requirements.txt",
+  "purl": "pkg:pypi/demo@1.2.0",
+  "advisory": "TEST-1",
+  "file": "feature-flags.json",
+  "keys": ["features", "exporter"],
+  "before_sha256": "<original file digest>",
+  "after_sha256": "<reviewed file digest>",
+  "mitigations_sha256": "<policy digest>"
+}
+```
+
+```bash
+depreach ci repo -o reports/preview --offline --advisories trusted/osv.json \
+  --mitigations trusted/mitigations.json --mitigation-rule trusted/control.json
+```
+
+Read `mitigation-control.json`. A `proposed` edit leaves the checkout
+unchanged. Only `feature-flags.json` and `config/feature-flags.json` at
+the scan root are eligible. The UTF-8 JSON object may occupy up to 128 KiB.
+The key path has one to eight literal object keys. Duplicate keys, linked
+files and other flag types are rejected. Only the exact boolean token
+`true` can become `false`. The command never re-enables a feature.
+
+For a compatibility check, supply a [custom checker](#test-the-project-before-writing)
+that exercises the feature's disabled state and the unaffected functionality.
+Use a digest-pinned, preloaded image in an isolated Linux runner.
+
+```bash
+depreach ci repo -o reports/control --offline --advisories trusted/osv.json \
+  --mitigations trusted/mitigations.json --mitigation-rule trusted/control.json \
+  --verify-image "$CHECKER" --apply
+```
+
+Omit `--apply` to run both checks without writing. An `already_disabled`
+result requires the approved final bytes and runs no tests. A missing
+or expired approval, a fix hint for the package, stale bytes, failed
+checks or a blocking CI policy prevent the edit. Incomplete inventories
+also block it, with one exception. Exact Python pins may lack evidence
+of the full transitive closure. Conflicting pins and unsupported directives
+still block the control. Keep this operation
+separate from dependency updates and pull request creation.
+
+Run `depreach demo --extended -o reports/demo` for a working preview.
+The fictional policy, rule and advisory snapshot are under
+`reports/demo/extended-data/control-*.json`. The original project under
+`control-app` still has previews enabled. Inspect `control/index.html`.
+
+Even `applied` records `effect: unverified`. The project passed its checker
+in both states. The advisory, SARIF result and risk remain open. Check the
+deployed behavior independently and review the policy by its due date.
+Supply the current policy to [subsequent SBOM checks](CI.md#recheck-without-a-checkout).
+They cannot tell which features are running.

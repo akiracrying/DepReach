@@ -76,7 +76,9 @@ def _preflight(args):
             hints.append("Supply --releases with trusted PyPI metadata to trace requirements.in to pinned versions.")
         if "incomplete" in graph_states:
             hints.append("Resolve missing metadata and unsatisfied Python constraints before preparing an update.")
-        profile, reason = detect_profile(root)
+        # Discovery already checked all original ancestors. Normalize a
+        # legitimate sibling checkout such as ../app before profile selection.
+        profile, reason = detect_profile(root.resolve())
         if profile in ("pytest", "unittest") and not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version):
             profile, reason = None, "unsupported_checker_python"
         if graph_states - {"resolved", "not_requested"}:

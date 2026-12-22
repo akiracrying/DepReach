@@ -394,6 +394,12 @@ annotation. Each project directory contains a CycloneDX `sbom.json`,
 optional comparison writes `base/` and `diff.json`. Update evidence is
 described in [verified proposals](AUTOFIX.md#verified-proposals).
 
+If the owner confirms there is no upstream fix, a separate local run can
+[disable one approved JSON flag](AUTOFIX.md#disable-one-reviewed-feature-flag).
+Inspect `mitigation-control.json` alongside the project's `open-risks.json`.
+The control can change application behavior. It never suppresses a finding
+or overrides an exit policy.
+
 ## Recheck without a checkout
 
 ```bash
@@ -429,3 +435,42 @@ The `release_metadata_available` event prompts a fresh checkout scan. It
 does not establish that the current project can accept the candidate.
 Re-run `ci` on a fresh checkout before changing any files. No scheduled tasks
 or outgoing notifications are created by this command.
+
+### Stop CI on a change
+
+For example, stop the job when the registry reports a candidate or a
+temporary mitigation needs review. Keep the output directory as a
+protected artifact even when the job returns 1.
+
+```bash
+depreach watch retained/scan -o retained/next --offline \
+  --advisories trusted/osv-new.json --releases trusted/pypi.json \
+  --mitigations trusted/mitigations.json \
+  --fail-on-event release_metadata_available --fail-on-event mitigation_expired
+```
+
+Repeat `--fail-on-event` to select any combination or use `any` for all six.
+
+| Event | Decision for the operator |
+|---|---|
+| `new_advisory` | Triage a new match on a previously recorded version |
+| `advisory_unconfirmed` | Check why the provider lost a previous match |
+| `severity_changed` | Reassess priority after an increase or decrease |
+| `fix_hints_changed` | Review the new set of suggested versions |
+| `release_metadata_available` | Start a fresh checkout scan and test the proposed version |
+| `mitigation_expired` | Have the owner review the overdue measure |
+
+`event_policy.matched` in `watch.json` and `summary.json` counts each
+selected change once. HTML marks the matching rows. Exit 1 refers to
+events in this comparison. Use `retained/next` as the next input, including
+after exit 1, so that a continuing condition does not trigger a new event.
+Reusing `retained/scan` would compare against the original state again.
+Supply the desired switches on every run.
+
+Use `--require-complete` to stop on partial inventory, gaps in requested
+risk signals or unconfirmed findings. Exit 3 takes precedence over event
+matches. Check data availability and retry from the last trusted observation
+before accepting an incomplete run as a new baseline. Invalid inputs and
+provider or export errors that prevent comparison return 4. An event gate
+cannot enforce a standing ban on an existing vulnerability. Use
+`depreach ci --fail-on` on the checkout for that policy.

@@ -1,7 +1,7 @@
 """Additional offline demos. All releases, advisories, scores and checksums are invented."""
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from scripts import ci
@@ -12,6 +12,12 @@ from scripts.scan_summary import write_json
 _CVE = "CVE-2099-1111"
 _APP = b"import demo\n\ndef convert(x):\n    return demo.old(x)\n"
 _PIN = b"demo==1.2.0\n"
+_CONTROL_PIN = b"demo-render==1.0.0\n"
+_CONTROL_PURL = "pkg:pypi/demo-render@1.0.0"
+_CONTROL_ID = "EXAMPLE-CONTROL"
+_FLAGS = (b'{\n  "options": {"renderPreviews": true, "keepHistory": true},\n'
+          b'  "profile": "sample-renderer"\n}\n')
+_DISABLED = _FLAGS.replace(b'"renderPreviews": true', b'"renderPreviews": false')
 _MANIFEST = b"""[package]
 name = "app"
 version = "0.1.0"
@@ -108,6 +114,50 @@ def _python(project, data):
     ).encode())
 
 
+def _control(project, data):
+    (project / "requirements.txt").write_bytes(_CONTROL_PIN)
+    (project / "feature-flags.json").write_bytes(_FLAGS)
+    write_json(data / "control-osv.json", [{
+        "id": _CONTROL_ID, "database_specific": {"severity": "HIGH"},
+        "summary": "Fictional advisory about document previews in the demo application.",
+        "affected": [{"package": {"ecosystem": "PyPI", "name": "demo-render"}, "versions": ["1.0.0"]}],
+    }])
+    policy = data / "control-policy.json"
+    write_json(policy, {"schema_version": 1, "mitigations": [{
+        "purl": _CONTROL_PURL, "advisory": _CONTROL_ID, "upstream": "no_fix_available",
+        "owner": "demo-operations", "review_by": (datetime.now(timezone.utc).date() + timedelta(days=14)).isoformat(),
+        "reference": "https://example.org/advisories/EXAMPLE-CONTROL",
+        "measures": ["Temporarily disable document previews and test the change in an isolated copy."],
+    }]})
+    write_json(data / "control-rule.json", {
+        "schema_version": 1, "manifest": "requirements.txt", "purl": _CONTROL_PURL, "advisory": _CONTROL_ID,
+        "file": "feature-flags.json", "keys": ["options", "renderPreviews"],
+        "before_sha256": _sha(_FLAGS), "after_sha256": _sha(_DISABLED),
+        "mitigations_sha256": _sha(policy.read_bytes()),
+    })
+
+
+def control_is_preview(root):
+    """Only show the authored walkthrough if the risk is open and the checkout is untouched."""
+    project, report = root / "control-app", root / "control"
+    summary = json.loads((report / "summary.json").read_bytes())
+    proposal = json.loads((report / "mitigation-control.json").read_bytes())
+    risks = json.loads((report / "project-0001/open-risks.json").read_bytes())
+    return (
+        summary["findings"] == 1 and summary["applied"] == [] and "verification" not in summary
+        and (report / "index.html").is_file() and not (report / "verification.json").exists()
+        and summary["mitigation_control"] == proposal and proposal["status"] == "proposed"
+        and proposal["project_tests"] == "not_run" and proposal["effect"] == "unverified"
+        and proposal["before_sha256"] == _sha(_FLAGS) and proposal["after_sha256"] == _sha(_DISABLED)
+        and len(risks) == 1 and risks[0]["purl"] == _CONTROL_PURL and risks[0]["advisory"] == _CONTROL_ID
+        and risks[0]["status"] == "open" and risks[0]["fix_status"] == "no_fix_available"
+        and risks[0]["next_action"]["kind"] == "verify_mitigation"
+        and {path.name for path in project.iterdir()} == {"requirements.txt", "feature-flags.json"}
+        and (project / "requirements.txt").read_bytes() == _CONTROL_PIN
+        and (project / "feature-flags.json").read_bytes() == _FLAGS
+    )
+
+
 def _complete(root):
     before, after, preview = (json.loads((root / name / "summary.json").read_bytes())
                               for name in ("rust-before", "rust-after", "migration"))
@@ -123,19 +173,22 @@ def _complete(root):
         and edit["regression_sha256"] == _sha((root / "migration/regression.py").read_bytes())
         and (root / "python-app/app.py").read_bytes() == _APP
         and (root / "python-app/requirements.txt").read_bytes() == _PIN
+        and control_is_preview(root)
     )
 
 
 def run(root: Path) -> int:
-    """Apply one lockfile change in a new fixture and preview one Python migration."""
+    """Update a Rust lockfile and preview a Python migration and temporary control."""
     rust, python, data = root / "rust", root / "python-app", root / "extended-data"
+    control = root / "control-app"
     print("Extended demo uses synthetic Rust and Python releases, advisories, KEV records and EPSS scores.")
     try:
         check_path(root.absolute())
-        for directory in (rust, python, data):
+        for directory in (rust, python, control, data):
             directory.mkdir(mode=0o700)
         _rust(rust, data)
         _python(python, data)
+        _control(control, data)
         options = [str(rust), "--offline", "--advisories", str(data / "rust-osv.json")]
         for args in (
             [*options, "--cargo-releases", str(data / "cargo.json"), "--apply", "-o", str(root / "rust-before")],
@@ -143,6 +196,9 @@ def run(root: Path) -> int:
             [str(python), "--offline", "--advisories", str(data / "python-osv.json"),
              "--releases", str(data / "pypi.json"), "--python-migration", str(data / "rule.json"),
              "--kev", str(data / "kev.json"), "--epss", str(data / "epss.csv"), "-o", str(root / "migration")],
+            [str(control), "--offline", "--advisories", str(data / "control-osv.json"),
+             "--mitigations", str(data / "control-policy.json"), "--mitigation-rule", str(data / "control-rule.json"),
+             "-o", str(root / "control")],
         ):
             status = ci.main(args)
             if status:
@@ -154,4 +210,5 @@ def run(root: Path) -> int:
         return 4
     print("Rust | 1 initial finding | Cargo.lock updated | 0 remaining")
     print("Python | 1 migration preview | 1 regression test generated | no changes written")
+    print("Temporary control | Disable document previews (proposal only) | Project unchanged | Tests not run | Risk open")
     return 0

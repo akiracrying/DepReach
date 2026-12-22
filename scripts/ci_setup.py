@@ -110,13 +110,13 @@ def _validate(parser, args):
             parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>.")
 
 
-def _risk_inputs(args):
+def _risk_inputs(args, *, gates=True):
     values = {}
     if args.fetch_kev:
         values["fetch-kev"] = "true"
     if args.fetch_epss:
         values["fetch-epss"] = "true"
-    if args.fail_on_kev:
+    if gates and args.fail_on_kev:
         values["fail-on-kev"] = "true"
     if args.risk_max_age_days is not None:
         values["risk-max-age-days"] = str(args.risk_max_age_days)
@@ -246,7 +246,7 @@ def _overview(jobs, action_sha):
         scan = job["steps"][-1]
         scan["id"] = "scan"
         job["outputs"] = {"artifact": "${{ steps.scan.outputs.artifact-name }}"}
-        directory = scan["with"]["project-directory"]
+        directory = scan["with"].get("project-directory") or scan["with"]["scan-directory"]
         label = directory.rsplit("/", 1)[-1][:50] + "-" + key.removeprefix("project_")[:12]
         labels.append(label)
         artifact = f"needs.{key}.outputs.artifact"
@@ -263,6 +263,28 @@ def _overview(jobs, action_sha):
             "if": guard + next(iter(jobs.values()))["if"], "runs-on": "ubuntu-latest", "steps": steps}
 
 
+def _service_key(directory):
+    return "project_" + hashlib.sha256(directory.encode("ascii")).hexdigest()
+
+
+def _scan_job(args, directory, condition):
+    # Construct the read-only inputs independently of draft settings. In
+    # particular there is no registry, checker, base checkout or write token.
+    inputs = {"scan-directory": directory, "fail-on": "never", **_risk_inputs(args, gates=False)}
+    if args.python_version:
+        inputs["python-version"] = args.python_version
+    if args.ai_preview:
+        inputs["ai-mode"] = "preview"
+    return {
+        "name": "Scan " + directory, "if": condition, "runs-on": "ubuntu-latest",
+        "permissions": {"contents": "read"},
+        "steps": [
+            {"uses": _CHECKOUT, "with": {"persist-credentials": False}},
+            {"uses": _ACTION + args.action_sha.lower(), "with": inputs},
+        ],
+    }
+
+
 def _workflows(args, root, included):
     if args.platform == "gitlab":
         return {_INCLUDE if included else _GITLAB: _gitlab(args, included)}
@@ -271,9 +293,10 @@ def _workflows(args, root, included):
     from scripts.ci_profile import detect_profile
     profile, reason = detect_profile(root)
     profiles = {"": profile} if profile in ("unittest", "pytest", "node:test") else {}
+    scans = {}
     if not profiles and reason in ("multiple_projects", "unsupported_project"):
-        from scripts.ci_components import detect_components
-        profiles, reason = detect_components(root)
+        from scripts.ci_components import select_components
+        profiles, scans, reason = select_components(root)
     if not profiles:
         print(f"Read-only workflow only ({reason}). Review inventory and tests before enabling drafts.",
               file=sys.stderr)
@@ -291,10 +314,20 @@ def _workflows(args, root, included):
         if directory:
             job["name"] = "Verify " + directory
             job["steps"][-1]["with"]["project-directory"] = directory
-            key = "project_" + hashlib.sha256(directory.encode("ascii")).hexdigest()
+            key = _service_key(directory)
         else:
             key = "propose"
         jobs[key] = job
+    if scans:
+        print(f"Trusted workflow includes {len(profiles) + len(scans)} services "
+              f"({len(profiles)} eligible for drafts, {len(scans)} scan-only). "
+              "Only draft jobs have write access. Pull requests scan the full checkout.", file=sys.stderr)
+        for job in jobs.values():
+            job["permissions"] = workflow["permissions"].copy()
+        workflow["permissions"] = {"contents": "read"}
+        condition = next(iter(jobs.values()))["if"]
+        for directory in scans:
+            jobs[_service_key(directory)] = _scan_job(args, directory, condition)
     if len(jobs) > 1:
         jobs["overview"] = _overview(jobs, args.action_sha)
     workflow["jobs"] = jobs
@@ -353,8 +386,9 @@ def main(argv=None):
     parser.add_argument("--target-cpu", help="Deployment architecture for npm selection")
     parser.add_argument("--libc", choices=("glibc", "musl"), help="Target C library for npm selection")
     parser.add_argument("--autofix", action="store_true",
-                        help="Also generate a trusted draft workflow for supported projects. It enables public registry "
-                             "lookups, archive downloads, isolated tests and write permissions.")
+                        help="Also generate a trusted workflow for supported projects. Draft jobs enable public "
+                             "registry lookups, archive downloads, isolated tests and write permissions. "
+                             "Independent Maven and Go services in a mixed workflow get read-only scans.")
     parser.add_argument("--daily", action="store_true",
                         help="Include a daily 05:17 UTC trigger for the full scan or separate draft workflow")
     parser.add_argument("--ai-preview", action="store_true",

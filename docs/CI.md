@@ -47,8 +47,10 @@ pnpm project at the repository root, look for `autofix.profile` set to
 `node:test` and `autofix.reason` set to `pnpm_node_test_import`.
 For [independent services](#independent-services-in-one-repository),
 `autofix.profile` is `components` and `autofix.profiles` counts services per checker
-without exposing directory names. An unsupported service can leave
-`offline_scan_ready` true while this command returns 3.
+without exposing directory names. In a supported mixed layout,
+`autofix.reason` is `mixed_component_profiles` and the separate counts
+`autofix.drafts` and `autofix.read_only` show the split. A read-only
+service can leave `offline_scan_ready` true while this command returns 3.
 
 These are static hints for `init`. Image availability, archive verification,
 tests and draft delivery remain unchecked. For a paired Python project,
@@ -175,14 +177,43 @@ without changing a successful scan's outcome. A missing or invalid service
 report fails the overview after it publishes results for the other services.
 The individual verification jobs retain their own status.
 
+An independent Maven or Go directory can join the overview alongside
+one or more Python or Node.js services with supported test profiles.
+For example, consider this checkout.
+
+```text
+services/api/requirements.txt
+services/api/tests/test_contract.py
+services/search/pom.xml
+services/export/go.mod
+services/export/go.sum
+```
+
+With an exact Python pin and supported unit tests, `init --autofix`
+generates one draft job and two read-only jobs. The workflow defaults to
+`contents: read`. Only the API draft job has write permissions. The PR
+workflow continues to scan the entire repository. The overview covers
+the configured service list. Regenerate and review it when adding services.
+
+For these read-only jobs each service has one of `pom.xml`,
+`maven-deps.json`, `go.mod` or `go-deps.json`. A matching `go.sum`
+can accompany `go.mod`. The scanner neither invokes a build tool nor
+requests a release from a package registry. The selected advisory source
+and optional risk feeds still apply. The Action passes `scan-directory`
+to the CLI as `--scan-directory`. Reproduce the search job locally with
+`depreach ci . --scan-directory services/search -o .depreach-ci/search`.
+The CLI checks service membership and the inventory again at scan time.
+The service path is included in SARIF and preserved by `watch`.
+
 Use this only for services that can build and run tests in isolation.
 Cross-service compatibility and changes to shared code require their
 own checks. Detection accepts one to eight disjoint directories under
-the root with one supported Python, npm or pnpm input each. Use up to four
+the root, including the read-only services. Use up to four
 path segments with ASCII letters, digits, hyphens and underscores.
 Each segment starts with a letter or digit. The generator declines
 ambiguous layouts, including nested projects, a root lock file alongside
-services, workspaces and incomplete discovery. The read-only scan
+services, workspaces, multi-module POMs, local Go replacements,
+incomplete discovery and unsupported test profiles. The read-only scan
 remains available. Revisit the generated workflows when services change.
 
 ### Single workflow setup

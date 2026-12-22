@@ -7,6 +7,24 @@ inputs:
   require-complete:
     description: Fail on gaps in coverage.
     default: 'false'
+  kev:
+    description: Absolute path to a trusted CISA KEV JSON snapshot outside the scanned checkout.
+    default: ''
+  epss:
+    description: Absolute path to a trusted FIRST EPSS CSV or CSV.gz snapshot outside the scanned checkout.
+    default: ''
+  fetch-kev:
+    description: Download the complete CISA KEV catalog from GitHub.
+    default: 'false'
+  fetch-epss:
+    description: Download the complete daily EPSS CSV.gz.
+    default: 'false'
+  fail-on-kev:
+    description: Block findings listed in a supplied or downloaded KEV snapshot.
+    default: 'false'
+  risk-max-age-days:
+    description: Maximum snapshot age in UTC days. Leave empty to use 14 days.
+    default: ''
   omit-dev:
     description: Exclude development dependencies where the inventory distinguishes them.
     default: 'false'
@@ -86,6 +104,12 @@ runs:
       env:
         FAIL_ON: ${{ inputs.fail-on }}
         REQUIRE_COMPLETE: ${{ inputs.require-complete }}
+        KEV: ${{ inputs.kev }}
+        EPSS: ${{ inputs.epss }}
+        FETCH_KEV: ${{ inputs.fetch-kev }}
+        FETCH_EPSS: ${{ inputs.fetch-epss }}
+        FAIL_ON_KEV: ${{ inputs.fail-on-kev }}
+        RISK_MAX_AGE_DAYS: ${{ inputs.risk-max-age-days }}
         OMIT_DEV: ${{ inputs.omit-dev }}
         SOURCE: ${{ inputs.source }}
         ADVISORIES: ${{ inputs.advisories }}
@@ -127,13 +151,26 @@ runs:
             block("Invalid policy threshold or advisory source.")
         args = ["--fail-on", config["FAIL_ON"]]
         for key in ("REQUIRE_COMPLETE", "OMIT_DEV", "NEW_ONLY", "ALLOW_PYPI", "ALLOW_NPM", "REQUEST_DRAFT",
-                    "SEARCH_ALTERNATIVES", "DOWNLOAD_WHEELS", "VERIFY_NODE", "DOWNLOAD_NPM_ARCHIVES"):
+                    "SEARCH_ALTERNATIVES", "DOWNLOAD_WHEELS", "VERIFY_NODE", "DOWNLOAD_NPM_ARCHIVES",
+                    "FETCH_KEV", "FETCH_EPSS", "FAIL_ON_KEV"):
             if config[key] not in ("true", "false"):
                 block("Expected a boolean action input.")
             if config[key] == "true" and key != "REQUEST_DRAFT":
                 args.append("--" + key.lower().replace("_", "-"))
         if config["NEW_ONLY"] == "true" and not config["BASE_ROOT"]:
             block("new-only requires base-root.")
+        if config["FAIL_ON_KEV"] == "true" and not config["KEV"] and config["FETCH_KEV"] != "true":
+            block("fail-on-kev requires kev or fetch-kev.")
+        if age := config["RISK_MAX_AGE_DAYS"]:
+            if not re.fullmatch(r"[0-9]{1,4}", age) or int(age) > 3650:
+                block("Expected risk-max-age-days between 0 and 3650.")
+            args += ["--risk-max-age-days", age]
+        for key in ("KEV", "EPSS"):
+            if config[key]:
+                if config["FETCH_" + key] == "true":
+                    block("Choose one source for each risk snapshot.")
+                if Path(config[key]).resolve().is_relative_to(Path(config["GITHUB_WORKSPACE"]).resolve()):
+                    block("Keep trusted risk snapshots outside the application checkout.")
         registry = config["ALLOW_PYPI"] == "true" or config["ALLOW_NPM"] == "true"
         if config["SEARCH_ALTERNATIVES"] == "true" and not registry:
             block("Alternative release search requires an explicitly enabled registry.")
@@ -191,14 +228,14 @@ runs:
             if not image or config["OMIT_DEV"] == "true" or config["BASE_ROOT"]:
                 block("Draft delivery requires a full scan, an enabled registry and a verification image.")
             args.append("--github-draft")
-        for key in ("ADVISORIES", "BASE_ROOT"):
+        for key in ("ADVISORIES", "BASE_ROOT", "KEV", "EPSS"):
             if config[key]:
                 if not Path(config[key]).is_absolute():
                     block("Expected an absolute input path.")
                 args += ["--" + key.lower().replace("_", "-"), config[key]]
         if not config["ADVISORIES"]:
             args += ["--source", config["SOURCE"]]
-        elif not registry:
+        elif not registry and config["FETCH_KEV"] != "true" and config["FETCH_EPSS"] != "true":
             args.append("--offline")
 
         work = Path(tempfile.mkdtemp(prefix="depreach-", dir=config["RUNNER_TEMP"]))

@@ -11,6 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
 
+from scripts import risk
 from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
 from scripts.ci_diff import compare_runs, fingerprint
 from scripts.ci_html import write_report
@@ -64,11 +65,15 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest)
+    if args.signals is not None:
+        args.signals.enrich(rows)
     review = None
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
         from scripts.node_evidence import review_ci
         review = review_ci(rows, data, args.reviewed_catalog, args.npm_entry_file,
                            args.npm_archive_cache, directory.parent)
+    if inventory["provider"] == "pinned_requirements" and args.python_reviewed_targets:
+        review = args.python_review.attach(path, inventory, bom, data, rows)
     if provider.info.get("update") == "failed":
         gaps.append("database_refresh_failed")
     actionable = [r for r in rows if r["purl"].startswith(("pkg:pypi/", "pkg:npm/"))]
@@ -105,7 +110,7 @@ def _sarif(rows):
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
-        for field in ("dependency_paths", "aliases", "source"):
+        for field in ("dependency_paths", "aliases", "source", "risk"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -167,6 +172,13 @@ def _summarize(report, rows, args, *, diff=None):
             any(p["lookup_issues"] or p["completeness"] != "complete"
                 or p.get("static_evidence", {}).get("status") == "incomplete" for p in scanned))
     chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
+    risk_incomplete = kev_triggered = False
+    if getattr(args, "signals", None) is not None:
+        evidence = args.signals.summarize(rows, chosen, args.fail_on_kev)
+        report["risk"] = evidence
+        risk_incomplete = ((args.require_complete and evidence["coverage"] == "partial")
+                           or (args.fail_on_kev and evidence["sources"]["kev"]["stale"]))
+        kev_triggered = evidence["triggered"]
     uncertain = False
     if diff is not None:
         report["comparison"] = {key: len(diff[key]) for key in
@@ -181,11 +193,11 @@ def _summarize(report, rows, args, *, diff=None):
                           "new_only": args.new_only, "triggered": _matches_policy(chosen, args.fail_on)})
     if report["errors"]:
         report.update(status="error", coverage="unknown", exit_code=4)
-    elif (not report["versions_checked"] or (gaps and args.require_complete)
+    elif (not report["versions_checked"] or (gaps and args.require_complete) or risk_incomplete
           or report.get("verification") in ("failed", "blocked")
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
-    elif report["policy"]["triggered"]:
+    elif report["policy"]["triggered"] or kev_triggered:
         report.update(status="policy_failed", exit_code=1)
     else:
         report.update(status="observed" if gaps or rows else "scanned", exit_code=0)
@@ -216,7 +228,7 @@ def _markdown(report):
         lines += ["", f"Compared with base · {diff['new']} new · {diff['added_instances']} additional copies · "
                   f"{diff['resolved']} resolved · "
                   f"{diff['uncertain']} uncertain · {diff['coverage_regressions']} coverage regressions"]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + risk.markdown(report)) + "\n"
 
 
 def _new_report(args):
@@ -284,16 +296,24 @@ def _run(args, root, output):
     rows, proposals, diff = [], [], None
     stage = "discovery"
     try:
-        skip = {p.absolute() for p in (output, args.advisories, args.releases, args.npm_releases, args.mitigations) if p}
+        skip = {p.absolute() for p in (output, args.advisories, args.releases, args.npm_releases, args.mitigations,
+                                      args.kev, args.epss) if p}
         if args.base_root:
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        stage = "risk"
+        args.signals = risk.load(args)
         if inputs or args.base_root:
             if args.npm_reviewed_targets:
                 stage = "reviewed_targets"
                 from scripts.node_reviewed import load_reviewed
                 args.reviewed_catalog = load_reviewed(args.npm_reviewed_targets.absolute())
+            if args.python_reviewed_targets:
+                stage = "python_reviewed_targets"
+                from scripts.python_reviewed import Review
+                args.python_review = Review(args.python_reviewed_targets, args.python_wheel_cache,
+                                            args.python_entrypoint, (root, args.base_root), output)
             stage = "mitigations"
             from scripts.mitigations import validate_policy
             policy = None
@@ -431,12 +451,17 @@ def main(argv=None):
                         help="Allow verified downloads from files.pythonhosted.org for built-in Python checks")
     parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds per check, default 300")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation records for open risks")
+    risk.add_arguments(parser, policy=True)
     parser.add_argument("--omit-dev", action="store_true")
     parser.add_argument("--python-version")
     parser.add_argument("--target-os", help="npm operating system such as linux")
     parser.add_argument("--target-cpu", help="npm architecture such as x64")
     parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
+    parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
+    parser.add_argument("--python-wheel-cache", type=Path, help="External wheel cache for static analysis only")
+    parser.add_argument("--python-entrypoint", action="append", default=[], metavar="MODULE.FUNCTION",
+                        help="Python function in each pinned requirements project, repeatable")
     parser.add_argument("--npm-reviewed-targets", type=Path, help="Trusted, version-specific JS review catalog")
     parser.add_argument("--npm-entry-file", action="append", default=[], metavar="FILE",
                         help="Relative JS entry file in each npm project, repeatable")
@@ -446,6 +471,7 @@ def main(argv=None):
     parser.add_argument("--base-root", type=Path, help="Compare another checkout using this run's advisory provider")
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
     args = parser.parse_args(argv)
+    risk.validate(parser, args)
     if args.python_version is None:
         args.python_version = "3.11" if args.verify_python else platform.python_version()
     if args.verify_python:
@@ -482,6 +508,15 @@ def main(argv=None):
     if args.search_alternatives and not (args.allow_pypi or args.allow_npm):
         parser.error("--search-alternatives requires --allow-pypi or --allow-npm")
     args.candidate_search = CandidateSearch() if args.search_alternatives else None
+    py_review = (args.python_reviewed_targets, args.python_entrypoint, args.python_wheel_cache)
+    if any(py_review):
+        if not all(py_review):
+            parser.error("Provide --python-reviewed-targets, --python-entrypoint and --python-wheel-cache together")
+        from scripts.python_reviewed import validate_entries
+        try:
+            args.python_entrypoint = validate_entries(args.python_entrypoint)
+        except ValueError as exc:
+            parser.error(str(exc))
     review = (args.npm_reviewed_targets, args.npm_entry_file, args.npm_archive_cache)
     if any(review[:2]) or args.npm_archive_cache and not args.verify_node:
         if not all(review):

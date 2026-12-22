@@ -44,6 +44,10 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.fail_on_kev and not args.fetch_kev:
+        parser.error("--fail-on-kev in a generated workflow requires --fetch-kev")
+    if args.risk_max_age_days is not None and not 0 <= args.risk_max_age_days <= 3650:
+        parser.error("--risk-max-age-days must be in 0..3650")
     if args.autofix and (args.draft_image or args.node_draft or args.python_draft):
         parser.error("--autofix selects the checker. Use an explicit draft mode for a separate update workflow.")
     if (args.daily or args.autofix) and args.platform != "github":
@@ -77,9 +81,22 @@ def _validate(parser, args):
             parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>.")
 
 
+def _risk_inputs(args):
+    values = {}
+    if args.fetch_kev:
+        values["fetch-kev"] = "true"
+    if args.fetch_epss:
+        values["fetch-epss"] = "true"
+    if args.fail_on_kev:
+        values["fail-on-kev"] = "true"
+    if args.risk_max_age_days is not None:
+        values["risk-max-age-days"] = str(args.risk_max_age_days)
+    return values
+
+
 def _github(args):
     action = _ACTION + args.action_sha.lower()
-    policy = {"fail-on": args.fail_on, **args.node_target}
+    policy = {"fail-on": args.fail_on, **args.node_target, **_risk_inputs(args)}
     triggers = {"workflow_dispatch": {}}
     trusted = _MANUAL
     if args.daily:
@@ -154,6 +171,8 @@ env -i HOME="$work" XDG_CACHE_HOME="$work/cache" VDB_HOME="$work/vdb" VDB_CACHE=
 def _gitlab(args, included):
     # A standalone pipeline must have at least one regular stage. In an
     # include, use the built-in .pre stage regardless of custom stage names.
+    signals = "".join(f" --{key}" + ("" if value == "true" else f" {value}")
+                      for key, value in _risk_inputs(args).items())
     return {"depreach-review": {
         "stage": ".pre" if included else "test",
         "inherit": {"default": False, "variables": False},
@@ -162,7 +181,7 @@ def _gitlab(args, included):
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
         "rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
                   {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}],
-        "script": [_GITLAB_SCAN + args.fail_on + "\n"],
+        "script": [_GITLAB_SCAN + args.fail_on + signals + "\n"],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}
 
@@ -185,6 +204,7 @@ def _workflows(args, root, included):
     # attempt repairs regardless of the initial PR severity threshold.
     scan.daily = False
     update.fail_on = "never"
+    update.fail_on_kev = False
     update.new_only = False
     if profile == "node:test":
         update.node_draft, update.draft_image = True, NODE_IMAGE
@@ -217,6 +237,10 @@ def main(argv=None):
     parser.add_argument("--action-sha", help="Reviewed full GitHub commit SHA of akiracrying/DepReach")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
+    parser.add_argument("--fetch-kev", action="store_true", help="Download the CISA KEV file in the generated job")
+    parser.add_argument("--fetch-epss", action="store_true", help="Download the FIRST EPSS file in the generated job")
+    parser.add_argument("--fail-on-kev", action="store_true", help="Block KEV matches in the scan job")
+    parser.add_argument("--risk-max-age-days", type=int, help="Override the 14-day risk snapshot age limit")
     parser.add_argument("--node-version", help="Exact Node.js version for npm constraints in a GitHub job")
     parser.add_argument("--target-os", help="Deployment operating system for npm selection")
     parser.add_argument("--target-cpu", help="Deployment architecture for npm selection")

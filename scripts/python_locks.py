@@ -6,6 +6,7 @@ Other inventories are explicitly flat: a row does not imply a direct import,
 a root dependency, or even a complete set of transitive packages.
 """
 import json
+import os
 import re
 import stat
 from collections import defaultdict, deque
@@ -31,7 +32,7 @@ def tool_configuration_only(path):
     try:
         if path.lstat().st_size > 256 * 1024:
             return False
-        data = tomllib.loads(_read(path))
+        data = tomllib.loads(_decode(_read(path)))
         tools = data.get("tool")
         allowed = {"pytest", "coverage", "mypy", "ruff", "black", "isort", "flake8", "pylint"}
         return (set(data) == {"tool"} and isinstance(tools, dict) and bool(tools)
@@ -49,7 +50,18 @@ def _read(path):
             raise ValueError("Python inventory paths must not use symlinks or junctions")
     if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
         raise ValueError("Expected a regular Python inventory file up to 32 MiB")
-    return path.read_text(encoding="utf-8-sig")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("Python inventory changed")
+        raw = stream.read(info.st_size + 1)
+    if len(raw) != info.st_size:
+        raise ValueError("Python inventory size changed")
+    return raw
+
+
+def _decode(raw):
+    return raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _name(value):
@@ -426,6 +438,11 @@ class _UvGraph:
 
 def read_python_lock(path: Path, *, environment=None, include_dev=True):
     """Return a CycloneDX 1.5 dictionary plus a separate depreach inventory record."""
+    return read_python_capture(path, environment=environment, include_dev=include_dev)[0]
+
+
+def read_python_capture(path: Path, *, environment=None, include_dev=True):
+    """Keep the original inventory bytes for provenance checks. Never export them in the SBOM."""
     path = Path(path).absolute()
     if environment is not None and not isinstance(environment, dict):
         raise ValueError("Expected a mapping of Python target environment overrides")
@@ -437,7 +454,8 @@ def read_python_lock(path: Path, *, environment=None, include_dev=True):
         raise ValueError("Unsupported Python lockfile")
     inventory = _Inventory("pinned_requirements" if is_requirements else path.name, env, include_dev)
     try:
-        text = _read(path)
+        raw, project = _read(path), None
+        text = _decode(raw)
         if is_requirements:
             _requirements(inventory, text)
         elif path.name == "Pipfile.lock":
@@ -446,11 +464,12 @@ def read_python_lock(path: Path, *, environment=None, include_dev=True):
             _poetry(inventory, tomllib.loads(text))
         else:
             try:
-                manifest = tomllib.loads(_read(path.with_name("pyproject.toml")))
+                project = _read(path.with_name("pyproject.toml"))
+                manifest = tomllib.loads(_decode(project))
             except FileNotFoundError:
                 manifest = {}
             _UvGraph(inventory, tomllib.loads(text), manifest).walk()
     except (ValueError, TypeError, KeyError, RecursionError, UndefinedComparison, UndefinedEnvironmentName):
         # Parser errors can contain arbitrary input including authenticated URLs.
         raise ValueError("Invalid or unsupported Python inventory data") from None
-    return inventory.export()
+    return inventory.export(), raw, project

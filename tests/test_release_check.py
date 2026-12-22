@@ -27,7 +27,10 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
          "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
          **{f"scripts/{module}.py": b"pass" for module in
             ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",
-             "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx")}}
+             "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
+             "python_reviewed", "python_wheel_sources", "python_witness",
+             "review_catalog", "pub_lock", "swift_lock",
+             "risk", "risk_data", "risk_fetch")}}
 ARGS = ["--tag", TAG, "--sha", SHA, "--main-sha", SHA]
 
 

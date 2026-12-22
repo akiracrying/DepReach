@@ -1,6 +1,7 @@
 """Match versioned PURLs against OSV data without executing package managers."""
 from collections import defaultdict
 from datetime import datetime
+import re
 
 from cvss import CVSS2, CVSS3, CVSS4
 from cvss.exceptions import CVSSError
@@ -10,8 +11,23 @@ from packaging.version import Version
 from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
+              "pub": "Pub", "swift": "SwiftURL",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def mobile_coordinate(pkg):
+    """Only public Pub coordinates and two-segment GitHub Swift identities."""
+    if (pkg.qualifiers or pkg.subpath or not isinstance(pkg.version, str)
+            or len(pkg.version) > 256 or not pkg.version.isascii() or not pkg.version.isprintable()
+            or not SemVer.is_valid(pkg.version)):
+        return False
+    if pkg.type == "pub":
+        return not pkg.namespace and bool(re.fullmatch(r"[a-z_][a-z0-9_]{0,255}", pkg.name))
+    return bool(pkg.type == "swift" and pkg.namespace
+                and re.fullmatch(r"github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}", pkg.namespace)
+                and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", pkg.name)
+                and not pkg.name.lower().endswith(".git"))
 
 
 def _key(ecosystem, name):
@@ -21,12 +37,16 @@ def _key(ecosystem, name):
         name = canonicalize_name(name)
     if ecosystem in {"NuGet", "Packagist"}:
         name = name.lower()
+    if ecosystem == "SwiftURL" and name.startswith("https://github.com/"):
+        name = name.removesuffix("/").removesuffix(".git")
     return ecosystem, name
 
 
 def package_key(package):
     sep = ":" if package.type == "maven" else "/"
     name = sep.join(filter(None, (package.namespace, package.name)))
+    if package.type == "swift":
+        name = "https://" + name
     return _key(ECOSYSTEMS[package.type], name)
 
 
@@ -58,7 +78,7 @@ def _range(interval, ecosystem, version):
     kind = interval.get("type")
     if kind == "ECOSYSTEM" and ecosystem == "PyPI":
         parse = Version
-    elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go"}):
+    elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
         parse = SemVer.parse
     else:
         raise ValueError("Unsupported range ordering")
@@ -207,6 +227,8 @@ class OsvIndex:
     def lookup(self, purl, *, server_matched=False):
         package = PackageURL.from_string(purl)
         if package.type not in ECOSYSTEMS or not package.version:
+            return [], ["osv_unsupported_package"]
+        if package.type in {"pub", "swift"} and not mobile_coordinate(package):
             return [], ["osv_unsupported_package"]
         records = self.by_package.get(package_key(package), [])
         findings, issues = [], set()

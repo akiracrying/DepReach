@@ -228,6 +228,7 @@ def _instance_delta(result, old, current, purl, ids):
                 "manifest": path, "purl": row["purl"], "cve": row.get("cve"),
                 "aliases": row.get("aliases", []), "severity": row.get("severity"),
                 "fingerprint": digest, "component_ref": ref, "installation_path": evidence,
+                **({"risk": row["risk"]} if "risk" in row else {}),
                 "instance_fingerprint": hashlib.sha256((digest + "\0" + ref).encode()).hexdigest(),
             })
 

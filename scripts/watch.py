@@ -12,7 +12,7 @@ import requests
 from packageurl import PackageURL
 from packaging.requirements import Requirement
 
-from scripts import ci, ci_diff, ci_html, npm_fix, python_fix
+from scripts import ci, ci_diff, ci_html, npm_fix, python_fix, risk
 from scripts.ci_data import Advisories, NpmReleases, Releases, _document
 from scripts.discovery import DependencyPaths, MAX_INPUTS, check_path
 from scripts.inventory import target_environment
@@ -255,7 +255,7 @@ def _release_events(checks, reported):
                    "next_action": "Rescan a clean checkout and test the proposed update."}
 
 
-def _recheck(output, before, boms, provider, registries, *, pending, mitigations, policy):
+def _recheck(output, before, boms, provider, registries, *, pending, mitigations, policy, signals=None):
     old = before["summary"]
     report = {key: old[key] for key in ("format", "schema_version", "excluded_directories", "skipped",
                                        *ci_diff._CONTEXT)}
@@ -272,6 +272,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         # A missing version cannot be a bridge in a path to another package.
         paths = DependencyPaths({**bom, "components": [c for c in bom["components"] if c.get("purl")]})
         findings, checked, gaps = ci._matches(bom, paths, provider, manifest, inventory_paths=True)
+        if signals is not None:
+            signals.enrich(findings)
         if provider.info.get("update") == "failed":
             gaps.append("database_refresh_failed")
         plan = build_plan([row for row in findings if row["purl"].startswith(("pkg:pypi/", "pkg:npm/"))])
@@ -298,6 +300,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
             any(check["status"] in ("release_lookup_failed", "candidate_lookup_incomplete") for check in checks)):
         report.update(status="incomplete", coverage="partial", exit_code=3)
     report["unconfirmed"] = unconfirmed
+    if signals is not None:
+        report["risk"] = signals.summarize(rows, rows)
     if unconfirmed and report["status"] == "scanned":
         report["status"] = "observed"
     return {"summary": report, "findings": rows}, checks, [events[key] for key in sorted(events)]
@@ -320,7 +324,7 @@ def _markdown(report, watch):
         lines.extend(f"- {label} · {events[kind]}" for kind, label in ci_html.WATCH_LABELS.items() if events[kind])
         lines.append("")
     lines.append("See index.html and watch.json for changes. SARIF includes only current findings.")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + risk.markdown(report)) + "\n"
 
 
 def _run(args, output):
@@ -336,6 +340,8 @@ def _run(args, output):
             validate_policy(policy)
         elif "mitigations_sha256" in before["summary"] or any(mitigations.values()):
             raise ValueError("Supply the trusted mitigation policy for this run")
+        stage = "risk"
+        signals = risk.load(args)
         stage = "advisories"
         provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
         stage = "releases"
@@ -343,7 +349,7 @@ def _run(args, output):
                       "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
         stage = "recheck"
         after, checks, events = _recheck(output, before, boms, provider, registries, pending=pending,
-                                         mitigations=mitigations, policy=policy)
+                                         mitigations=mitigations, policy=policy, signals=signals)
         stage = "comparison"
         diff = ci_diff.compare_runs(before, after)
         _require(not diff["resolved"])
@@ -385,8 +391,10 @@ def main(argv=None):
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata")
     npm.add_argument("--allow-npm", action="store_true", help="Send candidate names and versions to npm")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation policy, required on subsequent rechecks")
+    risk.add_arguments(parser, policy=False)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)
+    risk.validate(parser, args)
     if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):
         parser.error("--offline cannot contact OSV, PyPI or npm")
     try:

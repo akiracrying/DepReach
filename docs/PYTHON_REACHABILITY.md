@@ -6,6 +6,67 @@ Given an inventory of exact Python dependency versions and CVE fix references,
 DepReach looks for **possible static calls from first-party code to functions
 associated with those patches**. It does not execute the target application.
 
+### Reviewed Python targets in CI
+
+For exact pins in `requirements.txt` or `requirements-*.txt`, CI can
+show the shortest direct call chain to a previously reviewed function.
+Keep the catalog and wheel directory in a separate trusted location
+outside both checkouts. A catalog maintained by the scanned PR would let
+the PR choose its own evidence.
+
+```bash
+depreach ci app --offline --advisories trusted/osv.json -o reports/python-path \
+  --python-reviewed-targets trusted/reviewed.json \
+  --python-wheel-cache trusted/wheels --python-entrypoint api.handle
+```
+
+The following illustrative catalog uses placeholder hashes. Set the
+wheel digest to the SHA-256 of the entire distribution. Set the module
+digest to the SHA-256 of the exact uncompressed member bytes. Identify
+the first line of the synchronous function definition starting at one.
+Supply every selected pin as a wheel, including intermediate libraries.
+The reference records the source of the review. The scanner never opens it.
+
+```json
+{
+  "schema": 1,
+  "wheels": [{
+    "purl": "pkg:pypi/example@1.2.0",
+    "filename": "example-1.2.0-py3-none-any.whl",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }],
+  "targets": [{
+    "advisory": "TEST-123",
+    "purl": "pkg:pypi/example@1.2.0",
+    "relative_file": "example/core.py",
+    "qualified_name": "example.core.run",
+    "line": 7,
+    "module_source_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reference": "https://example.org/advisories/TEST-123"
+  }]
+}
+```
+
+CI checks the advisory ID or alias, version, wheel identity and bytes,
+module, symbol and line. It parses captured source without importing it,
+installing packages or extracting archives. The supported subset uses
+ordinary synchronous module functions with explicit imports and direct
+calls. Callbacks, class dispatch, generators, decorators, dynamic bindings
+and ambiguous module owners can prevent a match. Pinned files with
+`--hash`, unsupported directives or unresolved requirements are skipped
+for this analysis. Native modules and wheel install hooks are unsupported.
+
+Repeat `--python-entrypoint` up to 32 times. The analysis considers up
+to 16 matching projects per invocation, 64 wheels per project, 32 MiB
+of combined Python source, 2,048 files, 250,000 AST nodes and paths of up
+to 24 calls. The JSON field `reviewed_static_evidence` and the SARIF
+property `reviewedStaticEvidence` retain provenance and limitations.
+The HTML finding shows the entry, intermediate calls and final target.
+A matching path never establishes which wheel was deployed, actual argument
+values, exploit conditions or runtime execution. Missing paths never clear
+a finding or weaken a gate. The source-free `watch` run cannot recompute
+these paths. The review is opt-in and separate from the full analyzer below.
+
 ### Select a Python entry point
 
 The full source analyzer on a trusted checkout accepts repeatable exact

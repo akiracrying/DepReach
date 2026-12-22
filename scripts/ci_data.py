@@ -10,7 +10,7 @@ import requests
 from packageurl import PackageURL
 from packaging.utils import canonicalize_name
 
-from scripts.osv import ECOSYSTEMS, OsvIndex, package_key
+from scripts.osv import ECOSYSTEMS, OsvIndex, mobile_coordinate, package_key
 
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -62,7 +62,7 @@ def _osv_query(purl):
     if key is None:
         return [], ["osv_unsupported_package"]
     ecosystem, name, version = key
-    # Pass no qualifiers, locations, source URLs, local paths or dependency graph.
+    # SwiftURL uses the canonical GitHub name. Never pass raw lockfile URLs.
     query = {"package": {"ecosystem": ecosystem, "name": name}, "version": version}
     records = []
     for _ in range(16):
@@ -137,7 +137,8 @@ class Advisories:
             return _osv_query(purl)
         from scripts.composition_analysis import _process_one_component
         pkg = PackageURL.from_string(purl)
-        if pkg.type not in ECOSYSTEMS or not pkg.version:
+        if (pkg.type not in ECOSYSTEMS or not pkg.version
+                or pkg.type in {"pub", "swift"} and not mobile_coordinate(pkg)):
             return [], ["vdb_unsupported_package"]
         rows = _process_one_component({"purl": purl, "name": package_key(pkg)[1]})
         return [{**row, "source": "vdb"} for row in rows], []

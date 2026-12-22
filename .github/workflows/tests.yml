@@ -204,6 +204,8 @@ jobs:
           node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
           python -m tests.test_watch_report reports/watch-ui
           node tests/watch_dom_check.cjs reports/watch-ui
+          python -m tests.test_risk_html reports/risk-ui
+          node tests/risk_dom_check.cjs reports/risk-ui
 
   node_resolution:
     runs-on: ubuntu-latest

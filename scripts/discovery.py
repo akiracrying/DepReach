@@ -10,7 +10,7 @@ from scripts import polyglot
 from scripts.npm_constraints import validate_lock
 from scripts.npm_inventory import npm_sbom, read_npm_inventory
 from scripts.npm_paths import InstallationPaths
-from scripts.python_locks import read_python_lock, tool_configuration_only
+from scripts.python_locks import read_python_capture, tool_configuration_only
 
 EXCLUDED = frozenset({".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox", "__pycache__",
                       ".mypy_cache", ".ruff_cache", ".pytest_cache", ".cache", ".gradle",
@@ -23,7 +23,7 @@ MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock"}, "pyproject.t
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
              "go.sum": {"go.mod"},
              "bun.lock": set(), "bun.lockb": set(),
-             "mix.lock": set(), "pubspec.lock": set(), "Package.resolved": set()}
+             "mix.lock": set(), "pubspec.yaml": {"pubspec.lock"}, "Package.swift": {"Package.resolved"}}
 MAX_FILES = 250000
 MAX_INPUTS = 500
 MAX_DEPTH = 48
@@ -187,14 +187,15 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
                         completeness="complete" if inv["tree_complete"] else "partial")
         return bom, coverage, InstallationPaths(inv), inv
     if reader == "python":
-        bom = read_python_lock(path, environment={"python_full_version": python_version}, include_dev=include_dev)
+        bom, original, project = read_python_capture(path, environment={"python_full_version": python_version},
+                                                     include_dev=include_dev)
         if path.name.startswith("requirements"):
-            raw = path.read_bytes()
+            raw = original
         meta = bom["depreach"]
         meta["evidence"] = "declaration" if raw is not None else "lockfile"
-        meta["input_sha256"] = hashlib.sha256(raw if raw is not None else path.read_bytes()).hexdigest()
-        if path.name == "uv.lock" and (path.parent / "pyproject.toml").is_file():
-            meta["manifest_sha256"] = hashlib.sha256((path.parent / "pyproject.toml").read_bytes()).hexdigest()
+        meta["input_sha256"] = hashlib.sha256(original).hexdigest()
+        if project is not None:
+            meta["manifest_sha256"] = hashlib.sha256(project).hexdigest()
     elif reader == "environment":
         from scripts.python_environment import read_environment
         bom = read_environment(path, python_version=python_version)

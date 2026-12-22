@@ -37,6 +37,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
              "flag_control", "flag_rule", "flag_edit",
              "ci_supply", "supply_diff", "npm_supply", "supply_explain",
              "go_list", "go_graph", "go_releases",
+             "go_fix", "go_artifacts", "go_contract",
              "migration", "python_migrate",
              "demo_extended", "demo_report",
              "risk", "risk_data", "risk_fetch")}}

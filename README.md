@@ -35,7 +35,9 @@ network connection. For Python, pair `requirements.in` with exact pins and
 [PyPI release metadata](docs/AUTOFIX.md#trace-python-pins) to identify
 the direct dependency behind a vulnerable package.
 For Go, scan [the package list from a build](docs/CI.md#go-package-imports)
-to see which imports lead to an affected module version.
+to see which imports lead to an affected module version. With a trusted
+local module proxy and download receipts, [prepare and test a Go update](docs/AUTOFIX.md#update-one-go-requirement)
+to a direct or indirect requirement.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

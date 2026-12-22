@@ -62,7 +62,9 @@ jobs:
           docker build --network=none --tag depreach-smoke:local tests/containers
           export DEPREACH_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-smoke:local)"
           test -n "$DEPREACH_SMOKE_IMAGE"
-          python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py -q -rs
+          export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
+          test -x "$DEPREACH_GO_SMOKE_BINARY"
+          python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py -q -rs
       - name: Check built-in Python verification with synthetic wheels and no registry access inside the test containers
         if: matrix.python == '3.11'
         env:

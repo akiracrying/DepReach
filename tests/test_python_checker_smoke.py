@@ -9,6 +9,7 @@ import re
 import sys
 import zipfile
 from email.parser import BytesHeaderParser
+from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
@@ -19,6 +20,7 @@ from scripts import ci
 BEFORE = b"demo==1.0\n"
 AFTER = b"demo==1.1\n"
 IMAGE_ENV = "DEPREACH_PYTHON_SMOKE_IMAGE"
+_PYTEST_WHEELS = "DEPREACH_PYTEST_SMOKE_WHEELS"
 _SHA = re.compile(r"[a-f0-9]{64}")
 _LINUX_DEPENDENCY = 'demo-helper==2.0; sys_platform == "linux"'
 
@@ -54,14 +56,17 @@ def _wheel(directory, version, *, name="demo", broken=False, dependency=None):
             member.create_system = 3
             member.external_attr = 0o100644 << 16
             wheel.writestr(member, data)
-    raw = (directory / filename).read_bytes()
+    return _release(name, version, filename, (directory / filename).read_bytes(), [], ">=3.10")
+
+
+def _release(name, version, filename, raw, requires_dist, requires_python):
     key = hashlib.blake2b(raw, digest_size=32).hexdigest()
     return {
-        "info": {"name": name, "version": version, "requires_dist": [], "requires_python": ">=3.10",
+        "info": {"name": name, "version": version, "requires_dist": requires_dist, "requires_python": requires_python,
                  "yanked": False},
         "urls": [{
             "filename": filename, "packagetype": "bdist_wheel", "python_version": "py3",
-            "requires_python": ">=3.10", "yanked": False, "size": len(raw),
+            "requires_python": requires_python, "yanked": False, "size": len(raw),
             "digests": {"sha256": hashlib.sha256(raw).hexdigest(), "blake2b_256": key},
             "url": f"https://files.pythonhosted.org/packages/{key[:2]}/{key[2:4]}/{key[4:]}/{filename}",
         }],
@@ -144,6 +149,73 @@ def _fixture(tmp_path, scenario):
 
 def _json(path):
     return json.loads(path.read_bytes())
+
+
+def _src_fixture(tmp_path, scenario):
+    """Use only the five pre-provisioned, hash-pinned runner distributions."""
+    root, wheels, args = _fixture(tmp_path, scenario)
+    runner = Path(os.environ[_PYTEST_WHEELS])
+    index = tmp_path / "releases.json"
+    releases = _json(index)
+    pins = []
+    lock = Path(__file__).with_name("fixtures") / "pytest-smoke.txt"
+    for line in lock.read_text(encoding="ascii").splitlines():
+        pin, checksum = line.split(" --hash=sha256:")
+        name, version = pin.split("==")
+        assert re.fullmatch(r"[a-z0-9]+", name) and re.fullmatch(r"\d+(?:\.\d+)+", version)
+        filename = f"{name}-{version}-py3-none-any.whl"
+        raw = (runner / filename).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == checksum
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            data = archive.read(f"{name}-{version}.dist-info/METADATA")
+        metadata = BytesHeaderParser().parsebytes(data)
+        assert (metadata["Name"].lower(), metadata["Version"]) == (name, version)
+        releases.append(_release(name, version, filename, raw, metadata.get_all("Requires-Dist", []),
+                                 metadata["Requires-Python"]))
+        (wheels / filename).write_bytes(raw)
+        pins.append(pin)
+    assert len(set(pins)) == 5
+    index.write_text(json.dumps(releases), encoding="utf-8")
+    suffix = "".join(pin + "\n" for pin in pins).encode("ascii")
+    (root / "requirements.txt").write_bytes(BEFORE + suffix)
+    (root / "pyproject.toml").write_bytes(b'[tool.pytest.ini_options]\npythonpath = ["src"]\n')
+    (root / "src/shop").mkdir(parents=True)
+    (root / "src/shop/__init__.py").write_bytes(b"import demo\n\ndef total():\n    return demo.answer()\n")
+    (root / "tests/test_version.py").write_bytes(b"""from pathlib import Path
+import shop
+
+def test_from_src():
+    assert Path(shop.__file__).resolve() == Path("/work/src/shop/__init__.py")
+    assert shop.total() == 42
+""")
+    return root, wheels, args, BEFORE + suffix, AFTER + suffix
+
+
+@pytest.mark.skipif(not os.getenv(_PYTEST_WHEELS), reason="requires the pinned pytest smoke wheelhouse")
+def test_pytest_src_inputs_pass_offline_checker_inspection(tmp_path, monkeypatch):
+    from scripts import check_python
+    from scripts.checked_wheels import prepare_wheels
+    from scripts.ci_data import Releases
+    from scripts.ci_profile import detect_profile
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Inspect only the staged bytes without installation, project execution or network")
+
+    monkeypatch.setattr("subprocess.Popen", forbidden)
+    monkeypatch.setattr("requests.Session.request", forbidden)
+    monkeypatch.setattr("socket.socket.connect", forbidden)
+    root, wheels, _, before, after = _src_fixture(tmp_path, "passing")
+    assert detect_profile(root)[0] == "pytest"
+    staged = tmp_path / "staged"
+    releases = Releases(snapshot=tmp_path / "releases.json")
+    result = prepare_wheels(before, after, staged, lookup_release=releases.lookup,
+                            wheelhouse=wheels, download=False)
+    assert result["status"] == "prepared", result
+    for side, pins in (("before", before), ("after", after)):
+        monkeypatch.setattr(check_python, "_WHEELS", staged / side)
+        verified = check_python._verified_pins()
+        assert verified == dict(pin.split("==") for pin in pins.decode().splitlines())
+        assert check_python.pytest_source(root, verified) == root / "src"
 
 
 @pytest.mark.parametrize("scenario,missing_in", [
@@ -235,6 +307,47 @@ def test_offline_proposal_and_wheel_records_without_execution(tmp_path, monkeypa
 def _passed(side):
     assert side["status"] == "passed" and side["exit_code"] == 0
     assert side["tests"] == 1 and _SHA.fullmatch(side["suite_sha256"])
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV) or not os.getenv(_PYTEST_WHEELS),
+                    reason="requires the Linux Docker Python checker and pinned pytest smoke wheelhouse")
+@pytest.mark.parametrize("scenario", ["passing", "regression"])
+def test_pytest_src_layout_linux_smoke(tmp_path, scenario):
+    root, wheels, args, original, updated = _src_fixture(tmp_path, scenario)
+    manifest = root / "requirements.txt"
+    previous = manifest.stat()
+    unchanged = {path: path.read_bytes() for path in root.rglob("*") if path.is_file() and path != manifest}
+    out = tmp_path / "checked"
+    code = ci.main([*args, "--verify-python", "pytest", "--wheelhouse", str(wheels),
+                    "--verify-image", os.environ[IMAGE_ENV], "--apply", "-o", str(out)])
+    summary = _json(out / "summary.json")
+    passing = scenario == "passing"
+    assert code == (0 if passing else 3), summary
+    checks = _json(out / "verification.json")
+    assert checks["wheel_preparation"]["status"] == "prepared"
+    assert checks["status"] == summary["verification"]
+    before, after = checks["before"], checks["after"]
+    assert before["snapshot_sha256"] != after["snapshot_sha256"]
+    _passed(before)
+    suite = hashlib.sha256(b'["tests/test_version.py::test_from_src"]').hexdigest()
+    assert before["suite_sha256"] == suite
+    proposal = _json(out / "project-0001/proposal.json")
+    assert proposal["apply_eligible"] is passing and proposal["project_tests"] == checks["status"]
+    assert all(path.read_bytes() == data for path, data in unchanged.items())
+    if passing:
+        _passed(after)
+        assert checks["status"] == "passed" and not checks["reasons"] and after["suite_sha256"] == suite
+        assert summary["python_checks"] == {"profile": "pytest", "tests": 1, "suite_sha256": suite}
+        assert summary["applied"] == ["requirements.txt"] and manifest.read_bytes() == updated
+        rescan = tmp_path / "rescan"
+        assert ci.main([*args, "--fail-on", "any", "-o", str(rescan)]) == 0
+        assert not _json(rescan / "findings.json")
+    else:
+        assert checks["status"] == "failed" and checks["reasons"] == ["after_failed"]
+        assert after["status"] == "failed" and after["exit_code"] > 0
+        assert not summary["applied"] and "python_checks" not in summary
+        assert manifest.read_bytes() == original
+        assert manifest.stat().st_ino == previous.st_ino and manifest.stat().st_mtime_ns == previous.st_mtime_ns
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),

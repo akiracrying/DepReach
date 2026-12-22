@@ -8,6 +8,7 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import keyword
 import os
 import re
 import stat
@@ -38,6 +39,10 @@ _MARKERS = {"python_version", "python_full_version", "sys_platform", "os_name", 
             "platform_system", "platform_version", "platform_machine", "platform_python_implementation",
             "implementation_name", "implementation_version", "extra"}
 _MIB = 1024 * 1024
+_TOOLS = {"pytest", "coverage", "mypy", "ruff", "black", "isort", "flake8", "pylint"}
+_OTHER_CONFIGS = {"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg"}
+_MODULE = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,127}")
+_NON_SOURCE = (".pyc", ".pyo", ".pth", ".pyd", ".so", ".dll", ".dylib")
 
 
 def _require(condition):
@@ -148,6 +153,128 @@ def _regular_size(path, limit):
     info = path.lstat()
     _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit)
     return info.st_size
+
+
+def _ordinary(path):
+    info = path.lstat()
+    _require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+             and (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
+    return info
+
+
+def _src_requested(root):
+    """Read data only. Keep the tool allowlist and size limit aligned with discovery."""
+    path = root / "pyproject.toml"
+    try:
+        info = _ordinary(path)
+    except FileNotFoundError:
+        return False
+    _require(stat.S_ISREG(info.st_mode) and info.st_size <= 256 * 1024)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        _require(os.path.samestat(info, os.fstat(stream.fileno())))
+        raw = stream.read(info.st_size + 1)
+        _require(len(raw) == info.st_size and os.fstat(stream.fileno()).st_mtime_ns == info.st_mtime_ns)
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # Python 3.10 host profile detection only. The standalone worker uses 3.11.
+        import tomli as tomllib
+    try:
+        data = tomllib.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError, OverflowError):
+        raise ValueError("Invalid project configuration") from None
+    tools = data.get("tool")
+    _require(set(data) == {"tool"} and isinstance(tools, dict) and tools and tools.keys() <= _TOOLS
+             and all(isinstance(value, dict) for value in tools.values()))
+    runner = tools.get("pytest", {})
+    options = runner.get("ini_options", {})
+    _require("pythonpath" not in runner)
+    if not isinstance(options, dict) or "pythonpath" not in options:
+        # Without an explicit import path the existing clean configuration
+        # still ignores project addopts and other runner settings.
+        return False
+    _require(runner.keys() == {"ini_options"} and options.keys() <= {"pythonpath", "testpaths"}
+             and options["pythonpath"] == ["src"])
+    if "testpaths" in options:
+        _require(options["testpaths"] == ["tests"] and stat.S_ISDIR(_ordinary(root / "tests").st_mode))
+    return True
+
+
+def _occupied(folder, *, project):
+    """Include actual import names, which can differ from installed distribution names."""
+    _require(stat.S_ISDIR(_ordinary(folder).st_mode))
+    names = set()
+    with os.scandir(folder) as listing:
+        for count, entry in enumerate(listing, 1):
+            _require(count <= (25_000 if project else 50_000))
+            name = entry.name.casefold()
+            if project:
+                _require(name not in _OTHER_CONFIGS)
+                if name in {"pyproject.toml", "src", "tests"}:
+                    _require(name == entry.name)
+            if stat.S_ISDIR(_ordinary(Path(entry.path)).st_mode):
+                names.add(name)
+            elif name.endswith((".py", ".pyc", ".pyd", ".so")):
+                names.add(name.partition(".")[0])
+    return names
+
+
+def _src_modules(source):
+    """Require unambiguous top-level modules or regular packages, never namespace roots."""
+    _require(stat.S_ISDIR(_ordinary(source).st_mode))
+    pending = [(source, 1)]
+    modules = set()
+    visited = 0
+    while pending:
+        folder, depth = pending.pop()
+        _require(depth <= 48)
+        initializer = False
+        with os.scandir(folder) as listing:
+            for entry in listing:
+                visited += 1
+                _require(visited <= 25_000)
+                path = Path(entry.path)
+                info = _ordinary(path)
+                _require(not entry.name.casefold().endswith(_NON_SOURCE))
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append((path, depth + 1))
+                    if depth > 1:
+                        continue
+                    module = entry.name
+                elif entry.name == "__init__.py" and depth == 2:
+                    initializer = True
+                    continue
+                elif depth == 1 and entry.name.endswith(".py"):
+                    module = entry.name[:-3]
+                else:
+                    continue
+                name = module.casefold()
+                _require(_MODULE.fullmatch(module) and not keyword.iskeyword(module)
+                         and not name.startswith("__") and name not in modules)
+                modules.add(name)
+        if depth == 2:
+            _require(initializer)
+    _require(modules)
+    return modules
+
+
+def pytest_source(root: Path, pins, *, target: Path | None = None) -> Path | None:
+    """Shared host preflight and worker check. Never interpret a project-supplied path."""
+    root = root.absolute()
+    _require(".." not in root.parts)
+    for parent in (*reversed(root.parents), root):
+        _require(stat.S_ISDIR(_ordinary(parent).st_mode))
+    if not _src_requested(root):
+        return None
+    source = root / "src"
+    occupied = {name.casefold() for name in sys.stdlib_module_names}
+    occupied.update({"pytest", "_pytest", "setup", "conftest", "sitecustomize", "usercustomize"})
+    occupied.update(_name(name).replace("-", "_") for name in pins)
+    occupied.update(_occupied(root, project=True))
+    if target is not None:
+        occupied.update(_occupied(target, project=False))
+    _require(_src_modules(source).isdisjoint(occupied))
+    return source
 
 
 def _verified_pins():
@@ -327,7 +454,7 @@ class _PytestResults:
         return self.collected
 
 
-def _pytest(start, private, target):
+def _pytest(start, private, target, source=None):
     # Resolve the runner before adding project imports. Ignore project addopts
     # and third-party plugin discovery. Authored conftest fixtures still apply.
     import pytest
@@ -335,6 +462,8 @@ def _pytest(start, private, target):
     config = private / "pytest.ini"
     config.write_text("[pytest]\n", encoding="ascii")
     sys.path.append(str(_WORK))
+    if source is not None:
+        sys.path.append(str(source))
     outcome = _PytestResults()
     code = pytest.main(["-c", str(config), f"--rootdir={_WORK}", f"--confcutdir={_WORK}",
                         "--import-mode=importlib", "-p", "no:cacheprovider", "--capture=no", str(start)],
@@ -350,6 +479,8 @@ def _check(profile, module=None):
     with tempfile.TemporaryDirectory(dir=_TMP) as directory:
         private = Path(directory)
         target = _install(private, pins)
+        source = pytest_source(_WORK, pins, target=target)
+        _require(source is None or profile == "pytest" and module is None)
         regression = _regression(target, module) if module is not None else None
         os.environ.clear()
         os.environ.update(HOME=directory, TMPDIR=directory, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
@@ -358,7 +489,7 @@ def _check(profile, module=None):
         sys.argv = [sys.argv[0]]
         start = _WORK / "tests" if (_WORK / "tests").is_dir() else _WORK
         if profile == "pytest":
-            ids = _pytest(start, private, target)
+            ids = _pytest(start, private, target, source)
         else:
             sys.path.append(str(_WORK))
             ids = _unittest(start)

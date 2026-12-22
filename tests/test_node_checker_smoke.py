@@ -19,6 +19,12 @@ PARENT = "node_modules/wrapper"
 LEAF = PARENT + "/node_modules/leaf"
 WRAPPER = b"module.exports = require('leaf');\n"
 OLD, NEW = "1.0.0", "1.1.0"
+_NESTED = ("nested_passing", "nested_regression")
+_HTTP = """const test = require('node:test');
+const assert = require('node:assert/strict');
+const demo = require('wrapper');
+test('HTTP contract', () => assert.equal(demo.answer, 42));
+"""
 
 
 def _archive(cache, manifest, source):
@@ -55,9 +61,11 @@ const demo = require('wrapper');
 const lock = require('../package-lock.json');
 function contract() {
   assert.equal(demo.version, lock.packages['node_modules/wrapper/node_modules/leaf'].version);
-  assert.equal(demo.answer, 42);
-}
 """
+    # In a mixed suite only test/unit/http.js can detect the regression.
+    if scenario not in _NESTED:
+        source += "  assert.equal(demo.answer, 42);\n"
+    source += "}\n"
     if scenario == "empty":
         return source
     if scenario == "changed":
@@ -74,13 +82,17 @@ def _fixture(tmp_path, scenario):
     parent = _archive(cache, {"name": "wrapper", "version": "2.0.0", "dependencies": {"leaf": "^1.0.0"},
                               "engines": {"node": ">=24"}}, WRAPPER)
     old = _archive(cache, {"name": "leaf", "version": OLD}, _leaf_source(OLD))
-    new = _archive(cache, {"name": "leaf", "version": NEW}, _leaf_source(NEW, scenario == "regression"))
+    broken = scenario in ("regression", "nested_regression")
+    new = _archive(cache, {"name": "leaf", "version": NEW}, _leaf_source(NEW, broken))
     manifest = {"name": "app", "version": "1.0.0", "dependencies": {"wrapper": "^2"}}
     lock = {"name": "app", "version": manifest["version"], "lockfileVersion": 3, "requires": True,
             "packages": {"": manifest, PARENT: _entry(parent), LEAF: _entry(old)}}
     (root / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     (root / "package-lock.json").write_bytes((json.dumps(lock, indent=2) + "\n").encode())
     (root / "test/basic.test.cjs").write_text(_tests(scenario), encoding="utf-8")
+    if scenario in _NESTED:
+        (root / "test/unit").mkdir()
+        (root / "test/unit/http.js").write_text(_HTTP, encoding="utf-8")
     metadata = tmp_path / "releases.json"
     metadata.write_text(json.dumps([parent, old, new]), encoding="utf-8")
     db = tmp_path / "advisories.json"
@@ -96,32 +108,37 @@ def _json(path):
     return json.loads(path.read_bytes())
 
 
-def _digest(name):
-    ids = json.dumps([["test/basic.test.cjs", name]], separators=(",", ":"))
+def _digest(name, *, nested=False):
+    suite = [["test/basic.test.cjs", name]]
+    if nested:
+        suite.append(["test/unit/http.js", "HTTP contract"])
+    ids = json.dumps(suite, separators=(",", ":"))
     return hashlib.sha256(ids.encode()).hexdigest()
 
 
-def _passed(side, name="contract"):
+def _passed(side, name="contract", *, nested=False):
     assert side["status"] == "passed" and side["exit_code"] == 0
-    assert side["tests"] == 1 and side["suite_sha256"] == _digest(name)
+    assert side["tests"] == (2 if nested else 1) and side["suite_sha256"] == _digest(name, nested=nested)
 
 
 def _check(tmp_path, scenario, image):
     root, cache, args = _fixture(tmp_path, scenario)
+    nested = scenario in _NESTED
+    passing = scenario in ("passing", "nested_passing")
     lock = root / "package-lock.json"
     original, raw = lock.stat(), lock.read_bytes()
     out = tmp_path / "checked"
     code = ci.main([*args, "--verify-node", "--npm-archive-cache", str(cache), "--verify-image", image,
                     "--apply", "-o", str(out)])
     summary = _json(out / "summary.json")
-    assert code == (0 if scenario == "passing" else 3), summary
+    assert code == (0 if passing else 3), summary
     assert summary["findings"] == 1 and summary["projects"][0]["update"] == "proposed"
     assert (summary["node_version"], summary["target_os"], summary["target_cpu"], summary["libc"]) == (
         "24.22.3", "linux", "x64", "glibc")
     evidence = _json(out / "verification.json")
     proposal = _json(out / "project-0001/proposal.json")
-    assert proposal["apply_eligible"] is (scenario == "passing")
-    if scenario == "passing":
+    assert proposal["apply_eligible"] is passing
+    if passing:
         assert proposal["archive_verified"] and proposal["verification"] == "verified_tarballs"
         html = (out / "index.html").read_text(encoding="utf-8")
         assert "Verified SHA-512 archives" in html and "archives were not verified" not in html
@@ -133,10 +150,11 @@ def _check(tmp_path, scenario, image):
     assert prepared["unique_releases"] == 3 and not (root / "node_modules").exists()
     before, after = evidence["before"], evidence["after"]
     assert before["snapshot_sha256"] != after["snapshot_sha256"]
-    if scenario == "passing":
-        _passed(before)
-        _passed(after)
-        assert summary["node_checks"] == {"profile": "node:test", "tests": 1, "suite_sha256": _digest("contract")}
+    if passing:
+        _passed(before, nested=nested)
+        _passed(after, nested=nested)
+        assert summary["node_checks"] == {"profile": "node:test", "tests": 2 if nested else 1,
+                                          "suite_sha256": _digest("contract", nested=nested)}
         assert evidence["status"] == "passed" and not evidence["reasons"]
         assert summary["applied"] == ["package-lock.json"]
         expected = json.loads(raw)
@@ -153,8 +171,8 @@ def _check(tmp_path, scenario, image):
         assert evidence["status"] == "blocked" and evidence["reasons"] == ["before_failed"]
         assert before["status"] == "failed" and before["exit_code"] > 0
         assert after["status"] == "not_run" and after["exit_code"] is None
-    elif scenario == "regression":
-        _passed(before)
+    elif scenario in ("regression", "nested_regression"):
+        _passed(before, nested=nested)
         assert evidence["status"] == "failed" and evidence["reasons"] == ["after_failed"]
         assert after["status"] == "failed" and after["exit_code"] > 0
     else:
@@ -163,7 +181,7 @@ def _check(tmp_path, scenario, image):
         assert evidence["status"] == "blocked" and evidence["reasons"] == ["test_suite_changed"]
 
 
-@pytest.mark.parametrize("scenario", ["passing", "regression", "empty", "changed"])
+@pytest.mark.parametrize("scenario", ["passing", "regression", "empty", "changed", *_NESTED])
 def test_offline_node_stages_both_nested_modules_without_running_any_js(tmp_path, monkeypatch, scenario):
     mounts = []
 
@@ -180,19 +198,24 @@ def test_offline_node_stages_both_nested_modules_without_running_any_js(tmp_path
         assert (paths["/checker"] / "run.cjs").read_bytes() == isolated_tests._NODE_CHECKER.read_bytes()
         assert not (paths["/input"] / "node_modules").exists()
         assert (paths["/input"] / "test/basic.test.cjs").read_text(encoding="utf-8") == _tests(scenario)
+        nested = scenario in _NESTED
+        if nested:
+            assert "demo.answer" not in _tests(scenario)
+            assert (paths["/input"] / "test/unit/http.js").read_text(encoding="utf-8") == _HTTP
         version = NEW if mounts else OLD
         assert _json(paths["/input"] / "package-lock.json")["packages"][LEAF]["version"] == version
         parent = paths["/modules"] / "wrapper"
         leaf = parent / "node_modules/leaf"
         assert (parent / "index.js").read_bytes() == WRAPPER
         assert _json(leaf / "package.json") == {"name": "leaf", "version": version}
-        broken = scenario == "regression" and version == NEW
+        broken = scenario in ("regression", "nested_regression") and version == NEW
         assert (leaf / "index.js").read_bytes() == _leaf_source(version, broken)
         mounts.append(paths)
         if broken or scenario == "empty":
             return 1
         name = "contract " + version if scenario == "changed" else "contract"
-        stdout.write(json.dumps({"tests": 1, "suite_sha256": _digest(name)}).encode() + b"\n")
+        proof = {"tests": 2 if nested else 1, "suite_sha256": _digest(name, nested=nested)}
+        stdout.write(json.dumps(proof).encode() + b"\n")
         return 0
 
     monkeypatch.setattr(isolated_tests, "_docker", lambda _: "fixture-docker")
@@ -205,6 +228,6 @@ def test_offline_node_stages_both_nested_modules_without_running_any_js(tmp_path
 
 @pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
                     reason="requires an explicitly provisioned local Linux Docker Node checker image")
-@pytest.mark.parametrize("scenario", ["passing", "regression", "empty", "skipped", "changed"])
+@pytest.mark.parametrize("scenario", ["passing", "regression", "empty", "skipped", "changed", *_NESTED])
 def test_node_checker_linux_smoke(tmp_path, scenario):
     _check(tmp_path, scenario, os.environ[IMAGE_ENV])

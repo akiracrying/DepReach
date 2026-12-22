@@ -73,6 +73,31 @@ def test_pytest_requires_pin_and_supports_plain_test_functions(tmp_path, filenam
     assert detect_profile(tmp_path) == ("pytest", "python_pytest_pin")
 
 
+@pytest.mark.parametrize("layout", ["src/logic.py", "src/store/__init__.py"])
+def test_pinned_pytest_supports_explicit_src_layout(tmp_path, layout):
+    _python(tmp_path, "demo==1\npytest==8.4.0\n", source=_PYTEST)
+    _file(tmp_path, layout, "raise AssertionError('never import')")
+    _file(tmp_path, "pyproject.toml", '[tool.pytest.ini_options]\npythonpath=["src"]\ntestpaths=["tests"]\n')
+    assert detect_profile(tmp_path) == ("pytest", "python_pytest_pin")
+
+
+@pytest.mark.parametrize("case", ["missing", "collision", "root_collision", "competing", "unsafe", "unittest"])
+def test_pythonpath_conflict_does_not_generate_drafts(tmp_path, case):
+    if case == "unittest":
+        _python(tmp_path)
+    else:
+        _python(tmp_path, "demo==1\npytest==8.4.0\n", source=_PYTEST)
+    setting = "../src" if case == "unsafe" else "src"
+    _file(tmp_path, "pyproject.toml", f'[tool.pytest.ini_options]\npythonpath=["{setting}"]\n')
+    if case != "missing":
+        _file(tmp_path, "src/demo.py" if case == "collision" else "src/store.py", "# data\n")
+    if case == "root_collision":
+        _file(tmp_path, "store.py", "# data\n")
+    if case == "competing":
+        _file(tmp_path, ".pytest.ini", "[pytest]\n")
+    assert detect_profile(tmp_path) == (None, "unsupported_python_path")
+
+
 def test_leave_room_for_an_updated_release_in_the_union(tmp_path):
     pins = "".join(f"demo{i}==1\n" for i in range(63))
     _python(tmp_path, pins)
@@ -164,6 +189,13 @@ def test_worker_searches_the_tests_directory_in_preference_to_root(tmp_path):
     ("lib/demo.test.mjs", "import {it, describe} from 'node:test'; describe('d', () => it('ok', () => {}));"),
     ("unit.test.cjs", "require('node:test')('ok', () => {});"),
     ("more/demo.test.js", _NATIVE),
+    ("test.js", _NATIVE),
+    ("test/unit/http.js", _NATIVE),
+    ("src/test/example.js", _NATIVE),
+    ("test/other.ts", "import test from 'node:test'; test('ok', () => {});"),
+    ("src/test-http.cts", _NATIVE),
+    ("async/http-test.mts", "import test from 'node:test'; test('ok', () => {});"),
+    ("src/http_test.cjs", _NATIVE),
 ])
 def test_native_node_checks_are_suggested_for_public_deps_of_private_app(tmp_path, filename, source):
     _npm(tmp_path, filename=filename, source=source, manifest={"scripts": {"test": "node --test"}})
@@ -223,13 +255,22 @@ def test_one_missing_native_test_signal_blocks_the_whole_suite(tmp_path, source)
 
 
 @pytest.mark.parametrize("filename", [
-    "test.js", "Test/helper.js", "test/data/helper.js", "test/other.ts", "src/test/example.js",
+    "Test/helper.js", "test/data/helper.jsx", "test/other.tsx", "src/test/example.JS", "other/untested.ts",
     "node_modules/demo/basic.test.js",
     ".hidden/basic.test.cjs", "reports/basic.test.js", "tests/basic.spec.js",
 ])
 def test_no_fallback_to_unrecognized_or_unstaged_files(tmp_path, filename):
     _npm(tmp_path, filename=filename)
     assert detect_profile(tmp_path) == (None, "no_supported_tests")
+
+
+@pytest.mark.parametrize("filename", [
+    "src/test/helpers.js", "test/unit/mock.cjs", "test.ts", "test-api.mjs", "http-test.cts", "http_test.mts",
+])
+def test_nested_node_file_cannot_be_ignored_when_selecting_a_runner(tmp_path, filename):
+    _npm(tmp_path, filename="first.test.js")
+    _file(tmp_path, filename, "throw new Error('helper without a test registration');")
+    assert detect_profile(tmp_path) == (None, "unsupported_test_runner")
 
 
 @pytest.mark.parametrize("filename", ["package.json", "package-lock.json"])

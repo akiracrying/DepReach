@@ -438,6 +438,27 @@ depreach ci work --offline --advisories trusted/osv.json \
   a different set of test IDs block the update. A passing run records
   the count and hash of the test IDs in `verification.json`.
 
+For an application with imports such as `from shop import total` and a
+package in `src/shop/__init__.py`, the built-in pytest profile recognizes
+this explicit [pytest search path](https://docs.pytest.org/en/stable/reference/reference.html#confval-pythonpath)
+in a tool-only `pyproject.toml`.
+
+```toml
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+```
+
+The `testpaths` entry is optional and requires a real `tests/` directory.
+Keep the settings limited to those shown. DepReach validates the layout
+when selecting a profile, when preparing isolated copies and again before
+using the results. The worker imports pytest from the pinned wheels first
+and checks actual import names before adding `src`. The project is never
+installed. Import name collisions, additional pytest configurations,
+links and custom search paths block this mode. Automatic Python migrations
+currently require the original root layout. Check `python_source_root` in
+`verification.json` to see whether the extra path was used.
+
 Use only a trusted checkout on a dedicated Linux worker. A project test
 can influence its own result. Matching IDs do not measure coverage or
 prove that a change preserves behavior outside the suite. Add `--apply`
@@ -446,7 +467,7 @@ for an explicitly writable copy, or generate a manual draft workflow with
 
 ### Built-in Node.js checks
 
-For a pure JS project with one root `package-lock.json` v3, select
+For a Node project with one root `package-lock.json` v3, select
 `--verify-node`. The checker uses [Node's test runner](https://nodejs.org/docs/latest-v24.x/api/test.html)
 in a pinned Linux x64 glibc image with Node 24.22.3. The scanner sets the
 same target when checking the original and updated lock.
@@ -472,9 +493,14 @@ files and extended PAX records. Each
 tree is limited to 512 packages. Both trees together allow 128 MiB of
 compressed archives, 384 MiB of expanded data and 50,000 entries.
 
-Tests must be declared in `*.test.js`, `*.test.cjs` or `*.test.mjs`
-files or in JS files directly under `test/`. Hidden directories and
-`node_modules` are excluded. Empty files, empty suites, duplicate names
+The built-in checker selects files named `test`, `test-*`, `*.test`,
+`*-test` or `*_test` before the extension. It also checks files under
+any `test/` directory, including `test/unit/http.js`. Supported extensions
+are `js`, `cjs`, `mjs`, `ts`, `cts` and `mts`. TypeScript tests must run with
+[Node's built-in type stripping](https://nodejs.org/docs/latest-v24.x/api/typescript.html).
+No transpiler or custom loader is started. The isolated snapshot excludes
+hidden entries, `node_modules` and build output directories. Each selected
+file must register tests. Empty files, empty suites, duplicate names
 within a suite, skips, TODO tests, failures, timeouts and changes to the
 set of test IDs all block the update. The evidence covers this specific
 runner and dependency tree. Projects needing a build step or a custom

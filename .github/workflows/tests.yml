@@ -79,6 +79,9 @@ jobs:
           docker pull "$PYTHON_IMAGE"
           export DEPREACH_PYTHON_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$PYTHON_IMAGE")"
           test -n "$DEPREACH_PYTHON_SMOKE_IMAGE"
+          export DEPREACH_PYTEST_SMOKE_WHEELS="$RUNNER_TEMP/pytest-wheels"
+          python -m pip download --only-binary=:all: --no-deps --require-hashes \
+            --dest "$DEPREACH_PYTEST_SMOKE_WHEELS" -r tests/fixtures/pytest-smoke.txt
           python -m pytest tests/test_python_checker_smoke.py tests/test_component_smoke.py -q -rs
       - name: Check built-in Node verification with synthetic npm tarballs
         if: matrix.python == '3.11'

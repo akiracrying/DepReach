@@ -68,6 +68,7 @@ def _node(root, lock):
 
 
 def _python(lock):
+    from scripts.check_python import pytest_source
     try:
         pins = checked_wheels._versions(_read(lock, 16 * _MIB))
     except checked_wheels._Blocked:
@@ -83,6 +84,11 @@ def _python(lock):
     else:
         if not roots_compatible(_read(declarations, _MIB), pins, environment=_CHECKER_ENV):
             return None, "unsupported_python_roots"
+    try:
+        if pytest_source(lock.parent, pins) is not None and "pytest" not in pins:
+            return None, "unsupported_python_path"
+    except (OSError, ValueError):
+        return None, "unsupported_python_path"
     if "pytest" in pins:
         return "pytest", "python_pytest_pin"
     return "unittest", "python_unittest_import"
@@ -90,8 +96,10 @@ def _python(lock):
 
 def _candidate(path, root, profile, start):
     if profile == "node:test":
-        return (path.suffix in {".js", ".cjs", ".mjs"}
-                and (path.parent.relative_to(root).parts == ("test",) or path.stem.endswith(".test")))
+        # Match the explicit file selection in the isolated Node 24 checker.
+        return (path.suffix in {".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"}
+                and ("test" in path.relative_to(root).parts[:-1] or path.stem == "test"
+                     or path.stem.startswith("test-") or path.stem.endswith((".test", "_test", "-test"))))
     if path.suffix != ".py" or not path.is_relative_to(start):
         return False
     if profile == "pytest":

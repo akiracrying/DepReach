@@ -133,6 +133,22 @@ def test_read_only_case_has_separate_digest_on_both_sides(migration, monkeypatch
     assert not checks.confirm(root, updates, report, **options)
 
 
+def test_src_approval_is_rechecked_before_use_even_for_hidden_configuration(migration, monkeypatch):
+    root, updates, options = migration
+    updates = updates[:1]
+    options.update(python_profile="pytest", regression=None)
+    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath=["src"]\n')
+    (root / "src").mkdir()
+    (root / "src" / "store.py").write_text("raise AssertionError('no imports')")
+    _transport(monkeypatch, options)
+    report = checks.run_checks(root, updates, **options)
+    assert report["status"] == "passed" and report["python_source_root"] == "src"
+    assert checks.confirm(root, updates, report, **options) == report["verified_inputs"]
+    assert not checks.confirm(root, updates, dict(report, python_source_root="lib"), **options)
+    (root / ".pytest.ini").write_text("[pytest]\n")
+    assert not checks.confirm(root, updates, report, **options)
+
+
 @pytest.mark.parametrize("fail_at", [0, 1])
 @pytest.mark.parametrize("failure", ["failed", "omitted", "0" * 64, "invalid", "suite"])
 def test_missing_or_different_evidence_is_never_success(migration, monkeypatch, fail_at, failure):

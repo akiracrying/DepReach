@@ -45,6 +45,23 @@ def docker(monkeypatch):
     return calls
 
 
+@pytest.mark.parametrize("case", ["unittest", "hidden", "outside", "omitted"])
+def test_explicit_checks_also_reject_unsafe_or_inconsistent_src_layout(project, docker, case):
+    root, updates = project
+    config = root / "pyproject.toml"
+    source = "../src" if case == "outside" else "src"
+    config.write_text(f'[tool.pytest.ini_options]\npythonpath=["{source}"]\n', encoding="utf-8")
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("raise AssertionError('never import')")
+    if case == "hidden":
+        (root / ".pytest.ini").write_text("[pytest]\n")
+    status = checks.run_checks(root, updates, image=LOCAL, exclude={config} if case == "omitted" else (),
+                               python_profile="unittest" if case == "unittest" else "pytest")
+    assert status["status"] == "blocked"
+    assert status["reasons"] == ["python_source_layout_changed" if case == "omitted" else "unsupported_python_path"]
+    assert not docker
+
+
 def _snapshot(args):
     mount = args[args.index("--mount") + 1]
     assert mount.startswith("type=bind,source=") and mount.endswith(",target=/input,readonly")

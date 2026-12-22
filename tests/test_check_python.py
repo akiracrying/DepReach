@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import textwrap
@@ -235,13 +236,19 @@ raise SystemExit(check.main())
 """
 
 
-def _isolated(tmp_path, wheels, source, *, profile="unittest", folder="tests", pytest_stub=None):
+def _isolated(tmp_path, wheels, source, *, profile="unittest", folder="tests", pytest_stub=None, project=None):
     work = tmp_path / "work"
     (work / folder).mkdir(parents=True)
     (tmp_path / "tmp").mkdir()
     (tmp_path / "checker.py").write_bytes(Path(checker.__file__).read_bytes())
     (work / folder / "test_fixture.py").write_text(textwrap.dedent(source), encoding="utf-8")
-    (work / "pytest.ini").write_text("[pytest]\naddopts = -k ignore\n", encoding="ascii")
+    if project is None:
+        (work / "pytest.ini").write_text("[pytest]\naddopts = -k ignore\n", encoding="ascii")
+    else:
+        for name, body in project.items():
+            path = work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
     (work / "pytest.py").write_text("raise SystemExit(44)", encoding="ascii")
     pins = _wheel(wheels)
     if pytest_stub is not None:
@@ -322,6 +329,191 @@ def test_explicit_pytest_from_target_with_no_autoload_or_project_options(tmp_pat
             return 0
     """)
     _success(result, ["tests/test_fixture.py::test_private"])
+
+
+_SRC = '[tool.pytest.ini_options]\npythonpath = ["src"]\n'
+
+
+@pytest.fixture
+def layout(tmp_path):
+    root = tmp_path / "work"
+    (root / "src").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(_SRC, encoding="ascii")
+    return root
+
+
+@pytest.mark.parametrize("module", ["app.py", "my_app/__init__.py", "lib1/__init__.py"])
+def test_source_selection_never_imports_project_modules(layout, module):
+    path = layout / "src" / module
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("raise AssertionError('no project imports')", encoding="ascii")
+    (layout / "tests").mkdir()
+    (layout / "pyproject.toml").write_text(
+        _SRC + 'testpaths = ["tests"]\n[tool.ruff]\nline-length=100\n', encoding="utf-8")
+    before = sys.path.copy()
+    assert checker.pytest_source(layout, {"pytest": "8"}) == layout / "src"
+    assert sys.path == before
+
+
+@pytest.mark.parametrize("contents", [
+    None, "[tool.black]\n", "[tool.pytest]\naddopts = '--collect-only'\n",
+    "[tool.pytest.ini_options]\naddopts='--collect-only'\ntestpaths=['other']\n",
+])
+def test_no_explicit_path_does_not_opt_in_or_honor_addopts(tmp_path, contents):
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -k none\n", encoding="ascii")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "os.py").touch()
+    if contents is not None:
+        (tmp_path / "pyproject.toml").write_text(contents, encoding="utf-8")
+    assert checker.pytest_source(tmp_path, {"pytest": "8.0"}) is None
+
+
+@pytest.mark.parametrize("body", [
+    _SRC + "addopts='--collect-only'\n", _SRC + "testpaths=['other']\n", _SRC + "python_files=['foo']\n",
+    _SRC + "[build-system]\n", _SRC + "[project]\n", _SRC + "[tool.uv]\n", _SRC + "[tool.pytest.other]\n",
+    _SRC + "pythonpath=['src']\n", "[tool.pytest]\npythonpath=['src']\n",
+    "[tool.pytest]\npythonpath=['other']\n" + _SRC, _SRC + "foo=invalid-secret", _SRC + "#" * (256 * 1024),
+    *["[tool.pytest.ini_options]\npythonpath=" + value for value in (
+        "'src'", "['../src']", "['src/']", "['SRC']", "['/work/src']", "['.']", "['src', 'lib']",
+        "['src', 'src']", "['./src']", "['src', 0]", "[]", "false", "{src=true}",
+    )],
+])
+def test_unsupported_import_path_or_conflicting_project_configuration(layout, body):
+    (layout / "tests").mkdir()
+    (layout / "src" / "app.py").touch()
+    (layout / "pyproject.toml").write_bytes(body.encode())
+    with pytest.raises(ValueError) as exc:
+        checker.pytest_source(layout, {"pytest": "8"})
+    assert "secret" not in str(exc.value)
+
+
+@pytest.mark.parametrize("filename", [
+    "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "setup.cfg", "tox.ini", "PYTEST.INI",
+])
+def test_src_never_coexists_with_another_runner_config(layout, filename):
+    (layout / "src" / "app.py").touch()
+    (layout / filename).write_text("[pytest]\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        checker.pytest_source(layout, {"pytest": "8"})
+
+
+@pytest.mark.parametrize("case", [
+    "missing", "file", "empty", "namespace", "testpaths_missing", "initializer_case",
+    "bytecode", "native", "pth", "limit", "collision",
+])
+def test_incomplete_or_ambiguous_source_layout(layout, case):
+    src = layout / "src"
+    if case in {"missing", "file"}:
+        src.rmdir()
+        if case == "file":
+            src.touch()
+    elif case == "empty":
+        (src / "README.md").touch()
+    else:
+        (src / "app.py").touch()
+        if case in {"namespace", "initializer_case", "collision"}:
+            package = src / ("APP" if case == "collision" else "other")
+            package.mkdir()
+            (package / {"namespace": "lib.py", "initializer_case": "__INIT__.PY",
+                        "collision": "__init__.py"}[case]).touch()
+        elif case == "testpaths_missing":
+            (layout / "pyproject.toml").write_text(_SRC + 'testpaths=["tests"]\n', encoding="ascii")
+        elif case == "limit":
+            package = src / "app2"
+            package.mkdir()
+            (package / "__init__.py").touch()
+            (package / Path(*["d"] * 47)).mkdir(parents=True)
+        else:
+            package = src / "other"
+            package.mkdir()
+            (package / "__init__.py").touch()
+            (package / {"bytecode": "app.pyc", "native": "native.so", "pth": "config.pth"}[case]).touch()
+    with pytest.raises((OSError, ValueError)):
+        checker.pytest_source(layout, {"pytest": "8"})
+
+
+@pytest.mark.parametrize("module", [
+    "__init__", "__main__", "class", "pytest", "_pytest", "OS", "sYs", "json", "sitecustomize",
+    "usercustomize", "setup", "conftest", "bad-name", "foo.bar", "1app", "demo_pkg", "tests", "src",
+    "enTrY", "APP", "Other", "aliased",
+])
+def test_import_names_cannot_shadow_the_project_stdlib_or_an_installed_wheel(layout, module):
+    (layout / "entry.py").touch()
+    (layout / "tests").mkdir()
+    (layout / "app").mkdir()
+    target = layout.parent / "packages"
+    (target / "other").mkdir(parents=True)
+    (target / "aliased.py").touch()
+    (layout / "src" / f"{module}.py").touch()
+    with pytest.raises(ValueError):
+        checker.pytest_source(layout, {"pytest": "8", "demo-pkg": "1"}, target=target)
+
+
+@pytest.mark.parametrize("kind,name", [
+    (kind, name) for kind in ("symlink", "reparse", "hardlink")
+    for name in ("src", "src/app.py", "pyproject.toml") if kind != "hardlink" or name != "src"
+])
+def test_redirected_configuration_or_source_is_rejected(layout, name, kind, monkeypatch):
+    (layout / "src" / "app.py").touch()
+    linked, actual = layout / name, layout.parent / "real"
+    if kind == "reparse" or os.name == "nt":
+        # Windows sandbox accounts may not create links. Supply only the
+        # lstat evidence here and exercise real symlinks/hardlinks on POSIX.
+        original = Path.lstat
+
+        def redirected(path):
+            info = original(path)
+            if path != linked:
+                return info
+            return SimpleNamespace(st_mode=stat.S_IFLNK if kind == "symlink" else info.st_mode,
+                                   st_nlink=2 if kind == "hardlink" else 1,
+                                   st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT if kind == "reparse" else 0)
+
+        monkeypatch.setattr(Path, "lstat", redirected)
+    elif kind == "symlink":
+        linked.rename(actual)
+        linked.symlink_to(actual, target_is_directory=actual.is_dir())
+    else:
+        os.link(linked, actual)
+    with pytest.raises(ValueError):
+        checker.pytest_source(layout, {"pytest": "8"})
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="The standalone checker uses stdlib tomllib")
+@pytest.mark.parametrize("module", ["app.py", "app/__init__.py"])
+def test_pytest_loads_target_runner_before_explicit_src_and_keeps_clean_config(tmp_path, wheels, module):
+    project = {"pyproject.toml": _SRC, "src/" + module: "import demo\nMARK = demo.MARK + 1\n"}
+    result = _isolated(tmp_path, wheels, "", profile="pytest", project=project, pytest_stub="""
+        import sys, os
+        from pathlib import Path
+        from types import SimpleNamespace
+        root = Path.cwd()
+        assert not {str(root), str(root / "src")}.intersection(sys.path)
+        def main(args, plugins):
+            assert os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+            assert not {"PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"}.intersection(os.environ)
+            assert Path(args[args.index("-c") + 1]).read_text() == "[pytest]\\n"
+            assert sys.path[-3:] == [str(Path(__file__).parent), str(root), str(root / "src")]
+            import app
+            assert app.MARK == 43 and Path(app.__file__).is_relative_to(root / "src")
+            plugin, = plugins
+            item = SimpleNamespace(nodeid="tests/test_fixture.py::test_src")
+            plugin.pytest_itemcollected(item)
+            for when in ("setup", "call", "teardown"):
+                plugin.pytest_runtest_logreport(SimpleNamespace(nodeid=item.nodeid, when=when, outcome="passed"))
+            return 0
+    """)
+    _success(result, ["tests/test_fixture.py::test_src"])
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="The standalone checker uses stdlib tomllib")
+def test_src_cannot_silently_run_under_unittest(tmp_path, wheels):
+    result = _isolated(tmp_path, wheels, """
+        import unittest
+        class Checks(unittest.TestCase):
+            def test_me(self): pass
+    """, project={"pyproject.toml": _SRC, "src/app.py": "MARK = 43\n"})
+    assert result.returncode == 1 and not result.stdout
 
 
 @pytest.mark.parametrize("case", ["missing_pin", "unknown", "zero", "exit", "failed"])

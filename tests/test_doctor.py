@@ -34,6 +34,14 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
+def test_doctor_explains_unsupported_pytest_search_path(repo, capsys):
+    (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath=["../private-dir"]\n')
+    report = _check(repo, capsys, "--require-autofix", status=3)
+    assert report["autofix"]["reason"] == "unsupported_python_path"
+    assert any("pythonpath" in hint for hint in report["hints"])
+    assert "../private-dir" not in json.dumps(report)
+
+
 def _check(repo, capsys, *args, status=0, version="3.11", snapshot=True):
     flags = ["--advisories", str(repo.parent / "alerts.json")] if snapshot else []
     assert doctor.main([str(repo), "--json", "--python-version", version, *flags, *args]) == status

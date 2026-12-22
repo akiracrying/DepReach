@@ -91,6 +91,9 @@ def _preflight(args):
         if graph_states - {"resolved", "not_requested"}:
             profile, reason = None, "incomplete_pin_graph"
     if profile is None:
+        if reason == "unsupported_python_path":
+            hints.append('Check the pytest pythonpath. Only ["src"] with pinned pytest, regular Python '
+                         'packages and unambiguous import names is supported.')
         hints.append("Use a read-only scan. Automatic selection needs one supported root project and tests.")
     else:
         hints.append("Use init --autofix with a reviewed Action SHA. Docker and the actual tests are checked at runtime.")

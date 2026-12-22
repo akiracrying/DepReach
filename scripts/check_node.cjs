@@ -21,24 +21,27 @@ function discover(root) {
 
   const files = [];
   let entries = 0;
-  function visit(dir, depth) {
+  function visit(dir, depth, inTestDir) {
     ensure(depth <= 48);
     for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
       ensure(++entries <= 25000 && !entry.isSymbolicLink());
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        visit(file, depth + 1);
+        visit(file, depth + 1, inTestDir || entry.name === 'test');
       } else {
         ensure(entry.isFile());
-        if (!/\.(?:js|cjs|mjs)$/.test(entry.name)) continue;
-        if (dir !== path.join(root, 'test') && !/\.test\.[^.]+$/.test(entry.name)) continue;
+        // Node 24 discovers both JavaScript and natively stripped TypeScript.
+        const ext = path.extname(entry.name);
+        if (!['.js', '.cjs', '.mjs', '.ts', '.cts', '.mts'].includes(ext)) continue;
+        const stem = entry.name.slice(0, -ext.length);
+        if (!inTestDir && stem !== 'test' && !stem.startsWith('test-') && !/[._-]test$/.test(stem)) continue;
         ensure(files.length < 512 && fs.lstatSync(file).nlink === 1);
         files.push(file);
       }
     }
   }
-  visit(root, 0);
+  visit(root, 0, false);
   ensure(files.length > 0);
   return files.sort();
 }

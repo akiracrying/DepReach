@@ -251,6 +251,13 @@ def confirm(root, updates, report, *, image, timeout, exclude, python_profile=No
             return None
         if python_profile and module is None and (len(updates) != 1 or updates[0][0] != root / "requirements.txt"):
             return None
+        if python_profile:
+            from scripts.check_python import pytest_source
+            source = pytest_source(root, ())
+            if source is not None and (python_profile != "pytest" or module is not None):
+                return None
+            if report.get("python_source_root") != (source.name if source else None):
+                return None
         command = list(_command(python_profile, node_profile, module))
         hashes, _, inputs = _snapshots(root, updates, (None, None), {p.absolute() for p in exclude})
     except (_Blocked, OSError, ValueError):
@@ -466,6 +473,18 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
             report["regression_sha256"] = expected
             for side in ("before", "after"):
                 report[side]["command"] = list(_command(python_profile, module=module))
+        if python_profile:
+            # Inspect the original tree as well as both isolated snapshots.
+            # A hidden competing config such as .pytest.ini is never copied.
+            from scripts.check_python import pytest_source
+            try:
+                has_src = pytest_source(root, ()) is not None
+            except (ValueError, OSError):
+                raise _Blocked("unsupported_python_path") from None
+            if has_src:
+                if python_profile != "pytest" or regression is not None:
+                    raise _Blocked("unsupported_python_path")
+                report["python_source_root"] = "src"
         docker = _docker(root)
         base = Path(tempfile.gettempdir()).resolve()
         if base.is_relative_to(root.resolve()) or any(char in str(base) for char in ',"\r\n'):
@@ -477,6 +496,8 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
             for side, digest in zip(("before", "after"), hashes):
                 report[side]["snapshot_sha256"] = digest
             if python_profile:
+                if any((pytest_source(directory, ()) is not None) != has_src for directory in directories):
+                    raise _Blocked("python_source_layout_changed")
                 _stage_python(Path(folder), root, updates, report, lookup_release, wheelhouse, download, regression)
             if node_profile:
                 _stage_node(Path(folder), root, updates, report, archive_cache, download)

@@ -91,8 +91,10 @@ concurrent change or an interrupted write can leave just the read-only
 file. The command never pushes, registers a schedule or requests a token.
 
 1. The generator looks for supported projects with tests. It can
-   select a plain Python pin file with unittest or pinned pytest, or an npm
-   v3 lock with [node:test](AUTOFIX.md#built-in-nodejs-checks). It uses
+   select a plain Python pin file with unittest or [pinned pytest](AUTOFIX.md#built-in-python-checks),
+   including the explicit `src` layout, or an npm v3 lock with
+   [node:test](AUTOFIX.md#built-in-nodejs-checks) and nested JavaScript
+   or native TypeScript tests. It uses
    file names and static signals. Actual checks run later, inside Docker.
 2. The PR workflow has read access. `--new-only --fail-on high` gates new
    high or critical findings. A separate default-branch workflow can open

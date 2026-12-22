@@ -92,14 +92,45 @@ def test_nested_suites_subtests_and_entry_files_have_unambiguous_names(node, pro
     _file(project, "one.test.cjs", _PASS)
     _file(project, "test/two.mjs", "import {it} from 'node:test'; it('works', () => {});")
     _file(project, "src/nested/basic.test.js", _PASS)
-    for path in ["node_modules/demo/bad.test.js", ".cache/hidden.test.js", "test/data/helper.js",
-                 "src/test/helper.js", "test.spec.cjs"]:
-        _file(project, path, "throw new Error('not a test entry');")
     _receipt(node, project, [
         ["test/one.js", "outer.inner", "works"], ["test/one.js", "outer", "inner", "works"],
         ["src/other.test.mjs", "works"], ["src/other.test.mjs", "works", "вложенный"],
         ["one.test.cjs", "works"], ["test/two.mjs", "works"], ["src/nested/basic.test.js", "works"],
     ])
+
+
+def test_mixed_node24_discovery_and_native_type_stripping(node, project):
+    typed = "const name: string = 'works'; test(name, () => {});"
+    files = {
+        "test.js": _PASS,
+        "src/test-client.mjs": "import test from 'node:test'; test('works', () => {});",
+        "src/a.b.test.cjs": _PASS,
+        "src/client-test.ts": "const test = require('node:test');" + typed,
+        "client_test.cts": "const test = require('node:test');" + typed,
+        "pkg/test/subdir/helper.mts": "import test from 'node:test';" + typed,
+        "test/data/helper.js": _PASS,
+        "src/test/helper.js": _PASS,
+    }
+    for name, body in files.items():
+        _file(project, name, body)
+    for name in ["tests/example.js", "other/Test/helper.js", "test.spec.cjs", "test_user.ts", "contest.js",
+                 "test/other.tsx", "test/other.jsx", "sample.test.d.ts", "sample.test.JS", "other.Test.js",
+                 "node_modules/demo/bad.test.js", ".cache/hidden.test.js", "test/.hidden.ts",
+                 "src/test/.data/helper.js", "test/node_modules/demo/index.mts"]:
+        _file(project, name, "throw new Error('not a test entry');")
+    _receipt(node, project, [[name, "works"] for name in files])
+
+
+@pytest.mark.parametrize("name, body", [
+    ("pkg/test/deep/broken.js", "require('node:test')('broken', () => { throw Error('private'); });"),
+    ("test/data/helper.cjs", "module.exports = {};"),
+    ("src/test-child.ts", "const value: number = 1;"),
+    ("client_test.cts", "enum Mode { Busy } " + _PASS),
+])
+def test_additional_discovered_entry_must_have_real_passing_tests(node, project, name, body):
+    _file(project, "a.test.js", _PASS)
+    _file(project, name, body)
+    _blocked(_run(node, project))
 
 
 def test_fingerprint_is_stable_across_order_and_line_changes_but_tracks_rename(node, project):
@@ -151,7 +182,7 @@ def test_package_metadata_is_required_before_running_any_file(node, project, man
 
 
 def test_no_recognized_files_does_not_trigger_nodes_default_discovery(node, project):
-    _file(project, "test.js", _PASS)
+    _file(project, "test.spec.cjs", _PASS)
     _file(project, "node_modules/demo/a.test.js", _PASS)
     _blocked(_run(node, project))
 

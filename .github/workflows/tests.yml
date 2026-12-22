@@ -516,6 +516,11 @@ jobs:
           DEPREACH_NODE_ORACLE_REPORT: reports/node-oracle.jsonl
           DEPREACH_NODE_BINDING_ORACLE_REPORT: reports/node-binding-oracle.jsonl
         run: python -m pytest tests/test_node_resolution.py tests/test_node_imports.py tests/test_javascript_bindings.py tests/test_node_symbols.py -q
+      - name: Compare one V8 function count with an import of the same synthetic package
+        run: |
+          export DEPREACH_COVERAGE_NODE_BINARY="$(command -v node)"
+          test -x "$DEPREACH_COVERAGE_NODE_BINARY"
+          python -m pytest tests/test_node_coverage_smoke.py -q -rs
       - name: Check test discovery and suite comparison on the pinned Node runtime
         if: matrix.node == '24.22.3'
         run: python -m pytest tests/test_check_node.py -q -rs

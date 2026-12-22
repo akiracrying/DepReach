@@ -220,6 +220,7 @@ def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target
     return {"schema_version": 1, "ecosystem": "npm", "root": str(root), "project_name": package.get("name", root.name),
             "lockfile": lock_path.name, "lockfile_version": lock["lockfileVersion"],
             "lock_sha256": hashlib.sha256(raw_lock).hexdigest(),
+            "manifest_sha256": hashlib.sha256(raw_package).hexdigest(),
             "root_overrides": bool(package.get("overrides")),
             "root_has_bundles": bool(package.get("bundleDependencies") or package.get("bundledDependencies")),
             "root_workspaces": bool(package.get("workspaces")),

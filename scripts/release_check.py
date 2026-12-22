@@ -87,6 +87,12 @@ def _metadata(data, version):
 def _source_hashes(files):
     _require({"depreach.py", "scripts/__init__.py", "scripts/vulnerability_models.json",
               "scripts/ci.py", "scripts/ai_review.py", "scripts/watch.py", "scripts/demo.py",
+              "scripts/ci_data.py", "scripts/ci_diff.py", "scripts/ci_html.py", "scripts/scan_summary.py",
+              "scripts/html_report.py", "scripts/sarif_report.py", "scripts/reachability_result.py",
+              "scripts/discovery.py", "scripts/inventory.py", "scripts/polyglot.py", "scripts/python_locks.py",
+              "scripts/remediation.py", "scripts/package_metadata.py", "scripts/update_db.py",
+              "scripts/osv.py", "scripts/osv_batch.py", "scripts/maven_tree.py", "scripts/maven_version.py",
+              "scripts/nuget_assets.py", "scripts/nuget_version.py",
               "scripts/fleet.py", "scripts/fleet_sources.py", "scripts/fleet_html.py",
               "scripts/pnpm_fix.py", "scripts/pnpm_changes.py", "scripts/pnpm_ci.py",
               "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",
@@ -111,6 +117,11 @@ def _source_hashes(files):
               "scripts/go_fix.py", "scripts/go_artifacts.py", "scripts/go_contract.py",
               "scripts/migration.py", "scripts/python_migrate.py",
               "scripts/demo_extended.py", "scripts/demo_report.py",
+              "scripts/node_coverage.py", "scripts/node_test_evidence.py", "scripts/node_evidence.py",
+              "scripts/node_entrypoints.py", "scripts/node_imports.py", "scripts/node_resolution.py",
+              "scripts/node_symbols.py", "scripts/javascript_syntax.py", "scripts/javascript_bindings.py",
+              "scripts/javascript_values.py", "scripts/npm_inventory.py", "scripts/npm_constraints.py",
+              "scripts/npm_paths.py", "scripts/npm_sources.py", "scripts/source_store.py",
               "scripts/node_reviewed.py", "scripts/npm_cli.cjs"} <= files.keys(),
              "Distribution is missing runtime files")
     return {path: hashlib.sha256(data).hexdigest() for path, data in files.items()

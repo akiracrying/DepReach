@@ -19,7 +19,7 @@ from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
 from scripts.osv import LEVELS
 from scripts.reachability_result import result
-from scripts.remediation import build_plan
+from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.sarif_report import vulns_to_sarif
 from scripts.scan_summary import atomic_output, write_json
 
@@ -78,7 +78,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         review = args.python_review.attach(path, inventory, bom, data, rows)
     if provider.info.get("update") == "failed":
         gaps.append("database_refresh_failed")
-    actionable = [r for r in rows if r["purl"].startswith(("pkg:pypi/", "pkg:npm/", "pkg:cargo/"))]
+    actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
     write_json(directory / "findings.json", rows)
@@ -110,6 +110,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["static_evidence"] = review
     if "pin_graph" in inventory:
         summary["pin_graph"] = inventory["pin_graph"]
+    if "go_imports" in inventory:
+        summary["go_imports"] = inventory["go_imports"]
     if args.base_root and inventory["provider"] == "npm":
         args.supply_comparison.add(manifest, data, baseline=baseline)
     return summary, rows, proposal

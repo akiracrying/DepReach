@@ -100,6 +100,7 @@ def _source_hashes(files):
               "scripts/offline_install.py", "scripts/offline_bundle.py", "scripts/wheelhouse.py",
               "scripts/flag_control.py", "scripts/flag_rule.py", "scripts/flag_edit.py",
               "scripts/ci_supply.py", "scripts/supply_diff.py", "scripts/npm_supply.py", "scripts/supply_explain.py",
+              "scripts/go_list.py", "scripts/go_graph.py", "scripts/go_releases.py",
               "scripts/migration.py", "scripts/python_migrate.py",
               "scripts/demo_extended.py", "scripts/demo_report.py",
               "scripts/node_reviewed.py", "scripts/npm_cli.cjs"} <= files.keys(),

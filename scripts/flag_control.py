@@ -6,7 +6,7 @@ import stat
 from scripts import flag_rule
 from scripts.discovery import check_path, declaration_bytes
 from scripts.mitigations import open_risks
-from scripts.remediation import build_plan
+from scripts.remediation import PLAN_PREFIXES, build_plan
 
 
 def policy_digest(path: Path, root: Path) -> str:
@@ -23,7 +23,7 @@ def policy_digest(path: Path, root: Path) -> str:
 
 def _risks(rows, manifest, policy):
     selected = [row for row in rows if row["manifest"] == manifest]
-    plan = build_plan([row for row in selected if row["purl"].startswith(("pkg:pypi/", "pkg:npm/", "pkg:cargo/"))])
+    plan = build_plan([row for row in selected if row["purl"].startswith(PLAN_PREFIXES)])
     # A second advisory without a fix can obscure an explicit hint in a grouped plan.
     hints = {row["purl"] for row in selected if row.get("vdb_fix_versions") or row.get("osv_fix_versions")}
     return [{**risk, "has_fix_hint": risk["purl"] in hints}

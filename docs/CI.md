@@ -222,6 +222,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
+| `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Transitive parents remain unknown |
 | `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps |
 | `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded |
@@ -269,6 +270,40 @@ include the GitHub owner and repository, even for private libraries.
 DepReach constructs `https://github.com/OWNER/REPOSITORY` from the
 accepted components. Use a local snapshot or VDB if this must stay private.
 The scanner never follows the repository URL.
+
+### Go package imports
+
+The [Go command](https://pkg.go.dev/cmd/go#hdr-List_packages_or_modules)
+can describe which packages a build selects. Export that information in
+your existing trusted build environment. Keep the same target, tags and
+package arguments as the build. Go can resolve modules and use credentials
+there. The scanner only reads the resulting file.
+
+```bash
+mkdir build-inputs
+go list -deps -json ./... > build-inputs/go-deps.json
+depreach ci build-inputs --offline --advisories trusted/osv.json -o reports/go-scan
+```
+
+Only keep a successful export. The scanner accepts a stream of JSON objects
+or an array, up to 16 MiB, 20,000 package records and 100,000 import and
+mapping entries. Keep the original file private. It can contain source
+paths and build details. Generated reports include external import paths
+and module versions.
+
+`go_imports` separates packages from distinct module versions. DepReach
+follows the declared imports from the requested application packages,
+collapses local prefixes and keeps a separate node for each external
+package. Standard library entries are outside this module check.
+`go.mod` describes minimum requirements. When both files are in the
+scan, the two inventories are reported separately. Use the export alone
+to assess a particular build configuration.
+
+Errors, replacements, conflicting identities, unconnected packages and
+unresolved imports limit coverage. A reported import path cannot establish
+which functions ran, which exported symbols were used or whether the
+resulting binary was deployed. Review the [Go update plan](AUTOFIX.md#go-module-update-plans)
+and repeat the export after testing an update.
 
 ### Installed Python versions
 
@@ -489,6 +524,28 @@ The `release_metadata_available` event prompts a fresh checkout scan. It
 does not establish that the current project can accept the candidate.
 Re-run `ci` on a fresh checkout before changing any files. No scheduled tasks
 or outgoing notifications are created by this command.
+
+### Recheck Go module availability
+
+Pass `--go-releases` a trusted
+[go mod download -json](https://go.dev/ref/mod#go-mod-download) receipt
+from your release process. Use a separate file outside both report
+directories. Collect records for exact releases, including candidates.
+Watch accepts a JSON array or object stream with unique `Path` and
+`Version` pairs plus `Sum` and `GoModSum` in canonical `h1` form.
+It ignores cache paths and never opens downloaded artifacts.
+
+```bash
+depreach watch reports/go-scan -o reports/go-next --offline \
+  --advisories trusted/osv-new.json --go-releases trusted/downloads.json \
+  --fail-on-event release_metadata_available
+```
+
+When the matching receipt appears, watch checks the candidate version
+against the current advisory data. An event means that release metadata
+was observed and the lookup returned no matches. It does not confirm
+artifact integrity against the public checksum database, a successful
+build or the safety of a release. Protect the receipts at collection time.
 
 ### Stop CI on a change
 

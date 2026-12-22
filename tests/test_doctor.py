@@ -45,6 +45,21 @@ def _check(repo, capsys, *args, status=0, version="3.11", snapshot=True):
     return report
 
 
+def test_go_guidance_distinguishes_declared_modules_from_imported_packages(repo, capsys):
+    from tests.test_ci_go_list import _records, _save, _API
+    (repo / "go.mod").write_text("module example.org/app\nrequire example.org/bridge v1.0.0\n")
+    report = _check(repo, capsys)
+    assert any("go-deps.json" in hint for hint in report["hints"])
+    _save(repo, _records())
+    report = _check(repo, capsys)
+    graph, = [p for p in report["projects"] if p.get("provider") == "go-list"]
+    assert graph["go_imports"]["connected_packages"] == 2 and graph["completeness"] == "complete"
+    assert doctor.main([str(repo), "--advisories", str(repo.parent / "alerts.json")]) == 0
+    assert "Go imports · 2 of 2 packages linked" in capsys.readouterr().out
+    _save(repo, [p for p in _records() if p["ImportPath"] != _API])
+    assert any("missing imports" in hint for hint in _check(repo, capsys)["hints"])
+
+
 def test_missing_local_vdb_in_empty_home_is_actionable(repo, capsys):
     report = _check(repo, capsys, status=3, snapshot=False)
     assert not report["offline_scan_ready"]

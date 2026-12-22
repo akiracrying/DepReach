@@ -1,6 +1,7 @@
 """Compare advisory observations without importing prior mitigation contents."""
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 
 from scripts import ci_diff
@@ -57,8 +58,17 @@ def previous_mitigations(saved, rows, pending, *, legacy):
 
 
 def _hints(rows):
-    return sorted({value for row in rows for field in ("osv_fix_versions", "vdb_fix_versions")
-                   for value in row.get(field, [])})
+    values = set()
+    for row in rows:
+        go = row.get("purl", "").startswith("pkg:golang/")
+        for field in ("osv_fix_versions", "vdb_fix_versions"):
+            for value in row.get(field, []):
+                # Go advisories and module records may spell the same release
+                # differently. Only normalize unambiguous stable tags.
+                if go and re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", value):
+                    value = "v" + value
+                values.add(value)
+    return sorted(values)
 
 
 def _event(row, kind, previous, current, field):

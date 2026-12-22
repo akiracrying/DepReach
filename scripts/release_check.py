@@ -90,6 +90,7 @@ def _source_hashes(files):
               "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",
               "scripts/action_pin.py", "scripts/ci_components.py", "scripts/action_explain.py", "scripts/explain_html.py",
               "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
+              "scripts/hashed_pins.py", "scripts/hashed_fix.py", "scripts/python_fix.py",
               "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
               "scripts/npm_fix.py", "scripts/npm_parent.py", "scripts/npm_stable.py", "scripts/ci_proposals.py",
               "scripts/watch_events.py", "scripts/spdx.py",

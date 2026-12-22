@@ -176,10 +176,11 @@ def declaration_bytes(path, limit=16 * 1024 * 1024):
 
 
 def _pin_graph(bom, meta, raw, roots, pin_lookup):
+    from scripts.hashed_pins import parse_hashed
     from scripts.remediation import _pins
     status, reasons = "not_requested", []
     if pin_lookup is not None:
-        if len(raw) > 1024 * 1024 or not _pins(raw):
+        if len(raw) > 1024 * 1024 or not (_pins(raw) or parse_hashed(raw)):
             status, reasons = "incomplete", ["pin_graph_requires_plain_pins"]
         else:
             from scripts.python_pin_graph import enrich

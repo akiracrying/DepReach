@@ -91,7 +91,8 @@ concurrent change or an interrupted write can leave just the read-only
 file. The command never pushes, registers a schedule or requests a token.
 
 1. The generator looks for supported projects with tests. It can
-   select a plain Python pin file with unittest or [pinned pytest](AUTOFIX.md#built-in-python-checks),
+   select Python pins with or without [one wheel hash per package](AUTOFIX.md#update-a-python-pin-and-its-wheel-hash)
+   and unittest or [pinned pytest](AUTOFIX.md#built-in-python-checks),
    including the explicit `src` layout, or an npm v3 lock with
    [node:test](AUTOFIX.md#built-in-nodejs-checks) and nested JavaScript
    or native TypeScript tests. It uses

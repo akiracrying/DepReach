@@ -207,12 +207,20 @@ def _proposal(evidence, eligible):
         if search.get("reason"):
             parts.append(f'<p>{_words(search["reason"])}</p>')
     if evidence.get("verification") == "metadata_only":
-        parts.append('<p>Release checks ' + _tag("metadata_only") + ' · Package archives were not verified.</p>')
+        if evidence.get("declared_hashes_verified") is True:
+            parts.append('<p>All declared SHA-256 hashes matched, but the project checks did not pass.</p>')
+        else:
+            parts.append('<p>Release checks ' + _tag("metadata_only") + ' · Package archives were not verified.</p>')
+        if evidence.get("strategy") == "hashed_python_pins" and evidence.get("status") == "requires_wheel_validation":
+            parts.append('<p>Preview only. The version and SHA-256 must change together. '
+                         'Use <code>--verify-python</code> to check both sets of wheel files and run the tests.</p>')
         if evidence.get("transitive_resolution") == "uv_offline":
             parts.append('<p>uv checked both lock files offline. One package version changed. '
                          f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
     elif evidence.get("verification") == "verified_wheels":
         parts.append('<p>Verified wheel hashes and resolved dependencies offline with pip for both runs.</p>')
+        if evidence.get("declared_hashes_verified") is True:
+            parts.append('<p>All declared SHA-256 hashes matched the original and updated wheels.</p>')
     elif evidence.get("verification") == "verified_tarballs":
         parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
     elif evidence.get("verification") == "verified_go_artifacts":
@@ -244,8 +252,9 @@ def _proposal(evidence, eligible):
             if evidence.get("strategy") == "unchanged_npm_dependencies":
                 parts.append(f'<small>Unchanged child requirements · {_text(action["dependency_count"])}. '
                              'All installation paths preserved.</small>')
-        elif action.get("status") == "proposed" and evidence.get("transitive_resolution") in (
-                "uv_offline", "closed_go_requirements"):
+        elif action.get("status") == "proposed" and (
+                evidence.get("transitive_resolution") in ("uv_offline", "closed_go_requirements")
+                or evidence.get("status") == "requires_wheel_validation"):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

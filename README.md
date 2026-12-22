@@ -81,6 +81,8 @@ npm leaf or parent updates, rescan proposed versions and optionally test both co
 in a local container. Use the [built-in Python checks](docs/AUTOFIX.md#built-in-python-checks)
 or [Node.js checks](docs/AUTOFIX.md#built-in-nodejs-checks) to compare
 the same unittest, pytest or node:test suite before and after the change.
+For [hashed Python requirements](docs/AUTOFIX.md#update-a-python-pin-and-its-wheel-hash),
+the version and SHA-256 change together after both sets of wheels pass verification.
 Draft PR delivery needs a separate trusted workflow.
 These commands require this source revision until a release includes them.
 See the [container instructions](docs/CONTAINER.md), [local npm package](docs/NPM_CLI.md)

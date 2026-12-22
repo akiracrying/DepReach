@@ -19,6 +19,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from scripts.discovery import check_path, redirected
+from scripts.hashed_pins import parse_hashed
 from scripts.remediation import _pins
 
 
@@ -47,15 +48,28 @@ class _Wheel:
     url: str | None
 
 
-def _versions(raw):
+def _requirements(raw):
+    """Keep declarations separate from release metadata until the two agree."""
     _check(isinstance(raw, bytes) and len(raw) <= 16 * 1024 * 1024, "unsupported_requirements")
     text = raw.decode("utf-8-sig")
+    _check(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]", text), "unsupported_requirements")
     pins = _pins(raw)
-    _check(pins and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]", text)
-           and not any(line.rstrip().endswith("\\") for line in text.splitlines())
-           and all(len(name) <= 200 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) for name in pins),
-           "unsupported_requirements")
-    return {name: pin[2] for name, pin in pins.items()}
+    if pins is None:
+        hashed = parse_hashed(raw)
+        _check(hashed, "unsupported_requirements")
+        versions = {name: pin.version for name, pin in hashed.items()}
+        declared = {(name, pin.version): pin.sha256 for name, pin in hashed.items()}
+    else:
+        _check(not any(line.rstrip().endswith("\\") for line in text.splitlines()), "unsupported_requirements")
+        versions = {name: pin[2] for name, pin in pins.items()}
+        declared = {}
+    _check(versions and all(len(name) <= 200 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
+                            for name in versions), "unsupported_requirements")
+    return versions, declared
+
+
+def _versions(raw):
+    return _requirements(raw)[0]
 
 
 def _python(row):
@@ -168,6 +182,24 @@ def _download(wheel, limit, deadline):
         raise _Blocked("wheel_download_failed") from None
 
 
+def declared_wheels_match(before, after, prepared):
+    """Bind both normalized install manifests to every declared name, version and digest."""
+    if (not isinstance(prepared, dict) or prepared.get("status") != "prepared"
+            or prepared.get("declared_hashes_verified") is not True):
+        return False
+    for side, raw in (("before", before), ("after", after)):
+        pins = parse_hashed(raw)
+        record = prepared.get(side)
+        if (not pins or not isinstance(record, dict) or type(record.get("wheels")) is not int
+                or record["wheels"] != len(pins)):
+            return False
+        manifest = "".join(f"{name}=={pin.version} --hash=sha256:{pin.sha256}\n"
+                           for name, pin in sorted(pins.items())).encode("ascii")
+        if record.get("manifest_sha256") != hashlib.sha256(manifest).hexdigest():
+            return False
+    return True
+
+
 def _stage(destination, versions, wheels, archives):
     def write(path, data):
         with path.open("xb") as stream:
@@ -205,8 +237,16 @@ def prepare_wheels(before: bytes, after: bytes, destination: Path, *, lookup_rel
               "after": {"wheels": 0, "manifest_sha256": None}}
     try:
         _check(type(download) is bool and download == (wheelhouse is None), "invalid_wheel_source")
-        versions = {"before": _versions(before), "after": _versions(after)}
-        _check(versions["before"].keys() == versions["after"].keys(), "pin_set_mismatch")
+        old, old_hashes = _requirements(before)
+        new, new_hashes = _requirements(after)
+        _check(bool(old_hashes) == bool(new_hashes), "pin_hash_mode_mismatch")
+        _check(old.keys() == new.keys(), "pin_set_mismatch")
+        # A shared release is looked up only once. Never let a second
+        # declaration overwrite a different digest for the same identity.
+        _check(all(old_hashes[key] == new_hashes[key] for key in old_hashes.keys() & new_hashes.keys()),
+               "declared_hash_mismatch")
+        declared = old_hashes | new_hashes
+        versions = {"before": old, "after": new}
         copies = Counter(pin for pins in versions.values() for pin in pins.items())
         _check(len(copies) <= _MAX_RELEASES, "release_limit")
         destination = Path(destination).absolute()
@@ -231,6 +271,7 @@ def prepare_wheels(before: bytes, after: bytes, destination: Path, *, lookup_rel
         for key, count in sorted(copies.items()):
             _check(time.monotonic() < deadline, "wheel_time_limit")
             wheel = _select(*key, lookup_release, download)
+            _check(not declared or declared.get(key) == wheel.sha256, "declared_hash_mismatch")
             reserved += count * (wheel.size or 0)
             _check(reserved <= _MAX_BYTES, "wheel_size_limit")
             wheels[key] = wheel
@@ -247,6 +288,8 @@ def prepare_wheels(before: bytes, after: bytes, destination: Path, *, lookup_rel
         result.update(_stage(destination, versions, wheels, archives))
         result.update(status="prepared", source="pypi" if download else "wheelhouse",
                       unique_releases=len(wheels), staged_bytes=_MAX_BYTES - remaining)
+        if declared:
+            result["declared_hashes_verified"] = True
     except _Blocked as exc:
         result["reasons"] = [str(exc)]
     except (OSError, ValueError, TypeError, RecursionError, AttributeError, OverflowError):

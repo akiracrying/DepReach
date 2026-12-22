@@ -4,7 +4,7 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from scripts import npm_fix, python_fix
+from scripts import hashed_fix, npm_fix, python_fix
 from scripts.discovery import declaration_bytes, check_path, load_inventory
 from scripts.scan_summary import write_json
 
@@ -130,6 +130,7 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
             or "pin_graph" in inventory and inventory["pin_graph"]["status"] != "resolved"):
         return "incomplete_inputs", None
     lookups = {"lookup_release": registry.lookup, "lookup_findings": provider.checked}
+    hashed = inventory["provider"] == "pinned_requirements" and hashed_fix.requested(data)
     if cargo:
         from scripts import cargo_fix
         raw, manifest = declaration_bytes(path), declaration_bytes(path.with_name("Cargo.toml"), 1024 * 1024)
@@ -137,6 +138,11 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
                 or hashlib.sha256(manifest).hexdigest() != inventory["manifest_sha256"]):
             raise ValueError("Cargo inputs changed before verification")
         updated, evidence = cargo_fix.propose_updates(raw, manifest, plan, **lookups)
+    elif hashed:
+        raw = data
+        updated, evidence = hashed_fix.propose_updates(
+            raw, plan, lookup_release=registry.graph_lookup, lookup_findings=provider.checked,
+            python_version=options["python_version"])
     elif npm:
         raw = path.read_bytes()
         direct = npm_fix.propose_updates(data, raw, plan, **lookups,
@@ -152,7 +158,7 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
         direct = python_fix.propose_updates(raw, plan, **lookups, python_version=options["python_version"])
     if npm and direct[1].get("strategy") == "unchanged_npm_dependencies":
         updated, evidence = direct
-    elif not cargo:
+    elif not cargo and not hashed:
         updated, evidence = _alternatives(raw, data, plan, options, provider, registry, direct,
                                           npm=npm, candidates=candidates)
     status = evidence["status"]
@@ -160,7 +166,7 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
     constraints = evidence.get("constraints", {})
     if updated != raw:
         missing = constraints.get("missing_requires_dist")
-        if constraints.get("unresolved_dependencies") or (missing and not python_checker):
+        if constraints.get("unresolved_dependencies") or (missing and not python_checker and not hashed):
             status = "incomplete_constraints"
         else:
             params = {}
@@ -172,6 +178,10 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
             evidence["rescan"] = _rescan(path, updated, bom, evidence, options, provider, directory, findings, **params)
             if evidence["rescan"]["status"] != "passed":
                 status = "incomplete_constraints"
+            elif hashed:
+                # The release record alone cannot prove the hashes of either archive.
+                status = evidence["status"] = "requires_wheel_validation"
+                evidence["wheel_validation"] = "pending"
             elif missing:
                 # PyPI may omit requirements. Only the built-in offline wheel resolver can fill this gap.
                 status = "requires_wheel_validation"

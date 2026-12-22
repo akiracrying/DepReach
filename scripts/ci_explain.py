@@ -51,6 +51,8 @@ BLOCKERS = {
     "advisory_lookup_unavailable", "parent_range_conflict", "parent_has_findings",
     "dependency_shape_changed", "incompatible_release_branch", "installed_release_mismatch",
     "unsupported_dependency_graph", "dependency_range_mismatch",
+    "declared_hash_mismatch", "pin_identity_mismatch", "unchanged_archive_integrity", "ambiguous_wheel",
+    "invalid_wheel_hash", "release_limit", "no_compatible_wheel",
 }
 
 
@@ -91,7 +93,8 @@ def _packet(project, action, proposal, item, risks, checks):
         direct=relations["direct"], transitive=relations["transitive"], unknown=relations["unknown"])
     reasons = item.get("reasons", []) + [item.get("reason"), proposal.get("reason")]
     add("proposal", project_status=_choice(project.get("update"), (
-            "not_requested", "no_changes", "incomplete_inputs", "incomplete_constraints", "blocked", "proposed", "error")),
+            "not_requested", "no_changes", "incomplete_inputs", "incomplete_constraints", "blocked",
+            "requires_wheel_validation", "proposed", "error")),
         action_status=_choice(item.get("status"), ("blocked", "proposed")),
         blockers=sorted({_choice(reason, BLOCKERS) for reason in reasons if reason is not None}),
         eligible_for_staging=item.get("status") == "proposed" and proposal.get("apply_eligible") is True)
@@ -107,6 +110,10 @@ def _packet(project, action, proposal, item, risks, checks):
     add("run_batch_checks", status=_choice(checks.get("status", "not_run"), states),
         before=_choice(checks.get("before", {}).get("status", "not_run"), states),
         after=_choice(checks.get("after", {}).get("status", "not_run"), states))
+    if proposal.get("strategy") == "hashed_python_pins" and pkg.type == "pypi":
+        add("wheel_hashes", update_includes_hash=item.get("changes_sha256") is True,
+            hashes_verified=proposal.get("declared_hashes_verified") is True
+            and checks.get("wheel_preparation", {}).get("declared_hashes_verified") is True)
     if proposal.get("selection") == "minimum_compatible_snapshot" and pkg.type == "pypi":
         add("snapshot_selection", minimum_version=_version(item.get("minimum_version")),
             selected_version=_version(item.get("candidate_version")) if item.get("status") == "proposed" else None,

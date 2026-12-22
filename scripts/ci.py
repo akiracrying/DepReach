@@ -109,6 +109,10 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if inventory["provider"] == "pinned_requirements":
+        from scripts.hashed_fix import requested
+        if requested(data):
+            summary["hash_mode"] = "declared"
     if review is not None:
         summary["static_evidence"] = review
         if args.python_coverage:
@@ -333,6 +337,9 @@ def _record_verification(report, output, root, proposals):
         if project["update"] == "requires_wheel_validation":
             if passed and not report.get("python_checks"):
                 raise ValueError("Missing Python wheel checks")
+            if project.get("hash_mode"):
+                data["declared_hashes_verified"] = project.get("declared_hashes_verified") is True
+                data["status"] = "proposed" if passed else "incomplete_constraints"
             data["wheel_validation"] = "passed" if passed else "unconfirmed"
             project["update"] = "proposed" if passed else "incomplete_constraints"
         data["project_tests"] = report["verification"]
@@ -463,6 +470,16 @@ def _run(args, root, output):
             stage = "migration"
             regression = migration.prepare(root, output, report, proposals, recipe)
         _summarize(report, rows, args, diff=diff)
+        # A reviewed feature switch changes only its own config file.
+        hashed = [] if control else [p for p in report["projects"] if p.get("hash_mode") and p.get("findings")]
+        if (hashed and (args.apply or args.verify_image) and report["exit_code"] == 0
+                and (not args.verify_python or report["skipped"] or len(report["projects"]) != 1
+                     or hashed[0]["manifest"] != "requirements.txt"
+                     or hashed[0]["update"] != "requires_wheel_validation" or len(proposals) != 1)):
+            reason = "requires_hashed_python_checker" if not args.verify_python else "hashed_update_unverified"
+            report.update(verification="blocked", verification_reasons=[reason])
+            write_json(output / "verification.json", {"status": "blocked", "reasons": [reason]})
+            _summarize(report, rows, args, diff=diff)
         if args.verify_image and proposals and report["exit_code"] == 0:
             stage = "verification"
             from scripts.isolated_tests import confirm, run_checks
@@ -478,12 +495,20 @@ def _run(args, root, output):
                               download=args.download_npm_archives)
             expected = tuple(proposals)
             tests = run_checks(root, proposals, **checks)
+            if hashed:
+                from scripts.checked_wheels import declared_wheels_match
+                _, before, after = expected[0]
+                hashed[0]["declared_hashes_verified"] = declared_wheels_match(
+                    before, after, tests.get("wheel_preparation"))
             if tests.get("status") == "passed":
                 verified = confirm(root, proposals, tests, **checks)
                 bound = regression is None or all(
                     entry.get("regression_sha256") == report["migration"]["regression_sha256"]
                     for entry in (tests, tests.get("before", {}), tests.get("after", {})))
-                if not verified or tuple(proposals) != expected or not bound:
+                if (not verified or tuple(proposals) != expected or not bound
+                        or (hashed and not hashed[0]["declared_hashes_verified"])):
+                    if hashed:
+                        hashed[0]["declared_hashes_verified"] = False
                     tests = {"status": "blocked", "reasons": ["unconfirmed_verification_inputs"]}
                 else:
                     report["verified_inputs"] = verified
@@ -508,16 +533,22 @@ def _run(args, root, output):
             else:
                 _record_verification(report, output, root, expected)
             _summarize(report, rows, args, diff=diff)
-        if (any(p.get("update") == "requires_wheel_validation" for p in report["projects"])
+        if (any(p.get("update") == "requires_wheel_validation"
+                and (not p.get("hash_mode") or args.verify_image or args.apply) for p in report["projects"])
                 and report["exit_code"] == 0):
             raise ValueError("Unverified wheel constraints")
+        if (args.apply or args.github_draft) and proposals and report["exit_code"] == 0:
+            stage = "apply" if args.apply else "delivery"
+            _check_inputs(root, skip, report, args)
+            if hashed and (hashed[0].get("declared_hashes_verified") is not True
+                           or not report.get("verified_inputs")
+                           or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                raise ValueError("Unverified hashed update")
         if args.apply and proposals and report["exit_code"] == 0:
-            stage = "apply"
             if args.uv_resolver and report.get("verification") != "passed":
                 raise ValueError("Unverified uv update")
             if args.python_migration and report["migration"]["status"] != "verified":
                 raise ValueError("Unverified migration")
-            _check_inputs(root, skip, report, args)
             if args.go_update and (report.get("verification") != "passed"
                                    or not args.go_update.evidence["apply_eligible"]
                                    or not args.go_update.confirm(report, proposals)
@@ -534,7 +565,6 @@ def _run(args, root, output):
         if args.github_draft and proposals and report["exit_code"] == 0:
             stage = "delivery"
             from scripts.github_pr import submit
-            _check_inputs(root, skip, report, args)
             report["delivery"] = submit(root, proposals, report)
             write_json(output / "delivery.json", report["delivery"])
             if report["delivery"]["status"] == "blocked":

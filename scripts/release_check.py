@@ -94,6 +94,7 @@ def _source_hashes(files):
               "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
               "scripts/hashed_pins.py", "scripts/hashed_fix.py", "scripts/python_fix.py",
               "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
+              "scripts/check_pnpm.cjs", "scripts/checked_pnpm.py",
               "scripts/npm_fix.py", "scripts/npm_parent.py", "scripts/npm_stable.py", "scripts/ci_proposals.py",
               "scripts/watch_events.py", "scripts/spdx.py",
               "scripts/risk.py", "scripts/risk_data.py", "scripts/risk_fetch.py",

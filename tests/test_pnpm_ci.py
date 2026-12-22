@@ -59,7 +59,7 @@ def test_preview_graph_in_report_explanation_watch_and_fleet(case, tmp_path):
     assert project["manifest_sha256"] == hashlib.sha256(_MANIFEST).hexdigest()
     directory = case.output / "project-0001"
     proposal = read(directory / "proposal.json")
-    assert proposal["required_check"] == "custom_image" and not proposal["apply_eligible"]
+    assert proposal["required_check"] == "pnpm_node_test_or_custom_image" and not proposal["apply_eligible"]
     assert proposal["rescan"]["removed"] == [{"purl": "pkg:npm/demo@1.0.0", "advisory": "TEST-1"}]
     page = (case.output / "index.html").read_text(encoding="utf-8")
     assert "all incoming version ranges" in page and "pnpm project checker" in page
@@ -71,7 +71,7 @@ def test_preview_graph_in_report_explanation_watch_and_fleet(case, tmp_path):
     facts = {f["kind"]: f["value"] for f in packet["evidence"]}
     assert facts["inventory"]["provider"] == "pnpm" and facts["inventory"]["transitive"] == 1
     assert facts["pnpm_graph"] == {"incoming_requirements": 2, "unchanged_children": 0,
-                                    "archives_verified": False, "custom_checker_required": True}
+                                    "archives_verified": False, "frozen_install_verified": False}
     for secret in ("demo", "wrapper", "sha512-", str(tmp_path)):
         assert secret not in json.dumps(packet["body"])
     assert watch.main([str(case.output), "--offline", "--advisories", str(case.db),

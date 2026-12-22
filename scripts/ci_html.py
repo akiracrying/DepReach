@@ -219,8 +219,8 @@ def _proposal(evidence, eligible):
                          'metadata. The dependency graph is unchanged. '
                          f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
             if not eligible:
-                parts.append('<p>Run a trusted pnpm project checker with <code>--verify-image</code> '
-                             'before writing the lockfile.</p>')
+                parts.append('<p>Run the built-in pnpm project checker with <code>--verify-node</code> '
+                             'or a trusted <code>--verify-image</code> before writing the lockfile.</p>')
         if evidence.get("transitive_resolution") == "uv_offline":
             parts.append('<p>uv checked both lock files offline. One package version changed. '
                          f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
@@ -229,7 +229,11 @@ def _proposal(evidence, eligible):
         if evidence.get("declared_hashes_verified") is True:
             parts.append('<p>All declared SHA-256 hashes matched the original and updated wheels.</p>')
     elif evidence.get("verification") == "verified_tarballs":
-        parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
+        if evidence.get("transitive_resolution") == "pnpm_frozen_install":
+            parts.append('<p>Verified SHA-512 archives and tested both frozen installs using '
+                         'pnpm 11.25.0 in isolated Node containers.</p>')
+        else:
+            parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
     elif evidence.get("verification") == "verified_go_artifacts":
         checks = evidence.get("module_checks", {})
         parts.append(f'<p>Verified Go archives and module files · {_text(evidence.get("archives_checked"))} releases. '

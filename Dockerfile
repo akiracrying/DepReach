@@ -5,7 +5,7 @@ FROM base AS build
 ARG DEPREACH_VERSION=0.0.0.dev0
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE MANIFEST.in depreach.py ./
-COPY scripts/*.py scripts/npm_cli.cjs scripts/check_node.cjs scripts/vulnerability_models.json ./scripts/
+COPY scripts/*.py scripts/npm_cli.cjs scripts/check_node.cjs scripts/check_pnpm.cjs scripts/vulnerability_models.json ./scripts/
 RUN python -m venv /opt/depreach \
     && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$DEPREACH_VERSION" \
         /opt/depreach/bin/python -m pip --disable-pip-version-check install --no-cache-dir '.[node]' \

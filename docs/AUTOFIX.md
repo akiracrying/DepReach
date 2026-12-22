@@ -578,7 +578,8 @@ archives. A matching digest alone cannot establish publisher identity.
 
 ### Built-in Node.js checks
 
-For a Node project with one root `package-lock.json` v3, select
+For a Node project with one root `package-lock.json` v3 or a supported
+[pnpm lock](#frozen-pnpm-installs-in-the-node-checker), select
 `--verify-node`. The checker uses [Node's test runner](https://nodejs.org/docs/latest-v24.x/api/test.html)
 in a pinned Linux x64 glibc image with Node 24.22.3. The scanner sets the
 same target when checking the original and updated lock.
@@ -617,8 +618,51 @@ set of test IDs all block the update. The evidence covers this specific
 runner and dependency tree. Projects needing a build step or a custom
 framework can use a separate trusted `--verify-image` checker.
 
-Generate a manual draft workflow with
+Generate a manual npm draft workflow with
 `depreach init . --action-sha "$DEPREACH_ACTION_SHA" --node-draft`.
+
+### Frozen pnpm installs in the Node checker
+
+The same `--verify-node` command accepts the single-importer
+[pnpm v9 profile](#update-one-shared-pnpm-version) with either no
+`packageManager` field or exactly `pnpm@11.25.0`. Use the same Node image
+as above. In addition to the application archives for **both** lockfiles,
+place the [pnpm 11.25.0 archive](https://registry.npmjs.org/pnpm/-/pnpm-11.25.0.tgz)
+in the trusted cache with this filename.
+
+```text
+f49d00e1c265c6fe5ac2a8be20625054ba8c5b377617f19e71c5f73c38a8f6fb.tgz
+```
+
+The filename is a lookup key. The scanner verifies the pinned SHA-512
+from the [release record](https://registry.npmjs.org/pnpm/11.25.0) before
+staging the CLI. The checker independently verifies the same digest
+before unpacking it. For online staging the explicit
+`--allow-npm --download-npm-archives` combination also downloads this CLI.
+Run a preview first. Add `--apply` only on a trusted disposable checkout.
+
+```bash
+depreach ci work --offline --advisories trusted/osv.json \
+  --npm-releases trusted/npm.json --npm-archive-cache trusted/archives \
+  --verify-node --output reports/pnpm-node
+```
+
+Each side gets a fresh Linux container with external networking disabled.
+An internal loopback server serves only the staged packages. The checker
+gives pnpm a clean copy of the validated manifest and lock, disables
+lifecycle scripts and pnpmfile hooks, and requests a frozen install.
+It checks the resulting modules and dependency links and closes the
+server before running `node:test`. This local registry does not establish
+publisher identity or release age. The test job runs project code, so
+keep it separate from untrusted pull request scans.
+
+Both stages together allow 128 MiB compressed, including two copies of
+the CLI, and 96 MiB of expanded application archives. Limits include
+20,000 entries, 32 MiB per archive and 16 MiB per file. An unavailable
+archive, unsupported install feature or differing test suite prevents
+the write. `verification.json` records both registry digests.
+`node_checks` in `summary.json` links them to the manager, checker, lock
+and test suite. A successful proposal records `pnpm_frozen_install`.
 
 ### Python API migrations
 

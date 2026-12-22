@@ -350,8 +350,11 @@ def _record_verification(report, output, root, proposals):
         if passed and report.get("python_checks"):
             data.update(verification="verified_wheels", transitive_resolution="offline_pip")
         if passed and report.get("node_checks"):
+            pnpm = project["provider"] == "pnpm"
             data.update(verification="verified_tarballs", archive_verified=True,
-                        transitive_resolution="checked_lock_tree")
+                        transitive_resolution="pnpm_frozen_install" if pnpm else "checked_lock_tree")
+            if pnpm:
+                data["required_check"] = "pnpm_node_test"
         data["apply_eligible"] = passed and project["update"] == "proposed"
         write_json(artifact, data)
 
@@ -479,7 +482,7 @@ def _run(args, root, output):
         pnpm = [] if control else [p for p in report["projects"] if p.get("provider") == "pnpm"
                                    and p.get("findings") and p.get("update") != "not_requested"]
         if (pnpm and (args.apply or args.verify_image) and report["exit_code"] == 0
-                and (not args.verify_image or args.verify_node or args.verify_python or args.github_draft
+                and (not args.verify_image or args.verify_python or args.github_draft
                      or report["skipped"] or len(report["projects"]) != 1
                      or pnpm[0]["manifest"] != "pnpm-lock.yaml"
                      or pnpm[0]["update"] != "proposed" or len(proposals) != 1)):
@@ -509,6 +512,8 @@ def _run(args, root, output):
             if args.verify_node:
                 checks.update(node_profile=True, archive_cache=args.npm_archive_cache,
                               download=args.download_npm_archives)
+                if pnpm:
+                    checks["lookup_release"] = releases["npm"].cached
             expected = tuple(proposals)
             tests = run_checks(root, proposals, **checks)
             if hashed:
@@ -533,6 +538,14 @@ def _run(args, root, output):
                         report[key] = {"profile": args.verify_python or "node:test",
                                        "tests": tests["after"]["tests"],
                                        "suite_sha256": tests["after"]["suite_sha256"]}
+                        if pnpm:
+                            staged = tests["module_preparation"]
+                            _, before, after = expected[0]
+                            report[key].update(
+                                manager=staged["manager"], pnpm_checker_sha256=tests["pnpm_checker_sha256"],
+                                registry_sha256={s: staged[s]["manifest_sha256"] for s in ("before", "after")},
+                                lock_sha256={"before": hashlib.sha256(before).hexdigest(),
+                                             "after": hashlib.sha256(after).hexdigest()})
             report["verification"] = tests["status"] if tests["status"] in ("failed", "passed") else "blocked"
             if report["verification"] != "passed":
                 report["verification_reasons"] = sorted({

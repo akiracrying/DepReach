@@ -77,7 +77,7 @@ def prepare(path, directory, bom, inventory, plan, findings, gaps, options, prov
         raw, manifest, plan, lookup_release=registry.graph_lookup, lookup_findings=provider.checked,
         node_version=options["node_version"], libc=options["libc"])
     evidence.update(apply_eligible=False, manifest_sha256=inventory["manifest_sha256"],
-                    required_check="custom_image")
+                    required_check="pnpm_node_test_or_custom_image")
     proposal = None
     if updated != raw:
         if evidence["status"] != "proposed" or hashlib.sha256(updated).hexdigest() != evidence["after_sha256"]:

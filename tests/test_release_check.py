@@ -26,6 +26,7 @@ METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "scripts/__init__.py": b"",
          "scripts/vulnerability_models.json": b"[]",
          "scripts/check_node.cjs": b"// synthetic", "scripts/checked_modules.py": b"pass",
+         "scripts/check_pnpm.cjs": b"// synthetic", "scripts/checked_pnpm.py": b"pass",
          "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
          **{f"scripts/{module}.py": b"pass" for module in
             ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",

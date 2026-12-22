@@ -42,7 +42,8 @@ def _wheel(files, entry_points):
 
 
 @pytest.mark.parametrize("missing", ["scripts/ci.py", "scripts/npm_cli.cjs", "scripts/python_pin_graph.py",
-                                     "scripts/doctor.py", "scripts/doctor_sources.py"])
+                                     "scripts/doctor.py", "scripts/doctor_sources.py", "scripts/uv_contract.py",
+                                     "scripts/uv_fix.py", "scripts/uv_resolver.py"])
 def test_same_omission_in_both_archives_is_still_a_release_error(tmp_path, monkeypatch, missing):
     files = fixtures.FILES.copy()
     monkeypatch.setattr(fixtures, "FILES", files)

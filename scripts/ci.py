@@ -90,6 +90,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             status, proposal = prepare(
                 path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
                 releases, candidates=args.candidate_search,
+                uv_resolver=args.uv_resolver,
                 require_checks=bool(args.verify_image or args.python_migration),
                 python_checker=bool(args.verify_python and path == args.root.absolute() / "requirements.txt"))
     except Exception as exc:
@@ -319,6 +320,8 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
+            raise ValueError("An explicit uv update requires one complete root project")
         stage = "risk"
         args.signals = risk.load(args)
         if args.python_migration:
@@ -424,6 +427,8 @@ def _run(args, root, output):
             raise ValueError("Unverified wheel constraints")
         if args.apply and proposals and report["exit_code"] == 0:
             stage = "apply"
+            if args.uv_resolver and report.get("verification") != "passed":
+                raise ValueError("Unverified uv update")
             if args.python_migration and report["migration"]["status"] != "verified":
                 raise ValueError("Unverified migration")
             _check_inputs(root, skip, report, args)
@@ -454,6 +459,36 @@ def _run(args, root, output):
     return report["exit_code"]
 
 
+def _uv_options(parser, args):
+    if args.uv_binary is None and args.uv_cache is None:
+        return None
+    if not (args.uv_binary and args.uv_cache and args.releases):
+        parser.error("Provide --uv-binary, --uv-cache and --releases together")
+    if (args.github_draft or args.verify_python or args.verify_node or args.python_migration or args.omit_dev
+            or args.allow_npm or args.allow_cargo or args.cargo_releases or args.npm_releases):
+        parser.error("Use a dedicated full project scan and custom checker for uv updates")
+    if args.apply and not args.verify_image:
+        parser.error("Applying a uv update requires a dedicated --verify-image")
+    try:
+        for path in (args.uv_binary, args.uv_cache, args.releases):
+            if (not path.is_absolute() or ".." in path.parts or str(path).startswith(("\\\\", "//"))
+                    or any(":" in part for part in path.parts[1:])):
+                raise ValueError
+            check_path(path)
+            for checkout in (args.root, args.base_root):
+                if checkout and path.resolve(strict=True).is_relative_to(checkout.resolve()):
+                    raise ValueError
+        if (not args.uv_binary.is_file() or not args.uv_cache.is_dir() or not args.releases.is_file()
+                or not os.access(args.uv_binary, os.X_OK)
+                or args.uv_cache in args.uv_binary.parents
+                or any(place and place.resolve().is_relative_to(args.uv_cache)
+                       for place in (args.root, args.base_root, args.output, args.releases))):
+            raise ValueError
+    except (ValueError, RuntimeError, OSError):
+        parser.error("Use absolute paths to a trusted uv executable, separate cache and releases outside the checkout")
+    return {"binary": args.uv_binary, "cache": args.uv_cache}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
@@ -466,6 +501,8 @@ def main(argv=None):
     releases = parser.add_mutually_exclusive_group()
     releases.add_argument("--releases", type=Path, help="PyPI version JSON snapshot for plain pin proposals")
     releases.add_argument("--allow-pypi", action="store_true", help="Send Python package names and versions to PyPI")
+    parser.add_argument("--uv-binary", type=Path, help="Absolute path to a trusted uv executable for offline resolution")
+    parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata for v3 leaf updates")
     npm.add_argument("--allow-npm", action="store_true", help="Send npm names and versions to registry.npmjs.org")
@@ -515,6 +552,7 @@ def main(argv=None):
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
     args = parser.parse_args(argv)
     risk.validate(parser, args)
+    args.uv_resolver = _uv_options(parser, args)
     if args.python_migration:
         if args.github_draft or args.verify_node or (args.verify_image and not args.verify_python):
             parser.error("--python-migration supports local preview or built-in Python checks only")

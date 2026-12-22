@@ -16,6 +16,10 @@ hooks. Missing data stays visible even when zero findings are returned.
 The default provider refreshes the local VDB when needed. For a disconnected
 run, use `--offline` with a populated local VDB or `--advisories`.
 
+For projects managed by uv, an explicit [offline resolver](AUTOFIX.md#offline-uv-lock-updates)
+can prepare an update to a direct or transitive dependency. Normal scans
+read `uv.lock` without running uv.
+
 ## Check local readiness
 
 ```bash

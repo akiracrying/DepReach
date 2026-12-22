@@ -40,6 +40,55 @@ keeps advisory matches visible and stops writes. A missing snapshot
 record leaves a coverage gap. On a proposed update CI rebuilds the graph
 and checks the original declaration hash again before applying changes.
 
+## Offline uv lock updates
+
+Use the scanner in a trusted environment matching the Python minor version
+in the application. Provide absolute paths to a trusted `uv` executable,
+a separate prepared cache and a PyPI release snapshot outside the project.
+The resolver may write its own cache metadata. Use a dedicated cache.
+
+```bash
+depreach ci /work/app --offline --advisories /data/osv.json \
+  --releases /data/releases.json --uv-binary /opt/tools/uv \
+  --uv-cache /data/uv-cache --output reports/uv-preview
+```
+
+DepReach delegates [lock management](https://docs.astral.sh/uv/concepts/projects/layout/)
+to uv. It stages two validated files, runs
+[`uv lock --check`](https://docs.astral.sh/uv/concepts/projects/sync/),
+requests one exact `--upgrade-package`, then checks the result again.
+All three calls are offline with builds, Python downloads, external
+configuration and custom sources disabled. No executable is selected from
+the application or its PATH. Use a system temporary directory outside
+any Python project. The integration was exercised with
+[uv 0.14.0](https://pypi.org/project/uv/0.14.0/).
+
+Supported inputs are intentionally limited.
+
+- A single root `uv.lock` v1 revision 5, up to 1 MiB, and a `pyproject.toml`
+  up to 128 KiB with only the project's name, version, Python minor range
+  and simple dependencies. The virtual root uses `.`. Builds, workspace
+  members, markers, alternative sources, extras and dependency groups
+  fall outside this profile.
+- Up to 63 distinct PyPI releases, one universal `py3-none-any` wheel
+  and one source tarball per release. The snapshot must describe all
+  original releases and the candidate. It must include explicit Python
+  constraints, dependency lists, yanked flags and matching file metadata.
+  The scanner checks names, hashes, sizes, URLs and upload times against
+  the lock. Archive contents remain unverified.
+- One direct or transitive dependency with a single higher version
+  suggested by all its advisories. Both graphs must satisfy every
+  constraint and differ only in that version and its associated files.
+  A missing cache entry or another change blocks the suggestion.
+
+Inspect `proposal.json` for the result of the lock checks and rescan.
+The preview preserves the original checkout. For a local write, add
+`--verify-image "$UV_CHECK_IMAGE" --apply` with a trusted pinned
+[custom checker](#verified-proposals) that can test both snapshots offline.
+The checker is responsible for exercising the actual lock and project.
+Built-in pip verification and automated draft delivery are unavailable
+for this profile.
+
 ## Try it locally
 
 ```bash

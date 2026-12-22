@@ -207,6 +207,9 @@ def _proposal(evidence, eligible):
             parts.append(f'<p>{_words(search["reason"])}</p>')
     if evidence.get("verification") == "metadata_only":
         parts.append('<p>Release checks ' + _tag("metadata_only") + ' · Package archives were not verified.</p>')
+        if evidence.get("transitive_resolution") == "uv_offline":
+            parts.append('<p>uv checked both lock files offline. One package version changed. '
+                         f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
     elif evidence.get("verification") == "verified_wheels":
         parts.append('<p>Verified wheel hashes and resolved dependencies offline with pip for both runs.</p>')
     elif evidence.get("verification") == "verified_tarballs":
@@ -231,6 +234,8 @@ def _proposal(evidence, eligible):
             parts.append(f' → <code class="target">{_text(action["target_purl"])}</code>')
             if action.get("locations"):
                 parts.append(f'<small>Installations · {len(action["locations"])}</small>')
+        elif action.get("status") == "proposed" and evidence.get("transitive_resolution") == "uv_offline":
+            parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])
             parts.append(_tag("blocked") + (" " + _reasons(reasons) if reasons else ""))

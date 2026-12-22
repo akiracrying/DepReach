@@ -1,11 +1,31 @@
 #!/bin/sh
 set -eu
 test -w .
-test -f /input/main.py
-test ! -w /input/main.py
 test ! -e .env
 test ! -e stamp
 touch stamp
+if test -f go.mod || test -f go-contract.txt; then
+    test -f /input/go.mod
+    test ! -w /input/go.mod
+    test -f /input/go.sum
+    test ! -w /input/go.sum
+    read -r old_mod old_sum new_mod new_sum mode < go-contract.txt
+    module="$(sha256sum go.mod)"
+    sums="$(sha256sum go.sum)"
+    # A mix of old and new files must fail in either mode.
+    case "${module%% *}/${sums%% *}" in
+        "$old_mod/$old_sum") exit 0 ;;
+        "$new_mod/$new_sum")
+            if test "$mode" = reject; then
+                exit 43
+            fi
+            test "$mode" = accept
+            exit 0 ;;
+        *) exit 1 ;;
+    esac
+fi
+test -f /input/main.py
+test ! -w /input/main.py
 if test -f feature-flags.json || test -f flag-contract.txt; then
     test -f /input/feature-flags.json
     test ! -w /input/feature-flags.json

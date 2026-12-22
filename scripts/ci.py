@@ -86,7 +86,10 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     write_json(directory / "open-risks.json", risks)
     try:
         status, proposal = "not_requested", None
-        if not baseline:
+        if not baseline and args.go_update:
+            status, proposal = args.go_update.prepare(
+                directory, bom, inventory, plan, rows, gaps, options, provider)
+        elif not baseline:
             status, proposal = prepare(
                 path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
                 releases, candidates=args.candidate_search,
@@ -211,6 +214,7 @@ def _summarize(report, rows, args, *, diff=None):
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
+          or any(p.get("provider") == "gomod" and p.get("update") == "blocked" for p in scanned)
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
     elif report["policy"]["triggered"] or kev_triggered or supply.get("triggered"):
@@ -340,6 +344,13 @@ def _run(args, root, output):
         inputs, report["skipped"] = discover(root, skip=skip)
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
+        args.go_update = None
+        if args.go_proxy:
+            from scripts.go_fix import Update
+            stage = "go_inputs"
+            if inputs != [root / "go.mod"] or report["skipped"]:
+                raise ValueError("An explicit Go update requires a single root module")
+            args.go_update = Update(args, root, output)
         stage = "risk"
         args.signals = risk.load(args)
         if args.python_migration:
@@ -374,7 +385,11 @@ def _run(args, root, output):
             if args.cargo_releases or args.allow_cargo:
                 from scripts.cargo_registry import CargoReleases
                 releases["cargo"] = CargoReleases(snapshot=args.cargo_releases, network=args.allow_cargo)
+            if args.go_update:
+                releases["golang"] = args.go_update.releases
             rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
+            if args.go_update:
+                proposals.extend(args.go_update.proposals)
         stage = "export"
         write_json(output / "findings.json", rows)
         report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
@@ -459,6 +474,8 @@ def _run(args, root, output):
                 migration.record(output, report, tests)
             if control:
                 control.record(report, expected)
+            elif args.go_update:
+                args.go_update.record(report, expected)
             else:
                 _record_verification(report, output, root, expected)
             _summarize(report, rows, args, diff=diff)
@@ -472,7 +489,13 @@ def _run(args, root, output):
             if args.python_migration and report["migration"]["status"] != "verified":
                 raise ValueError("Unverified migration")
             _check_inputs(root, skip, report, args)
-            if control and (control.evidence["status"] != "verified" or not control.confirm(report, proposals)):
+            if args.go_update and (report.get("verification") != "passed"
+                                   or not args.go_update.evidence["apply_eligible"]
+                                   or not args.go_update.confirm(report, proposals)
+                                   or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                args.go_update.block("go_inputs_changed")
+                args.go_update.save(report)
+            elif control and (control.evidence["status"] != "verified" or not control.confirm(report, proposals)):
                 control.evidence.update(status="blocked", reason="control_inputs_changed")
             else:
                 apply_updates(proposals)
@@ -491,6 +514,12 @@ def _run(args, root, output):
         report["errors"].append({"stage": stage, "kind": type(exc).__name__})
         if control and stage in {"verification", "apply"}:
             control.evidence.update(status="blocked", reason="control_" + stage + "_failed")
+        if stage in {"verification", "apply"} and args.go_update:
+            args.go_update.block("go_" + stage + "_failed")
+            try:
+                args.go_update.save(report)
+            except OSError as write_error:
+                report["errors"].append({"stage": "proposal", "kind": type(write_error).__name__})
     _summarize(report, rows, args, diff=diff)
     if control:
         write_json(output / "mitigation-control.json", control.evidence)
@@ -552,6 +581,8 @@ def main(argv=None):
     releases.add_argument("--allow-pypi", action="store_true", help="Send Python package names and versions to PyPI")
     parser.add_argument("--uv-binary", type=Path, help="Absolute path to a trusted uv executable for offline resolution")
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
+    parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
+    parser.add_argument("--go-releases", type=Path, help="Absolute path to trusted go mod download -json receipts")
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata for v3 leaf updates")
     npm.add_argument("--allow-npm", action="store_true", help="Send npm names and versions to registry.npmjs.org")
@@ -606,6 +637,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
+    if args.go_proxy or args.go_releases:
+        from scripts import go_fix
+        if args.output is None:
+            args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
+        go_fix.validate(parser, args)
     if args.mitigation_rule:
         if not args.mitigations:
             parser.error("--mitigation-rule requires a trusted --mitigations policy")
@@ -684,7 +720,7 @@ def main(argv=None):
         parser.error("Use a dedicated --verify-image for Cargo checks")
     if args.github_draft and (not args.verify_image or args.offline or args.omit_dev or args.base_root):
         parser.error("--github-draft requires --verify-image and a full online default-branch scan")
-    if (args.apply or args.verify_image) and not (args.mitigation_rule or args.releases or args.allow_pypi or args.npm_releases
+    if (args.apply or args.verify_image) and not (args.go_proxy or args.mitigation_rule or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")
     if not 1 <= args.verify_timeout <= 3600:

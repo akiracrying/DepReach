@@ -23,6 +23,64 @@ in a trusted build, run tests and rescan the resulting package list.
 The plan itself is read-only. You can [track a candidate release](CI.md#recheck-go-module-availability)
 using a saved download receipt.
 
+### Update one Go requirement
+
+Use an isolated checkout with a single root `go.mod` and `go.sum`.
+The example assumes that a trusted build has already approved both the
+current graph and the candidate. Keep the two inputs outside the checkout
+and report directory.
+
+```bash
+depreach ci /work/app -o reports/go-preview --offline \
+  --advisories /trusted/osv.json --go-proxy /trusted/proxy \
+  --go-releases /trusted/downloads.json
+
+depreach ci /work/app -o reports/go-apply --offline \
+  --advisories /trusted/osv.json --go-proxy /trusted/proxy \
+  --go-releases /trusted/downloads.json \
+  --verify-image "$GO_CHECKER_IMAGE" --apply
+```
+
+1. Supply a [download receipt](CI.md#recheck-go-module-availability) for every
+   selected module and the candidate. Provide each matching `.mod` and
+   `.zip` under `<module>/@v/<version>` in the local proxy. For example,
+   a prepared Go module cache can provide this layout in `cache/download`.
+   The trusted receipts are the reference for integrity checks. Keep them
+   independent of the scanned code.
+2. DepReach checks [Go content hashes](https://pkg.go.dev/golang.org/x/mod/sumdb/dirhash#Hash1)
+   without extracting archives or invoking Go. It checks both active `h1`
+   entries for each selected version and refuses conflicting candidate
+   checksums. Historical entries are retained after format and ordering
+   checks. See `project-0001/proposal.json` for hashes of both files,
+   module counts and the advisory rescan of the proposed versions.
+3. Use a digest-pinned [custom checker](#test-the-project-before-writing) with its own
+   approved offline modules and toolchain. The verifier mounts only the
+   project snapshots. Have the checker confirm the selected versions, run
+   tests with `-mod=readonly` and reject any module file changes. Omit
+   `--apply` to exercise both copies without touching the checkout.
+4. On success, DepReach rechecks the inputs, replaces one version and
+   adds up to two checksums. If the second write fails, it attempts to
+   restore the first. Use a disposable checkout with no concurrent writers.
+   Generate a fresh package export to see the new import graph.
+
+The initial profile accepts up to 63 external modules and a single stable
+upgrade within one major. It supports plain ASCII `module`, `go` (1.17
+or newer) and `require` declarations, including `// indirect`. Module
+paths must be lowercase. All requirements must be enumerated at the root
+and connected to direct dependencies. Before the edit, every parent must
+name exactly the recorded minimum. A candidate must preserve its own
+requirements. A parent can still name the previous version after this edit.
+A subsequent edit with that older parent minimum needs manual review.
+Workspaces, vendoring, replacements, pre-releases and ambiguous graphs
+are outside this profile.
+
+Limits include 256 KiB per module file, 4 MiB for `go.sum`, 4,096 entries
+and 16 MiB per archive (compressed and expanded), and 64 MiB total in
+each direction. Only simple stored or deflated ZIPs with portable ASCII
+names are accepted. A failed check blocks writing. The original findings
+and partial coverage remain visible even after success. `--require-complete`
+stops on this limitation. The Go updater does not open a GitHub draft.
+
 ## Trace Python pins
 
 When `requirements.in` sits beside `requirements.txt`, CI can follow a

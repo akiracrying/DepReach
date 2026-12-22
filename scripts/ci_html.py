@@ -215,6 +215,12 @@ def _proposal(evidence, eligible):
         parts.append('<p>Verified wheel hashes and resolved dependencies offline with pip for both runs.</p>')
     elif evidence.get("verification") == "verified_tarballs":
         parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
+    elif evidence.get("verification") == "verified_go_artifacts":
+        checks = evidence.get("module_checks", {})
+        parts.append(f'<p>Verified Go archives and module files · {_text(evidence.get("archives_checked"))} releases. '
+                     f'Direct modules {_text(checks.get("direct"))} · Indirect {_text(checks.get("indirect"))} · '
+                     f'New checksums {_text(checks.get("sums_added"))}. '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
     if evidence.get("reason") or evidence.get("kind"):
         parts.append(f'<p>Update stopped · {_words(evidence.get("reason") or evidence["kind"])}</p>')
     direct = evidence.get("direct_reasons", [])
@@ -235,7 +241,8 @@ def _proposal(evidence, eligible):
             parts.append(f' → <code class="target">{_text(action["target_purl"])}</code>')
             if action.get("locations"):
                 parts.append(f'<small>Installations · {len(action["locations"])}</small>')
-        elif action.get("status") == "proposed" and evidence.get("transitive_resolution") == "uv_offline":
+        elif action.get("status") == "proposed" and evidence.get("transitive_resolution") in (
+                "uv_offline", "closed_go_requirements"):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

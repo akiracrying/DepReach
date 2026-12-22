@@ -91,12 +91,13 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
     changes = {a["purl"]: a["target_purl"] for a in evidence["actions"] if a["status"] == "proposed"}
     proposed = Counter(c["purl"] for c in after["components"])
     expected = Counter(changes.get(c["purl"], c["purl"]) for c in before["components"])
-    allowed = {"cargo_features_and_target_unknown"} if coverage["provider"] == "cargo" else {
-        "transitive_closure_not_established"}
+    allowed = {"cargo": {"cargo_features_and_target_unknown"},
+               "gomod": {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}}.get(
+                   coverage["provider"], {"transitive_closure_not_established"})
     if (not changes or proposed != expected or set(changes) & set(proposed)
             or set(coverage["reasons"]) - allowed):
         raise ValueError("Unexpected update scope")
-    if coverage["provider"] in {"npm", "cargo"}:
+    if coverage["provider"] in {"npm", "cargo", "gomod"}:
         by_ref = {c["bom-ref"]: c["purl"] for c in after["components"]}
         if any(by_ref.get(c["bom-ref"]) != changes.get(c["purl"], c["purl"]) for c in before["components"]):
             raise ValueError("Unexpected installation change")

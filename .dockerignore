@@ -10,4 +10,5 @@ scripts/**
 !scripts/*.py
 !scripts/npm_cli.cjs
 !scripts/check_node.cjs
+!scripts/check_pnpm.cjs
 !scripts/vulnerability_models.json

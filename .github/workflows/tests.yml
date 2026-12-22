@@ -425,6 +425,12 @@ jobs:
           export DEPREACH_PNPM_SMOKE_BINARY="$tools/package/bin/pnpm.mjs"
           test -f "$DEPREACH_PNPM_SMOKE_BINARY"
           python -m pytest tests/test_pnpm_fix_smoke.py -q -rs
+          export DEPREACH_PNPM_CLI_TARBALL="$tools/cli.tgz"
+          image=docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+          docker pull "$image"
+          export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$image")"
+          test -n "$DEPREACH_NODE_SMOKE_IMAGE"
+          python -m pytest tests/test_pnpm_node_smoke.py tests/test_check_pnpm.py -q -rs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

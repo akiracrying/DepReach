@@ -35,6 +35,7 @@ _CHECKER = Path(__file__).with_name("check_python.py")
 NODE_VERSION = "24.22.3"
 NODE_IMAGE = "docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530"
 _NODE_CHECKER = Path(__file__).with_name("check_node.cjs")
+_PNPM_CHECKER = Path(__file__).with_name("check_pnpm.cjs")
 _HEX = re.compile(r"[a-f0-9]{64}")
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
@@ -75,10 +76,13 @@ def _regression_matches(data, digest):
     return data.get("regression_sha256") == digest
 
 
-def _command(profile, node_profile=False, module=None):
+def _command(profile, node_profile=False, module=None, *, pnpm=False):
     if node_profile:
         if profile is not None or node_profile is not True:
             raise _Blocked("invalid_node_profile")
+        if pnpm:
+            return ("/bin/sh", "-ec", "cp -R /input/. /work/ && /usr/local/bin/node /checker/pnpm.cjs && "
+                    "unset DEPREACH_PNPM_REGISTRY_SHA256 && exec /usr/local/bin/node /checker/run.cjs")
         return ("/bin/sh", "-ec", "cp -R /input/. /work/ && mkdir /work/node_modules && "
                 "cp -R /modules/. /work/node_modules/ && exec /usr/local/bin/node /checker/run.cjs")
     if profile is None:
@@ -235,6 +239,12 @@ def _snapshots(root, updates, directories, exclude):
     return [digest.hexdigest() for digest in digests], excluded, inputs
 
 
+def _is_pnpm(root, updates, node_profile):
+    return bool(node_profile and isinstance(updates, (tuple, list)) and len(updates) == 1
+                and isinstance(updates[0], (tuple, list)) and len(updates[0]) == 3
+                and updates[0][0] == root / "pnpm-lock.yaml")
+
+
 def confirm(root, updates, report, *, image, timeout, exclude, python_profile=None,
             lookup_release=None, wheelhouse=None, download=False, node_profile=False, archive_cache=None,
             regression: bytes | None = None):
@@ -258,7 +268,18 @@ def confirm(root, updates, report, *, image, timeout, exclude, python_profile=No
                 return None
             if report.get("python_source_root") != (source.name if source else None):
                 return None
-        command = list(_command(python_profile, node_profile, module))
+        pnpm = _is_pnpm(root, updates, node_profile)
+        if pnpm:
+            from scripts.checked_pnpm import confirm_preparation
+            from scripts.discovery import declaration_bytes
+            from scripts.pnpm_ci import supported_layout
+            lock, before, after = updates[0]
+            if (not supported_layout(lock)
+                    or report.get("pnpm_checker_sha256") != hashlib.sha256(_PNPM_CHECKER.read_bytes()).hexdigest()
+                    or not confirm_preparation(before, after, declaration_bytes(root / "package.json", 1024 * 1024),
+                                                report.get("module_preparation"), lookup_release=lookup_release)):
+                return None
+        command = list(_command(python_profile, node_profile, module, pnpm=pnpm))
         hashes, _, inputs = _snapshots(root, updates, (None, None), {p.absolute() for p in exclude})
     except (_Blocked, OSError, ValueError):
         return None
@@ -354,25 +375,29 @@ def _suite_result(args, cwd, timeout, outcome, regression_sha256=None):
 
 
 def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node_profile=False,
-         module=None, regression_sha256=None):
+         module=None, regression_sha256=None, registry_sha256=None):
     name = "depreach-" + uuid.uuid4().hex
     private = snapshot.parent / name
     private.mkdir(mode=0o700)
     if _LOCAL_ID.fullmatch(image):
         _inspect_id(docker, image, private, timeout)
-    command = _command(python_profile, node_profile, module)
+    command = _command(python_profile, node_profile, module, pnpm=registry_sha256 is not None)
     extra = []
     if python_profile or node_profile:
         kind = "wheels" if python_profile else "modules"
         extra = ["--mount", f"type=bind,source={snapshot.parent / 'checker'},target=/checker,readonly",
                  "--mount", f"type=bind,source={snapshot.parent / kind / snapshot.name},target=/{kind},readonly"]
+    if registry_sha256 is not None:
+        if not node_profile or not isinstance(registry_sha256, str) or not _HEX.fullmatch(registry_sha256):
+            raise _Blocked("invalid_registry_digest")
+        extra.extend(["--env", "DEPREACH_PNPM_REGISTRY_SHA256=" + registry_sha256])
     args = [docker, "run", "--rm", "--name", name, "--pull=never", "--network", "none",
             "--no-healthcheck", "--log-driver=none", "--read-only", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--user=65534:65534", "--pids-limit=128",
             "--cpus=1", "--memory=1g", "--memory-swap=1g", "--ulimit", "nofile=1024:1024",
             "--mount", f"type=bind,source={snapshot},target=/input,readonly",
             "--tmpfs", "/work:rw,exec,nosuid,nodev,size=512m,mode=1777",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777" if python_profile
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777" if python_profile or registry_sha256
             else "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
             *extra, "--env", "HOME=/tmp", "--workdir=/work", "--entrypoint", command[0], image, *command[1:]]
     try:
@@ -411,17 +436,30 @@ def _stage_checker(parent, report, path, filename):
     (checker / filename).chmod(0o644)
 
 
-def _stage_node(parent, root, updates, report, archive_cache, download):
-    from scripts.checked_modules import prepare_modules
-    if len(updates) != 1 or updates[0][0] != root / "package-lock.json":
+def _stage_node(parent, root, updates, report, archive_cache, download, *, lookup_release=None):
+    pnpm = _is_pnpm(root, updates, True)
+    if not pnpm and (len(updates) != 1 or updates[0][0] != root / "package-lock.json"):
         raise _Blocked("requires_single_root_npm_lock")
     _stage_checker(parent, report, _NODE_CHECKER, "run.cjs")
+    options = dict(archive_cache=archive_cache, download=download)
+    if pnpm:
+        from scripts.checked_pnpm import prepare_modules
+        from scripts.pnpm_ci import supported_layout
+        if not supported_layout(updates[0][0]) or not callable(lookup_release):
+            raise _Blocked("unsupported_pnpm_project")
+        source = _PNPM_CHECKER.read_bytes()
+        report["pnpm_checker_sha256"] = hashlib.sha256(source).hexdigest()
+        installer = parent / "checker" / "pnpm.cjs"
+        installer.write_bytes(source)
+        installer.chmod(0o644)
+        options["lookup_release"] = lookup_release
+    else:
+        from scripts.checked_modules import prepare_modules
     manifest = parent / "before" / "package.json"
     if not manifest.is_file() or manifest.read_bytes() != (parent / "after" / "package.json").read_bytes():
         raise _Blocked("missing_or_changed_package_manifest")
     _, before, after = updates[0]
-    evidence = prepare_modules(before, after, manifest.read_bytes(), parent / "modules",
-                               archive_cache=archive_cache, download=download)
+    evidence = prepare_modules(before, after, manifest.read_bytes(), parent / "modules", **options)
     report["module_preparation"] = evidence
     if evidence["status"] != "prepared":
         raise _Blocked("module_preparation_failed")
@@ -478,6 +516,10 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
         check_path(root)
         root = root.resolve(strict=True)
         module, expected = _migration(root, updates, regression, python_profile, node_profile)
+        pnpm = _is_pnpm(root, updates, node_profile)
+        if pnpm:
+            for side in ("before", "after"):
+                report[side]["command"] = list(_command(python_profile, node_profile, pnpm=True))
         if expected is not None:
             report["regression_sha256"] = expected
             for side in ("before", "after"):
@@ -509,11 +551,16 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                     raise _Blocked("python_source_layout_changed")
                 _stage_python(Path(folder), root, updates, report, lookup_release, wheelhouse, download, regression)
             if node_profile:
-                _stage_node(Path(folder), root, updates, report, archive_cache, download)
+                _stage_node(Path(folder), root, updates, report, archive_cache, download, lookup_release=lookup_release)
             for side, directory in zip(("before", "after"), directories):
                 outcome = report[side]
+                digest = None
+                if pnpm:
+                    digest = report["module_preparation"][side].get("manifest_sha256")
+                    if not digest:
+                        raise _Blocked("missing_registry_digest")
                 _run(docker, directory, image, timeout, outcome, python_profile=python_profile,
-                     node_profile=node_profile, module=module, regression_sha256=expected)
+                     node_profile=node_profile, module=module, regression_sha256=expected, registry_sha256=digest)
                 if outcome["status"] != "passed":
                     report["reasons"].append(f"{side}_{outcome['status']}")
                     if outcome.get("cleanup_confirmed") is False:

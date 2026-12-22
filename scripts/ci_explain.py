@@ -129,8 +129,13 @@ def _packet(project, action, proposal, item, risks, checks):
             and rescan.get("status") == "passed"):
         incoming, children = item.get("incoming_count"), item.get("dependency_count")
         if type(incoming) is int and 1 <= incoming <= 512 and type(children) is int and 0 <= children <= 63:
+            verified = (proposal.get("verification") == "verified_tarballs"
+                        and proposal.get("archive_verified") is True
+                        and proposal.get("transitive_resolution") == "pnpm_frozen_install"
+                        and checks.get("status") == "passed"
+                        and checks.get("module_preparation", {}).get("manager") == "pnpm@11.25.0")
             add("pnpm_graph", incoming_requirements=incoming, unchanged_children=children,
-                archives_verified=False, custom_checker_required=True)
+                archives_verified=verified, frozen_install_verified=verified)
     if proposal.get("strategy") == "parent_upgrade" and pkg.type == "npm":
         parents = [row for row in proposal.get("actions", []) if row.get("role") == "parent"]
         add("parent_updates", parent_count=_count(parents),

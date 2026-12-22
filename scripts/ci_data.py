@@ -218,6 +218,10 @@ class _ReleaseCache:
             return self.lookup(name, version, search=self._graph_limits)
         return self.lookup(name, version)
 
+    def cached(self, name, version):
+        """Only reuse the records already checked while validating the proposed graph."""
+        return self._records.get((name, version))
+
     def lookup(self, name, version, *, search=None):
         key = name, version
         if key in self._records:

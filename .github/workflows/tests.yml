@@ -102,6 +102,8 @@ jobs:
 
   distribution:
     runs-on: ubuntu-latest
+    outputs:
+      watch-name: depreach-watch-sample-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -168,9 +170,13 @@ jobs:
             done
             depreach init multi --autofix --daily --write
             python -I - <<'PY'
-          import yaml
+          import os, yaml
           from pathlib import Path
           flow = yaml.safe_load(Path("multi/.github/workflows/depreach-updates.yml").read_bytes())
+          overview = flow["jobs"].pop("overview")
+          assert set(overview["needs"]) == set(flow["jobs"])
+          assert overview["permissions"] == {"contents": "read"}
+          assert overview["steps"][-1]["uses"] == "akiracrying/DepReach/fleet@" + os.environ["GITHUB_SHA"]
           jobs = list(flow["jobs"].values())
           assert len(jobs) == 2
           assert {j["steps"][-1]["with"]["project-directory"] for j in jobs} == {"services/api", "services/worker"}
@@ -198,6 +204,14 @@ jobs:
           depreach-review --help
           python -m scripts.npm_inventory --help
           python -c "from scripts.vulnerability_models import load_catalog; assert load_catalog()[0]"
+      - name: Share the offline watch fixture for the fleet smoke test
+        if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-watch-sample-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rescan
+          if-no-files-found: error
+          retention-days: 1
       - name: Gate a new npm install script and preview a redacted explanation
         working-directory: ${{ runner.temp }}
         run: |
@@ -275,6 +289,8 @@ jobs:
 
   action_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    outputs:
+      artifact: ${{ steps.local-action.outputs.artifact-name }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -321,6 +337,71 @@ jobs:
           assert project["manifest"] == "sample/web/package-lock.json" and project["compared"] == 1
           sample, = [p for p in result["projects"] if p["manifest"] == "sample/requirements.txt"]
           assert sample["pin_graph"]["status"] == "resolved" and sample["pin_graph"]["edges"] == 2
+          PY
+
+  fleet_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: [action_smoke, distribution]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Only the smoke test needs a checkout to load the local composite action.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reserve the report directory
+        id: reserve
+        env:
+          ARTIFACT: ${{ needs.action_smoke.outputs.artifact }}
+          WATCH: ${{ needs.distribution.outputs.watch-name }}
+        run: |
+          test -n "$ARTIFACT"
+          test -n "$WATCH"
+          reports="$(mktemp -d "$RUNNER_TEMP/depreach-services.XXXXXXXX")"
+          echo "reports=$reports" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.action_smoke.outputs.artifact }}
+          path: ${{ steps.reserve.outputs.reports }}/web
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.distribution.outputs.watch-name }}
+          path: ${{ steps.reserve.outputs.reports }}/api
+      - name: Combine CI and watch reports
+        id: complete
+        uses: ./fleet
+        with:
+          reports: ${{ steps.reserve.outputs.reports }}
+          services: '["api","web"]'
+      - name: Exercise a missing service
+        id: missing
+        uses: ./fleet
+        continue-on-error: true
+        with:
+          reports: ${{ steps.reserve.outputs.reports }}
+          services: '["api","web","worker"]'
+      - name: Check both dashboards and the missing report signal
+        env:
+          COMPLETE: ${{ steps.complete.outputs.report-path }}
+          MISSING: ${{ steps.missing.outputs.report-path }}
+          OUTCOME: ${{ steps.missing.outcome }}
+          STATUS: ${{ steps.missing.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = failure && test "$STATUS" = 4 || exit 1
+          python -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          for key, code in (("COMPLETE", 0), ("MISSING", 4)):
+              folder = Path(os.environ[key])
+              assert {p.name for p in folder.iterdir()} == {"summary.md", "fleet.json", "index.html"}
+              result = json.loads((folder / "fleet.json").read_bytes())
+              services = {s["name"]: s for s in result["services"]}
+              assert result["exit_code"] == code and result["counts"]["available"] == 2, result["counts"]
+              assert services["api"]["source"] == "watch" and services["web"]["source"] == "ci"
+              assert services["web"]["findings"] >= 1
+              if code:
+                  assert services["worker"]["reasons"] == ["missing_service_report"]
           PY
 
   report_ui:

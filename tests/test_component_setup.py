@@ -57,10 +57,16 @@ def _assert_jobs(update, profiles, *, daily):
     assert update["permissions"] == {"contents": "write", "pull-requests": "write"}
     assert update["on"] == {"workflow_dispatch": {}, **({"schedule": CRON} if daily else {})}
     assert update["concurrency"]["cancel-in-progress"] is False
-    assert len(update["jobs"]) == len(profiles)
+    overview = len(profiles) > 1
+    assert ("overview" in update["jobs"]) is overview
+    assert len(update["jobs"]) == len(profiles) + overview
     trusted = f"({MANUAL} || github.event_name == 'schedule')" if daily else MANUAL
     seen = set()
     for key, job in update["jobs"].items():
+        if key == "overview":
+            assert job["permissions"] == {"contents": "read"}
+            assert set(job["needs"]) == update["jobs"].keys() - {"overview"}
+            continue
         assert re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9-]*", key) and "strategy" not in job
         assert job["if"] == (trusted + " && github.ref_type == 'branch' && "
                              "github.ref_name == github.event.repository.default_branch")

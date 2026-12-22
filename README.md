@@ -74,7 +74,8 @@ the generator keeps one repository scan and creates separate draft jobs
 for up to eight Python, npm or pnpm projects. For a single-project
 [pnpm v9 lock](docs/AUTOFIX.md#frozen-pnpm-installs-in-the-node-checker), the job also downloads
 the pinned pnpm CLI from the npm registry and tests both frozen installs.
-Ambiguous layouts get a read-only workflow.
+With multiple services, open the `depreach-fleet-…` artifact to see findings,
+test outcomes and missing reports together. Ambiguous layouts get a read-only workflow.
 
 Add `--ai-preview` to include an [offline explanation preview](docs/AI_REVIEW.md#explanations-in-github-actions)
 in the job artifact. Open `ai-review.html` to see the evidence, then

@@ -1,6 +1,7 @@
 """Generate a pinned CI configuration offline. Never read or edit an existing workflow."""
 import argparse
 import hashlib
+import json
 import re
 import stat
 import sys
@@ -13,6 +14,7 @@ from scripts.export_inventory import _save_new
 
 
 _CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+_DOWNLOAD = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
 _ACTION = "akiracrying/DepReach@"
 _GITHUB = ".github/workflows/depreach.yml"
 _DRAFT = ".github/workflows/depreach-updates.yml"
@@ -229,6 +231,38 @@ def _gitlab(args, included):
     }}
 
 
+def _overview(jobs, action_sha):
+    """Keep collecting siblings on failure, but never let an empty name select all artifacts."""
+    guard = "always() && !cancelled() && "
+    reserved = guard + "steps.reserve.outcome == 'success'"
+    reports = "${{ steps.reserve.outputs.reports }}"
+    steps = [{
+        "id": "reserve", "name": "Reserve a directory for this run", "shell": "bash",
+        "run": 'reports="$(mktemp -d "$RUNNER_TEMP/depreach-services.XXXXXXXX")"\n'
+               'echo "reports=$reports" >> "$GITHUB_OUTPUT"\n',
+    }]
+    labels = []
+    for key, job in jobs.items():
+        scan = job["steps"][-1]
+        scan["id"] = "scan"
+        job["outputs"] = {"artifact": "${{ steps.scan.outputs.artifact-name }}"}
+        directory = scan["with"]["project-directory"]
+        label = directory.rsplit("/", 1)[-1][:50] + "-" + key.removeprefix("project_")[:12]
+        labels.append(label)
+        artifact = f"needs.{key}.outputs.artifact"
+        steps.append({
+            "name": "Collect " + directory, "uses": _DOWNLOAD,
+            "if": reserved + f" && {artifact} != ''", "continue-on-error": True,
+            "with": {"name": "${{ " + artifact + " }}", "path": reports + "/" + label},
+        })
+    steps.append({
+        "name": "Summarize service reports", "uses": "akiracrying/DepReach/fleet@" + action_sha.lower(),
+        "if": reserved, "with": {"reports": reports, "services": json.dumps(labels)},
+    })
+    return {"name": "Service overview", "needs": list(jobs), "permissions": {"contents": "read"},
+            "if": guard + next(iter(jobs.values()))["if"], "runs-on": "ubuntu-latest", "steps": steps}
+
+
 def _workflows(args, root, included):
     if args.platform == "gitlab":
         return {_INCLUDE if included else _GITLAB: _gitlab(args, included)}
@@ -261,6 +295,8 @@ def _workflows(args, root, included):
         else:
             key = "propose"
         jobs[key] = job
+    if len(jobs) > 1:
+        jobs["overview"] = _overview(jobs, args.action_sha)
     workflow["jobs"] = jobs
     return {_GITHUB: _github(scan), _DRAFT: workflow}
 

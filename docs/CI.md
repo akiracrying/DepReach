@@ -150,12 +150,30 @@ worker/test/contract.test.ts
 
 The same `init . --autofix --daily --new-only --fail-on high` command
 previews two files. The read-only workflow scans the whole checkout.
-The second workflow has three jobs, one per service. The API uses
+The second workflow has three verification jobs and a read-only overview.
+The API uses
 PyPI. Both Node jobs use the public npm registry. Each job has a
 separate [draft branch](AUTOFIX.md#drafts-for-independent-services).
 The selected directory is fixed in the reviewed YAML. The scanner checks
 the current layout and test profile again before querying registries,
 before running tests and before preparing a draft.
+
+With two to eight services the **Service overview** job runs even if
+a verification job fails, unless the workflow is cancelled. It uses
+[job outputs](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/passing-information-between-jobs)
+to obtain each scan's `artifact-name`. A download is skipped if that
+name is missing. This avoids [downloading every artifact](https://github.com/actions/download-artifact/blob/37930b1c2abaa49bbe596cd826c3c89aef350131/action.yml)
+from the run. The job installs the pinned DepReach action without checking
+out the application. It needs no registry keys, AI credentials or draft token.
+
+Check the totals in the job summary. Open `index.html` from the
+`depreach-fleet-…` artifact for the [service dashboard](#compare-saved-reports-across-services),
+or read `fleet.json`. Each label combines the last directory name with
+12 hex digits derived from the relative path. The full path appears in
+the corresponding collection step. Partial dependency coverage stays visible
+without changing a successful scan's outcome. A missing or invalid service
+report fails the overview after it publishes results for the other services.
+The individual verification jobs retain their own status.
 
 Use this only for services that can build and run tests in isolation.
 Cross-service compatibility and changes to shared code require their

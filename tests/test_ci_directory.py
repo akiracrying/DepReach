@@ -41,7 +41,7 @@ def test_scoped_jobs_keep_the_original_workspace_identity(runner, monkeypatch, c
     assert ci_setup.main([str(runner), "--action-sha", "a" * 40, "--autofix", "--daily"]) == 0
     _, trusted = yaml.safe_load_all(capsys.readouterr().out)
     jobs = list(trusted["jobs"].values())
-    job, = [j for j in jobs if j["steps"][-1]["with"]["project-directory"] == directory]
+    job, = [j for j in jobs if j["steps"][-1]["with"].get("project-directory") == directory]
     for key, value in job["steps"][-1]["with"].items():
         if key == "github-token":
             continue

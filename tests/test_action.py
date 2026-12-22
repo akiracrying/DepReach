@@ -29,6 +29,7 @@ def test_composite_action_contract():
     assert SETUP["with"]["token"] == ""
     assert UPLOAD["uses"] == "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
     assert UPLOAD["continue-on-error"] is True
+    assert UPLOAD["with"]["name"] == SPEC["outputs"]["artifact-name"]["value"] == "${{ steps.scan.outputs.artifact }}"
     assert UPLOAD["with"]["path"] == "${{ steps.scan.outputs.report }}"
     assert UPLOAD["if"] == "always() && steps.scan.outputs.report != ''"
     assert FINISH["if"] == "always() && steps.scan.outputs.status != ''"

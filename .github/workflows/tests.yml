@@ -13,6 +13,7 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python: ['3.10', '3.11', '3.12']
     steps:
@@ -26,7 +27,7 @@ jobs:
         with:
           node-version: '22'
       - run: pip install -e '.[dev,node]'
-      - run: python -m pytest tests -q
+      - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
       - name: Verify isolated before and after checks on Linux

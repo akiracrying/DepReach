@@ -190,6 +190,13 @@ def test_failures_are_bounded_and_do_not_leak_the_source(raw, reason):
     _reject(raw, reason)
 
 
+@pytest.mark.parametrize("data", [b"\x00", _BASE.encode() + b"\x00", b"\xef\xbb\xbf#\x00\n" + _BASE.encode()])
+def test_nul_bytes_are_rejected_before_tokenization(data, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(migration.tokenize, "generate_tokens", lambda *_: pytest.fail("unexpected tokenizer"))
+        _reject(data, "invalid_python")
+
+
 def test_no_partial_success_after_the_edit_budget_is_exhausted():
     header = _IMPORT + "def convert(x):\n"
     body = "    d.old(x)\n"

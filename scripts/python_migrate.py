@@ -35,6 +35,9 @@ def _identifier(name):
 def _parse(raw):
     _check(isinstance(raw, bytes) and 0 < len(raw) <= _MAX_BYTES and raw.count(b"\n") <= 16_384, "source_limit")
     source = raw.removeprefix(_BOM)
+    # CPython 3.12 can raise SystemError while constructing a token after
+    # a NUL-byte syntax error. Reject it before either parser sees it.
+    _check(b"\x00" not in source, "invalid_python")
     _check(not re.search(rb"\r(?!\n)", source), "invalid_encoding")
     # Never resolve a codec from a scanned source's magic comment.
     for line in source.split(b"\n", 2)[:2]:

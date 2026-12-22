@@ -71,7 +71,10 @@ DepReach commit available on GitHub. Review the YAML before adding
 `--write`. The draft job enables registry
 downloads, isolated tests and write permissions. For [independent services](docs/CI.md#independent-services-in-one-repository),
 the generator keeps one repository scan and creates separate draft jobs
-for up to eight Python and npm projects. Ambiguous layouts get a read-only workflow.
+for up to eight Python, npm or pnpm projects. For a single-project
+[pnpm v9 lock](docs/AUTOFIX.md#frozen-pnpm-installs-in-the-node-checker), the job also downloads
+the pinned pnpm CLI from the npm registry and tests both frozen installs.
+Ambiguous layouts get a read-only workflow.
 
 Add `--ai-preview` to include an [offline explanation preview](docs/AI_REVIEW.md#explanations-in-github-actions)
 in the job artifact. Open `ai-review.html` to see the evidence, then

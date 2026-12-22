@@ -88,6 +88,7 @@ def test_both_images_checked_before_writing_and_regression_preserves_input(case,
     assert case.observed == ([case.before] if fail == 1 else [case.before, case.after])
     evidence = read(case.output / "project-0001/proposal.json")
     assert evidence["apply_eligible"] is (not fail) and not evidence["archive_verified"]
+    assert evidence["required_check"] == summary["projects"][0]["checker"] == "custom_image"
     expected = {None: "passed", 1: "blocked", 2: "failed"}
     assert evidence["project_tests"] == summary["verification"] == expected[fail]
     assert case.manifest.read_bytes() == _MANIFEST

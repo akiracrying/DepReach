@@ -75,6 +75,7 @@ def test_no_write_unless_both_frozen_installs_still_match(prepared, tmp_path, mo
     summary = read(case.out / "summary.json")
     assert not summary["errors"]
     proposal = read(case.out / "project-0001/proposal.json")
+    assert proposal["required_check"] == summary["projects"][0]["checker"] == "pnpm_node_test"
     if damage:
         assert not summary["applied"] and case.lock.read_bytes() == case.before
         assert summary["verification_reasons"] == ["unconfirmed_verification_inputs"]
@@ -112,3 +113,5 @@ def test_recheck_at_apply_after_passing_tests(prepared, monkeypatch):
     assert ci.main(case.flags) == 4
     assert len(calls) == 2 and case.lock.read_bytes() == case.before
     assert not read(case.out / "summary.json")["applied"]
+    proposal = read(case.out / "project-0001/proposal.json")
+    assert proposal["project_tests"] == "passed" and proposal["apply_eligible"] is False

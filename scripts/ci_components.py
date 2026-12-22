@@ -14,13 +14,15 @@ _DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _MAX_COMPONENTS = 8
 _MAX_ENTRIES = 25_000
 _LOCKS = {"requirements.txt": {"requirements.in", "pyproject.toml"},
-          "package-lock.json": {"package.json"}}
-_PROFILES = {"requirements.txt": {"unittest", "pytest"}, "package-lock.json": {"node:test"}}
+          "package-lock.json": {"package.json"}, "pnpm-lock.yaml": {"package.json"}}
+_PROFILES = {"requirements.txt": {("unittest", "python_unittest_import"), ("pytest", "python_pytest_pin")},
+             "package-lock.json": {("node:test", "npm_node_test_import")},
+             "pnpm-lock.yaml": {("node:test", "pnpm_node_test_import")}}
 # Some workspace and package-manager inputs are not themselves inventories.
 # Inspect names only, never load a manager's configuration or run a build.
 _MARKERS = ({name.casefold() for name in MANIFESTS} | set(_LOCKS) | ci_profile._CONFIG | {
     "go.work", "go.work.sum", "lerna.json", "nx.json", "rush.json", "workspace.json", "turbo.json",
-    "pnpm-workspace.yaml", "pnpm-workspace.yml", "pnpm-lock.yaml", ".pnpmfile.cjs", ".yarnrc", ".yarnrc.yml",
+    ".yarnrc", ".yarnrc.yml",
     "npm-shrinkwrap.json", "bunfig.toml", "deno.json", "deno.jsonc",
     "setup.py", "setup.cfg", "uv.toml", "tox.ini", "pixi.toml", "environment.yml", "environment.yaml",
     "go.mod", "packages.lock.json", "pom.xml", "packages.config", "settings.gradle", "settings.gradle.kts",
@@ -96,7 +98,8 @@ def _audit(root, skip, projects, prefixes):
                 if redirected(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                     return "unsafe_project"
                 key = entry.name.casefold()
-                if (key in _MARKERS or _REQUIREMENTS.fullmatch(key) or _PYLOCK.fullmatch(key)
+                if (key in _MARKERS or ci_profile.pnpm_setting(key)
+                        or _REQUIREMENTS.fullmatch(key) or _PYLOCK.fullmatch(key)
                         or key.endswith((".lock", ".lockb", ".lockfile", ".csproj", ".fsproj", ".vbproj"))):
                     if relative not in accepted or not stat.S_ISREG(info.st_mode):
                         return "unsupported_project"
@@ -131,8 +134,10 @@ def detect_components(root: Path) -> tuple[dict[str, str], str]:
             return {}, issue
         profiles = {}
         for path in sorted(projects):
-            profile, _ = ci_profile.detect_profile(root / path)
-            if profile not in _PROFILES[projects[path]]:
+            profile, reason = ci_profile.detect_profile(root / path)
+            # npm and pnpm use the same test runner. Check that the selected
+            # lock still agrees with discovery even if it changed mid-walk.
+            if (profile, reason) not in _PROFILES[projects[path]]:
                 return {}, "unsupported_component"
             profiles[path] = profile
         return profiles, "component_profiles"

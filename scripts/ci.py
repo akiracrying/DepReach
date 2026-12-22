@@ -109,6 +109,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if inventory["provider"] == "pnpm" and args.verify_image and not baseline:
+        summary["checker"] = "pnpm_node_test" if args.verify_node else "custom_image"
     if inventory["provider"] == "pinned_requirements":
         from scripts.hashed_fix import requested
         if requested(data):
@@ -347,19 +349,36 @@ def _record_verification(report, output, root, proposals):
             data["wheel_validation"] = "passed" if passed else "unconfirmed"
             project["update"] = "proposed" if passed else "incomplete_constraints"
         data["project_tests"] = report["verification"]
+        if project["provider"] == "pnpm":
+            data["required_check"] = project["checker"]
         if passed and report.get("python_checks"):
             data.update(verification="verified_wheels", transitive_resolution="offline_pip")
         if passed and report.get("node_checks"):
             pnpm = project["provider"] == "pnpm"
             data.update(verification="verified_tarballs", archive_verified=True,
                         transitive_resolution="pnpm_frozen_install" if pnpm else "checked_lock_tree")
-            if pnpm:
-                data["required_check"] = "pnpm_node_test"
         data["apply_eligible"] = passed and project["update"] == "proposed"
         write_json(artifact, data)
 
 
+def _withdraw_eligibility(report, output):
+    """Keep the original test result, but never offer an update after a failed final gate."""
+    for project in report["projects"]:
+        if project.get("update") != "proposed":
+            continue
+        artifact = output / project["artifacts"] / "proposal.json"
+        try:
+            data, _ = _document(artifact)
+            if data.get("apply_eligible"):
+                data["apply_eligible"] = False
+                write_json(artifact, data)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            report["errors"].append({"stage": "proposal", "kind": type(exc).__name__})
+
+
 def _run(args, root, output):
+    from scripts.isolated_tests import NODE_IMAGE
+
     report = _new_report(args)
     control, policy, supply = None, None, None
     rows, proposals, diff = [], [], None
@@ -482,7 +501,8 @@ def _run(args, root, output):
         pnpm = [] if control else [p for p in report["projects"] if p.get("provider") == "pnpm"
                                    and p.get("findings") and p.get("update") != "not_requested"]
         if (pnpm and (args.apply or args.verify_image) and report["exit_code"] == 0
-                and (not args.verify_image or args.verify_python or args.github_draft
+                and (not args.verify_image or args.verify_python
+                     or (args.github_draft and (not args.verify_node or args.verify_image != NODE_IMAGE))
                      or report["skipped"] or len(report["projects"]) != 1
                      or pnpm[0]["manifest"] != "pnpm-lock.yaml"
                      or pnpm[0]["update"] != "proposed" or len(proposals) != 1)):
@@ -574,7 +594,7 @@ def _run(args, root, output):
                            or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
                 raise ValueError("Unverified hashed update")
             if any(path.name == "pnpm-lock.yaml" for path, _, _ in proposals):
-                if (not pnpm or args.github_draft or not report.get("verified_inputs")
+                if (not pnpm or (args.github_draft and not args.verify_node) or not report.get("verified_inputs")
                         or report.get("verification") != "passed"
                         or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
                     raise ValueError("Unverified pnpm update")
@@ -599,7 +619,10 @@ def _run(args, root, output):
         if args.github_draft and proposals and report["exit_code"] == 0:
             stage = "delivery"
             from scripts.github_pr import submit
-            report["delivery"] = submit(root, proposals, report)
+            if pnpm:
+                report["delivery"] = submit(root, proposals, report, pnpm_proof=(tests, checks))
+            else:
+                report["delivery"] = submit(root, proposals, report)
             write_json(output / "delivery.json", report["delivery"])
             if report["delivery"]["status"] == "blocked":
                 report["errors"].append({"stage": stage, "kind": report["delivery"]["reason"]})
@@ -613,6 +636,8 @@ def _run(args, root, output):
                 args.go_update.save(report)
             except OSError as write_error:
                 report["errors"].append({"stage": "proposal", "kind": type(write_error).__name__})
+    if report["errors"] and stage in {"verification", "apply", "delivery"} and not (control or args.go_update):
+        _withdraw_eligibility(report, output)
     _summarize(report, rows, args, diff=diff)
     if control:
         write_json(output / "mitigation-control.json", control.evidence)
@@ -717,9 +742,9 @@ def main(argv=None):
     profiles.add_argument("--verify-python", choices=("unittest", "pytest"),
                           help="Run built-in checks in a local Python 3.11 Docker image for root requirements.txt")
     profiles.add_argument("--verify-node", action="store_true",
-                          help="Run node:test in a local Node 24 Docker image for a root npm v3 lock")
+                          help="Run node:test in a local Node 24 Docker image for a root npm v3 or pnpm v9 lock")
     parser.add_argument("--download-npm-archives", action="store_true",
-                        help="Allow verified downloads from registry.npmjs.org for built-in Node checks")
+                        help="Allow verified downloads from registry.npmjs.org including the CLI for pnpm checks")
     wheels = parser.add_mutually_exclusive_group()
     wheels.add_argument("--wheelhouse", type=Path, help="Local directory of trusted universal Python wheels")
     wheels.add_argument("--download-wheels", action="store_true",

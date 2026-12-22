@@ -17,8 +17,9 @@ from scripts.ci_data import Advisories, NpmReleases, Releases, _document
 from scripts.discovery import DependencyPaths, MAX_INPUTS, check_path
 from scripts.inventory import target_environment
 from scripts.mitigations import validate_policy
+from scripts.npm_paths import instance_ref
 from scripts.package_metadata import _compatible_tags
-from scripts.polyglot import _cdx_package
+from scripts.polyglot import _ROOT, _cdx_package
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.scan_summary import atomic_output, write_json
 from scripts.watch_events import compare_project, previous_mitigations, severity
@@ -50,7 +51,20 @@ def _release_id(manifest, purl, target):
     return hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
 
 
-def _project_bom(bom, project):
+def _check_node_ref(provider, package, ref):
+    """Scoped services support plain pnpm snapshots or ordinary npm installations."""
+    _require(package.type == "npm" and not package.qualifiers)
+    name = f"{package.namespace}/{package.name}" if package.namespace else package.name
+    if provider == "pnpm":
+        digest = hashlib.sha256(f"{name}@{package.version}".encode()).hexdigest()
+        _require(ref == "depreach:pnpm:" + digest)
+    else:
+        location = ref.removeprefix("npm-instance:")
+        _require(npm_fix._LOCATION.fullmatch(location) and ref == instance_ref(location)
+                 and location.removeprefix("node_modules/").rsplit("/node_modules/", 1)[-1] == name)
+
+
+def _project_bom(bom, project, *, scoped=False):
     """Keep package identities and recorded edges. Drop all opaque properties."""
     _require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5")
     clean = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
@@ -58,6 +72,12 @@ def _project_bom(bom, project):
     refs, parents = set(), set()
     by_package = defaultdict(list)
     root = bom["metadata"].get("component")
+    # npm and pnpm share PURLs. Only the service profile fixes the shape
+    # of their installation references (other scans can include workspaces).
+    node = scoped and project["provider"] in ("npm", "pnpm")
+    if node:
+        expected = instance_ref("") if project["provider"] == "npm" else _ROOT
+        _require(root is not None and root["bom-ref"] == expected)
     if root is not None:
         ref = _text(root["bom-ref"])
         refs.add(ref)
@@ -71,13 +91,15 @@ def _project_bom(bom, project):
         _require(ref not in refs and component["type"] == "library")
         refs.add(ref)
         if "purl" not in component:
-            _require("component_without_purl" in project["lookup_issues"])
+            _require(not node and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
         _text(component["name"])
         _text(component["version"])
         pkg = _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
+        if node:
+            _check_node_ref(project["provider"], pkg, ref)
         by_package[component["purl"]].append(ref)
         clean["components"].append({key: component[key] for key in
                                     ("type", "bom-ref", "name", "version", "group", "purl") if key in component})
@@ -148,6 +170,7 @@ def _load(previous, *, read=None):
         project = summary["projects"][0]
         profile = (project["manifest"], project["provider"])
         prefixes = {("requirements.txt", "pinned_requirements"): "pkg:pypi/",
+                    ("pnpm-lock.yaml", "pnpm"): "pkg:npm/",
                     ("package-lock.json", "npm"): "pkg:npm/"}
         _require(profile in prefixes and all(purl.startswith(prefixes[profile]) for purl in project["packages"]))
     boms, packages = {}, {}
@@ -168,7 +191,7 @@ def _load(previous, *, read=None):
         _require(0 <= project["versions_checked"] <= len(project["packages"]))
         bom, checksum = read(previous / directory / "sbom.json")
         _require(project["sbom_sha256"] == checksum)
-        boms[path], packages[path] = _project_bom(bom, project)
+        boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary)
         if project.get("update") in ("proposed", "incomplete_constraints", "requires_wheel_validation"):
             # A CI proposal already disclosed this exact candidate in its report.
             proposal, _ = read(previous / directory / "proposal.json")

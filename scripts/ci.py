@@ -111,6 +111,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
     if review is not None:
         summary["static_evidence"] = review
+        if args.python_coverage:
+            summary["test_evidence"] = args.python_review.test_evidence
     if "pin_graph" in inventory:
         summary["pin_graph"] = inventory["pin_graph"]
     if "go_imports" in inventory:
@@ -129,7 +131,7 @@ def _sarif(rows, *, directory=None):
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
-        for field in ("dependency_paths", "aliases", "source", "risk"):
+        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -362,6 +364,13 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        coverage = None
+        if args.python_coverage:
+            stage = "python_coverage"
+            from scripts.python_coverage import load_coverage
+            if inputs != [root / "requirements.txt"] or report["skipped"]:
+                raise ValueError("Test evidence requires a single requirements.txt at the root")
+            coverage = load_coverage(args.python_coverage, args.python_coverage_root, (root, output))
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
         args.go_update = None
@@ -386,7 +395,7 @@ def _run(args, root, output):
                 stage = "python_reviewed_targets"
                 from scripts.python_reviewed import Review
                 args.python_review = Review(args.python_reviewed_targets, args.python_wheel_cache,
-                                            args.python_entrypoint, (root, args.base_root), output)
+                                            args.python_entrypoint, (root, args.base_root), output, coverage=coverage)
             stage = "mitigations"
             from scripts.mitigations import validate_policy
             if args.mitigations:
@@ -662,6 +671,8 @@ def main(argv=None):
     parser.add_argument("--target-cpu", help="npm architecture such as x64")
     parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
+    parser.add_argument("--python-coverage", type=Path, help="External coverage.py JSON report from a trusted test run")
+    parser.add_argument("--python-coverage-root", type=Path, help="External installed package tree for the same run")
     parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
     parser.add_argument("--python-migration", type=Path,
                         help="External reviewed Python rename rule and regression case. Writing requires --verify-python")
@@ -739,6 +750,11 @@ def main(argv=None):
         parser.error("--search-alternatives requires --allow-pypi or --allow-npm")
     args.candidate_search = CandidateSearch() if args.search_alternatives else None
     py_review = (args.python_reviewed_targets, args.python_entrypoint, args.python_wheel_cache)
+    if args.python_coverage or args.python_coverage_root:
+        if not (args.python_coverage and args.python_coverage_root and all(py_review)):
+            parser.error("--python-coverage and --python-coverage-root require a complete Python reviewed-target setup")
+        if args.apply or args.verify_image or args.github_draft or args.base_root or args.project_directory:
+            parser.error("Use --python-coverage in a dedicated read-only scan of one revision")
     if any(py_review):
         if not all(py_review):
             parser.error("Provide --python-reviewed-targets, --python-entrypoint and --python-wheel-cache together")

@@ -94,6 +94,7 @@ def _source_hashes(files):
               "scripts/watch_events.py", "scripts/spdx.py",
               "scripts/risk.py", "scripts/risk_data.py", "scripts/risk_fetch.py",
               "scripts/python_reviewed.py", "scripts/python_wheel_sources.py", "scripts/python_witness.py",
+              "scripts/python_coverage.py", "scripts/python_covered_lines.py", "scripts/python_test_evidence.py",
               "scripts/review_catalog.py", "scripts/pub_lock.py", "scripts/swift_lock.py",
               "scripts/cargo_registry.py", "scripts/cargo_fix.py", "scripts/python_pin_graph.py",
               "scripts/doctor_sources.py", "scripts/doctor.py",

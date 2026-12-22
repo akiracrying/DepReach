@@ -30,6 +30,12 @@ jobs:
       - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
+      - name: Compare a function call with an import using a real coverage.py report
+        if: matrix.python == '3.11'
+        run: |
+          python -m pip install --only-binary=:all: --no-deps coverage==7.18.0
+          python -c "import coverage; assert coverage.__version__ == '7.18.0'"
+          python -m pytest tests/test_python_coverage_smoke.py -q -rs
       - name: Compare Go package imports with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |

@@ -115,7 +115,12 @@ jobs:
           depreach fix --dry-run -i empty.json
           mkdir sample
           echo 'demo==1.0' > sample/requirements.txt
-          depreach ci sample --offline --advisories empty.json -o scan
+          echo 'demo>=1.0' > sample/requirements.in
+          echo '{"info":{"name":"demo","version":"1.0","requires_dist":[]}}' > releases.json
+          echo '[{"id":"TEST-1","affected":[{"package":{"ecosystem":"PyPI","name":"demo"},"versions":["0.1"]}]}]' > feed.json
+          depreach doctor sample --advisories feed.json --releases releases.json --json
+          depreach ci sample --offline --advisories empty.json --releases releases.json -o scan
+          python -c "import json; assert json.load(open('scan/summary.json'))['projects'][0]['pin_graph']['status'] == 'resolved'"
           depreach watch scan --offline --advisories empty.json -o rescan
           python -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
           depreach-review --help

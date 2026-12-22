@@ -81,6 +81,55 @@ def test_leave_room_for_an_updated_release_in_the_union(tmp_path):
     assert detect_profile(tmp_path) == (None, "unsupported_requirements")
 
 
+@pytest.mark.parametrize("profile", ["unittest", "pytest"])
+@pytest.mark.parametrize("roots", [
+    "Demo>=1,<2\n", "demo[fast]~=1.0\n", "\ufeffdemo==1.* # private note\n",
+    'demo; sys_platform == "linux"\nmissing; sys_platform == "win32"\n',
+    'demo; python_version == "3.11"\ndemo>=9; python_version >= "3.12"\n',
+    'demo; platform_system == "Linux" and os_name == "posix"\n',
+    'demo; implementation_name == "cpython" and platform_python_implementation == "CPython"\n',
+])
+def test_paired_roots_preflight_leaves_transitive_metadata_to_the_worker(tmp_path, monkeypatch, profile, roots):
+    def forbidden(*args, **kwargs):
+        pytest.fail("profile selection must use only supplied roots, pins and known checker properties")
+
+    monkeypatch.setattr("packaging.markers.default_environment", forbidden)
+    monkeypatch.setattr("scripts.python_pin_graph._Graph.release", forbidden)
+    pins = "demo==1.0\ntransitive==2.0\n"
+    if profile == "pytest":
+        pins += "pytest==8.0.0\n"
+    _python(tmp_path, pins, source=_PYTEST if profile == "pytest" else _UNIT)
+    _file(tmp_path, "requirements.in", roots)
+    assert detect_profile(tmp_path) == (profile, "python_pytest_pin" if profile == "pytest" else "python_unittest_import")
+
+
+@pytest.mark.parametrize("roots", [
+    "", "# private\n", "missing>=1", "demo>=2", "demo>=1\ndemo<1", "demo==1\nmissing==2",
+    "-r private.in", "-c private.txt\ndemo", "demo --hash=sha256:private", "demo>>>1",
+    "demo @ https://private:token@example.invalid/demo.whl", "demo @ file:///private.whl", "demo \\\n >=1",
+    'demo; sys_platform == "win32"', 'demo; python_version < "3.11"',
+    'demo; python_version >= "3.12"', 'demo; extra == "private"',
+    'demo; python_full_version > "3.11.4"', 'demo; platform_machine == "x86_64"',
+    'demo\nmissing; platform_release == "private"', 'demo; implementation_version >= "3.11.9"',
+    "demo\n" + "#" * (128 * 1024),
+])
+def test_unsupported_python_roots_or_unknown_target_properties_abstain(tmp_path, monkeypatch, roots):
+    def forbidden(*args, **kwargs):
+        pytest.fail("no fallback to host or project tests after a rejected declaration")
+
+    monkeypatch.setattr("packaging.markers.default_environment", forbidden)
+    monkeypatch.setattr(ci_profile, "_test_files", forbidden)
+    _python(tmp_path, "demo==1.0\npytest==8.2.0\n")
+    _file(tmp_path, "requirements.in", roots)
+    assert detect_profile(tmp_path) == (None, "unsupported_python_roots")
+
+
+def test_invalid_root_encoding_is_not_a_standalone_pin_file(tmp_path):
+    _python(tmp_path)
+    (tmp_path / "requirements.in").write_bytes(b"demo\n# \xff")
+    assert detect_profile(tmp_path) == (None, "unsupported_python_roots")
+
+
 @pytest.mark.parametrize("pins", [
     "", "# comment\n", "a>=1\n", "demo==01\n", "demo==1; sys_platform == 'linux'\n",
     "demo==1\ndemo==2\n", "demo==1 --hash=sha256:0123\n", "demo==1\n-r local.in\n",
@@ -229,10 +278,12 @@ def test_never_reads_workflows_or_registry_configuration(tmp_path, monkeypatch, 
     assert detect_profile(tmp_path) == (None, "unsafe_project")
 
 
-@pytest.mark.parametrize("filename", ["tests/test_contract.py", "requirements.txt"])
+@pytest.mark.parametrize("filename", ["tests/test_contract.py", "requirements.txt", "requirements.in"])
 @pytest.mark.parametrize("link", ["hard", "symbolic"])
 def test_linked_inputs_are_not_read(tmp_path, monkeypatch, filename, link):
     _python(tmp_path)
+    if filename == "requirements.in":
+        _file(tmp_path, filename, "demo\n")
     original_lstat = Path.lstat
 
     def linked(path):

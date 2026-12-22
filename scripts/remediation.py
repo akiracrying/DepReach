@@ -87,6 +87,9 @@ def _instances(rows, purl):
     """Identify each direct declaration to inspect, even for duplicate PURLs."""
     refs = set()
     paths = {}
+    native_refs = set()
+    cargo = purl.startswith("pkg:cargo/")
+    pypi = purl.startswith("pkg:pypi/")
     for row in rows:
         for ref in row.get("component_refs", []):
             if not isinstance(ref, str):
@@ -98,29 +101,32 @@ def _instances(rows, purl):
             ref = path["component_ref"]
             if paths.setdefault(ref, path) != path:
                 raise ValueError("Conflicting paths for the same installation")
-        if purl.startswith("pkg:cargo/") and str(row.get("manifest", "")).split("/")[-1] == "Cargo.lock":
+        name = str(row.get("manifest", "")).split("/")[-1]
+        if (cargo and name == "Cargo.lock") or (pypi and name == "requirements.txt"):
             for path in row.get("dependency_paths", []):
                 if not isinstance(path, dict) or not isinstance(path.get("component_ref"), str):
-                    raise ValueError("Invalid Cargo path")
+                    raise ValueError("Invalid dependency path")
                 ref = path["component_ref"]
+                native_refs.add(ref)
                 if paths.setdefault(ref, path) != path:
-                    raise ValueError("Conflicting paths for the same Cargo component")
+                    raise ValueError("Conflicting paths for the same component")
     for ref in sorted(refs):
         path = paths.get(ref, {})
         item = {"component_ref": ref, "relationship": "unknown"}
         steps = path.get("steps")
         if path.get("status") == "resolved":
-            cargo = purl.startswith("pkg:cargo/")
-            if cargo:
-                if (not isinstance(steps, list) or not steps or len(steps) > 64
+            if ref in native_refs:
+                prefix = "pkg:cargo/" if cargo else "pkg:pypi/"
+                if (not isinstance(steps, list) or not steps or len(steps) > (64 if cargo else 128)
                         or not all(isinstance(s, dict) and isinstance(s.get("to"), str) and s["to"]
-                                   and str(s.get("purl")).startswith("pkg:cargo/") for s in steps)
+                                 and str(s.get("purl")).startswith(prefix) for s in steps)
                         or steps[0].get("from") != "depreach:root" or steps[-1]["to"] != ref
                         or steps[-1]["purl"] != purl
                         or any(a["to"] != b.get("from") for a, b in zip(steps, steps[1:]))):
-                    raise ValueError("Cargo path does not match finding")
+                    raise ValueError("Dependency path does not match finding")
                 item.update(relationship="direct" if len(steps) == 1 else "transitive",
-                            root_dependency=steps[0]["purl"], declaration_group="dependencies",
+                            root_dependency=steps[0]["purl"],
+                            declaration_group="dependencies" if cargo else "requirements.in",
                             review_other_parents=any(s.get("alternate_parents") for s in steps),
                             partial=True)
                 yield item
@@ -150,7 +156,7 @@ def build_plan(findings, requirements=None):
         package = _identity(row.get("purl"))
         if row.get("installed_version", package.version) != package.version:
             raise ValueError("Installed version disagrees with PURL")
-        for key in ("component_refs", "installation_paths", "vdb_fix_versions", "osv_fix_versions"):
+        for key in ("component_refs", "installation_paths", "dependency_paths", "vdb_fix_versions", "osv_fix_versions"):
             if not isinstance(row.get(key, []), list):
                 raise ValueError(f"{key} must be an array")
         groups[_package_key(package), _version_key(package)].append(row)

@@ -18,6 +18,7 @@ EXCLUDED = frozenset({".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox", "_
 PYTHON = {"uv.lock", "poetry.lock", "Pipfile.lock"}
 NPM = {"npm-shrinkwrap.json", "package-lock.json"}
 MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
+             "requirements.in": {"requirements.txt"},
              "Cargo.toml": {"Cargo.lock"}, "Pipfile": {"Pipfile.lock"},
              "composer.json": {"composer.lock"}, "Gemfile": {"Gemfile.lock"},
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
@@ -158,24 +159,52 @@ class DependencyPaths:
         return [self.path(ref) for ref in finding["component_refs"]]
 
 
-def cargo_file(path, limit=16 * 1024 * 1024):
-    """Capture a bounded file without opening any path from a Cargo declaration."""
+def declaration_bytes(path, limit=16 * 1024 * 1024):
+    """Capture a bounded file without following any references inside it."""
     check_path(path)
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-        raise ValueError("Invalid Cargo input")
+        raise ValueError("Invalid dependency input")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
         if not os.path.samestat(info, os.fstat(stream.fileno())):
-            raise ValueError("Cargo input changed")
+            raise ValueError("Dependency input changed")
         raw = stream.read(info.st_size + 1)
     if len(raw) != info.st_size:
-        raise ValueError("Cargo input changed")
+        raise ValueError("Dependency input changed")
     return raw
 
 
+def _pin_graph(bom, meta, raw, roots, pin_lookup):
+    from scripts.remediation import _pins
+    status, reasons = "not_requested", []
+    if pin_lookup is not None:
+        if len(raw) > 1024 * 1024 or not _pins(raw):
+            status, reasons = "incomplete", ["pin_graph_requires_plain_pins"]
+        else:
+            from scripts.python_pin_graph import enrich
+            class LookupFailed(Exception):
+                pass
+
+            def lookup(name, version):
+                try:
+                    return pin_lookup(name, version)
+                except Exception as exc:
+                    raise LookupFailed from exc
+
+            try:
+                return enrich(bom, meta, roots, lookup_release=lookup)
+            except LookupFailed:
+                # Discard partial edges, but keep the original pins for advisory matching.
+                status, reasons = "incomplete", ["pin_graph_lookup_failed"]
+    graph = {"status": status, "reasons": reasons, "pins": len(bom["components"]),
+             "metadata_checked": 0, "reachable": 0, "edges": 0, "roots": 0}
+    meta.update(pin_graph=graph, reasons=sorted(set(meta["reasons"]) | set(reasons)))
+    return {**bom, "depreach": meta}
+
+
 def load_inventory(path, *, include_dev, python_version, target_os=None, target_cpu=None,
-                   node_version=None, libc=None):
+                   node_version=None, libc=None, pin_lookup=None):
     """Return sanitized CycloneDX, coverage, paths, and optional private update inputs."""
     reader = _reader(path.name)
     check_path(path)
@@ -212,6 +241,15 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
         meta["input_sha256"] = hashlib.sha256(original).hexdigest()
         if project is not None:
             meta["manifest_sha256"] = hashlib.sha256(project).hexdigest()
+        if path.name == "requirements.txt":
+            try:
+                roots = declaration_bytes(path.with_name("requirements.in"), 1024 * 1024)
+            except FileNotFoundError:
+                pass
+            else:
+                meta["manifest_sha256"] = hashlib.sha256(roots).hexdigest()
+                bom.pop("depreach")
+                bom = _pin_graph(bom, meta, raw, roots, pin_lookup)
     elif reader == "environment":
         from scripts.python_environment import read_environment
         bom = read_environment(path, python_version=python_version)
@@ -228,7 +266,7 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
         bom = polyglot.read_lock(path, include_dev=include_dev)
         if path.name == "Cargo.lock":
             try:
-                project = cargo_file(path.with_name("Cargo.toml"), 1024 * 1024)
+                project = declaration_bytes(path.with_name("Cargo.toml"), 1024 * 1024)
             except FileNotFoundError:
                 pass
             else:

@@ -46,6 +46,19 @@ def _image(value):
 def _validate(parser, args):
     if args.cargo_draft is not None:
         args.draft_image = args.cargo_draft
+    if args.python_version is not None:
+        if not re.fullmatch(r"[1-9]\.[0-9]{1,2}(?:\.[0-9]{1,3})?", args.python_version):
+            parser.error("Expected a numeric Python version.")
+        if (args.python_draft or args.autofix) and not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version):
+            parser.error("Automatic Python checks require Python 3.11.")
+    if args.pypi_releases is not None:
+        if args.platform != "github" or args.draft_image or args.node_draft or args.python_draft or args.autofix:
+            parser.error("Use --pypi-releases in a GitHub read-only workflow.")
+        parts = args.pypi_releases.split("/")
+        if (len(args.pypi_releases) > 1024
+                or any(not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,254}", s) or s in {".", ".."}
+                       for s in parts)):
+            parser.error("Expected a workspace-relative PyPI snapshot path.")
     if args.fail_on_kev and not args.fetch_kev:
         parser.error("--fail-on-kev in a generated workflow requires --fetch-kev")
     if args.risk_max_age_days is not None and not 0 <= args.risk_max_age_days <= 3650:
@@ -99,6 +112,10 @@ def _risk_inputs(args):
 def _github(args):
     action = _ACTION + args.action_sha.lower()
     policy = {"fail-on": args.fail_on, **args.node_target, **_risk_inputs(args)}
+    if args.python_version:
+        policy["python-version"] = args.python_version
+    if args.pypi_releases:
+        policy["pypi-releases"] = args.pypi_releases
     triggers = {"workflow_dispatch": {}}
     trusted = _MANUAL
     if args.daily:
@@ -177,6 +194,8 @@ def _gitlab(args, included):
     # include, use the built-in .pre stage regardless of custom stage names.
     signals = "".join(f" --{key}" + ("" if value == "true" else f" {value}")
                       for key, value in _risk_inputs(args).items())
+    if args.python_version:
+        signals += " --python-version " + args.python_version
     return {"depreach-review": {
         "stage": ".pre" if included else "test",
         "inherit": {"default": False, "variables": False},
@@ -239,6 +258,8 @@ def main(argv=None):
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
     parser.add_argument("--action-sha", help="Reviewed full GitHub commit SHA of akiracrying/DepReach")
+    parser.add_argument("--python-version", help="Target Python version for dependency markers")
+    parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
     parser.add_argument("--fetch-kev", action="store_true", help="Download the CISA KEV file in the generated job")

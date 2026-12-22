@@ -10,6 +10,7 @@ from pathlib import Path
 
 from scripts import checked_modules, checked_wheels, isolated_tests
 from scripts.discovery import check_path, discover, redirected
+from scripts.python_pin_graph import roots_compatible
 
 
 _MIB = 1024 * 1024
@@ -29,6 +30,10 @@ _NODE_CALL = re.compile(
 _NODE_SKIP = re.compile(r"""\.[ \t]*(?:skip|todo|only)[ \t]*\(|\b(?:skip|todo|only)['"]?\s*:""")
 _OTHER_RUNNERS = {"jest", "@jest/globals", "mocha", "vitest", "ava", "jasmine", "tap"}
 _CONFIG = {".npmrc", ".pypirc", "pip.ini", "pip.conf"}
+# Keep unknown patch, CPU and kernel details out of automatic decisions.
+_CHECKER_ENV = {"python_version": "3.11", "implementation_name": "cpython",
+                "platform_python_implementation": "CPython", "sys_platform": "linux",
+                "os_name": "posix", "platform_system": "Linux"}
 
 
 def _read(path, limit):
@@ -70,6 +75,14 @@ def _python(lock):
     # Staging limits the union of original and updated distributions to 64.
     if len(pins) >= 64:
         return None, "unsupported_requirements"
+    declarations = lock.with_name("requirements.in")
+    try:
+        declarations.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not roots_compatible(_read(declarations, _MIB), pins, environment=_CHECKER_ENV):
+            return None, "unsupported_python_roots"
     if "pytest" in pins:
         return "pytest", "python_pytest_pin"
     return "unittest", "python_unittest_import"

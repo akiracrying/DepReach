@@ -5,6 +5,41 @@ iteration reads a saved DepReach findings array and produces a **review plan**.
 It does not contact a registry, run project commands, edit packages, open PRs
 or mark findings resolved. AI credentials are unnecessary.
 
+## Trace Python pins
+
+When `requirements.in` sits beside `requirements.txt`, CI can follow a
+direct requirement through each release's `Requires-Dist` constraints.
+The text file must have unambiguous exact pins. Supply trusted release
+documents for every pin and any proposed version.
+
+```bash
+depreach ci app --offline --advisories /data/osv.json --releases /data/pypi.json \
+  --python-version 3.11.9 --output reports/python-graph
+```
+
+For example, `requirements.in` can declare `web>=1,<2` and the pins can
+contain `web==1.0` and `leaf==3.0`. If the matching `web` document declares
+`leaf>=3,<4`, a proposed `leaf==4.0` conflicts with its parent. Inspect
+`dependency_paths` in the finding, `root_dependency` in the plan and
+`pin_graph` in the inventory. With several parents the plan marks
+`review_other_parents`. A shortest path explains one route, while all
+applicable constraints participate in the update check.
+
+The graph supports up to 128 distinct pins and 2,048 edges, simple
+environment markers and positive extra selections. Includes, direct
+URLs, ambiguous versions and missing release metadata can prevent
+resolution. Even a resolved graph keeps the partial coverage label.
+It describes the declarations and metadata. It cannot certify the
+installed environment or prove a code call path.
+
+By default no registry is contacted for these paths. `--allow-pypi`
+permits disclosure of names and versions, including any base checkout.
+Graph lookups share a cache and a budget of 64 fresh requests, 64 MiB
+of serialized metadata and 120 seconds to start requests. An outage
+keeps advisory matches visible and stops writes. A missing snapshot
+record leaves a coverage gap. On a proposed update CI rebuilds the graph
+and checks the original declaration hash again before applying changes.
+
 ## Try it locally
 
 ```bash

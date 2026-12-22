@@ -25,6 +25,12 @@ preview a [Python API change](docs/AUTOFIX.md#python-api-migrations).
 The demo runs offline without application execution or model credentials.
 Ordinary `depreach demo` keeps the original three-project example.
 
+Use [`depreach doctor .`](docs/CI.md#check-local-readiness) to check a local
+advisory source, supported inputs and the suggested test profile without a
+network connection. For Python, pair `requirements.in` with exact pins and
+[PyPI release metadata](docs/AUTOFIX.md#trace-python-pins) to identify
+the direct dependency behind a vulnerable package.
+
 The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.
 Provide SPDX or CycloneDX from a build, and optionally

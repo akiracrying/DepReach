@@ -58,10 +58,12 @@ def _options(args):
                 target_os=args.target_os, target_cpu=args.target_cpu, node_version=args.node_version, libc=args.libc)
 
 
-def _scan(path, manifest, directory, args, provider, releases, policy):
+def _scan(path, manifest, directory, args, provider, releases, policy, *, baseline=False):
     from scripts.mitigations import open_risks
     options = _options(args)
-    bom, inventory, paths, data = load_inventory(path, **options)
+    pypi = releases["pypi"]
+    lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
+    bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, **options)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest)
@@ -83,10 +85,13 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
     write_json(directory / "plan.json", plan)
     write_json(directory / "open-risks.json", risks)
     try:
-        status, proposal = prepare(path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
-                                   releases, candidates=args.candidate_search,
-                                   require_checks=bool(args.verify_image or args.python_migration),
-                                   python_checker=bool(args.verify_python and path == args.root.absolute() / "requirements.txt"))
+        status, proposal = "not_requested", None
+        if not baseline:
+            status, proposal = prepare(
+                path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
+                releases, candidates=args.candidate_search,
+                require_checks=bool(args.verify_image or args.python_migration),
+                python_checker=bool(args.verify_python and path == args.root.absolute() / "requirements.txt"))
     except Exception as exc:
         # Preserve positive matches even if the release service or rescan failed.
         status, proposal = "error", None
@@ -102,6 +107,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
     if review is not None:
         summary["static_evidence"] = review
+    if "pin_graph" in inventory:
+        summary["pin_graph"] = inventory["pin_graph"]
     return summary, rows, proposal
 
 
@@ -243,7 +250,7 @@ def _new_report(args):
               "python_version": args.python_version, "include_dev": not args.omit_dev}
 
 
-def _scan_projects(args, root, output, report, inputs, provider, releases, policy):
+def _scan_projects(args, root, output, report, inputs, provider, releases, policy, *, baseline=False):
     report["advisories"] = provider.info
     report["releases"] = {name: registry.info for name, registry in releases.items()}
     rows, proposals = [], []
@@ -251,8 +258,12 @@ def _scan_projects(args, root, output, report, inputs, provider, releases, polic
         manifest = path.relative_to(root).as_posix()
         directory = output / f"project-{number:04d}"
         try:
-            project, findings, proposal = _scan(path, manifest, directory, args, provider, releases, policy)
+            project, findings, proposal = _scan(path, manifest, directory, args, provider, releases, policy,
+                                                 baseline=baseline)
             rows.extend(findings)
+            if "pin_graph_lookup_failed" in project["inventory_reasons"]:
+                report["errors"].append({"stage": "release_graph", "manifest": manifest,
+                                         "kind": "pin_graph_lookup_failed"})
             if any(reason.startswith(("osv_batch_", "osv_detail_", "osv_modified_"))
                    for reason in project["lookup_issues"]):
                 report["errors"].append({"stage": "advisories", "manifest": manifest,
@@ -349,7 +360,8 @@ def _run(args, root, output):
             base_report = _new_report(args)
             paths, base_report["skipped"] = discover(base, skip=skip)
             base_rows, _ = _scan_projects(args, base, output / "base", base_report, paths,
-                                          provider, {"pypi": Releases(), "npm": NpmReleases()}, policy)
+                                          provider, {"pypi": releases["pypi"], "npm": NpmReleases()}, policy,
+                                          baseline=True)
             _summarize(base_report, base_rows, args)
             write_json(output / "base/findings.json", base_rows)
             base_report["findings_sha256"] = hashlib.sha256((output / "base/findings.json").read_bytes()).hexdigest()
@@ -517,7 +529,7 @@ def main(argv=None):
         args.verify_image = args.verify_image or PYTHON_IMAGE
         if not (args.releases or args.allow_pypi) or not (args.wheelhouse or args.download_wheels):
             parser.error("--verify-python requires PyPI metadata and either --wheelhouse or --download-wheels")
-        if not re.fullmatch(r"3\.11(?:\.\d{1,3})?", args.python_version):
+        if not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version):
             parser.error("Built-in Python verification requires Python 3.11")
         if args.download_wheels and not args.allow_pypi:
             parser.error("--download-wheels requires --allow-pypi")
@@ -583,7 +595,7 @@ def main(argv=None):
         base, head = args.base_root.resolve(), args.root.resolve()
         if head.is_relative_to(base):
             parser.error("The base checkout must not contain the scanned checkout")
-    if not re.fullmatch(r"[1-9]\.\d{1,2}(?:\.\d{1,3})?", args.python_version):
+    if not re.fullmatch(r"[1-9]\.[0-9]{1,2}(?:\.[0-9]{1,3})?", args.python_version):
         parser.error("Expected a numeric Python version")
     try:
         root = args.root.absolute()

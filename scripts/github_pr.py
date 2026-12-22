@@ -104,12 +104,12 @@ def _changes(root, proposals, report):
         _check(_INPUT.fullmatch(name) and name not in changes and name in projects, "unsupported_update_path")
         kind = "cargo" if path.name == "Cargo.lock" else "pypi" if name.endswith(".txt") else "npm"
         if kind == "cargo":
-            from scripts.discovery import cargo_file
+            from scripts.discovery import declaration_bytes
             project = projects[name]
             _check(project["provider"] == "cargo" and not report.get("python_checks") and not report.get("node_checks")
                    and project.get("input_sha256") == hashlib.sha256(before).hexdigest()
                    and project.get("manifest_sha256") == hashlib.sha256(
-                       cargo_file(path.with_name("Cargo.toml"), 1024 * 1024)).hexdigest(),
+                       declaration_bytes(path.with_name("Cargo.toml"), 1024 * 1024)).hexdigest(),
                    "cargo_inputs_changed")
         _check(_known_source(report.get("releases", {}).get(kind, {}), kind), "unverified_releases")
         _check(projects[name]["update"] == "proposed" and before != after and len(after) <= 8 * 1024 * 1024,

@@ -492,6 +492,30 @@ versions and supported ranges are checked separately. Unsupported ordering,
 inconsistent aliases and missing package identities produce gaps. An empty
 test dataset cannot establish that dependencies are safe.
 
+For [OSV](https://ossf.github.io/osv-schema/) snapshots the scanner also
+supports these **ECOSYSTEM** range comparisons.
+
+- [Maven](https://maven.apache.org/ref/3.9.9/maven-artifact/xref/org/apache/maven/artifact/versioning/ComparableVersion.html)
+  accepts up to 16 dot-separated numeric parts of up to nine digits each
+  and one supported qualifier. These include `alpha`, `beta`, `milestone`,
+  `rc`, `snapshot`, release aliases such as `Final` and `sp`.
+  For example, `1.0-RC2` precedes `1.0-RC10`, both precede `1.0` and
+  `1.0.SP1` follows it. Explicit affected version lists retain the
+  published spelling. Vendor suffixes and complex qualifiers can leave
+  the order unresolved.
+- [NuGet](https://learn.microsoft.com/en-us/nuget/concepts/package-versioning)
+  compares up to four numeric parts followed by optional prerelease
+  identifiers. Numeric identifiers compare numerically. Text comparisons
+  ignore ASCII case. Valid build metadata is ignored for precedence.
+  This also lets `1.2` match an explicitly listed `1.2.0.0`. The parser
+  limits release and numeric prerelease parts to nonnegative Int32 values.
+
+The start is inclusive. `fixed` excludes its boundary, `last_affected`
+includes it and `limit` alone supplies no fix. An unsupported range
+adds `osv_range_unresolved`. Other matches are still kept. A reported
+`osv_fix_versions` value is a hint from a bulletin. It carries no evidence
+of release availability, compatibility or successful project tests.
+
 ## Prioritize findings with KEV and EPSS
 
 These inputs are optional. [CISA KEV](https://github.com/cisagov/kev-data)

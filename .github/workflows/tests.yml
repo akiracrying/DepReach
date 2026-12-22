@@ -56,9 +56,11 @@ jobs:
         run: |
           export DEPREACH_MAVEN_SMOKE_CACHE="$RUNNER_TEMP/tree-cache"
           export DEPREACH_MAVEN_SMOKE_BINARY="$(command -v mvn)"
+          export DEPREACH_JAVA_SMOKE_BINARY="$(command -v java)"
           export DEPREACH_DOTNET_SMOKE_BINARY="$(command -v dotnet)"
+          test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
-          python -m pytest tests/test_native_exports.py -q -rs
+          python -m pytest tests/test_native_exports.py tests/test_native_version_order.py -q -rs
       - name: Compare Go package imports with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |

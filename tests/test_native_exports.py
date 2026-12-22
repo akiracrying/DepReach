@@ -104,13 +104,20 @@ def test_maven_tree_from_an_offline_local_repository(tmp_path, monkeypatch, caps
            [f"pkg:maven/{_GROUP}/bridge@2.0.0", f"pkg:maven/{_GROUP}/leaf@1.2.3"])
 
 
-def test_nuget_restore_from_an_offline_local_feed(tmp_path, monkeypatch, capsys):
+def _dotnet(tmp_path):
     root, invoke = _tools(tmp_path, "DOTNET")
     sdks = re.findall(r"^((?:8|9|10)\.\d+\.\d+) ", invoke("--list-sdks"), re.M)
     assert sdks, "Expected a preinstalled .NET SDK"
     version = min(sdks, key=lambda value: tuple(map(int, value.split("."))))
     framework = "net" + version.split(".")[0] + ".0"
     write(root / "global.json", {"sdk": {"version": version, "rollForward": "disable"}})
+    (root / "NuGet.Config").write_text(
+        "<configuration><packageSources><clear /></packageSources></configuration>", encoding="utf-8")
+    return root, invoke, framework
+
+
+def test_nuget_restore_from_an_offline_local_feed(tmp_path, monkeypatch, capsys):
+    root, invoke, framework = _dotnet(tmp_path)
     feed = tmp_path / "feed"
     feed.mkdir()
     child = '<dependencies><dependency id="Fixture.Leaf" version="[1.2.3]" /></dependencies>'
@@ -125,8 +132,6 @@ def test_nuget_restore_from_an_offline_local_feed(tmp_path, monkeypatch, capsys)
         f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>{framework}</TargetFramework>'
         '</PropertyGroup><ItemGroup><PackageReference Include="Fixture.Bridge" Version="[2.0.0]" />'
         '</ItemGroup></Project>', encoding="utf-8")
-    (root / "NuGet.Config").write_text(
-        "<configuration><packageSources><clear /></packageSources></configuration>", encoding="utf-8")
     invoke("restore", "demo.csproj", "--configfile", "NuGet.Config", "--source", feed,
            "--packages", tmp_path / "packages", "-p:NuGetAudit=false")
     _check(tmp_path, monkeypatch, capsys, root / "obj/project.assets.json", "nuget-assets", "NuGet",

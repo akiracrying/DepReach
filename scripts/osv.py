@@ -78,6 +78,10 @@ def _range(interval, ecosystem, version):
     kind = interval.get("type")
     if kind == "ECOSYSTEM" and ecosystem == "PyPI":
         parse = Version
+    elif kind == "ECOSYSTEM" and ecosystem == "Maven":
+        from scripts.maven_version import key as parse
+    elif kind == "ECOSYSTEM" and ecosystem == "NuGet":
+        from scripts.nuget_version import key as parse
     elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
         parse = SemVer.parse
     else:
@@ -100,8 +104,6 @@ def _range(interval, ecosystem, version):
         events.append(((0,) if start else (1, key(raw)), op, raw))
     if not events:
         raise ValueError("Missing range events")
-    if limits and not any(limits):
-        return False, []
     inside = matched = False
     fixes = []
     for boundary, op, raw in sorted(events):
@@ -118,6 +120,9 @@ def _range(interval, ecosystem, version):
                 matched = True
                 if op == "fixed":
                     fixes.append(raw)
+    # A limit constrains membership only after the event structure has been checked.
+    if limits and not any(limits):
+        return False, []
     return matched or (inside and applicable), fixes
 
 
@@ -142,6 +147,12 @@ def _match(rows, package):
                     gaps.add("osv_invalid_version")
             elif ecosystem == "Go":
                 match |= value.removeprefix("v") == version.removeprefix("v")
+            elif ecosystem == "NuGet":
+                from scripts.nuget_version import key as nuget_key
+                try:
+                    match |= nuget_key(version) == nuget_key(value)
+                except ValueError:
+                    gaps.add("osv_invalid_version")
         for interval in ranges:
             if not isinstance(interval, dict):
                 raise ValueError("Invalid range")

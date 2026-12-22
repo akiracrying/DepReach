@@ -59,7 +59,8 @@ requires-dist = [{ name = "packaging" }]
                     "--uv-cache", os.environ["DEPREACH_UV_SMOKE_CACHE"], "-o", str(output)])
     assert code == 0
     proposal = read(output / "project-0001/proposal.json")
-    assert proposal["status"] == "proposed" and proposal["lock_checks"] == "passed", proposal
+    assert proposal["status"] == "proposed", proposal.get("reason", "missing_reason")
+    assert proposal["lock_checks"] == "passed", proposal.get("lock_checks")
     assert proposal["rescan"]["remaining"] == [] and proposal["apply_eligible"] is False
     assert proposal["actions"][0]["target_purl"] == "pkg:pypi/packaging@26.4"
     assert (project / "uv.lock").read_bytes() == raw and (project / "pyproject.toml").read_bytes() == manifest

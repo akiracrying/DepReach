@@ -208,7 +208,9 @@ def test_gitlab_custom_pipeline_is_not_parsed_or_modified(tmp_path, capsys):
     [*GH, "--new-only", "--draft-image", IMAGE], [*GH, "--fail-on", "medium"],
     ["--platform", "gitlab"], [*GL, *GH], [*GL, "--new-only"], [*GL, "--draft-image", IMAGE],
 ])
-def test_invalid_or_mixed_platform_inputs(tmp_path, args):
+def test_invalid_or_mixed_platform_inputs(tmp_path, args, monkeypatch):
+    # This case represents a source checkout even when run from a stamped sdist.
+    monkeypatch.setattr("scripts.action_pin.read_pin", lambda: None)
     with pytest.raises(SystemExit) as exc:
         ci_setup.main([str(tmp_path), *args, "--write"])
     assert exc.value.code == 2 and not list(tmp_path.iterdir())

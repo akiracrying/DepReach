@@ -15,6 +15,8 @@ from scripts import release_check
 
 
 TAG, SHA = "v1.2.3", "a" * 40
+PIN = "scripts/action_commit.json"
+STAMP = b'{"repository":"akiracrying/DepReach","sha":"' + SHA.encode("ascii") + b'"}\n'
 NOTES = "docs/releases/v1.2.3.md"
 TEXT = b"# Example release\n\nAuthored fixture.\n"
 BASE = "depreach-1.2.3"
@@ -27,7 +29,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
          "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
          **{f"scripts/{module}.py": b"pass" for module in
             ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",
-             "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
+             "action_pin", "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
              "python_reviewed", "python_wheel_sources", "python_witness",
              "review_catalog", "pub_lock", "swift_lock",
              "cargo_registry", "cargo_fix", "python_pin_graph",
@@ -104,9 +106,10 @@ def sdist(dist, *, extra=None, metadata=METADATA, link=False):
 
 
 @pytest.fixture
-def dist(checkout, tmp_path):
+def dist(checkout, tmp_path, monkeypatch):
     path = tmp_path / "dist"
     path.mkdir()
+    monkeypatch.setitem(FILES, PIN, STAMP)
     wheel(path)
     sdist(path)
     return path
@@ -164,6 +167,64 @@ def test_release_hashes_match_exact_artifacts_without_extracting(dist, capsys):
         data = (dist / row["name"]).read_bytes()
         assert row["sha256"] == hashlib.sha256(data).hexdigest() and row["size"] == len(data)
     assert not Path("depreach.py").exists() and not Path(BASE).exists()
+
+
+def test_unstamped_local_archives_are_valid_but_not_publishable(checkout, tmp_path):
+    local = tmp_path / "local"
+    local.mkdir()
+    wheel(local)
+    sdist(local)
+    sources = release_check._wheel((local / WHEEL).read_bytes(), "1.2.3")
+    assert "scripts/action_pin.py" in sources and PIN not in sources
+    assert sources == release_check._sdist((local / SDIST).read_bytes(), "1.2.3", NOTES, TEXT)
+    with pytest.raises(ValueError, match="GitHub Action revision"):
+        release_check.check_release(TAG, SHA, SHA, local)
+
+
+def test_action_pin_reader_is_required_even_in_unstamped_local_archives(tmp_path, monkeypatch):
+    monkeypatch.delitem(FILES, "scripts/action_pin.py")
+    wheel(tmp_path)
+    sdist(tmp_path)
+    with pytest.raises(ValueError, match="missing runtime"):
+        release_check._wheel((tmp_path / WHEEL).read_bytes(), "1.2.3")
+    with pytest.raises(ValueError, match="missing runtime"):
+        release_check._sdist((tmp_path / SDIST).read_bytes(), "1.2.3", NOTES, TEXT)
+
+
+def test_pin_must_follow_the_verified_release_commit(dist, checkout):
+    selected = "beef1234" * 5
+    checkout["HEAD^{commit}"] = checkout[f"refs/tags/{TAG}^{{commit}}"] = selected
+    with pytest.raises(ValueError, match="GitHub Action revision"):
+        release_check.check_release(TAG, selected, selected, dist)
+    stamp = STAMP.replace(SHA.encode(), selected.encode())
+    for writer in (wheel, sdist):
+        writer(dist, extra={PIN: stamp})
+    assert release_check.check_release(TAG, selected, selected, dist)["sha"] == selected
+
+
+@pytest.mark.parametrize("writer", [wheel, sdist])
+@pytest.mark.parametrize("absent", [False, True])
+def test_action_pin_missing_or_different_in_only_one_archive(dist, monkeypatch, writer, absent):
+    if absent:
+        monkeypatch.delitem(FILES, PIN)
+    else:
+        monkeypatch.setitem(FILES, PIN, STAMP.replace(SHA.encode(), b"b" * 40))
+    writer(dist)
+    with pytest.raises(ValueError, match="Runtime files differ"):
+        release_check.check_release(TAG, SHA, SHA, dist)
+
+
+@pytest.mark.parametrize("stamp", [
+    b"", STAMP.rstrip(), STAMP.replace(b"\n", b"\r\n"), STAMP.replace(b":", b": "),
+    STAMP.replace(b"DepReach", b"private-input"), STAMP.replace(SHA.encode(), b"A" * 40),
+    STAMP.replace(SHA.encode(), b"0" * 40), STAMP.replace(b"{", b'{"sha":"private-input",'),
+])
+def test_matching_noncanonical_stamps_never_pass_release_preflight(dist, capsys, stamp):
+    wheel(dist, extra={PIN: stamp})
+    sdist(dist, extra={PIN: stamp})
+    assert release_check.main([*ARGS, "--dist", str(dist)]) == 2
+    output = capsys.readouterr()
+    assert "GitHub Action revision" in output.err and "private-input" not in output.err and not output.out
 
 
 @pytest.mark.parametrize("writer", [wheel, sdist])

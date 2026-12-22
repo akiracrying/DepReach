@@ -18,6 +18,10 @@ def test_gate_order_and_minimal_authority():
     build = JOBS["build"]
     assert build["outputs"]["manifest-sha256"] == "$" + "{{ steps.seal.outputs.digest }}"
     sequence = "\n".join(step.get("run", "") for step in build["steps"])
+    stamp = 'python -I scripts/action_pin.py --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"'
+    assert sequence.index("scripts.release_check --tag") < sequence.index(stamp) < sequence.index("python -m build")
+    assert sequence.index("pip install dist/") < sequence.index("depreach init . --daily")
+    assert 'grep -F "akiracrying/DepReach@$GITHUB_SHA" pinned.yml' in sequence
     assert sequence.index("release_check.py") < sequence.index("pip install dist/") < sequence.index("cmp ")
     token, oidc = JOBS["publish-token"], JOBS["publish-oidc"]
     assert token["permissions"] == {"contents": "read"}

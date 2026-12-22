@@ -66,14 +66,17 @@ def node():
 
 
 @pytest.fixture(scope="module")
-def environment(tmp_path_factory, node):
+def environment(tmp_path_factory, node, request):
     root = tmp_path_factory.mktemp("synthetic-npm")
     prefix = root / "trusted venv"
     windows = os.name == "nt"
     venv.EnvBuilder(with_pip=False, symlinks=not windows).create(prefix)
     site = prefix / ("Lib" if windows else "lib/python%d.%d" % sys.version_info[:2]) / "site-packages"
     package = root / "node_modules" / "preview"
-    artifacts.wheel(root, extra={"depreach.py": _APP, "scripts/ci.py": b"VALUE = 42\n"})
+    extra = {"depreach.py": _APP, "scripts/ci.py": b"VALUE = 42\n"}
+    if getattr(request, "param", False):
+        extra[artifacts.PIN] = artifacts.STAMP
+    artifacts.wheel(root, extra=extra)
     npm_bundle.build(root / artifacts.WHEEL, package)
     wheel = package / artifacts.WHEEL
     # Copy only this test's known synthetic files. Never consult a package index.
@@ -173,6 +176,28 @@ def test_missing_installed_resource_fails_before_main(installed):
     (installed.site / "scripts/check_node.cjs").rename(installed.prefix / "removed")
     result = installed.run("demo")
     assert result.returncode == 4 and not result.stdout and "exact wheel" in result.stderr
+
+
+@pytest.mark.parametrize("environment,venv_pin,expected", [
+    pytest.param(False, artifacts.STAMP, 4, id="extra-pin"),
+    pytest.param(True, None, 4, id="missing-pin"),
+    pytest.param(True, artifacts.STAMP.replace(artifacts.SHA.encode(), b"b" * 40), 4, id="different-pin"),
+    pytest.param(True, artifacts.STAMP, 37, id="matching-pin"),
+], indirect=["environment"])
+def test_action_revision_must_agree_in_the_wheel_and_venv(installed, venv_pin, expected):
+    pin = installed.site / artifacts.PIN
+    if venv_pin is None:
+        pin.unlink()
+    else:
+        pin.write_bytes(venv_pin)
+    result = installed.run("init")
+    assert result.returncode == expected, result.stderr
+    if expected == 37:
+        assert json.loads(result.stdout)["args"] == ["depreach", "init"] and not result.stderr
+    else:
+        assert not result.stdout and "exact wheel" in result.stderr
+        assert artifacts.SHA not in result.stderr and str(installed.prefix) not in result.stderr
+    assert json.loads(installed.calls.read_text(encoding="utf-8")) == str(installed.python)
 
 
 @pytest.mark.parametrize("when", ["before_node", "before_python"])

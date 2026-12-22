@@ -37,6 +37,7 @@ jobs:
       - name: Build once and validate artifacts
         run: |
           python -m pip install build twine
+          python -I scripts/action_pin.py --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
           python -m build --outdir "$RUNNER_TEMP/dist"
           python -m twine check --strict "$RUNNER_TEMP"/dist/*
           python -I scripts/release_check.py --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" \
@@ -54,6 +55,8 @@ jobs:
           python -I -m scripts.npm_inventory --help
           depreach inventory --help
           depreach init --help
+          depreach init . --daily > pinned.yml
+          grep -F "akiracrying/DepReach@$GITHUB_SHA" pinned.yml
           depreach demo --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
           mkdir sample

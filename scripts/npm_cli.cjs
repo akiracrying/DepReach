@@ -26,6 +26,14 @@ def verify(wheel, digest, version):
         raise ValueError
     metadata = 'depreach-' + version + '.dist-info/METADATA'
     required = {'depreach.py', 'scripts/__init__.py', metadata}
+    # A local wheel must not inherit a release's default Action revision.
+    pin = 'scripts/action_commit.json'
+    try:
+        (site / pin).lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        required.add(pin)
     sources = {}
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         for member in archive.infolist():

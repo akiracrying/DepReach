@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from packaging.markers import default_environment
 
 from scripts import isolated_tests as checks
 
@@ -29,6 +30,8 @@ def project(tmp_path):
 
 @pytest.fixture
 def docker(monkeypatch):
+    # Windows may probe the OS with a subprocess on its first marker lookup.
+    default_environment()
     monkeypatch.setattr(checks, "_docker", lambda _: "trusted-docker")
     calls = []
 

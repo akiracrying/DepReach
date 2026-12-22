@@ -28,9 +28,36 @@ inputs:
   allow-npm:
     description: Query the npm registry for release metadata to propose lock updates.
     default: 'false'
+  node-version:
+    description: Exact Node.js version for npm engines constraints.
+    default: ''
+  target-os:
+    description: Deployment operating system for npm selection.
+    default: ''
+  target-cpu:
+    description: Deployment architecture for npm selection.
+    default: ''
+  libc:
+    description: Deployment C library for npm selection, glibc or musl.
+    default: ''
+  search-alternatives:
+    description: Search additional versions including blocking npm parents at explicitly enabled registries.
+    default: 'false'
   verify-image:
     description: Trusted local Linux Docker image ID or repository digest for isolated checks. Disabled for pull requests.
     default: ''
+  verify-python:
+    description: Built-in Python 3.11 checks using unittest or pytest in a trusted Docker image.
+    default: ''
+  download-wheels:
+    description: Download hash-checked universal wheels from files.pythonhosted.org for built-in Python checks.
+    default: 'false'
+  verify-node:
+    description: Run built-in node:test checks for a root npm v3 lock in a trusted Docker image.
+    default: 'false'
+  download-npm-archives:
+    description: Download verified archives from registry.npmjs.org for built-in Node checks.
+    default: 'false'
   github-draft:
     description: Submit verified updates in a scheduled or manually dispatched default-branch job.
     default: 'false'
@@ -66,7 +93,16 @@ runs:
         NEW_ONLY: ${{ inputs.new-only }}
         ALLOW_PYPI: ${{ inputs.allow-pypi }}
         ALLOW_NPM: ${{ inputs.allow-npm }}
+        NODE_VERSION: ${{ inputs.node-version }}
+        TARGET_OS: ${{ inputs.target-os }}
+        TARGET_CPU: ${{ inputs.target-cpu }}
+        LIBC: ${{ inputs.libc }}
+        SEARCH_ALTERNATIVES: ${{ inputs.search-alternatives }}
         VERIFY_IMAGE: ${{ inputs.verify-image }}
+        VERIFY_PYTHON: ${{ inputs.verify-python }}
+        DOWNLOAD_WHEELS: ${{ inputs.download-wheels }}
+        VERIFY_NODE: ${{ inputs.verify-node }}
+        DOWNLOAD_NPM_ARCHIVES: ${{ inputs.download-npm-archives }}
         REQUEST_DRAFT: ${{ inputs.github-draft }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
@@ -90,7 +126,8 @@ runs:
         if config["FAIL_ON"] not in ("never", "any", "high", "critical") or config["SOURCE"] not in ("vdb", "osv"):
             block("Invalid policy threshold or advisory source.")
         args = ["--fail-on", config["FAIL_ON"]]
-        for key in ("REQUIRE_COMPLETE", "OMIT_DEV", "NEW_ONLY", "ALLOW_PYPI", "ALLOW_NPM", "REQUEST_DRAFT"):
+        for key in ("REQUIRE_COMPLETE", "OMIT_DEV", "NEW_ONLY", "ALLOW_PYPI", "ALLOW_NPM", "REQUEST_DRAFT",
+                    "SEARCH_ALTERNATIVES", "DOWNLOAD_WHEELS", "VERIFY_NODE", "DOWNLOAD_NPM_ARCHIVES"):
             if config[key] not in ("true", "false"):
                 block("Expected a boolean action input.")
             if config[key] == "true" and key != "REQUEST_DRAFT":
@@ -98,8 +135,38 @@ runs:
         if config["NEW_ONLY"] == "true" and not config["BASE_ROOT"]:
             block("new-only requires base-root.")
         registry = config["ALLOW_PYPI"] == "true" or config["ALLOW_NPM"] == "true"
+        if config["SEARCH_ALTERNATIVES"] == "true" and not registry:
+            block("Alternative release search requires an explicitly enabled registry.")
         event = config.get("GITHUB_EVENT_NAME", "")
         image = config["VERIFY_IMAGE"]
+        for key in ("NODE_VERSION", "TARGET_OS", "TARGET_CPU", "LIBC"):
+            if not config[key]:
+                continue
+            pattern = r"[a-z][a-z0-9_]{0,24}"
+            if key == "NODE_VERSION":
+                pattern = r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}"
+            if not re.fullmatch(pattern, config[key]) or key == "LIBC" and config[key] not in ("musl", "glibc"):
+                block("Invalid npm target setting.")
+            args += ["--" + key.lower().replace("_", "-"), config[key]]
+        if config["VERIFY_NODE"] == "true" or config["DOWNLOAD_NPM_ARCHIVES"] == "true":
+            if (not image or config["VERIFY_NODE"] != "true" or config["ALLOW_NPM"] != "true"
+                    or config["VERIFY_PYTHON"] or config["DOWNLOAD_NPM_ARCHIVES"] != "true"):
+                block("Built-in Node checks require verify-image, allow-npm and download-npm-archives.")
+            if (config["OMIT_DEV"] == "true" or config["NODE_VERSION"] not in ("", "24.22.3")
+                    or config["TARGET_OS"] not in ("", "linux") or config["TARGET_CPU"] not in ("", "x64")
+                    or config["LIBC"] not in ("", "glibc")):
+                block("Built-in Node checks require Linux x64 glibc, Node 24.22.3 and development dependencies.")
+            if (event not in ("schedule", "workflow_dispatch") or config.get("GITHUB_REF_TYPE") != "branch"
+                    or not config["DEFAULT_BRANCH"] or config.get("GITHUB_REF_NAME") != config["DEFAULT_BRANCH"]):
+                block("Built-in Node checks require a manual or scheduled default-branch job.")
+        if config["VERIFY_PYTHON"] or config["DOWNLOAD_WHEELS"] == "true":
+            if (not image or config["VERIFY_PYTHON"] not in ("unittest", "pytest")
+                    or config["ALLOW_PYPI"] != "true" or config["DOWNLOAD_WHEELS"] != "true"):
+                block("Built-in Python checks require verify-image, allow-pypi and download-wheels.")
+            if (event not in ("schedule", "workflow_dispatch") or config.get("GITHUB_REF_TYPE") != "branch"
+                    or not config["DEFAULT_BRANCH"] or config.get("GITHUB_REF_NAME") != config["DEFAULT_BRANCH"]):
+                block("Built-in Python checks require a manual or scheduled default-branch job.")
+            args += ["--verify-python", config["VERIFY_PYTHON"]]
         if image:
             if not event or event.startswith("pull_request") or event == "merge_group":
                 block("Container checks require a trusted checkout outside pull requests.")

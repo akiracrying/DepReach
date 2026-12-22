@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {spawnSync} = require('node:child_process');
+const {pathToFileURL} = require('node:url');
 
 function trustedPaths() {
   const cwd = fs.realpathSync(process.cwd());
@@ -52,8 +53,11 @@ function run() {
   if (!args.length || args[0] === '--offline') args.unshift('ci');
   const offline = args.includes('--offline') || process.env.UV_OFFLINE === '1';
   if (offline && ['ci', 'watch'].includes(args[0]) && !args.includes('--offline')) args.push('--offline');
+  const analysis = args[0] === 'ci' && args.some(arg => arg === '--npm-reviewed-targets'
+    || arg.startsWith('--npm-reviewed-targets='));
+  const requirement = analysis ? 'depreach[node] @ ' + pathToFileURL(wheel).href : wheel;
   const options = ['tool', 'run', '--isolated', '--no-build', '--no-python-downloads', '--no-config',
-                   '--no-env-file', '--python', '3.11', '--from', wheel];
+                   '--no-env-file', '--python', '3.11', '--from', requirement];
   if (offline) options.push('--offline');
   else console.error('DepReach uses uv to resolve Python dependencies. Use --offline with a populated cache.');
   const {file, dirs} = trustedPaths();

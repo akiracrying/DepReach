@@ -16,6 +16,83 @@ hooks. Missing data stays visible even when zero findings are returned.
 The default provider refreshes the local VDB when needed. For a disconnected
 run, use `--offline` with a populated local VDB or `--advisories`.
 
+## Generate a pipeline
+
+These commands print YAML by default. Supply the full SHA of a reviewed
+DepReach commit available on GitHub, or the digest of a CLI image you
+built and published from the [container instructions](CONTAINER.md).
+
+```bash
+depreach init /path/to/checkout --action-sha "$DEPREACH_ACTION_SHA" --new-only --fail-on high
+depreach init /path/to/checkout --platform gitlab --image "$DEPREACH_IMAGE"
+```
+
+### Automatic setup on GitHub
+
+```bash
+depreach init . --action-sha "$DEPREACH_ACTION_SHA" --autofix --daily \
+  --new-only --fail-on high
+```
+
+Run this in a trusted checkout. It previews the workflow files as
+separate YAML documents. Add `--write` to create them. Existing files are
+preserved. Both destinations are checked before the first write. A
+concurrent change or an interrupted write can leave just the read-only
+file. The command never pushes, registers a schedule or requests a token.
+
+1. The generator looks for a single supported project with tests. It can
+   select a plain Python pin file with unittest or pinned pytest, or an npm
+   v3 lock with [node:test](AUTOFIX.md#built-in-nodejs-checks). It uses
+   file names and static signals. Actual checks run later, inside Docker.
+2. The PR workflow has read access. `--new-only --fail-on high` gates new
+   high or critical findings. A separate default-branch workflow can open
+   draft PRs. It checks the full inventory with `fail-on: never` so that
+   existing findings can be repaired. The job permits registry downloads,
+   tests and a GitHub token with write permissions. Review all package
+   names before enabling public registry access.
+3. If detection is inconclusive, the generator prints a reason and emits
+   just the read-only scan. `--daily` adds a
+   [scheduled trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+   at 05:17 UTC to the draft workflow when available, otherwise to the
+   full scan. Omitting it leaves draft delivery manual.
+
+### Single workflow setup
+
+Use `--write` to create a new file. GitHub uses
+`.github/workflows/depreach.yml` and read-only permissions. On PRs,
+`--new-only` reserves an unused base directory, checks out the base SHA
+and restricts the threshold to new findings. A manual run checks the
+whole inventory. The optional draft mode uses a separate invocation of
+`init` with `--draft-image "$DEPREACH_CHECK_IMAGE"`. It generates a
+manual default-branch workflow in `.github/workflows/depreach-updates.yml`
+with write permissions and registry searches for Python and npm.
+For a single root `requirements.txt`, the
+[built-in Python profile](AUTOFIX.md#built-in-python-checks) needs no custom checker image.
+
+```bash
+depreach init /path/to/checkout --action-sha "$DEPREACH_ACTION_SHA" --python-draft unittest
+```
+
+The generated draft workflow enables PyPI metadata and wheel downloads,
+pulls a pinned image and runs both copies in separate containers. The
+default `--fail-on never` allows verification even when the initial scan
+reports findings. A stricter threshold can stop this job before it prepares
+a draft. Set the blocking threshold in the separate read-only PR workflow.
+See [draft delivery](AUTOFIX.md#delivery-to-a-draft-pull-request).
+Use `--node-draft` for npm only. In read-only or custom-image GitHub
+workflows, explicitly describe the deployment environment with
+`--node-version 22.14.0 --target-os linux --target-cpu x64 --libc glibc`
+when applicable. These values determine npm environment constraints.
+The scanner does not guess the deployment platform from the runner.
+No command commits the file, enables a schedule or contacts a CI provider.
+
+GitLab uses `.gitlab-ci.yml` for new pipelines. When that file exists,
+`--write` creates `depreach.gitlab-ci.yml` and prints the
+[local include](https://docs.gitlab.com/ci/yaml/#includelocal) to merge.
+The include uses [the .pre stage](https://docs.gitlab.com/ci/yaml/#stage-pre).
+It needs a regular stage with a job in the parent workflow. The Docker
+runner must permit the image's non-root user to write job artifacts.
+
 ## GitHub Actions
 
 After the implementation is merged, replace `REVIEWED_COMMIT_SHA` with a
@@ -52,6 +129,11 @@ To gate only new findings, add the following checkout *after* the main
 checkout and supply both comparison inputs to the DepReach step.
 
 ```yaml
+      - name: Reserve an unused base checkout path
+        shell: bash
+        run: |
+          test ! -e "$GITHUB_WORKSPACE/.depreach-base"
+          test ! -L "$GITHUB_WORKSPACE/.depreach-base"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -71,22 +153,16 @@ the same advisory after a version change is still listed in the report.
 
 ## GitLab and other runners
 
-Use an internally approved Linux image containing the wheel and the
-`depreach` entry point. Pin the image by digest. This example assumes that
-the runner provides `DEPREACH_IMAGE` and that the job has no deploy secrets.
+Generate the job from an approved [Linux CLI image](CONTAINER.md). Set
+`DEPREACH_IMAGE` to the full reference pinned by digest. Inspect the YAML
+before adding `--write`.
 
-```yaml
-dependency-review:
-  image: $DEPREACH_IMAGE
-  script:
-    - depreach ci "$CI_PROJECT_DIR" --output "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID" --fail-on high
-  artifacts:
-    when: always
-    paths:
-      - .depreach-ci/
-    expire_in: 7 days
+```bash
+depreach init . --platform gitlab --image "$DEPREACH_IMAGE" --fail-on high
 ```
 
+The job clears the image entry point, invokes the isolated interpreter
+from `/opt/depreach/bin` and uploads only the current job's report.
 Use a fresh checkout. For shared or untrusted workspaces, write artifacts
 to a fresh runner-owned path outside the checkout and upload only that run.
 Treat artifacts as private project data. Package names, relative paths,
@@ -107,8 +183,21 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded |
 | `pom.xml` | Maven declarations including simple local properties and managed versions. Parent inheritance, mediation and imported BOMs can change the resolved set |
 | `packages.config`, `*.csproj`, `*.fsproj`, `*.vbproj` | NuGet declarations. Project references require a single exact version such as `[1.2.3]`. A sibling NuGet lock takes precedence over project files |
-| `sbom.json`, `bom.json`, `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Imported CycloneDX JSON with versioned package URLs |
+| `spdx.json`, `*.spdx.json` | SPDX 2.2 or 2.3 JSON with versioned package URLs, including a GitHub `sbom` envelope |
+| `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Imported CycloneDX JSON with versioned package URLs |
+| `sbom.json`, `*.sbom.json`, `bom.json` | Select SPDX or CycloneDX from the document. Conflicting formats are rejected |
 
+Use a [GitHub dependency export](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/export-dependencies-as-sbom)
+or your build's SPDX JSON. DepReach uses package-manager PURLs and the
+explicit [SPDX dependency relationships](https://spdx.github.io/spdx-spec/v2.3.1/relationships-between-SPDX-elements/).
+`DEPENDS_ON` and `DEPENDENCY_OF` have opposite directions. A `CONTAINS`
+relationship cannot establish a dependency path. An unclear root, missing
+package identity or external document reference leaves gaps. The scanner
+does not follow links or infer runtime reachability from these records.
+
+A `pyproject.toml` containing only recognized test, formatting, lint or
+type-checker settings does not require a separate Python lock. Unknown
+tools, project metadata and dependency groups keep a missing lock visible.
 Discovery skips linked entries, virtual environments, installed package
 directories and common build outputs. The exact exclusions are recorded in
 `summary.json`. The walk is bounded to 250,000 entries, 500 inputs and 48
@@ -124,6 +213,9 @@ A complete inventory here means coverage of the modeled input. The scanner
 does not certify the deployed runtime. Findings use `unsupported` with
 `is_reachable: null`. The [Python source analysis](PYTHON_REACHABILITY.md)
 command is separate and should run only on a trusted checkout.
+For npm, the [reviewed target mode](NPM.md#reviewed-targets) optionally
+adds version-specific static evidence. The policy still checks all
+matching advisory versions.
 
 ### Installed Python versions
 
@@ -207,7 +299,23 @@ Keep the entire previous run together. Watch verifies its SBOM digests,
 component references and finding identities, then rechecks the recorded
 versions. A hash binds artifacts within a run. Authenticate and protect the
 artifact store separately. Watch cannot infer new deployments or local edits.
-Read `watch.json` for deduplicated events, including new advisories, changed
+New runs also bind the findings and open risk files by SHA-256.
+
+When a run has a [mitigation policy](AUTOFIX.md#when-there-is-no-verified-update),
+pass `--mitigations trusted/mitigations.json` on every recheck. Supply
+the current approved policy even when it changed. Omission stops the run
+before an advisory request. An entry absent from the new policy becomes
+`unconfirmed`. Watch never imports an old owner or mitigation text as
+authorization. A transition from active to expired produces
+`mitigation_expired`. A change in the highest recorded severity of an
+advisory group produces `severity_changed` when both observations are usable.
+Neither event removes the risk. Repeat checks against the same evidence
+do not repeat these events.
+
+Open `index.html` for changes, unconfirmed risks and searchable current
+findings. `summary.md` gives the counts for a pipeline log. `results.sarif`
+contains the current matches. Read `watch.json` for deduplicated events,
+including new advisories, changed
 fix hints and previous risks no longer confirmed by a provider. The latter
 remain open. Pass release data explicitly to check candidate availability.
 The `release_metadata_available` event prompts a fresh checkout scan. It

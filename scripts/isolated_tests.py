@@ -6,11 +6,13 @@ Use a secret-free checkout on a dedicated local Docker worker. Filename
 exclusions cannot detect credentials embedded in arbitrary project sources.
 """
 import hashlib
+import json
 import os
 import re
 import stat
 import subprocess
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -26,6 +28,37 @@ _PRIVATE = (".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx", ".gpg", ".env", ".p
 _LIMIT = 128 * 1024 * 1024
 _FILE_LIMIT = 16 * 1024 * 1024
 _COMMAND = ("/bin/sh", "-ec", "cp -R /input/. /work/ && exec /usr/local/bin/depreach-check")
+PYTHON_IMAGE = "docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254"
+_CHECKER = Path(__file__).with_name("check_python.py")
+NODE_VERSION = "24.22.3"
+NODE_IMAGE = "docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530"
+_NODE_CHECKER = Path(__file__).with_name("check_node.cjs")
+_HEX = re.compile(r"[a-f0-9]{64}")
+
+
+def _command(profile, node_profile=False):
+    if node_profile:
+        if profile is not None or node_profile is not True:
+            raise _Blocked("invalid_node_profile")
+        return ("/bin/sh", "-ec", "cp -R /input/. /work/ && mkdir /work/node_modules && "
+                "cp -R /modules/. /work/node_modules/ && exec /usr/local/bin/node /checker/run.cjs")
+    if profile is None:
+        return _COMMAND
+    if profile not in ("unittest", "pytest"):
+        raise _Blocked("invalid_python_profile")
+    return ("/bin/sh", "-ec", "cp -R /input/. /work/ && "
+            'exec /usr/local/bin/python -I -B -S /checker/run.py "$1"', "depreach", profile)
+
+
+def _valid_suite(data):
+    return (type(data.get("tests")) is int and 0 < data["tests"] <= 1_000_000
+            and isinstance(data.get("suite_sha256"), str) and _HEX.fullmatch(data["suite_sha256"]))
+
+
+def _matching_suites(report):
+    before, after = report["before"], report["after"]
+    return (_valid_suite(before) and _valid_suite(after)
+            and (before["tests"], before["suite_sha256"]) == (after["tests"], after["suite_sha256"]))
 
 
 class _Blocked(Exception):
@@ -160,11 +193,13 @@ def _snapshots(root, updates, directories, exclude):
     return [digest.hexdigest() for digest in digests], excluded, inputs
 
 
-def confirm(root, updates, report, *, image, timeout, exclude):
+def confirm(root, updates, report, *, image, timeout, exclude, python_profile=None,
+            lookup_release=None, wheelhouse=None, download=False, node_profile=False, archive_cache=None):
     """Rebuild the two fingerprints from the live checkout just before use."""
     if (report.get("status") != "passed" or report.get("schema_version") != 1
             or report.get("image") != image or report.get("timeout_seconds") != timeout
-            or report.get("reasons") != []):
+            or report.get("reasons") != [] or report.get("python_profile") != python_profile
+            or report.get("node_profile", False) is not node_profile):
         return None
     try:
         hashes, _, inputs = _snapshots(root.resolve(strict=True), updates, (None, None),
@@ -177,8 +212,21 @@ def confirm(root, updates, report, *, image, timeout, exclude):
         result = report.get(side)
         if (not isinstance(result, dict) or result.get("status") != "passed"
                 or type(result.get("exit_code")) is not int or result["exit_code"] != 0
-                or result.get("command") != list(_COMMAND) or result.get("snapshot_sha256") != digest):
+                or result.get("command") != list(_command(python_profile, node_profile))
+                or result.get("snapshot_sha256") != digest):
             return None
+    if python_profile or node_profile:
+        prepared = report.get("wheel_preparation" if python_profile else "module_preparation", {})
+        count = "wheels" if python_profile else "packages"
+        checker = _CHECKER if python_profile else _NODE_CHECKER
+        if (not _matching_suites(report) or prepared.get("status") != "prepared"
+                or report.get("checker_sha256") != hashlib.sha256(checker.read_bytes()).hexdigest()):
+            return None
+        for side in ("before", "after"):
+            manifest = prepared.get(side, {})
+            if (type(manifest.get(count)) is not int or manifest[count] < 1
+                    or not _HEX.fullmatch(str(manifest.get("manifest_sha256")))):
+                return None
     return inputs
 
 
@@ -207,22 +255,61 @@ def _inspect_id(docker, image, cwd, timeout):
             raise _Blocked("image_id_mismatch")
 
 
-def _run(docker, snapshot, image, timeout, outcome):
+def _suite_result(args, cwd, timeout, outcome):
+    """Read at most 1 KiB of checker evidence. Discard arbitrary output and names."""
+    from scripts.ci_data import _unique
+    fd_in, fd_out = os.pipe()
+    result = []
+
+    def consume():
+        with os.fdopen(fd_in, "rb") as stream:
+            result.append(stream.read(1025))
+
+    reader = threading.Thread(target=consume, daemon=True)
+    with os.fdopen(fd_out, "wb", buffering=0) as writer:
+        reader.start()
+        code = _invoke(args, cwd, timeout, stdout=writer)
+    reader.join(timeout=2)
+    if code != 0:
+        return code
+    if not result or len(result[0]) > 1024:
+        raise _Blocked("invalid_test_evidence")
+    try:
+        data = json.loads(result[0], object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise _Blocked("invalid_test_evidence") from None
+    if not isinstance(data, dict) or set(data) != {"tests", "suite_sha256"} or not _valid_suite(data):
+        raise _Blocked("invalid_test_evidence")
+    outcome.update(data)
+    return code
+
+
+def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node_profile=False):
     name = "depreach-" + uuid.uuid4().hex
     private = snapshot.parent / name
     private.mkdir(mode=0o700)
     if _LOCAL_ID.fullmatch(image):
         _inspect_id(docker, image, private, timeout)
+    command = _command(python_profile, node_profile)
+    extra = []
+    if python_profile or node_profile:
+        kind = "wheels" if python_profile else "modules"
+        extra = ["--mount", f"type=bind,source={snapshot.parent / 'checker'},target=/checker,readonly",
+                 "--mount", f"type=bind,source={snapshot.parent / kind / snapshot.name},target=/{kind},readonly"]
     args = [docker, "run", "--rm", "--name", name, "--pull=never", "--network", "none",
             "--no-healthcheck", "--log-driver=none", "--read-only", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--user=65534:65534", "--pids-limit=128",
             "--cpus=1", "--memory=1g", "--memory-swap=1g", "--ulimit", "nofile=1024:1024",
             "--mount", f"type=bind,source={snapshot},target=/input,readonly",
             "--tmpfs", "/work:rw,exec,nosuid,nodev,size=512m,mode=1777",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
-            "--env", "HOME=/tmp", "--workdir=/work", "--entrypoint", _COMMAND[0], image, *_COMMAND[1:]]
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777" if python_profile
+            else "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
+            *extra, "--env", "HOME=/tmp", "--workdir=/work", "--entrypoint", command[0], image, *command[1:]]
     try:
-        code = _invoke(args, private, timeout)
+        if python_profile or node_profile:
+            code = _suite_result(args, private, timeout, outcome)
+        else:
+            code = _invoke(args, private, timeout)
     except subprocess.TimeoutExpired:
         # Killing the host CLI on timeout does not necessarily stop the container.
         outcome["status"] = "timeout"
@@ -244,8 +331,52 @@ def _run(docker, snapshot, image, timeout, outcome):
         outcome["status"] = "failed"
 
 
+def _stage_checker(parent, report, path, filename):
+    checker = parent / "checker"
+    checker.mkdir()
+    checker.chmod(0o755)
+    source = path.read_bytes()
+    report["checker_sha256"] = hashlib.sha256(source).hexdigest()
+    (checker / filename).write_bytes(source)
+    (checker / filename).chmod(0o644)
+
+
+def _stage_node(parent, root, updates, report, archive_cache, download):
+    from scripts.checked_modules import prepare_modules
+    if len(updates) != 1 or updates[0][0] != root / "package-lock.json":
+        raise _Blocked("requires_single_root_npm_lock")
+    _stage_checker(parent, report, _NODE_CHECKER, "run.cjs")
+    manifest = parent / "before" / "package.json"
+    if not manifest.is_file() or manifest.read_bytes() != (parent / "after" / "package.json").read_bytes():
+        raise _Blocked("missing_or_changed_package_manifest")
+    _, before, after = updates[0]
+    evidence = prepare_modules(before, after, manifest.read_bytes(), parent / "modules",
+                               archive_cache=archive_cache, download=download)
+    report["module_preparation"] = evidence
+    if evidence["status"] != "prepared":
+        raise _Blocked("module_preparation_failed")
+
+
+def _stage_python(parent, root, updates, report, lookup_release, wheelhouse, download):
+    from scripts.checked_wheels import prepare_wheels
+    if len(updates) != 1 or updates[0][0] != root / "requirements.txt":
+        raise _Blocked("requires_single_root_requirements")
+    _stage_checker(parent, report, _CHECKER, "run.py")
+    _, before, after = updates[0]
+    evidence = prepare_wheels(before, after, parent / "wheels", lookup_release=lookup_release,
+                              wheelhouse=wheelhouse, download=download)
+    report["wheel_preparation"] = evidence
+    if evidence["status"] != "prepared":
+        raise _Blocked("wheel_preparation_failed")
+    for side in ("before", "after"):
+        path = parent / "wheels" / side / "locked.txt"
+        if hashlib.sha256(path.read_bytes()).hexdigest() != evidence[side]["manifest_sha256"]:
+            raise _Blocked("wheel_manifest_mismatch")
+
+
 def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: str,
-               timeout: int = 300, exclude=()) -> dict:
+               timeout: int = 300, exclude=(), python_profile=None, lookup_release=None,
+               wheelhouse=None, download=False, node_profile=False, archive_cache=None) -> dict:
     """Return bounded evidence, never output from a target or Docker daemon."""
     report = {"schema_version": 1, "image": None, "status": "blocked", "reasons": []}
     for side in ("before", "after"):
@@ -256,6 +387,14 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                 or not (_IMAGE.fullmatch(image) or _LOCAL_ID.fullmatch(image))):
             raise _Blocked("invalid_image_reference")
         report["image"] = image
+        if python_profile is not None or node_profile:
+            command = _command(python_profile, node_profile)
+            if node_profile:
+                report["node_profile"] = True
+            else:
+                report["python_profile"] = python_profile
+            for side in ("before", "after"):
+                report[side]["command"] = list(command)
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise _Blocked("invalid_timeout")
         report["timeout_seconds"] = timeout
@@ -272,9 +411,14 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
             report["excluded_entries"] = omitted
             for side, digest in zip(("before", "after"), hashes):
                 report[side]["snapshot_sha256"] = digest
+            if python_profile:
+                _stage_python(Path(folder), root, updates, report, lookup_release, wheelhouse, download)
+            if node_profile:
+                _stage_node(Path(folder), root, updates, report, archive_cache, download)
             for side, directory in zip(("before", "after"), directories):
                 outcome = report[side]
-                _run(docker, directory, image, timeout, outcome)
+                _run(docker, directory, image, timeout, outcome, python_profile=python_profile,
+                     node_profile=node_profile)
                 if outcome["status"] != "passed":
                     report["reasons"].append(f"{side}_{outcome['status']}")
                     if outcome.get("cleanup_confirmed") is False:
@@ -282,6 +426,8 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                     if side == "after" and outcome["status"] == "failed":
                         report["status"] = "failed"
                     return report
+            if (python_profile or node_profile) and not _matching_suites(report):
+                raise _Blocked("test_suite_changed")
         report.update(status="passed", verified_inputs=inputs)
     except _Blocked as exc:
         report["reasons"].append(str(exc))

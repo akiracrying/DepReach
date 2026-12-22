@@ -10,7 +10,7 @@ from scripts import polyglot
 from scripts.npm_constraints import validate_lock
 from scripts.npm_inventory import npm_sbom, read_npm_inventory
 from scripts.npm_paths import InstallationPaths
-from scripts.python_locks import read_python_lock
+from scripts.python_locks import read_python_lock, tool_configuration_only
 
 EXCLUDED = frozenset({".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox", "__pycache__",
                       ".mypy_cache", ".ruff_cache", ".pytest_cache", ".cache", ".gradle",
@@ -104,6 +104,8 @@ def discover(root: Path, *, skip=()):
             if name == "package-lock.json" and "npm-shrinkwrap.json" in files:
                 continue
             if name in MANIFESTS and not MANIFESTS[name].intersection(files):
+                if name == "pyproject.toml" and tool_configuration_only(path):
+                    continue
                 gap(path, "unsupported_or_missing_lock")
             elif name.endswith((".csproj", ".fsproj", ".vbproj")) and "packages.lock.json" in files:
                 continue

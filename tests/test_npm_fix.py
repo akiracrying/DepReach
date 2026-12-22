@@ -266,3 +266,74 @@ def test_dropped_advisories_never_authorize_an_update(tmp_path):
     selected = plan()
     selected["actions"][0]["advisories"] = []
     assert apply(inv, raw, selected)[1]["reason"] == "missing_advisory_evidence"
+
+
+_EMPTY_EXTRAS = {"optionalDependencies": {}, "peerDependencies": {}, "peerDependenciesMeta": {},
+                 "bundleDependencies": [], "bundledDependencies": []}
+
+
+@pytest.mark.parametrize("directories", [{}, {"test": "./test", "doc": "docs/api/", "lib": "src/lib"}])
+def test_descriptive_directories_and_empty_declarations_do_not_add_edges(tmp_path, directories):
+    fields = {**_EMPTY_EXTRAS, "directories": directories}
+    inv, raw = snapshot(tmp_path, {"node_modules/leaf": leaf(**fields)},
+                        root={"dependencies": {"leaf": "^1"}, **fields})
+    after, evidence = apply(inv, raw, lookup_release=lambda n, v: {**release(n, v), **fields})
+    assert evidence["status"] == "proposed" and len(inv["edges"]) == 1
+    expected = json.loads(raw)
+    expected["packages"]["node_modules/leaf"] = leaf(version="1.1.0", **fields)
+    assert json.loads(after) == expected
+
+
+@pytest.mark.parametrize("field,value", [
+    ("dependencies", []), ("peerDependencies", []), ("peerDependenciesMeta", []),
+    ("optionalDependencies", None), ("optionalDependencies", []), ("bundleDependencies", {}),
+    ("bundledDependencies", {}), ("bundledDependencies", False), ("bundledDependencies", ["secret"]),
+    ("peerDependenciesMeta", {"host": {"optional": True}}), ("bin", {}), ("binary", {}),
+    ("workspaces", []), ("overrides", {}), ("acceptDependencies", {}), ("resolutions", {}),
+    ("link", True), ("link", ""), ("directories", None), ("directories", []),
+    ("directories", {"bin": "bin"}), ("directories", {"other": "lib"}),
+])
+def test_empty_wrong_type_or_unsupported_release_shape_stays_blocked(tmp_path, field, value):
+    inv, raw = snapshot(tmp_path)
+    _, report = apply(inv, raw, lookup_release=lambda n, v: {**release(n, v), field: value})
+    assert report["status"] == "blocked"
+
+
+@pytest.mark.parametrize("path", [
+    "", ".", "..", "lib/../other", "x//y", "/absolute", "//server/path", r"C:\test", r".\lib",
+    "https://secret.invalid/lib", "node_modules/other", "Lib/NODE_MODULES", ".git", "nul", "x/COM1.txt",
+    "trailing.", " leading", "a/" * 33, "x" * 215, 0, None, {},
+])
+def test_unsafe_directory_hints_are_refused_in_source_and_candidate(tmp_path, path):
+    directories = {"lib": path}
+    inv, raw = snapshot(tmp_path, {"node_modules/leaf": leaf(directories=directories)})
+    assert apply(inv, raw)[1]["reason"] == "unsupported_package_shape"
+    inv, raw = snapshot(tmp_path)
+    _, report = apply(inv, raw, lookup_release=lambda n, v: {**release(n, v), "directories": directories})
+    assert report["reason"] == "unsupported_package_shape"
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("bundleDependencies", {}, "root_bundles_unsupported"),
+    ("bundledDependencies", False, "root_bundles_unsupported"),
+    ("overrides", {}, "root_overrides_unsupported"),
+    ("workspaces", [], "root_workspaces_unsupported"),
+    ("directories", {"bin": "bin"}, "unsupported_package_shape"),
+])
+def test_root_lock_rejects_malformed_or_unsupported_empty_fields(tmp_path, field, value, reason):
+    inv, raw = snapshot(tmp_path, root={"dependencies": {"leaf": "^1"}, field: value})
+    assert apply(inv, raw)[1]["reason"] == reason
+
+
+def test_parent_fallback_skips_directory_bin_but_allows_descriptive_metadata(tmp_path):
+    from scripts.npm_parent import propose_parent_update
+    original = {"dependencies": {"leaf": "~1.0.0"}, "directories": {"test": "test"}, **_EMPTY_EXTRAS}
+    inv, raw = snapshot(tmp_path, {"node_modules/parent": leaf("parent", "2.0.0", **original),
+                                   "node_modules/leaf": leaf()}, root={"dependencies": {"parent": "^2"}})
+    updated = {**original, "dependencies": {"leaf": "^1.1.0"}}
+    records = [release("leaf", "1.1.0"), {**release("parent", "2.0.0"), **original},
+               {**release("parent", "2.0.1"), **updated, "directories": {"bin": "tools"}},
+               {**release("parent", "2.1.0"), **updated}]
+    after, report = propose_parent_update(inv, raw, plan(), release_records=records, lookup_findings=lambda _: [])
+    assert report["status"] == "proposed" and report["rejected"] == {"unsupported_package_shape": 1}
+    assert json.loads(after)["packages"]["node_modules/parent"] == leaf("parent", "2.1.0", **updated)

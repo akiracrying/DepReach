@@ -9,20 +9,30 @@ from scripts.discovery import check_path, load_inventory
 from scripts.scan_summary import write_json
 
 
-def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm):
-    """Only enumerate releases in a supplied snapshot. Never infer a missing fix."""
+def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, candidates):
+    """Try compatible metadata after an explicit hint, within the authorized window."""
     updated, evidence = direct
-    if registry.info["mode"] != "snapshot":
+    network = registry.info["mode"] == "network"
+    if network and candidates is None:
         return direct
+    records, window = list(registry.data.values()), {}
     if npm:
         if evidence.get("reason") != "dependency_range_mismatch":
             return direct
+        if network:
+            from scripts.npm_candidates import parent_records
+            records, window = candidates.collect(registry, parent_records, data, plan)
+            evidence["registry_search"] = window
+            if not records:
+                return direct
         from scripts.npm_parent import propose_parent_update
         result, search = propose_parent_update(
-            data, raw, plan, release_records=list(registry.data.values()), lookup_findings=provider.checked,
+            data, raw, plan, release_records=records, lookup_findings=provider.checked,
             node_version=options["node_version"], libc=options["libc"])
         if search["status"] == "proposed":
             search["direct_reason"] = evidence["reason"]
+            if network:
+                search["registry_search"] = window
             return result, search
         evidence["parent_search"] = {key: search[key] for key in ("reason", "attempts", "rejected")}
         return direct
@@ -30,13 +40,19 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm):
     reasons = {reason for item in evidence["actions"] for reason in item["reasons"]}
     if not reasons or reasons - {"conflicting_versions", "release_yanked_or_unknown",
                                  "incompatible_requires_python", "no_compatible_non_yanked_wheel",
-                                 "pinned_dependency_conflict"}:
+                                 "pinned_dependency_conflict", "candidate_has_findings"}:
         return direct
     from scripts.python_alternatives import propose_alternatives
+    if network:
+        from scripts.python_candidates import alternative_records
+        records, window = candidates.collect(registry, alternative_records, raw, plan)
+        evidence["registry_search"] = window
     result, search = propose_alternatives(
-        raw, plan, release_records=list(registry.data.values()), lookup_findings=provider.checked,
+        raw, plan, release_records=records, lookup_findings=provider.checked,
         python_version=options["python_version"])
     search["direct_reasons"] = sorted(reasons)
+    if network:
+        search["registry_search"] = window
     if search["status"] == "proposed" or updated != raw:
         # A failed whole-file search must not silently apply an incomplete combination.
         return result, search
@@ -77,7 +93,8 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             "removed": [{"purl": p, "advisory": a} for p, a in sorted(previous - remaining)]}
 
 
-def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options, provider, registries):
+def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options, provider, registries,
+            *, candidates=None, python_checker=False, require_checks=False):
     npm = inventory["provider"] == "npm"
     registry = registries["npm" if npm else "pypi"]
     if data is None or registry.info["mode"] == "disabled":
@@ -92,16 +109,24 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
     else:
         raw = data
         direct = python_fix.propose_updates(raw, plan, **lookups, python_version=options["python_version"])
-    updated, evidence = _alternatives(raw, data, plan, options, provider, registry, direct, npm=npm)
+    updated, evidence = _alternatives(raw, data, plan, options, provider, registry, direct,
+                                      npm=npm, candidates=candidates)
     status = evidence["status"]
     evidence["project_tests"] = "not_run"
     constraints = evidence.get("constraints", {})
     if updated != raw:
-        if constraints.get("missing_requires_dist") or constraints.get("unresolved_dependencies"):
+        missing = constraints.get("missing_requires_dist")
+        if constraints.get("unresolved_dependencies") or (missing and not python_checker):
             status = "incomplete_constraints"
         else:
             evidence["rescan"] = _rescan(path, updated, bom, evidence, options, provider, directory, findings)
-    evidence.update(apply_eligible=status == "proposed", before_sha256=hashlib.sha256(raw).hexdigest(),
+            if missing:
+                # PyPI may omit requirements. Only the built-in offline wheel resolver can fill this gap.
+                status = "requires_wheel_validation"
+                evidence["wheel_validation"] = "pending"
+    evidence.update(apply_eligible=status == "proposed" and not (python_checker or require_checks),
+                    before_sha256=hashlib.sha256(raw).hexdigest(),
                     after_sha256=hashlib.sha256(updated).hexdigest())
     write_json(directory / "proposal.json", evidence)
-    return status, (path, raw, updated) if status == "proposed" and updated != raw else None
+    ready = status in {"proposed", "requires_wheel_validation"} and updated != raw
+    return status, (path, raw, updated) if ready else None

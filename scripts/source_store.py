@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import tarfile
@@ -32,21 +33,38 @@ def _destination(root, name):
     return path
 
 
-def extract_archive(archive, target):
+def extract_archive(archive, target, *, on_member=None):
+    """Extract regular files, reserving each entry's bytes before writing it.
+
+    Optional on_member(size) may raise to enforce a shared run budget. Directories
+    count as entries, and a materialized tar link costs its target's full size.
+    """
     root = Path(target)
     root.mkdir(parents=True, exist_ok=True)
     total = 0
+
+    def reserve(size):
+        nonlocal total
+        if size < 0 or total + size > MAX_EXTRACTED_BYTES:
+            raise ValueError("Archive expands beyond limit")
+        if on_member is not None:
+            on_member(size)
+        total += size
+
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as src:
             if len(src.infolist()) > MAX_FILES:
                 raise ValueError("Too many archive members")
+            seen = set()
             for member in src.infolist():
                 path = _destination(root, member.filename)
+                if on_member is not None:
+                    if path in seen:
+                        raise ValueError("Duplicate archive member")
+                    seen.add(path)
                 if (member.external_attr >> 16) & 0o170000 == 0o120000:
                     raise ValueError("Archive links are not supported")
-                total += member.file_size
-                if total > MAX_EXTRACTED_BYTES:
-                    raise ValueError("Archive expands beyond limit")
+                reserve(member.file_size)
                 if member.is_dir():
                     path.mkdir(parents=True, exist_ok=True)
                 else:
@@ -55,42 +73,57 @@ def extract_archive(archive, target):
                         shutil.copyfileobj(stream, dest)
     else:
         with tarfile.open(archive, "r:*") as src:
+            # TarFile.getmember() eagerly loads the rest of the archive.
+            # In budgeted mode, defer links until every regular member has
+            # gone through the bounded pass, including forward references.
+            indexed = {} if on_member is not None else None
+            links = []
+
+            def materialize(member, path):
+                link = member.linkname.replace("\\", "/")
+                if link.startswith("/") or ":" in link:
+                    raise ValueError("Unsafe archive links")
+                if member.issym():
+                    link = posixpath.join(posixpath.dirname(member.name), link)
+                name = posixpath.normpath(link)
+                try:
+                    source_path = _destination(root, name)
+                    target_member = indexed[source_path] if indexed is not None else src.getmember(name)
+                except (ValueError, KeyError) as exc:
+                    raise ValueError("Unsafe or missing archive links") from exc
+                if not target_member.isfile():
+                    raise ValueError("Archive links must point directly to regular files")
+                reserve(target_member.size)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with src.extractfile(target_member) as stream, path.open("wb") as dest:
+                    shutil.copyfileobj(stream, dest)
+
             for count, member in enumerate(src, 1):
                 if count > MAX_FILES:
                     raise ValueError("Too many archive members")
                 path = _destination(root, member.name)
+                if indexed is not None:
+                    if path in indexed:
+                        raise ValueError("Duplicate archive member")
+                    indexed[path] = member
                 if member.issym() or member.islnk():
                     # Materialize a regular archive member, never create a filesystem link.
-                    import posixpath
-                    link = member.linkname.replace("\\", "/")
-                    if link.startswith("/") or ":" in link:
-                        raise ValueError("Unsafe archive links")
-                    target_name = posixpath.normpath(posixpath.join(posixpath.dirname(member.name), link) if member.issym() else link)
-                    try:
-                        _destination(root, target_name)
-                        target_member = src.getmember(target_name)
-                    except (ValueError, KeyError) as exc:
-                        raise ValueError("Unsafe or missing archive links") from exc
-                    if not target_member.isfile():
-                        raise ValueError("Archive links must point directly to regular files")
-                    total += target_member.size
-                    if total > MAX_EXTRACTED_BYTES:
-                        raise ValueError("Archive expands beyond limit")
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with src.extractfile(target_member) as stream, path.open("wb") as dest:
-                        shutil.copyfileobj(stream, dest)
+                    if indexed is not None:
+                        links.append((member, path))
+                    else:
+                        materialize(member, path)
                     continue
                 if not (member.isfile() or member.isdir()):
                     raise ValueError("Archive links and special files are not supported")
-                total += member.size
-                if total > MAX_EXTRACTED_BYTES:
-                    raise ValueError("Archive expands beyond limit")
+                reserve(member.size)
                 if member.isdir():
                     path.mkdir(parents=True, exist_ok=True)
                 else:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     with src.extractfile(member) as stream, path.open("wb") as dest:
                         shutil.copyfileobj(stream, dest)
+            for member, path in links:
+                materialize(member, path)
 
 
 def download_purl_source(purl, target_dir):

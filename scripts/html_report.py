@@ -3,6 +3,7 @@ import os
 import re
 import html as html_lib
 from collections import defaultdict
+from scripts.npm_paths import instance_ref
 from scripts.reachability_result import reachability_status, reachability_value, explain_result, suggested_next_action
 from urllib.parse import urlparse
 
@@ -97,6 +98,68 @@ def _installation_paths_html(finding):
     return (f'<details class="installation-paths"><summary>Installation paths · {len(paths)}</summary>'
             '<p>From project root in the npm lockfile. Runtime calls are evaluated separately.</p>'
             + "".join(sections) + '</details>')
+
+
+def _reviewed_text(value, limit=512):
+    if not isinstance(value, str):
+        return "unknown"
+    return html_lib.escape(value[:limit] + ("…" if len(value) > limit else ""))
+
+
+def _reviewed_chain(finding, witness):
+    """Render a single recorded path. Never join steps or instances from different witnesses."""
+    if not isinstance(witness, dict):
+        return ""
+    entry, steps, ref = witness.get("entry"), witness.get("steps"), witness.get("component_ref")
+    refs = finding.get("component_refs")
+    if (not isinstance(entry, str) or not entry or not isinstance(steps, list) or not 1 <= len(steps) <= 24
+            or not isinstance(ref, str) or not isinstance(refs, list) or len(refs) > 1024 or ref not in refs
+            or not witness.get("purl") or witness["purl"] != finding.get("purl")):
+        return ""
+    path = [f'<li>Entry <code>{_reviewed_text(entry)}</code></li>']
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or not isinstance(step.get("target"), dict):
+            return ""
+        target = step["target"]
+        location, module = target.get("instance"), target.get("relative_file")
+        symbol = target.get("symbol") or target.get("qualified_name")
+        if not isinstance(location, str) or not isinstance(module, str) or not isinstance(symbol, str):
+            return ""
+        final = index == len(steps) - 1
+        if final and (not location or len(location) > 512 or instance_ref(location) != ref
+                      or target.get("instance_ref") != ref or target.get("purl") != witness["purl"]):
+            return ""
+        prefix = _reviewed_text(location) + "/" if location else ""
+        label = "Reviewed target " if final else ""
+        path.append(f'<li>{label}<code>{prefix}{_reviewed_text(module)}</code> · '
+                    f'<code>{_reviewed_text(symbol, 288)}</code></li>')
+    return (f'<p>{_reviewed_text(witness.get("advisory"), 192)} · <code>{_reviewed_text(ref, 2048)}</code></p>'
+            f'<ol>{"".join(path)}</ol>')
+
+
+def _reviewed_static_html(finding):
+    """Shared by the standalone and CI reports. This is separate from call-analysis verdicts."""
+    evidence = finding.get("reviewed_static_evidence")
+    if not isinstance(evidence, dict):
+        return ""
+    state = evidence.get("status")
+    witnesses = evidence.get("witnesses")
+    chain = ""
+    if state == "reviewed_static_path" and isinstance(witnesses, list) and witnesses:
+        chain = _reviewed_chain(finding, witnesses[0])
+    label = "unsupported" if state == "unsupported" else "unknown"
+    if chain:
+        label = "static path"
+    body = [f'<details class="reviewed-static"><summary>Reviewed npm evidence · {label}</summary>',
+            '<p>Runtime reachability and exploit conditions were not assessed.</p>']
+    if chain:
+        body.append(chain)
+        body.append(f'<p>Additional recorded paths · {len(witnesses) - 1}</p>')
+    reasons = evidence.get("reasons")
+    if isinstance(reasons, list) and reasons:
+        notes = " · ".join(_reviewed_text(reason, 128).replace("_", " ") for reason in reasons[:8])
+        body.append(f'<p>Limitations · {notes}{" …" if len(reasons) > 8 else ""}</p>')
+    return "".join(body) + '</details>'
 
 
 def _scan_summary_html(summary):
@@ -673,6 +736,9 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
     .installation-paths ol {{ padding-left:20px; }}
     .installation-paths li {{ margin:8px 0; }}
     .installation-paths code {{ color:var(--text-muted); }}
+    .reviewed-static {{ border-left:2px solid var(--accent); margin:10px 0; padding-left:10px; overflow-wrap:anywhere; }}
+    .reviewed-static ol {{ padding-left:20px; }}
+    .reviewed-static li {{ margin:8px 0; }}
     .table-wrapper {{ max-height:none; background:var(--bg-panel); }}
     #vuln-table {{ table-layout:auto; }}
     #vuln-table td {{ vertical-align:top; padding:16px 12px; overflow-wrap:anywhere; }}
@@ -803,6 +869,7 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
         html += '<td class="col-analysis">'
         html += _installation_paths_html(v)
         html += f'<span class="reach-pill reach-{reach_status}">{reach_label}</span>'
+        html += _reviewed_static_html(v)
         html += '<p><strong>Next:</strong> ' + html_lib.escape(suggested_next_action(reach)) + '</p>'
         selected = reach.get("entrypoints", {}) if isinstance(reach, dict) else {}
         if selected.get("mode") == "selected":

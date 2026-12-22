@@ -1,5 +1,6 @@
 include README.md LICENSE pyproject.toml depreach.py
 include action.yml Dockerfile .dockerignore
+include .github/workflows/tests.yml .github/workflows/release.yml
 recursive-include tests/containers Dockerfile *.sh
 recursive-include scripts *.py *.json *.cjs
 recursive-include docs *.md

@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
 
-from scripts.ci_data import Advisories, Releases, NpmReleases, _document
+from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
 from scripts.ci_diff import compare_runs, fingerprint
 from scripts.ci_html import write_report
 from scripts.ci_proposals import prepare
@@ -64,6 +64,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest)
+    review = None
+    if inventory["provider"] == "npm" and args.npm_reviewed_targets:
+        from scripts.node_evidence import review_ci
+        review = review_ci(rows, data, args.reviewed_catalog, args.npm_entry_file,
+                           args.npm_archive_cache, directory.parent)
     if provider.info.get("update") == "failed":
         gaps.append("database_refresh_failed")
     actionable = [r for r in rows if r["purl"].startswith(("pkg:pypi/", "pkg:npm/"))]
@@ -73,19 +78,25 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
     write_json(directory / "plan.json", plan)
     write_json(directory / "open-risks.json", risks)
     try:
-        status, proposal = prepare(path, directory, bom, inventory, data, plan, rows, gaps, options, provider, releases)
+        status, proposal = prepare(path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
+                                   releases, candidates=args.candidate_search,
+                                   require_checks=bool(args.verify_image),
+                                   python_checker=bool(args.verify_python and path == args.root.absolute() / "requirements.txt"))
     except Exception as exc:
         # Preserve positive matches even if the release service or rescan failed.
         status, proposal = "error", None
         write_json(directory / "proposal.json", {"status": status, "kind": type(exc).__name__})
     summary = {"manifest": manifest, "artifacts": directory.name, "status": "scanned",
                "sbom_sha256": hashlib.sha256((directory / "sbom.json").read_bytes()).hexdigest(),
+               "open_risks_sha256": hashlib.sha256((directory / "open-risks.json").read_bytes()).hexdigest(),
                "provider": inventory["provider"], "input_sha256": inventory["input_sha256"],
                "manifest_sha256": inventory.get("manifest_sha256"),
                "completeness": inventory["completeness"], "inventory_reasons": inventory["reasons"],
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if review is not None:
+        summary["static_evidence"] = review
     return summary, rows, proposal
 
 
@@ -153,7 +164,8 @@ def _matches_policy(rows, threshold):
 def _summarize(report, rows, args, *, diff=None):
     scanned = [p for p in report["projects"] if p["status"] == "scanned"]
     gaps = (bool(report["skipped"]) or not scanned or
-            any(p["lookup_issues"] or p["completeness"] != "complete" for p in scanned))
+            any(p["lookup_issues"] or p["completeness"] != "complete"
+                or p.get("static_evidence", {}).get("status") == "incomplete" for p in scanned))
     chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
     uncertain = False
     if diff is not None:
@@ -191,6 +203,12 @@ def _markdown(report):
              "", "View summary.json for paths, gaps and project artifacts."]
     if report["applied"]:
         lines += ["", f"Changed {len(report['applied'])} file(s) in the checkout. Findings refer to the original files."]
+    if checks := report.get("python_checks") or report.get("node_checks"):
+        lines += ["", f"Verified the same {checks['tests']} tests with {checks['profile']} in both copies."]
+    if report.get("verification") in ("failed", "blocked"):
+        lines += ["", "The update was withheld. See verification.json for test and dependency preparation details."]
+        lines += [f"- `{reason}`" for reason in report.get("verification_reasons", [])
+                  if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)]
     if "delivery" in report:
         lines += ["", f"Draft delivery · {report['delivery']['status']}"]
     if "comparison" in report:
@@ -235,6 +253,32 @@ def _scan_projects(args, root, output, report, inputs, provider, releases, polic
     return rows, proposals
 
 
+def _record_verification(report, output, root, proposals):
+    """Keep per-file evidence consistent with the final verification gate."""
+    projects = {p["manifest"]: p for p in report["projects"]}
+    passed = report["verification"] == "passed"
+    for path, before, after in proposals:
+        project = projects[path.relative_to(root).as_posix()]
+        artifact = output / project["artifacts"] / "proposal.json"
+        data, _ = _document(artifact)
+        if (data.get("before_sha256") != hashlib.sha256(before).hexdigest()
+                or data.get("after_sha256") != hashlib.sha256(after).hexdigest()):
+            raise ValueError("Proposal changed during verification")
+        if project["update"] == "requires_wheel_validation":
+            if passed and not report.get("python_checks"):
+                raise ValueError("Missing Python wheel checks")
+            data["wheel_validation"] = "passed" if passed else "unconfirmed"
+            project["update"] = "proposed" if passed else "incomplete_constraints"
+        data["project_tests"] = report["verification"]
+        if passed and report.get("python_checks"):
+            data.update(verification="verified_wheels", transitive_resolution="offline_pip")
+        if passed and report.get("node_checks"):
+            data.update(verification="verified_tarballs", archive_verified=True,
+                        transitive_resolution="checked_lock_tree")
+        data["apply_eligible"] = passed and project["update"] == "proposed"
+        write_json(artifact, data)
+
+
 def _run(args, root, output):
     report = _new_report(args)
     rows, proposals, diff = [], [], None
@@ -246,10 +290,15 @@ def _run(args, root, output):
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
         if inputs or args.base_root:
+            if args.npm_reviewed_targets:
+                stage = "reviewed_targets"
+                from scripts.node_reviewed import load_reviewed
+                args.reviewed_catalog = load_reviewed(args.npm_reviewed_targets.absolute())
             stage = "mitigations"
             from scripts.mitigations import validate_policy
-            policy = _document(args.mitigations)[0] if args.mitigations else None
+            policy = None
             if args.mitigations:
+                policy, report["mitigations_sha256"] = _document(args.mitigations)
                 validate_policy(policy)
             stage = "advisories"
             provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
@@ -259,6 +308,7 @@ def _run(args, root, output):
             rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
         stage = "export"
         write_json(output / "findings.json", rows)
+        report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
         write_json(output / "results.sarif", _sarif(rows))
         if args.base_root:
             stage = "comparison"
@@ -268,8 +318,11 @@ def _run(args, root, output):
             base_rows, _ = _scan_projects(args, base, output / "base", base_report, paths,
                                           provider, {"pypi": Releases(), "npm": NpmReleases()}, policy)
             _summarize(base_report, base_rows, args)
-            write_json(output / "base/summary.json", base_report)
             write_json(output / "base/findings.json", base_rows)
+            base_report["findings_sha256"] = hashlib.sha256((output / "base/findings.json").read_bytes()).hexdigest()
+            if "mitigations_sha256" in report:
+                base_report["mitigations_sha256"] = report["mitigations_sha256"]
+            write_json(output / "base/summary.json", base_report)
             if base_report["errors"]:
                 report["errors"].append({"stage": stage, "kind": "base_scan_failed"})
             _summarize(report, rows, args)
@@ -282,6 +335,12 @@ def _run(args, root, output):
             from scripts.isolated_tests import confirm, run_checks
             _check_inputs(root, skip, report, args)
             checks = dict(image=args.verify_image, timeout=args.verify_timeout, exclude=skip)
+            if args.verify_python:
+                checks.update(python_profile=args.verify_python, lookup_release=releases["pypi"].lookup,
+                              wheelhouse=args.wheelhouse, download=args.download_wheels)
+            if args.verify_node:
+                checks.update(node_profile=True, archive_cache=args.npm_archive_cache,
+                              download=args.download_npm_archives)
             expected = tuple(proposals)
             tests = run_checks(root, proposals, **checks)
             if tests.get("status") == "passed":
@@ -290,9 +349,23 @@ def _run(args, root, output):
                     tests = {"status": "blocked", "reasons": ["unconfirmed_verification_inputs"]}
                 else:
                     report["verified_inputs"] = verified
+                    if args.verify_python or args.verify_node:
+                        key = "python_checks" if args.verify_python else "node_checks"
+                        report[key] = {"profile": args.verify_python or "node:test",
+                                       "tests": tests["after"]["tests"],
+                                       "suite_sha256": tests["after"]["suite_sha256"]}
             report["verification"] = tests["status"] if tests["status"] in ("failed", "passed") else "blocked"
+            if report["verification"] != "passed":
+                report["verification_reasons"] = sorted({
+                    reason for field in (tests, tests.get("wheel_preparation", {}), tests.get("module_preparation", {}))
+                    for reason in field.get("reasons", [])
+                    if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)})[:8]
             write_json(output / "verification.json", tests)
+            _record_verification(report, output, root, expected)
             _summarize(report, rows, args, diff=diff)
+        if (any(p.get("update") == "requires_wheel_validation" for p in report["projects"])
+                and report["exit_code"] == 0):
+            raise ValueError("Unverified wheel constraints")
         if args.apply and proposals and report["exit_code"] == 0:
             stage = "apply"
             _check_inputs(root, skip, report, args)
@@ -338,24 +411,86 @@ def main(argv=None):
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata for v3 leaf updates")
     npm.add_argument("--allow-npm", action="store_true", help="Send npm names and versions to registry.npmjs.org")
+    parser.add_argument("--search-alternatives", action="store_true",
+                        help="Look up alternative releases and npm parents at explicitly enabled registries")
     delivery = parser.add_mutually_exclusive_group()
     delivery.add_argument("--apply", action="store_true", help="Write eligible updates in a disposable trusted checkout")
     delivery.add_argument("--github-draft", action="store_true",
                           help="Create or update a verified draft PR from a trusted scheduled or manual Actions run")
     parser.add_argument("--verify-image", help="Run before and after checks in a local Linux Docker image pinned by digest")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--verify-python", choices=("unittest", "pytest"),
+                          help="Run built-in checks in a local Python 3.11 Docker image for root requirements.txt")
+    profiles.add_argument("--verify-node", action="store_true",
+                          help="Run node:test in a local Node 24 Docker image for a root npm v3 lock")
+    parser.add_argument("--download-npm-archives", action="store_true",
+                        help="Allow verified downloads from registry.npmjs.org for built-in Node checks")
+    wheels = parser.add_mutually_exclusive_group()
+    wheels.add_argument("--wheelhouse", type=Path, help="Local directory of trusted universal Python wheels")
+    wheels.add_argument("--download-wheels", action="store_true",
+                        help="Allow verified downloads from files.pythonhosted.org for built-in Python checks")
     parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds per check, default 300")
     parser.add_argument("--mitigations", type=Path, help="Trusted mitigation records for open risks")
     parser.add_argument("--omit-dev", action="store_true")
-    parser.add_argument("--python-version", default=platform.python_version())
+    parser.add_argument("--python-version")
     parser.add_argument("--target-os", help="npm operating system such as linux")
     parser.add_argument("--target-cpu", help="npm architecture such as x64")
     parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
+    parser.add_argument("--npm-reviewed-targets", type=Path, help="Trusted, version-specific JS review catalog")
+    parser.add_argument("--npm-entry-file", action="append", default=[], metavar="FILE",
+                        help="Relative JS entry file in each npm project, repeatable")
+    parser.add_argument("--npm-archive-cache", type=Path, help="Local verified npm archive cache. Never downloads.")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
     parser.add_argument("--require-complete", action="store_true", help="Fail on coverage gaps")
     parser.add_argument("--base-root", type=Path, help="Compare another checkout using this run's advisory provider")
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
     args = parser.parse_args(argv)
+    if args.python_version is None:
+        args.python_version = "3.11" if args.verify_python else platform.python_version()
+    if args.verify_python:
+        from scripts.isolated_tests import PYTHON_IMAGE
+        args.verify_image = args.verify_image or PYTHON_IMAGE
+        if not (args.releases or args.allow_pypi) or not (args.wheelhouse or args.download_wheels):
+            parser.error("--verify-python requires PyPI metadata and either --wheelhouse or --download-wheels")
+        if not re.fullmatch(r"3\.11(?:\.\d{1,3})?", args.python_version):
+            parser.error("Built-in Python verification requires Python 3.11")
+        if args.download_wheels and not args.allow_pypi:
+            parser.error("--download-wheels requires --allow-pypi")
+        if args.wheelhouse and args.wheelhouse.resolve().is_relative_to(args.root.resolve()):
+            parser.error("Keep the wheelhouse outside the application checkout")
+    elif args.wheelhouse or args.download_wheels:
+        parser.error("--wheelhouse and --download-wheels require --verify-python")
+    if args.verify_node:
+        from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION
+        args.verify_image = args.verify_image or NODE_IMAGE
+        if not (args.npm_releases or args.allow_npm) or bool(args.npm_archive_cache) == args.download_npm_archives:
+            parser.error("--verify-node requires npm metadata and either --npm-archive-cache or --download-npm-archives")
+        if args.download_npm_archives and not args.allow_npm:
+            parser.error("--download-npm-archives requires --allow-npm")
+        if args.npm_archive_cache and args.npm_archive_cache.resolve().is_relative_to(args.root.resolve()):
+            parser.error("Keep the npm archive cache outside the application checkout")
+        if args.omit_dev:
+            parser.error("Built-in Node verification requires development dependencies")
+        for field, value in (("node_version", NODE_VERSION), ("target_os", "linux"),
+                             ("target_cpu", "x64"), ("libc", "glibc")):
+            if getattr(args, field) not in (None, value):
+                parser.error(f"Built-in Node verification requires --{field.replace('_', '-')} {value}")
+            setattr(args, field, value)
+    elif args.download_npm_archives:
+        parser.error("--download-npm-archives requires --verify-node")
+    if args.search_alternatives and not (args.allow_pypi or args.allow_npm):
+        parser.error("--search-alternatives requires --allow-pypi or --allow-npm")
+    args.candidate_search = CandidateSearch() if args.search_alternatives else None
+    review = (args.npm_reviewed_targets, args.npm_entry_file, args.npm_archive_cache)
+    if any(review[:2]) or args.npm_archive_cache and not args.verify_node:
+        if not all(review):
+            parser.error("Provide --npm-reviewed-targets, --npm-entry-file and --npm-archive-cache together")
+        from scripts.node_entrypoints import validate_entry_files
+        try:
+            args.npm_entry_file = validate_entry_files(args.npm_entry_file)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):
         parser.error("--offline cannot contact OSV, npm or PyPI")
     if args.github_draft and (not args.verify_image or args.offline or args.omit_dev or args.base_root):

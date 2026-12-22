@@ -1,0 +1,275 @@
+"""Generate a pinned CI configuration offline. Never read or edit an existing workflow."""
+import argparse
+import re
+import stat
+import sys
+from pathlib import Path
+
+import yaml
+
+from scripts.discovery import check_path
+from scripts.export_inventory import _save_new
+
+
+_CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+_ACTION = "akiracrying/DepReach@"
+_GITHUB = ".github/workflows/depreach.yml"
+_DRAFT = ".github/workflows/depreach-updates.yml"
+_GITLAB = ".gitlab-ci.yml"
+_INCLUDE = "depreach.gitlab-ci.yml"
+_PR = "github.event_name == 'pull_request'"
+_MANUAL = "github.event_name == 'workflow_dispatch'"
+_NAME = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
+_IMAGE = re.compile(rf"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::([1-9][0-9]{{0,4}}))?"
+                    rf"(?:/{_NAME})+@sha256:([a-f0-9]{{64}})")
+
+
+class _WorkflowDumper(yaml.SafeDumper):
+    """Keep shell blocks literal and preserve indentation for step lists."""
+
+    def increase_indent(self, flow=False, indentless=False):
+        return super().increase_indent(flow, indentless=False)
+
+
+def _string(dumper, value):
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style="|" if "\n" in value else None)
+
+
+_WorkflowDumper.add_representer(str, _string)
+
+
+def _image(value):
+    match = _IMAGE.fullmatch(value) if value and len(value) <= 320 else None
+    return match and int(match[1] or "0") <= 65535 and match[2] != "0" * 64
+
+
+def _validate(parser, args):
+    if args.autofix and (args.draft_image or args.node_draft or args.python_draft):
+        parser.error("--autofix selects the checker. Use an explicit draft mode for a separate update workflow.")
+    if (args.daily or args.autofix) and args.platform != "github":
+        parser.error("--daily and --autofix are for GitHub workflows.")
+    settings = {"node-version": args.node_version, "target-os": args.target_os,
+                "target-cpu": args.target_cpu, "libc": args.libc}
+    args.node_target = {key: value for key, value in settings.items() if value is not None}
+    for key, value in args.node_target.items():
+        pattern = r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}" if key == "node-version" else r"[a-z][a-z0-9_]{0,24}"
+        if not re.fullmatch(pattern, value):
+            parser.error(f"Invalid --{key} for npm selection.")
+    if args.node_target and (args.platform != "github" or args.node_draft or args.python_draft or args.autofix):
+        parser.error("Use an explicit npm target with a GitHub read-only or custom-image workflow.")
+    if args.platform == "github":
+        if args.python_draft:
+            from scripts.isolated_tests import PYTHON_IMAGE
+            args.draft_image = PYTHON_IMAGE
+        if args.node_draft:
+            from scripts.isolated_tests import NODE_IMAGE
+            args.draft_image = NODE_IMAGE
+        if args.image is not None:
+            parser.error("--image is for GitLab. Use --action-sha for GitHub.")
+        if not re.fullmatch(r"[a-fA-F0-9]{40}", args.action_sha or "") or args.action_sha == "0" * 40:
+            parser.error("GitHub requires --action-sha with a reviewed full 40-digit commit SHA.")
+        if args.draft_image is not None and not _image(args.draft_image):
+            parser.error("--draft-image requires a reviewed registry/name@sha256:<64 lowercase hex digits>.")
+    else:
+        if args.action_sha is not None or args.new_only or args.draft_image is not None or args.python_draft or args.node_draft:
+            parser.error("Action SHAs, base comparison and draft profiles require GitHub.")
+        if not _image(args.image):
+            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>.")
+
+
+def _github(args):
+    action = _ACTION + args.action_sha.lower()
+    policy = {"fail-on": args.fail_on, **args.node_target}
+    triggers = {"workflow_dispatch": {}}
+    trusted = _MANUAL
+    if args.daily:
+        triggers["schedule"] = [{"cron": "17 5 * * *"}]
+        trusted = f"({_MANUAL} || github.event_name == 'schedule')"
+    checkout = {"uses": _CHECKOUT, "with": {"persist-credentials": False}}
+    if args.draft_image:
+        registry = {"allow-pypi": "true", "allow-npm": "true"}
+        if args.python_draft:
+            registry = {"allow-pypi": "true", "verify-python": args.python_draft, "download-wheels": "true"}
+        if args.node_draft:
+            registry = {"allow-npm": "true", "verify-node": "true", "download-npm-archives": "true"}
+        return {
+            "name": "Verified dependency fixes",
+            "on": triggers,
+            "permissions": {"contents": "write", "pull-requests": "write"},
+            "concurrency": {"group": "depreach-verified-updates", "cancel-in-progress": False},
+            "jobs": {"propose": {
+                "if": (trusted + " && github.ref_type == 'branch' && "
+                       "github.ref_name == github.event.repository.default_branch"),
+                "runs-on": "ubuntu-latest",
+                "env": {"CHECK_IMAGE": args.draft_image},
+                "steps": [
+                    checkout,
+                    {"name": "Fetch the approved checker by digest", "shell": "bash",
+                     "run": '[[ "$CHECK_IMAGE" =~ ^[a-z0-9._:/-]+@sha256:[a-f0-9]{64}$ ]]\n'
+                            'docker pull "$CHECK_IMAGE"\n'},
+                    {"uses": action, "with": {**policy, **registry,
+                                               "search-alternatives": "true",
+                                               "verify-image": "${{ env.CHECK_IMAGE }}", "github-draft": "true",
+                                               "github-token": "${{ github.token }}"}},
+                ],
+            }},
+        }
+    steps = [checkout]
+    if args.new_only:
+        # checkout can clean an existing destination. Never let a PR choose
+        # that destination via a tracked directory or a dangling symlink.
+        steps.extend([
+            {"name": "Reserve an unused base checkout path", "if": _PR, "shell": "bash",
+             "run": 'test ! -e "$GITHUB_WORKSPACE/.depreach-base"\n'
+                    'test ! -L "$GITHUB_WORKSPACE/.depreach-base"\n'},
+            {"uses": _CHECKOUT, "if": _PR,
+             "with": {"ref": "${{ github.event.pull_request.base.sha }}", "path": ".depreach-base",
+                      "persist-credentials": False}},
+            {"uses": action, "if": _PR, "with": {**policy, "base-root": "${{ github.workspace }}/.depreach-base",
+                                                  "new-only": "true"}},
+            {"uses": action, "if": trusted, "with": policy},
+        ])
+    else:
+        steps.append({"uses": action, "with": policy})
+    return {"name": "Dependency review", "on": {"pull_request": {}, **triggers},
+            "permissions": {"contents": "read"}, "jobs": {"scan": {"runs-on": "ubuntu-latest", "steps": steps}}}
+
+
+_GITLAB_SCAN = """\
+set -eu
+umask 077
+case "$CI_JOB_ID" in ''|*[!0-9]*) exit 2 ;; esac
+if [ ! -w "$CI_PROJECT_DIR" ]; then
+  echo "DepReach needs a checkout writable by the non-root image user for job artifacts." >&2
+  exit 4
+fi
+work="$(mktemp -d /tmp/depreach.XXXXXXXX)"
+cd "$work"
+env -i HOME="$work" XDG_CACHE_HOME="$work/cache" VDB_HOME="$work/vdb" VDB_CACHE="$work/vdb-cache" \\
+  PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \\
+  /opt/depreach/bin/python -I -B -m depreach ci "$CI_PROJECT_DIR" \\
+  --output "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID" --fail-on """
+
+
+def _gitlab(args, included):
+    # A standalone pipeline must have at least one regular stage. In an
+    # include, use the built-in .pre stage regardless of custom stage names.
+    return {"depreach-review": {
+        "stage": ".pre" if included else "test",
+        "inherit": {"default": False, "variables": False},
+        "dependencies": [],
+        "image": {"name": args.image, "entrypoint": [""]},
+        "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
+        "rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
+                  {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}],
+        "script": [_GITLAB_SCAN + args.fail_on + "\n"],
+        "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
+    }}
+
+
+def _workflows(args, root, included):
+    if args.platform == "gitlab":
+        return {_INCLUDE if included else _GITLAB: _gitlab(args, included)}
+    if not args.autofix:
+        return {_DRAFT if args.draft_image else _GITHUB: _github(args)}
+    from scripts.ci_profile import detect_profile
+    from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
+    profile, reason = detect_profile(root)
+    if profile not in ("unittest", "pytest", "node:test"):
+        print(f"Read-only workflow only ({reason}). Review inventory and tests before enabling drafts.",
+              file=sys.stderr)
+        return {_GITHUB: _github(args)}
+
+    scan, update = argparse.Namespace(**vars(args)), argparse.Namespace(**vars(args))
+    # Only the trusted workflow needs a scheduled trigger. Let that job
+    # attempt repairs regardless of the initial PR severity threshold.
+    scan.daily = False
+    update.fail_on = "never"
+    update.new_only = False
+    if profile == "node:test":
+        update.node_draft, update.draft_image = True, NODE_IMAGE
+        scan.node_target = {"node-version": NODE_VERSION, "target-os": "linux",
+                            "target-cpu": "x64", "libc": "glibc"}
+        registry = "npm"
+    else:
+        update.python_draft, update.draft_image = profile, PYTHON_IMAGE
+        registry = "PyPI"
+    print(f"Selected {profile}. The separate draft workflow permits {registry} downloads, "
+          "isolated project tests and a GitHub write token.", file=sys.stderr)
+    return {_GITHUB: _github(scan), _DRAFT: _github(update)}
+
+
+def _existing(path):
+    check_path(path, allow_missing=True)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Unsafe workflow destination")
+    return True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
+    parser.add_argument("root", type=Path, nargs="?", default=Path("."))
+    parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
+    parser.add_argument("--action-sha", help="Reviewed full GitHub commit SHA of akiracrying/DepReach")
+    parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
+    parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
+    parser.add_argument("--node-version", help="Exact Node.js version for npm constraints in a GitHub job")
+    parser.add_argument("--target-os", help="Deployment operating system for npm selection")
+    parser.add_argument("--target-cpu", help="Deployment architecture for npm selection")
+    parser.add_argument("--libc", choices=("glibc", "musl"), help="Target C library for npm selection")
+    parser.add_argument("--autofix", action="store_true",
+                        help="Also generate a trusted draft workflow for supported projects. It enables public registry "
+                             "lookups, archive downloads, isolated tests and write permissions.")
+    parser.add_argument("--daily", action="store_true",
+                        help="Include a daily 05:17 UTC trigger for the full scan or separate draft workflow")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
+    mode.add_argument("--draft-image", help="Manual GitHub draft delivery only. Enables registry lookups and "
+                      "write permissions. Requires a reviewed checker image pinned by registry digest.")
+    mode.add_argument("--python-draft", choices=("unittest", "pytest"),
+                      help="Manual GitHub draft workflow with built-in Python 3.11 checks, PyPI downloads and write permissions")
+    mode.add_argument("--node-draft", action="store_true",
+                      help="Manual GitHub draft workflow with built-in node:test, npm downloads and write permissions")
+    parser.add_argument("--write", action="store_true", help="Create a new workflow file instead of printing YAML")
+    args = parser.parse_args(argv)
+    _validate(parser, args)
+    try:
+        root = args.root.absolute()
+        check_path(root)
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            raise ValueError("Expected project directory")
+        included = args.platform == "gitlab" and _existing(root / _GITLAB)
+        workflows = _workflows(args, root, included)
+        for filename in workflows:
+            if _existing(root / filename) and args.write:
+                raise FileExistsError
+        for number, (filename, workflow) in enumerate(workflows.items()):
+            text = yaml.dump(workflow, Dumper=_WorkflowDumper, sort_keys=False, width=160)
+            if args.write:
+                # Create the read-only workflow first. An exclusive second
+                # write also protects files that appear after preflight.
+                _save_new(root / filename, text.encode("utf-8"))
+                print(f"Created {filename}")
+            else:
+                if number:
+                    print("---")
+                if len(workflows) > 1:
+                    print(f"# {filename}")
+                sys.stdout.write(text)
+        if included:
+            print("Merge this local entry into the include list in .gitlab-ci.yml.\n"
+                  f"include:\n  - local: '/{_INCLUDE}'", file=sys.stderr)
+        return 0
+    except FileExistsError:
+        print("DepReach init will not overwrite an existing workflow.", file=sys.stderr)
+    except (OSError, ValueError, RuntimeError):
+        print("DepReach init requires a safe project directory and an unlinked workflow path.", file=sys.stderr)
+    return 4
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

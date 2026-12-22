@@ -66,6 +66,8 @@ def vulns_to_sarif(vulns: list, project_uri: str = None) -> dict:
         }
         if "installation_paths" in v:
             entry["properties"]["installation_paths"] = v["installation_paths"]
+        if "reviewed_static_evidence" in v:
+            entry["properties"]["reviewedStaticEvidence"] = v["reviewed_static_evidence"]
         report = v.get("reachability") or {}
         paths = report.get("paths", []) if isinstance(report, dict) else []
         if paths:

@@ -235,7 +235,8 @@ class NodeSymbols:
         return {**record,'status':'unresolved','reason':resolved.get('reason','value_is_not_a_modeled_function')}
 
 
-def audit_node_symbols(resolver,modules,templates,output_dir,*,provenance=None,entry_files=(),complete=True):
+def audit_node_symbols(resolver,modules,templates,output_dir,*,provenance=None,entry_files=(),complete=True,
+                       capture_entrypoints=None):
     output=Path(output_dir);output.mkdir(exist_ok=False)
     engine=NodeSymbols(resolver,modules,templates)
     counts,reasons,application_counts,application_reasons=Counter(),Counter(),Counter(),Counter()
@@ -290,6 +291,8 @@ def audit_node_symbols(resolver,modules,templates,output_dir,*,provenance=None,e
         from scripts.node_entrypoints import entrypoint_report
         report = entrypoint_report(engine, entry_files, complete=complete and not omitted)
         report["input_sha256"] = summary.get("input_sha256")
+        if capture_entrypoints is not None:
+            capture_entrypoints.update(report)
         artifact = output / 'entrypoints.json'
         artifact.write_text(json.dumps(report, indent=2), encoding='utf-8')
         summary['entrypoint_manifest'] = str(artifact.resolve())

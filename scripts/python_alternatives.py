@@ -48,7 +48,8 @@ def _index(records, pins):
     return by_name
 
 
-def _options(action, item, pins, records):
+def _boundary(action, item, pins):
+    """Agree on one exact spelling per advisory and release before any search."""
     pkg = PackageURL.from_string(action["purl"])
     name = canonicalize_name(pkg.name)
     if (pkg.type != "pypi" or pkg.namespace or pkg.qualifiers or pkg.subpath
@@ -58,6 +59,7 @@ def _options(action, item, pins, records):
         raise _Blocked(action["status"])
     current = Version(pkg.version)
     floors = []
+    by_id, spellings = {}, {}
     for advisory in action["advisories"]:
         if not advisory.get("id"):
             raise _Blocked("missing_advisory_identity")
@@ -66,9 +68,19 @@ def _options(action, item, pins, records):
         fixed = [v for v in advisory[f"{source}_fix_versions"] if _branch(Version(v)) == _branch(current)]
         if len(fixed) != 1:
             raise _Blocked("ambiguous_fixed_branch" if fixed else "no_same_branch_fix_hint")
-        floors.append({"id": advisory["id"], "source": source, "fixed_version": fixed[0]})
-    minimum = max((row["fixed_version"] for row in floors), key=Version)
+        value = fixed[0]
+        if by_id.setdefault(advisory["id"], value) != value:
+            raise _Blocked("ambiguous_fixed_branch")
+        if spellings.setdefault(Version(value), value) != value:
+            raise _Blocked("ambiguous_release_identity")
+        floors.append({"id": advisory["id"], "source": source, "fixed_version": value})
+    minimum = spellings[max(spellings)]
     item.update(advisory_floors=floors, minimum_version=minimum, line=pins[name][0])
+    return pkg, name, current, minimum
+
+
+def _options(action, item, pins, records):
+    pkg, name, current, minimum = _boundary(action, item, pins)
     prefix = pkg._replace(version=None).to_string()
     options = []
     for parsed, record in sorted(records[name].items()):
@@ -77,7 +89,7 @@ def _options(action, item, pins, records):
         version = record["info"]["version"]
         if version_hint(action["purl"], prefix, version):
             options.append(version)
-    if not options or Version(options[0]) != Version(minimum):
+    if not options or options[0] != minimum:
         raise _Blocked("missing_fixed_release_metadata")
     return name, options
 

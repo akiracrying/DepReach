@@ -26,6 +26,20 @@ from packageurl import PackageURL
 from scripts.inventory import target_environment
 
 
+def tool_configuration_only(path):
+    """Distinguish a few common test and lint configurations from dependency manifests."""
+    try:
+        if path.lstat().st_size > 256 * 1024:
+            return False
+        data = tomllib.loads(_read(path))
+        tools = data.get("tool")
+        allowed = {"pytest", "coverage", "mypy", "ruff", "black", "isort", "flake8", "pylint"}
+        return (set(data) == {"tool"} and isinstance(tools, dict) and bool(tools)
+                and tools.keys() <= allowed and all(isinstance(value, dict) for value in tools.values()))
+    except (OSError, ValueError, RecursionError, OverflowError):
+        return False
+
+
 def _read(path):
     # Reject redirected parents too, including Windows junctions. Inputs
     # referenced inside manifests (URLs, source paths, includes) aren't opened.

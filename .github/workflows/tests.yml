@@ -363,7 +363,7 @@ jobs:
         run: node tests/report_dom_check.cjs reports/ui-fixture/report.html
       - name: Check the offline CI overview
         run: |
-          python -m pip install .
+          python -m pip install '.[dev]'
           python tests/test_ci_ui.py reports/ci-report-ui
           node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
           python -m tests.test_watch_report reports/watch-ui

@@ -119,7 +119,8 @@ def discover(root: Path, *, skip=()):
 
 class DependencyPaths:
     """One shortest recorded path per component, with reachable alternate parents."""
-    def __init__(self, bom):
+    def __init__(self, bom, *, provider=None):
+        self.provider = provider
         self.root = bom["metadata"].get("component", {}).get("bom-ref")
         # A local project without a registry identity cannot substantiate a registry path.
         self.components = {c["bom-ref"]: c for c in bom["components"] if c.get("purl")}
@@ -139,6 +140,14 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider in ("maven-tree", "nuget-assets") and ref in self.components:
+            props = {p["name"]: p["value"] for p in self.components[ref].get("properties", [])}
+            if self.provider == "nuget-assets":
+                result["target"] = props["depreach:framework"]
+                if rid := props.get("depreach:rid"):
+                    result["target"] += "/" + rid
+            elif scope := props.get("depreach:scope"):
+                result["scope"] = scope
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
             return result
@@ -280,4 +289,4 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
             else:
                 bom["depreach"]["manifest_sha256"] = hashlib.sha256(project).hexdigest()
     coverage = bom.pop("depreach")
-    return bom, coverage, DependencyPaths(bom), raw
+    return bom, coverage, DependencyPaths(bom, provider=coverage["provider"]), raw

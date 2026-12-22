@@ -36,6 +36,29 @@ jobs:
           python -m pip install --only-binary=:all: --no-deps coverage==7.18.0
           python -c "import coverage; assert coverage.__version__ == '7.18.0'"
           python -m pytest tests/test_python_coverage_smoke.py -q -rs
+      - name: Prepare the Maven tree plugin outside the source checkout
+        if: matrix.python == '3.11'
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir plugin-seed
+          cd plugin-seed
+          cat > pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>depreach.tools</groupId><artifactId>plugin-seed</artifactId><version>1.0</version>
+          </project>
+          POM
+          mvn -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/tree-cache" \
+            org.apache.maven.plugins:maven-dependency-plugin:3.9.0:tree -DoutputType=json -DoutputFile=seed.json
+          test -s seed.json
+      - name: Compare offline Maven and NuGet exports from local synthetic packages
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_MAVEN_SMOKE_CACHE="$RUNNER_TEMP/tree-cache"
+          export DEPREACH_MAVEN_SMOKE_BINARY="$(command -v mvn)"
+          export DEPREACH_DOTNET_SMOKE_BINARY="$(command -v dotnet)"
+          test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
+          python -m pytest tests/test_native_exports.py -q -rs
       - name: Compare Go package imports with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |

@@ -19,10 +19,9 @@ def _inventory(path, version, lookup):
         result = {"provider": coverage["provider"], "versions": len(packages),
                   "status": "ready" if packages else "empty", "completeness": coverage["completeness"],
                   "reasons": sorted(set(coverage["reasons"]))}
-        if "pin_graph" in coverage:
-            result["pin_graph"] = coverage["pin_graph"]
-        if "go_imports" in coverage:
-            result["go_imports"] = coverage["go_imports"]
+        for key in ("pin_graph", "go_imports", "resolution_graph"):
+            if key in coverage:
+                result[key] = coverage[key]
         return result
     except Exception:
         # Never output exception text or an untrusted file name.
@@ -95,7 +94,15 @@ def _preflight(args):
             hints.append("Check the unreadable or malformed dependency inputs before scanning.")
         if any(project["status"] == "empty" for project in projects):
             hints.append("At least one input has no exact package versions for the selected environment.")
-        if any(project.get("provider") == "gomod" for project in projects):
+        providers = {project.get("provider") for project in projects}
+        if "maven" in providers and "maven-tree" not in providers:
+            hints.append("Include maven-deps.json from the Maven dependency:tree JSON export in your trusted build.")
+        if "nuget-xml" in providers and "nuget-assets" not in providers:
+            hints.append("Scan project.assets.json from the matching NuGet restore to see resolved package paths.")
+        if providers & {"maven-tree", "nuget-assets"}:
+            hints.append("Build exports and declarations are independent inputs. Check the target and freshness "
+                         "of each export in the trusted build.")
+        if "gomod" in providers:
             hints.append("Go module requirements are lower bounds. For import paths, scan a separate "
                          "go-deps.json from go list -deps -json in your trusted build.")
         if any("go_imports" in p and p["completeness"] != "complete" for p in projects):
@@ -150,6 +157,9 @@ def _display(report):
         if imports := item.get("go_imports"):
             print(f"       Go imports · {imports['connected_packages']} of {imports['external_packages']} "
                   f"packages linked · {imports['missing_imports']} missing imports")
+        if graph := item.get("resolution_graph"):
+            print(f"       Build export · {graph['direct']} direct · {graph['transitive']} transitive · "
+                  f"{graph['disconnected']} unlinked")
     check = report["autofix"]
     print(f"Draft profile  {check['profile'] or 'read-only'} · {check['reason']} · tests not run")
     if check.get("profiles"):

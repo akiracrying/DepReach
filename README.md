@@ -42,6 +42,9 @@ For Go, scan [the package list from a build](docs/CI.md#go-package-imports)
 to see which imports lead to an affected module version. With a trusted
 local module proxy and download receipts, [prepare and test a Go update](docs/AUTOFIX.md#update-one-go-requirement)
 to a direct or indirect requirement.
+For Java and .NET, keep [Maven and NuGet exports](docs/CI.md#maven-and-nuget-build-exports)
+from a trusted build in the scan directory. Follow the dependency path to
+the affected version and see its Maven scope or .NET target.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

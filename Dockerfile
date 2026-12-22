@@ -1,0 +1,22 @@
+# Docker Official Image, Debian bookworm. Use a reviewed DepReach checkout as build context.
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS base
+
+FROM base AS build
+ARG DEPREACH_VERSION=0.0.0.dev0
+WORKDIR /build
+COPY pyproject.toml README.md LICENSE MANIFEST.in depreach.py ./
+COPY scripts/*.py scripts/npm_cli.cjs scripts/vulnerability_models.json ./scripts/
+RUN python -m venv /opt/depreach \
+    && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$DEPREACH_VERSION" \
+        /opt/depreach/bin/python -m pip --disable-pip-version-check install --no-cache-dir '.[node]' \
+    && /opt/depreach/bin/python -m pip check \
+    && /opt/depreach/bin/python -I -c 'from importlib.metadata import version; import sys; assert version("depreach") == sys.argv[1]' "$DEPREACH_VERSION"
+
+FROM base AS runtime
+COPY --from=build /opt/depreach /opt/depreach
+RUN mkdir /workspace /out /cache && chown 10001:10001 /out /cache
+ENV HOME=/tmp XDG_CACHE_HOME=/cache VDB_HOME=/cache/vdb VDB_CACHE=/cache/vdb-cache
+USER 10001:10001
+WORKDIR /out
+ENTRYPOINT ["/opt/depreach/bin/python", "-I", "-B", "-m", "depreach"]
+CMD ["ci", "/workspace"]

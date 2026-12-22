@@ -6,6 +6,25 @@ Given an inventory of exact Python dependency versions and CVE fix references,
 DepReach looks for **possible static calls from first-party code to functions
 associated with those patches**. It does not execute the target application.
 
+### Select a Python entry point
+
+The full source analyzer on a trusted checkout accepts repeatable exact
+first-party function or method names. Omit the option for the original
+all-functions and module-code analysis.
+
+```bash
+depreach -i app -o report.json --entrypoint api.handle --entrypoint worker.process
+```
+
+The selection models calls starting in those bodies. It does not establish
+framework dispatch, startup side effects or complete application coverage.
+The `entrypoints` field reports the requested symbols, resolved roots,
+rejected names and whether another project root has a path. Missing or
+ambiguous symbols block a negative conclusion. The analyzer can still
+report a positive path from a resolved root. Cached findings include the
+selection in their fingerprint. The graph itself may be shared between
+different selections in one analysis session.
+
 There are three separate questions:
 
 1. Is a known affected package version present in the inventory?

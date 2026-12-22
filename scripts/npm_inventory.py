@@ -9,9 +9,11 @@ import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from packageurl import PackageURL
+
+from scripts.npm_paths import InstallationPaths, instance_ref
 
 DEPENDENCY_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 NAME = re.compile(r"(?:@[A-Za-z0-9_~.-]+/)?[A-Za-z0-9_~.-]+\Z")
@@ -56,13 +58,15 @@ def _name(location, record):
 
 
 def _platform_match(allowed, target):
+    if isinstance(allowed, str):
+        allowed = [allowed]
     if not isinstance(allowed, list) or any(not isinstance(value, str) for value in allowed):
         raise ValueError("npm os/cpu constraints must be lists of strings")
     if not allowed or target is None:
         return True
     denied = {value[1:] for value in allowed if value.startswith("!")}
     positive = {value for value in allowed if not value.startswith("!")}
-    return target not in denied and (not positive or target in positive or "any" in positive)
+    return target not in denied and (not positive or target in positive or allowed == ["any"])
 
 
 def _resolve(location, name, packages):
@@ -165,7 +169,7 @@ def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target
         instance = {"location": location, "source_location": source_location, "name": name, "version": version,
                     "purl": purl, "source_kind": source_kind, "resolved": resolved, "integrity": record.get("integrity"),
                     "link": bool(original.get("link")), "flags": flags,
-                    "conditions": {key: record[key] for key in ("os", "cpu", "engines") if key in record},
+                    "conditions": {key: record[key] for key in ("os", "cpu", "libc", "engines") if key in record},
                     "has_install_script": bool(record.get("hasInstallScript")),
                     "declared_dependencies": {field: _declarations(record, field) for field in DEPENDENCY_FIELDS}}
         instances.append(instance)
@@ -199,6 +203,12 @@ def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target
     options = {"omit_dev": omit_dev, "omit_optional": omit_optional, "target_os": target_os, "target_cpu": target_cpu}
     return {"schema_version": 1, "ecosystem": "npm", "root": str(root), "project_name": package.get("name", root.name),
             "lockfile": lock_path.name, "lockfile_version": lock["lockfileVersion"],
+            "lock_sha256": hashlib.sha256(raw_lock).hexdigest(),
+            "root_overrides": bool(package.get("overrides")),
+            "root_has_bundles": bool(package.get("bundleDependencies") or package.get("bundledDependencies")),
+            "root_workspaces": bool(package.get("workspaces")),
+            "root_conditions": {k: package[k] for k in ("os", "cpu", "libc", "engines") if k in package},
+            "root_lock_conditions": {k: packages[""][k] for k in ("os", "cpu", "libc", "engines") if k in packages[""]},
             "input_sha256": hashlib.sha256(raw_package + b"\0" + raw_lock + b"\0" + json.dumps(options, sort_keys=True).encode()).hexdigest(),
             "selection": options, "instances": instances, "edges": edges, "omitted": omitted, "issues": issues,
             "tree_complete": not issues, "version_range_validation": "not_performed",
@@ -207,24 +217,22 @@ def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target
 
 
 def npm_sbom(inventory):
-    def ref(location):
-        return "npm-instance:" + (quote(location, safe="/@") if location else "root")
     components = []
     for instance in inventory["instances"]:
-        component = {"type": "library", "bom-ref": ref(instance["location"]), "name": instance["name"],
+        component = {"type": "library", "bom-ref": instance_ref(instance["location"]), "name": instance["name"],
                      "properties": [{"name": "depreach:npm-instance", "value": json.dumps(instance, sort_keys=True)}]}
         if instance["version"]:
             component["version"] = instance["version"]
         if instance["purl"]:
             component["purl"] = instance["purl"]
         components.append(component)
-    adjacency = {ref(""): set(), **{c["bom-ref"]: set() for c in components}}
+    adjacency = {instance_ref(""): set(), **{c["bom-ref"]: set() for c in components}}
     for edge in inventory["edges"]:
         if edge["status"] == "resolved":
-            adjacency[ref(edge["from"])].add(ref(edge["to"]))
+            adjacency[instance_ref(edge["from"])].add(instance_ref(edge["to"]))
     summary = {key: value for key, value in inventory.items() if key not in {"instances", "edges"}}
     return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-            "metadata": {"component": {"type": "application", "bom-ref": ref(""), "name": inventory["project_name"]},
+            "metadata": {"component": {"type": "application", "bom-ref": instance_ref(""), "name": inventory["project_name"]},
                          "properties": [{"name": "depreach:npm-inventory", "value": json.dumps(summary, sort_keys=True)}]},
             "components": components, "dependencies": [{"ref": name, "dependsOn": sorted(targets)} for name, targets in sorted(adjacency.items())]}
 
@@ -235,9 +243,18 @@ def scan_npm_inventory(inventory, output_dir, source_context=None, *, module_res
     from scripts.reachability_result import result
     from scripts.sarif_report import write_sarif
     from scripts.html_report import generate_html_report
+    from scripts.scan_summary import (atomic_output, build_summary, save_summary, start_summary,
+                                      summary_lines, write_json)
     output = Path(output_dir)
-    findings = check_vulnerabilities_from_sbom(inventory["root"], str(output / "sbom.json"))
+    sbom = output / "sbom.json"
+    report = output / "vulnerabilities.json"
+    summary_path = start_summary(output)
+    if json.loads(sbom.read_bytes()) != npm_sbom({"edges": [], **inventory}):
+        raise ValueError("Saved SBOM does not match the selected npm inventory")
+    findings = check_vulnerabilities_from_sbom(inventory["root"], str(sbom))
+    paths = InstallationPaths(inventory)
     for finding in findings:
+        finding["installation_paths"] = paths.for_finding(finding)
         finding["reachability"] = result("unsupported", reasons=["javascript_reachability_not_implemented"],
             analyzer_version="npm-inventory-v2", ecosystem="npm", inventory_scope=inventory["selection"],
             source_manifest=inventory.get("source_manifest"), syntax_manifest=inventory.get("syntax_manifest"),
@@ -251,10 +268,15 @@ def scan_npm_inventory(inventory, output_dir, source_context=None, *, module_res
                 "binding_resolution_scope": module_resolution.get("binding_resolution_scope"),
                 "exported_value_resolution_implemented": module_resolution.get("exported_value_resolution_implemented", False),
                 "symbol_summary": module_resolution.get("symbol_summary"), "call_graph_implemented": False}
-    (output / "vulnerabilities.json").write_text(json.dumps(findings, indent=2), encoding="utf-8")
-    write_sarif(findings, str(output / "vulnerabilities.sarif"), project_uri=inventory["root"])
-    generate_html_report(inventory["project_name"], str(output / "sbom.json"),
-                         str(output / "vulnerabilities.json"), str(output / "report.html"))
+    write_json(report, findings)
+    summary = build_summary(sbom, report, matched=len(findings), reported=len(findings),
+                            npm_inventory=inventory, source_context=source_context)
+    with atomic_output(output / "vulnerabilities.sarif") as destination:
+        write_sarif(findings, str(destination), project_uri=inventory["root"])
+    with atomic_output(output / "report.html") as destination:
+        generate_html_report(inventory["project_name"], sbom, report, destination, scan_summary=summary)
+    save_summary(summary_path, summary)
+    print(*summary_lines(summary), f"Scan summary: {summary_path}", sep="\n")
     return findings
 
 
@@ -269,12 +291,21 @@ def main(argv=None):
     parser.add_argument("--scan", action="store_true", help="Query configured local VDB and export findings; JS/TS reachability remains unsupported")
     parser.add_argument("--resolve-imports", action="store_true", help="Audit Node module path candidates; implies --syntax and --sources, not call reachability")
     parser.add_argument("--resolve-symbols", action="store_true", help="Audit stable function target candidates; implies --resolve-imports, not vulnerability reachability")
+    parser.add_argument("--entry-file", action="append", default=[], metavar="FILE",
+                        help="Trace static call candidates from a project-relative JS entry file. Implies --resolve-symbols.")
     parser.add_argument("--condition", action="append", default=[], help="Additional Node package export condition for --resolve-imports")
     parser.add_argument("--syntax", action="store_true", help="Extract JS/TS AST facts, including dependency sources; requires the node extra")
     parser.add_argument("--sources", action="store_true", help="Fetch and verify locked npm tarballs without installing packages")
     parser.add_argument("--source-cache", default="data/npm-archives")
     parser.add_argument("--jobs", type=int, default=6)
     args = parser.parse_args(argv)
+    if args.entry_file:
+        from scripts.node_entrypoints import validate_entry_files
+        try:
+            args.entry_file = validate_entry_files(args.entry_file)
+        except ValueError as exc:
+            parser.error(str(exc))
+        args.resolve_symbols = True
     args.resolve_imports = args.resolve_imports or args.resolve_symbols
     if args.jobs < 1:
         parser.error("jobs must be positive")
@@ -321,7 +352,8 @@ def main(argv=None):
     if args.resolve_imports:
         from scripts.node_imports import audit_node_imports
         try:
-            resolution_context = audit_node_imports(inventory, source_context, output / "module-resolution", conditions=args.condition, resolve_symbols=args.resolve_symbols)
+            resolution_context = audit_node_imports(inventory, source_context, output / "module-resolution",
+                conditions=args.condition, resolve_symbols=args.resolve_symbols, entry_files=args.entry_file)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.error("Node module lookup failed: " + str(exc))
         inventory["module_resolution_manifest"] = str((output / "module-resolution/summary.json").resolve())
@@ -331,17 +363,20 @@ def main(argv=None):
         print("CommonJS require identity: " + json.dumps(resolution_context["counts"]["commonjs_bindings"], sort_keys=True))
         if resolution_context.get("symbol_summary"):
             print("Function target candidates: " + json.dumps(resolution_context["symbol_summary"]["counts"]["by_status"], sort_keys=True))
+            if args.entry_file:
+                print("Entry file path candidates: " + json.dumps(resolution_context["symbol_summary"]["entrypoint_summary"]["counts"], sort_keys=True))
     print(f"npm instances: {len(inventory['instances'])}; edges: {len(inventory['edges'])}; omitted: {len(inventory['omitted'])}; issues: {len(inventory['issues'])}")
     if args.scan:
         findings = scan_npm_inventory(inventory, output, source_context, module_resolution=resolution_context)
         print(f"Package/advisory findings: {len(findings)}; JavaScript/TypeScript reachability is unsupported.")
         if findings:
             return 3
-    print("JavaScript/TypeScript reachability is not implemented yet.")
+    print("JavaScript/TypeScript vulnerability reachability is unsupported.")
     return 0 if (inventory["tree_complete"] and (source_context is None or source_context["complete"])
                  and (syntax_context is None or syntax_context["syntax_complete"])
                  and (resolution_context is None or (resolution_context["candidate_lookup_complete"]
-                     and resolution_context["commonjs_binding_complete"] and resolution_context.get("symbol_audit_complete", True)))) else 3
+                     and resolution_context["commonjs_binding_complete"] and resolution_context.get("symbol_audit_complete", True)
+                     and resolution_context.get("entrypoint_analysis_complete", True)))) else 3
 
 
 if __name__ == "__main__":

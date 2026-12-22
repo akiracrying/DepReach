@@ -1,5 +1,8 @@
 # Next implementation steps
 
+For the current product sequence and owners see the [roadmap](ROADMAP.ru.md)
+and [backlog](BACKLOG.md). The checkpoints below describe the earlier engineering work.
+
 Publication checkpoint: 2026-10-13. Python static reachability and the npm
 inventory/source/syntax foundation are ready for review. JS/TS reachability is
 not implemented. The existing ten requirements remain open; this is their

@@ -1,0 +1,223 @@
+name: DepReach CI
+description: Scan dependency inventories on Linux and publish a summary, SARIF and JSON artifacts.
+inputs:
+  fail-on:
+    description: 'Policy threshold. Choose never, any, high or critical.'
+    default: never
+  require-complete:
+    description: Fail on gaps in coverage.
+    default: 'false'
+  omit-dev:
+    description: Exclude development dependencies where the inventory distinguishes them.
+    default: 'false'
+  source:
+    description: 'Choose vdb or osv. OSV sends package names and versions to api.osv.dev.'
+    default: vdb
+  advisories:
+    description: Absolute path to a trusted OSV snapshot. Uses offline mode unless a registry is explicitly enabled.
+    default: ''
+  base-root:
+    description: Absolute path to a separate checkout to compare against the workspace.
+    default: ''
+  new-only:
+    description: Apply the policy to new findings only. Requires base-root.
+    default: 'false'
+  allow-pypi:
+    description: Query PyPI for release metadata to propose pin updates.
+    default: 'false'
+  allow-npm:
+    description: Query the npm registry for release metadata to propose lock updates.
+    default: 'false'
+  verify-image:
+    description: Trusted local Linux Docker image ID or repository digest for isolated checks. Disabled for pull requests.
+    default: ''
+  github-draft:
+    description: Submit verified updates in a scheduled or manually dispatched default-branch job.
+    default: 'false'
+  github-token:
+    description: Explicit GitHub Actions token for the optional draft job.
+    default: ''
+outputs:
+  exit-code:
+    description: DepReach scanner exit code.
+    value: ${{ steps.scan.outputs.status }}
+  report-path:
+    description: Absolute path to reports in the temporary directory for this job.
+    value: ${{ steps.scan.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: '3.11'
+        token: ''
+    - name: Check the requested mode and install the trusted action
+      id: prepare
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        FAIL_ON: ${{ inputs.fail-on }}
+        REQUIRE_COMPLETE: ${{ inputs.require-complete }}
+        OMIT_DEV: ${{ inputs.omit-dev }}
+        SOURCE: ${{ inputs.source }}
+        ADVISORIES: ${{ inputs.advisories }}
+        BASE_ROOT: ${{ inputs.base-root }}
+        NEW_ONLY: ${{ inputs.new-only }}
+        ALLOW_PYPI: ${{ inputs.allow-pypi }}
+        ALLOW_NPM: ${{ inputs.allow-npm }}
+        VERIFY_IMAGE: ${{ inputs.verify-image }}
+        REQUEST_DRAFT: ${{ inputs.github-draft }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        import json
+        import os
+        import re
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        config = os.environ
+
+        def block(reason):
+            with open(config["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                print("## DepReach\n\n**Blocked**\n\n" + reason, file=summary)
+            raise SystemExit(reason)
+
+        if config["RUNNER_OS"] != "Linux":
+            block("DepReach requires a Linux runner.")
+        if config["FAIL_ON"] not in ("never", "any", "high", "critical") or config["SOURCE"] not in ("vdb", "osv"):
+            block("Invalid policy threshold or advisory source.")
+        args = ["--fail-on", config["FAIL_ON"]]
+        for key in ("REQUIRE_COMPLETE", "OMIT_DEV", "NEW_ONLY", "ALLOW_PYPI", "ALLOW_NPM", "REQUEST_DRAFT"):
+            if config[key] not in ("true", "false"):
+                block("Expected a boolean action input.")
+            if config[key] == "true" and key != "REQUEST_DRAFT":
+                args.append("--" + key.lower().replace("_", "-"))
+        if config["NEW_ONLY"] == "true" and not config["BASE_ROOT"]:
+            block("new-only requires base-root.")
+        registry = config["ALLOW_PYPI"] == "true" or config["ALLOW_NPM"] == "true"
+        event = config.get("GITHUB_EVENT_NAME", "")
+        image = config["VERIFY_IMAGE"]
+        if image:
+            if not event or event.startswith("pull_request") or event == "merge_group":
+                block("Container checks require a trusted checkout outside pull requests.")
+            name = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
+            prefix = rf"(?:{name}(?::[0-9]{{1,5}})?/)?(?:{name}/)*{name}@"
+            if len(image) > 320 or not re.fullmatch(rf"(?:{prefix})?sha256:[0-9a-f]{{64}}", image) or not registry:
+                block("Checks require a local Docker image pinned by digest and an enabled registry.")
+            args += ["--verify-image", image]
+        if config["REQUEST_DRAFT"] == "true":
+            if (event not in ("schedule", "workflow_dispatch") or config.get("GITHUB_ACTIONS") != "true"
+                    or config.get("GITHUB_SERVER_URL") != "https://github.com"
+                    or config.get("GITHUB_REF_TYPE") != "branch" or not config["DEFAULT_BRANCH"]
+                    or config.get("GITHUB_REF_NAME") != config["DEFAULT_BRANCH"]):
+                block("Draft delivery requires a scheduled or manual default-branch job on GitHub.com.")
+            if (not Path(config.get("GITHUB_WORKSPACE", "")).is_absolute()
+                    or not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", config.get("GITHUB_REPOSITORY", ""))
+                    or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_./-]*", config["DEFAULT_BRANCH"])
+                    or ".." in config["DEFAULT_BRANCH"]
+                    or not re.fullmatch(r"[a-f0-9]{40}", config.get("GITHUB_SHA", ""))
+                    or not config.get("GITHUB_RUN_ID", "").isdigit()):
+                block("Draft delivery requires a valid GitHub workspace and run identity.")
+            if not image or config["OMIT_DEV"] == "true" or config["BASE_ROOT"]:
+                block("Draft delivery requires a full scan, an enabled registry and a verification image.")
+            args.append("--github-draft")
+        for key in ("ADVISORIES", "BASE_ROOT"):
+            if config[key]:
+                if not Path(config[key]).is_absolute():
+                    block("Expected an absolute input path.")
+                args += ["--" + key.lower().replace("_", "-"), config[key]]
+        if not config["ADVISORIES"]:
+            args += ["--source", config["SOURCE"]]
+        elif not registry:
+            args.append("--offline")
+
+        work = Path(tempfile.mkdtemp(prefix="depreach-", dir=config["RUNNER_TEMP"]))
+        home = work / "home"
+        home.mkdir()
+        venv = work / "venv"
+        python = venv / "bin" / "python"
+        # Keep project imports, home-directory configuration and credentials out of child processes.
+        clean = {
+            "HOME": str(home), "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
+            "PATH": os.pathsep.join([str(python.parent), str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
+            "LD_LIBRARY_PATH": str(Path(sys.base_prefix) / "lib"),
+        }
+        subprocess.run([sys.executable, "-I", "-m", "venv", venv], cwd=work, env=clean, check=True)
+        # A GitHub action archive does not include Git tags.
+        build = {**clean, "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH": "0.0.0"}
+        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", config["GITHUB_ACTION_PATH"]],
+                       cwd=work, env=build, check=True)
+        with open(config["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            print("options=" + json.dumps({"work": str(work), "env": clean, "args": args}), file=stream)
+    - name: Scan and optionally verify dependency proposals
+      id: scan
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
+        DRAFT_TOKEN: >-
+          ${{ inputs.github-draft == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+          && github.server_url == 'https://github.com' && inputs.github-token || '' }}
+      run: |
+        import json
+        import os
+        import subprocess
+        from pathlib import Path
+
+        config = os.environ
+        options = json.loads(config["SCAN_OPTIONS"])
+        work, clean, args = Path(options["work"]), options["env"], options["args"]
+        python = work / "venv" / "bin" / "python"
+        report = work / "report"
+        if "--github-draft" in args:
+            if not config.get("DRAFT_TOKEN"):
+                with open(config["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                    print("## DepReach\n\n**Blocked**\n\nDraft delivery requires an explicit github-token.", file=summary)
+                raise SystemExit("Missing draft token")
+            for key in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF_TYPE", "GITHUB_SERVER_URL",
+                        "GITHUB_REPOSITORY", "GITHUB_REF_NAME", "GITHUB_RUN_ID", "GITHUB_WORKSPACE", "GITHUB_SHA"):
+                clean[key] = config[key]
+            clean["DEPREACH_GITHUB_TOKEN"] = config["DRAFT_TOKEN"]
+        command = [python, "-I", "-m", "depreach", "ci", config["GITHUB_WORKSPACE"], "--output", report, *args]
+        status = 4
+        try:
+            with (work / "scan.log").open("wb") as log:
+                result = subprocess.run(command, cwd=work, env=clean, stdout=log, stderr=subprocess.STDOUT)
+            if result.returncode in (0, 1, 3):
+                summary = json.loads((report / "summary.json").read_bytes())
+                if (summary.get("format") == "depreach.ci" and summary.get("schema_version") == 1
+                        and summary.get("exit_code") == result.returncode):
+                    status = result.returncode
+            elif result.returncode == 2:
+                status = 2
+        except (OSError, ValueError, AttributeError):
+            print("::warning::DepReach did not produce a valid run summary")
+        with open(config["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            print(f"status={status}", f"report={report}", f"artifact={work.name}", sep="\n", file=stream)
+        print(f"DepReach exited with code {status}")
+        try:
+            with open(config["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write((report / "summary.md").read_text(encoding="utf-8"))
+        except OSError:
+            print("::warning::DepReach summary unavailable")
+    - name: Upload DepReach reports
+      if: always() && steps.scan.outputs.report != ''
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      continue-on-error: true
+      with:
+        name: ${{ steps.scan.outputs.artifact }}
+        path: ${{ steps.scan.outputs.report }}
+        if-no-files-found: warn
+    - name: Return scanner status
+      if: always() && steps.scan.outputs.status != ''
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        SCAN_STATUS: ${{ steps.scan.outputs.status }}
+      run: |
+        import os
+        raise SystemExit(int(os.environ["SCAN_STATUS"]))

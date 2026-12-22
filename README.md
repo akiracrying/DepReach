@@ -1,16 +1,41 @@
 # DepReach
 
-**DepReach** is a Python Software Composition Analysis (SCA) tool. It identifies vulnerable package versions, maps fix patches to functions and supported literal data in the versioned dependency source, and reports possible static call paths from your application.
+**DepReach** is a Software Composition Analysis (SCA) tool. It scans dependency versions and records how packages enter a project. Its Python analyzer also maps fix patches to functions and supported literal data in versioned sources and reports possible static call paths from your application.
 
 A reachable **patch-associated function** is evidence for triage, not proof of exploitability. Missing source, unmatched patches, and unsupported dynamic behavior remain **unknown**, rather than being labeled safe. See [analysis contract and limitations](docs/PYTHON_REACHABILITY.md).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://pypi.org/project/depreach/)
 
+## CI and verified updates in this development checkout
+
+Install this trusted checkout in a separate environment with `python -m pip install .`.
+Try the complete offline example first, or scan a checkout directly.
+
+```bash
+depreach demo --output reports/demo
+depreach ci /path/to/checkout --output reports/run-1
+depreach watch reports/run-1 --output reports/recheck-1
+```
+
+The demo creates its own synthetic Python, npm and Go projects. Compare
+`reports/demo/before/index.html` with `reports/demo/after/index.html` and
+open `reports/demo/watch/watch.json` for the newly published fixture advisory.
+No application code, external services or model credentials are used.
+
+The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
+export CycloneDX, JSON and SARIF, and support base versus head comparison.
+Use [AutoFix](docs/AUTOFIX.md#verified-proposals) to evaluate Python pin and
+npm leaf updates, rescan proposed versions and optionally test both copies
+in a local container. Draft PR delivery needs a separate trusted workflow.
+These commands require this source revision until a release includes them.
+See the [container instructions](docs/CONTAINER.md), [local npm package](docs/NPM_CLI.md)
+and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run).
+
 ## Features
 
 - **SBOM** — CycloneDX via cyclonedx-py for Python; an additional npm lockfile command preserves installation instances
-- **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`; [scope and commands](docs/NPM.md). `--sources` verifies package bytes; `--syntax` extracts JS/TS AST facts (node extra). `--resolve-imports` audits Node module paths and direct CommonJS `require` identity, and implies source/syntax stages. `--resolve-symbols` also audits stable function target candidates; these are separate from CVE paths. JS/TS reachability is not implemented yet
+- **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`. The [source audit](docs/NPM.md) verifies package bytes, parses JS/TS, resolves supported imports and identifies function targets. `--entry-file main.cjs` traces static call candidates. JS/TS advisory reachability remains unsupported
 - **Vulnerability lookup** — Local VDB (e.g. appthreat-vulnerability-db)
 - **Reachability** — Qualified Python symbols, scoped imports and re-exports, simple instances and inheritance, exact old-side patch context, and call-chain evidence
 - **Caching** — SQLite cache keyed by project and dependency source contents, patch contents, analysis options and analyzer version
@@ -37,6 +62,21 @@ depreach -i /path/to/your/project -o report.json
 ```
 
 Reports are written to `reports/<project_name>/` (JSON, SBOM, HTML). Use `--sarif <file>` to also emit SARIF 2.1 with call paths.
+
+### AutoFix preview in the development checkout
+
+Install this checkout with `pip install -e ".[dev,node]"`. After a scan, inspect
+the proposed actions without modifying the project or contacting a registry.
+
+```bash
+depreach fix --dry-run -i reports/my-app/report.json --requirements ./my-app/requirements.txt
+depreach fix --dry-run -i reports/npm-scan/vulnerabilities.json -o proposed-updates.json
+```
+
+The [preview](docs/AUTOFIX.md) groups advisory evidence by package version,
+identifies npm parents and can preview a simple Python pin change.
+Candidates still need release, compatibility, build and rescan checks.
+The [published 0.2.0 release](docs/releases/v0.2.0.md) predates this command.
 
 For inventory generation, provide a resolved virtualenv, `poetry.lock`, `Pipfile`/`Pipfile.lock`, or pinned `requirements.txt`. A bare `pyproject.toml` or `uv.lock` is not supported yet. A requirements-only inventory may omit transitive dependencies; use the resolved environment when complete inventory matters. The scanner rejects missing package identities and unversioned inventory entries. VDB must contain both a populated index and vulnerability data; an incomplete database is a scan error.
 
@@ -79,6 +119,7 @@ depreach -i ./my-app -o report.json --cache --ignore "flask" --sarif report.sari
 | Artifact | Path | Description |
 |----------|------|-------------|
 | JSON report | `reports/<name>/report.json` | Vulns with CVE, severity, description, references, reachability |
+| Scan summary | `reports/<name>/scan-summary.json` | Coverage, matched and ignored counts, VDB update status and input hashes even when no findings are reported |
 | SBOM | `reports/<name>/<name>_sbom.json` | CycloneDX SBOM |
 | HTML report | `reports/<name>/report.html` | Interactive graph, filter by package, zoom |
 | SARIF | path from `--sarif` | SARIF 2.1 with `isReachable` in result properties (for ASPM) |
@@ -105,7 +146,9 @@ mapping evidence levels, unsupported change kinds and explicit source blockers.
 See [the labeled evaluation corpus](docs/EVALUATION.md) for measured coverage
 and known abstentions; these measurements do not establish ecosystem accuracy.
 
-Remaining work and acceptance criteria: [next implementation steps](docs/NEXT_STEPS.md).
+See the [product roadmap (RU)](docs/ROADMAP.ru.md), [prioritized backlog (RU)](docs/BACKLOG.md)
+and [development and release process (RU)](docs/DELIVERY.md). The [engineering checklist](docs/NEXT_STEPS.md)
+tracks the underlying analysis requirements.
 
 ## Optional AI second opinion
 

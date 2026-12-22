@@ -1,5 +1,49 @@
 # npm inventory and SCA checkpoint
 
+## Static paths from an entry file
+
+In the development checkout, install the `node` extra and supply an explicit
+first-party entry module to the source audit. The npm source audit can
+download registry tarballs. Run it on a trusted checkout.
+
+```bash
+python -m scripts.npm_inventory --input app --output reports/npm-paths --entry-file main.cjs
+```
+
+The repeatable flag enables the existing source, syntax, module and symbol
+audits. Use a project-relative path with forward slashes. The maximum is 32
+entry modules of 512 UTF-8 bytes each. Open
+`module-resolution/symbols/entrypoints.json` for one static path candidate
+per modeled target and entry file. Each step retains the locked installation,
+caller, target and source fingerprints. The selected files participate in
+the analysis fingerprint. The audit never runs the target code.
+
+Starting from the selected module's top-level calls, the analysis follows
+supported direct and constructor calls in JavaScript. An import alone,
+passing a callback or constructing a generator does not establish a call
+into its body. The report retains explicit limitations for dynamic values,
+custom loaders, module initialization and TypeScript compilation. Search
+is bounded to 100 paths, 24 steps per path, 512 KiB of path evidence,
+100,000 indexed and 10,000 examined call sites. Read `reasons` and
+`truncated` before using any result. No path is evidence of exploitability.
+The JS/TS advisory verdict stays `unsupported` with `is_reachable: null`.
+
+## Installation evidence
+
+The development checkout adds an installation path per reported locked
+instance to JSON `installation_paths`, HTML and SARIF result properties.
+Each step records the exact location, declared name, package identity,
+edge kind and other known incoming parents. Shared nodes and cycles are
+handled by one breadth-first search. Other parents may include back edges.
+The selected shortest path is deterministic in the captured graph.
+
+The current limits are 64 edges, 32,768 characters of step values per path
+and 16 alternate parents per step. Depth and text limits produce an unknown
+path. Dropped parents are counted. The evidence is specific to the lockfile,
+independent of execution paths and SARIF code flows. A disconnected package
+is never assumed to be a direct dependency. See the [AutoFix preview and
+coverage summary](AUTOFIX.md) for interpreting a scan.
+
 The npm command reads package-lock.json or npm-shrinkwrap.json (versions 2 and
 3), exports the locked installation tree as CycloneDX 1.5, and can query the
 configured local VDB. It does not install dependencies or execute application

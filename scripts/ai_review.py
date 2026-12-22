@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +16,13 @@ PROVIDERS = {
     "claude": ("https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"),
 }
 MAX_RESPONSE_BYTES = 1024 * 1024
+SOURCE_ISSUE_REASONS = {
+    "missing_component_identity", "unsupported_component_identity", "conflicting_component_versions",
+    "dependency_source_unavailable", "dependency_metadata_unavailable", "incompatible_target_python",
+    "invalid_dependency_metadata", "dependency_metadata_incomplete", "transitive_version_unresolved",
+    "transitive_version_conflict",
+}
+UNRELATED_SOURCE_BASIS = "component_source_indexed_but_no_reachable_symbols"
 OUTCOMES = ["supports_static", "challenges_static", "insufficient_evidence"]
 SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -57,6 +65,26 @@ def _bounded(value, depth=0):
     return value if value is None or isinstance(value, (bool, int, float)) else str(value)[:2000]
 
 
+def _source_issue_summary(issues):
+    """Only known diagnostics may leave the manifest, never errors, URLs or package identities."""
+    if issues is None:
+        return []
+    counts = Counter()
+    for issue in issues if isinstance(issues, list) else [issues]:
+        record = issue if isinstance(issue, dict) else {"reason": issue}
+        reason = record.get("reason")
+        if not isinstance(reason, str) or reason not in SOURCE_ISSUE_REASONS:
+            reason = "unknown_source_issue"
+        counts[reason, record.get("scope_basis") == UNRELATED_SOURCE_BASIS] += 1
+    summary = []
+    for (reason, unrelated), count in sorted(counts.items()):
+        row = {"reason": reason, "count": count}
+        if unrelated:
+            row["scope_basis"] = UNRELATED_SOURCE_BASIS
+        summary.append(row)
+    return summary
+
+
 def evidence_packet(finding, *, include_code=False, source_context=None):
     if source_context is not None and not include_code:
         raise ValueError("source excerpts require include_code")
@@ -70,7 +98,9 @@ def evidence_packet(finding, *, include_code=False, source_context=None):
                 bounded = {"omitted": "record_size_limit", "encoded_bytes_before_omission": size}
             evidence.append({"id": "e" + str(len(evidence) + 1), "kind": kind, "value": bounded})
     add("static_conclusion", {k: reach.get(k) for k in ("status", "is_reachable", "reasons", "analyzer_version", "target_kind")})
-    for kind in ("mappings", "function_results", "reviewed_targets", "paths", "speculative_paths", "source_issues", "unsupported_changes"):
+    for kind in ("blocking_source_issues", "nonblocking_source_issues", "source_issues"):
+        add(kind, _source_issue_summary(reach.get(kind)))
+    for kind in ("mappings", "function_results", "reviewed_targets", "paths", "speculative_paths", "unsupported_changes"):
         add(kind, reach.get(kind))
     # Put verified source context before potentially large patch records.
     if source_context is not None:

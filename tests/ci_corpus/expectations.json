@@ -1,0 +1,264 @@
+{
+  "py-marker": {
+    "packages": [
+      "pkg:pypi/case-name@1.1.0"
+    ],
+    "inventory_reasons": [
+      "transitive_closure_not_established"
+    ],
+    "checked": 1,
+    "findings": [
+      [
+        "pkg:pypi/case-name@1.1.0",
+        "EVAL-PY",
+        [
+          "REF-PY"
+        ]
+      ]
+    ],
+    "paths": [
+      "no_dependency_path_from_root"
+    ]
+  },
+  "py-fixed": {
+    "packages": [
+      "pkg:pypi/case-name@1.2.0"
+    ],
+    "inventory_reasons": [
+      "transitive_closure_not_established"
+    ],
+    "checked": 1,
+    "findings": [],
+    "paths": []
+  },
+  "py-chain": {
+    "packages": [
+      "pkg:pypi/bridge@1.0.0",
+      "pkg:pypi/case-name@1.1.0"
+    ],
+    "checked": 2,
+    "findings": [
+      [
+        "pkg:pypi/case-name@1.1.0",
+        "EVAL-PY",
+        [
+          "REF-PY"
+        ]
+      ]
+    ],
+    "paths": [
+      [
+        "pkg:pypi/bridge@1.0.0",
+        "pkg:pypi/case-name@1.1.0"
+      ]
+    ]
+  },
+  "py-ambiguous": {
+    "packages": [
+      "pkg:pypi/case-name@1.1.0",
+      "pkg:pypi/case-name@1.2.0"
+    ],
+    "inventory_reasons": [
+      "ambiguous_dependency",
+      "conflicting_package_instances"
+    ],
+    "checked": 2,
+    "findings": [
+      [
+        "pkg:pypi/case-name@1.1.0",
+        "EVAL-PY",
+        [
+          "REF-PY"
+        ]
+      ]
+    ],
+    "paths": [
+      "no_dependency_path_from_root"
+    ]
+  },
+  "py-conflict": {
+    "packages": [
+      "pkg:pypi/case-name@1.1.0"
+    ],
+    "inventory_reasons": [
+      "dependency_version_conflict"
+    ],
+    "checked": 1,
+    "findings": [
+      [
+        "pkg:pypi/case-name@1.1.0",
+        "EVAL-PY",
+        [
+          "REF-PY"
+        ]
+      ]
+    ],
+    "paths": [
+      "no_dependency_path_from_root"
+    ]
+  },
+  "py-unresolved": {
+    "packages": [
+      "pkg:pypi/safe@1.0.0"
+    ],
+    "inventory_reasons": [
+      "transitive_closure_not_established",
+      "unresolved_requirement",
+      "unsupported_requirements_directive"
+    ],
+    "checked": 1,
+    "findings": [],
+    "paths": []
+  },
+  "py-range-gap": {
+    "packages": [
+      "pkg:pypi/unspecified@1.0.0"
+    ],
+    "inventory_reasons": [
+      "transitive_closure_not_established"
+    ],
+    "lookup_issues": [
+      "osv_range_unresolved"
+    ],
+    "checked": 0,
+    "findings": [],
+    "paths": []
+  },
+  "npm-direct": {
+    "packages": [
+      "pkg:npm/leaf@1.0.0"
+    ],
+    "checked": 1,
+    "findings": [
+      [
+        "pkg:npm/leaf@1.0.0",
+        "EVAL-NPM",
+        []
+      ]
+    ],
+    "paths": [
+      [
+        "pkg:npm/leaf@1.0.0"
+      ]
+    ]
+  },
+  "npm-duplicate": {
+    "packages": [
+      "pkg:npm/left@1.0.0",
+      "pkg:npm/right@1.0.0",
+      "pkg:npm/leaf@1.0.0",
+      "pkg:npm/leaf@1.0.0"
+    ],
+    "checked": 3,
+    "findings": [
+      [
+        "pkg:npm/leaf@1.0.0",
+        "EVAL-NPM",
+        []
+      ]
+    ],
+    "paths": [
+      [
+        "pkg:npm/left@1.0.0",
+        "pkg:npm/leaf@1.0.0"
+      ],
+      [
+        "pkg:npm/right@1.0.0",
+        "pkg:npm/leaf@1.0.0"
+      ]
+    ]
+  },
+  "npm-split": {
+    "packages": [
+      "pkg:npm/left@1.0.0",
+      "pkg:npm/right@1.0.0",
+      "pkg:npm/leaf@1.1.0",
+      "pkg:npm/leaf@1.0.0"
+    ],
+    "checked": 4,
+    "findings": [
+      [
+        "pkg:npm/leaf@1.0.0",
+        "EVAL-NPM",
+        []
+      ]
+    ],
+    "paths": [
+      [
+        "pkg:npm/right@1.0.0",
+        "pkg:npm/leaf@1.0.0"
+      ]
+    ]
+  },
+  "npm-orphan": {
+    "packages": [
+      "pkg:npm/leaf@1.0.0"
+    ],
+    "inventory_reasons": [
+      "dependency_instance_unresolved"
+    ],
+    "checked": 1,
+    "findings": [
+      [
+        "pkg:npm/leaf@1.0.0",
+        "EVAL-NPM",
+        []
+      ]
+    ],
+    "paths": [
+      "no_locked_path_from_root"
+    ]
+  },
+  "npm-conflict": {
+    "packages": [
+      "pkg:npm/leaf@1.0.0"
+    ],
+    "inventory_reasons": [
+      "dependency_range_mismatch"
+    ],
+    "checked": 1,
+    "findings": [
+      [
+        "pkg:npm/leaf@1.0.0",
+        "EVAL-NPM",
+        []
+      ]
+    ],
+    "paths": [
+      [
+        "pkg:npm/leaf@1.0.0"
+      ]
+    ]
+  },
+  "npm-fixed": {
+    "packages": [
+      "pkg:npm/leaf@1.1.0"
+    ],
+    "checked": 1,
+    "findings": [],
+    "paths": []
+  },
+  "npm-alias-gap": {
+    "packages": [
+      "pkg:npm/aliasdemo@1.0.0"
+    ],
+    "lookup_issues": [
+      "osv_alias_disagreement"
+    ],
+    "checked": 1,
+    "findings": [
+      [
+        "pkg:npm/aliasdemo@1.0.0",
+        "EVAL-ALIAS",
+        [
+          "REF-NPM"
+        ]
+      ]
+    ],
+    "paths": [
+      [
+        "pkg:npm/aliasdemo@1.0.0"
+      ]
+    ]
+  }
+}

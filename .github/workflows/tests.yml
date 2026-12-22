@@ -2,7 +2,9 @@ name: Tests
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -14,25 +16,115 @@ jobs:
       matrix:
         python: ['3.10', '3.11', '3.12']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - run: pip install -e '.[dev,node]'
       - run: python -m pytest tests -q
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
+      - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
+      - name: Verify isolated before and after checks on Linux
+        if: matrix.python == '3.11'
+        run: |
+          docker build --network=none --tag depreach-smoke:local tests/containers
+          export DEPREACH_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-smoke:local)"
+          test -n "$DEPREACH_SMOKE_IMAGE"
+          python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke -q
+      - name: Check the CLI image with a read-only offline checkout
+        if: matrix.python == '3.11'
+        run: |
+          docker build --platform linux/amd64 --tag depreach-cli:local .
+          export DEPREACH_CLI_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-cli:local)"
+          test -n "$DEPREACH_CLI_IMAGE"
+          python -m pytest tests/test_container.py::test_linux_cli_smoke -q
+
+  distribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Build and check sdist and wheel
+        run: |
+          python -m pip install build twine
+          python -m build --outdir "$RUNNER_TEMP/dist"
+          python -m twine check --strict "$RUNNER_TEMP"/dist/*
+          python - "$RUNNER_TEMP"/dist/* <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import PurePosixPath
+
+          for path in sys.argv[1:]:
+              with zipfile.ZipFile(path) if path.endswith(".whl") else tarfile.open(path) as archive:
+                  names = archive.namelist() if path.endswith(".whl") else archive.getnames()
+                  for name in names:
+                      if {".agents", ".codex", "AGENTS.md"}.intersection(PurePosixPath(name).parts):
+                          raise SystemExit(f"Unexpected development file in {path}: {name}")
+          PY
+      - name: Test the installed wheel outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv wheel-test
+          source wheel-test/bin/activate
+          python -m pip install dist/*.whl
+          python -m pip check
+          depreach --help
+          depreach demo --output demo
+          depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
+          echo '[]' > empty.json
+          depreach fix --dry-run -i empty.json
+          mkdir sample
+          echo 'demo==1.0' > sample/requirements.txt
+          depreach ci sample --offline --advisories empty.json -o scan
+          depreach watch scan --offline --advisories empty.json -o rescan
+          python -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
+          depreach-review --help
+          python -m scripts.npm_inventory --help
+          python -c "from scripts.vulnerability_models import load_catalog; assert load_catalog()[0]"
+
+  action_smoke:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare offline fixture
+        run: |
+          mkdir sample
+          echo 'demo==1.0' > sample/requirements.txt
+          echo '[]' > "$RUNNER_TEMP/osv.json"
+      - id: local-action
+        uses: ./
+        with:
+          advisories: ${{ runner.temp }}/osv.json
+      - name: Check action output
+        env:
+          REPORT: ${{ steps.local-action.outputs.report-path }}
+        run: |
+          test -s "$REPORT/index.html"
+          test -s "$REPORT/results.sarif"
+          python -I -c 'import json, os; assert json.load(open(os.path.join(os.environ["REPORT"], "summary.json")))["versions_checked"] >= 1'
 
   report_ui:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
       - name: Prepare report fixture
@@ -49,6 +141,10 @@ jobs:
               "severity": "HIGH" if i % 2 else "CRITICAL", "description": "A sample finding",
               "reachability": {"status": state, "reasons": ["fixture_reason"]}}
               for i, state in enumerate(states)]
+          findings[2]["installation_paths"] = [{"component_ref": "npm-instance:node_modules/package2",
+              "status": "resolved", "tree_complete": True, "steps": [
+                  {"name": "package2", "version": "1", "kind": "dependencies",
+                   "to": "node_modules/package2", "alternate_parents": ["<img src=x>"]}]}]
           findings[0]["ai_reviews"] = [{"provider": "preview", "model": "not_called", "status": "preview",
               "evidence_packet": {"evidence": [{"id": "e1", "kind": "source_excerpt", "value": {
                   "symbol": "fixture.function", "relative_path": "fixture.py", "whole_definition": True,
@@ -58,6 +154,7 @@ jobs:
               "binding_resolution_scope": "direct_commonjs_require_identity_only",
               "counts": {"by_status": {"resolved": 3}, "commonjs_bindings": {"verified_commonjs_wrapper": 3}},
               "symbol_summary": {"counts": {"by_status": {"modeled_function_target": 1, "unresolved": 2}},
+                  "entrypoint_summary": {"counts": {"paths": 2}},
                   "application_examples": [{"caller_file": "fixture.js", "caller_line": 1,
                       "target_name": "<script>bad()</script>", "target_file": "dependency.js", "target_line": 2}]}}
           components = [{"name": "package" + str(i), "version": "1", "purl": "pkg:npm/package" + str(i) + "@1"} for i in range(180)]
@@ -69,6 +166,11 @@ jobs:
         run: npm install --prefix reports/report-dom-tools --ignore-scripts --no-audit --no-fund jsdom@26.1.0 d3@7.9.0
       - name: Verify filters and optional graph without network resources
         run: node tests/report_dom_check.cjs reports/ui-fixture/report.html
+      - name: Check the offline CI overview
+        run: |
+          python -m pip install .
+          python tests/test_ci_ui.py reports/ci-report-ui
+          node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
 
   node_resolution:
     runs-on: ubuntu-latest
@@ -76,11 +178,13 @@ jobs:
       matrix:
         node: ['22', '24']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
       - run: pip install -e '.[dev,node]'
@@ -90,7 +194,7 @@ jobs:
           DEPREACH_NODE_ORACLE_REPORT: reports/node-oracle.jsonl
           DEPREACH_NODE_BINDING_ORACLE_REPORT: reports/node-binding-oracle.jsonl
         run: python -m pytest tests/test_node_resolution.py tests/test_node_imports.py tests/test_javascript_bindings.py tests/test_node_symbols.py -q
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: node-resolution-${{ matrix.node }}

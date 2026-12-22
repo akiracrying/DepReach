@@ -2,8 +2,8 @@
 
 Symbols are module-qualified. Edges are possible static calls, not proof that
 execution reaches a statement. Dynamic/unsupported constructs are recorded.
-All first-party functions are roots: this is library-use analysis, not an
-HTTP-entrypoint or exploitability analysis.
+All first-party functions are roots by default. A caller can explicitly scope
+the graph to selected Python function bodies without inferring framework routes.
 """
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ import ast
 import builtins
 import hashlib
 import io
+import keyword
 import os
 import tokenize
 from collections import deque
+from collections.abc import Iterable
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -124,6 +127,7 @@ class PythonGraph(dict):
         self.parameter_returns = {}
         self.dispatch_models = []
         self.callback_models = []
+        self._callback_functions = ()
         self._strict_parents_cache = None
 
     def issue(self, reason, file="", line=0, caller=None, *, possible_targets=None):
@@ -317,6 +321,73 @@ class PythonGraph(dict):
         if self.finalized:
             self._gaps_cache = tuple(answer)
         return answer
+
+
+def _entrypoint_error(graph, symbol):
+    if not all(name.isidentifier() and not keyword.iskeyword(name) for name in symbol.split(".")):
+        return "entrypoint_unsupported"
+    if symbol in graph.ambiguous_symbols:
+        return "entrypoint_ambiguous"
+    meta = graph.symbols.get(symbol)
+    if not meta:
+        return ("entrypoint_unsupported" if symbol in graph.aliases or symbol in graph.modules
+                else "entrypoint_not_found")
+    module = meta["module"]
+    if (symbol not in graph.roots or meta["kind"] != "function" or symbol in graph.property_getters
+            or not graph.modules[module]["first_party"]):
+        return "entrypoint_unsupported"
+    # A nested local function isn't a stable module attribute. Duplicate
+    # enclosing classes can also make a unique-looking method ambiguous.
+    parent = symbol.rpartition(".")[0]
+    while parent and parent != module:
+        if parent in graph.ambiguous_symbols or parent in graph.aliases:
+            return "entrypoint_ambiguous"
+        if parent not in graph.classes:
+            return "entrypoint_unsupported"
+        parent = parent.rpartition(".")[0]
+    if symbol in graph.aliases:
+        return "entrypoint_ambiguous"
+    return None
+
+
+def select_entrypoints(graph: PythonGraph, entries: Iterable[str]) -> tuple[PythonGraph, dict]:
+    """Select exact first-party roots on a finalized graph, retaining unresolved requests as gaps.
+
+    The call edges and source index are read-only shared data. Roots, traversal
+    caches and diagnostic records belong to this selection alone.
+    """
+    from scripts.callback_analysis import scope_parameter_calls
+
+    requested = sorted(set([entries] if isinstance(entries, str) else entries))
+    scoped = copy(graph)
+    scoped.roots = set()
+    scoped._parents_cache = scoped._strict_parents_cache = scoped._gaps_cache = None
+    scoped._diagnostic_keys = set(graph._diagnostic_keys)
+    scoped.diagnostics = [dict(item) for item in graph.diagnostics]
+    rejected = []
+    for symbol in requested:
+        reason = _entrypoint_error(graph, symbol)
+        if reason:
+            rejected.append({"symbol": symbol, "reason": reason})
+        else:
+            scoped.roots.add(symbol)
+    reasons = sorted({item["reason"] for item in rejected}) if requested else ["entrypoint_missing"]
+    for reason in reasons:
+        scoped.issue(reason)
+
+    # An unselected caller must not supply a callback to a selected one. Reuse
+    # the original AST nodes, including when the checkout has since changed.
+    for diagnostic in scoped.diagnostics:
+        if diagnostic.get("scope_basis") == "all_modeled_reachable_callback_bindings":
+            for key in ("possible_targets", "scope_basis", "binding_sites", "binding_sites_total"):
+                diagnostic.pop(key, None)
+    reachable = scoped.root_parents()
+    scoped.callback_models = [item for item in graph.callback_models if item["caller"] in reachable]
+    scoped.dispatch_models = [item for item in graph.dispatch_models if item["method"] in reachable]
+    if graph._callback_functions:
+        scope_parameter_calls(scoped, graph._callback_functions)
+    return scoped, {"mode": "selected", "requested": requested, "resolved": sorted(scoped.roots),
+                    "rejected": rejected, "reasons": reasons}
 
 
 class _Definitions(ast.NodeVisitor):
@@ -860,5 +931,15 @@ def build_python_graph(directory, *, dependency_sources=(), include_tests=False,
     graph.link()
     from scripts.callback_analysis import scope_parameter_calls
     scope_parameter_calls(graph, parsed)
+    # A smaller set of roots may make different callback bindings relevant.
+    # Retain only the consumer bodies needed for that calculation.
+    consumers = {(model["consumer_file"], graph.symbols[model["consumer"]]["line"])
+                 for model in graph.callback_models if model["disposition"] == "invoked"}
+    if consumers:
+        files = {file for file, _ in consumers}
+        graph._callback_functions = tuple(
+            (module, node, file, package) for module, tree, file, package in parsed if file in files
+            for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and (file, node.lineno) in consumers
+        )
     graph.finalized = True
     return graph

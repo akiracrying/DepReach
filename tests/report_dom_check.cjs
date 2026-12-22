@@ -20,6 +20,15 @@ async function check(withGraph) {
   assert(!d.querySelector('#dependency-map').open);
   assert(d.querySelector('#hide-clean-nodes').checked);
   assert.equal(d.querySelectorAll('#graph circle').length, 0);
+  for (const paths of d.querySelectorAll('.installation-paths')) {
+    assert(!paths.open);
+    paths.querySelector('summary').click();
+    assert(paths.open);
+    assert.equal(paths.querySelectorAll('script, img').length, 0);
+    assert(paths.textContent.includes('npm lockfile'));
+    paths.querySelector('summary').click();
+    assert(!paths.open);
+  }
   d.querySelector('#dependency-map').open = true;
   d.querySelector('#dependency-map').dispatchEvent(new w.Event('toggle'));
   if (withGraph) {
@@ -55,7 +64,8 @@ async function check(withGraph) {
     assert(!symbolCard.open);
     assert.equal(symbolCard.querySelectorAll('script, img').length, 0);
     assert(symbolCard.querySelectorAll('li').length <= 8);
-    assert(symbolCard.textContent.includes('Entrypoint paths'));
+    assert(symbolCard.textContent.includes('Static path candidates from selected entry files · 2'));
+    assert(symbolCard.textContent.includes('symbols/entrypoints.json'));
     symbolCard.querySelector('summary').click(); assert(symbolCard.open);
     symbolCard.querySelector('summary').click(); assert(!symbolCard.open);
   }

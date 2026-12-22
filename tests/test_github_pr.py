@@ -1,0 +1,492 @@
+"""BOT-01. Model GitHub in memory. All transport, including DNS, is forbidden."""
+import base64
+import hashlib
+import json
+import socket
+
+import pytest
+import requests
+
+from scripts import github_pr
+from tests.test_isolated_tests import docker
+
+
+REPO = "example/service"
+BASE, TREE, OTHER = "a" * 40, "b" * 40, "c" * 40
+BRANCH = "depreach/verified-updates"
+BOT = "github-actions[bot]"
+TOKEN = "fixture-secret"
+FILE = "app/requirements.txt"
+BEFORE = b"demo==1.0  # private comment\r\n"
+AFTER = BEFORE.replace(b"1.0", b"1.1")
+
+
+def _oid(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def _response(data, status=200):
+    result = requests.Response()
+    result.status_code = status
+    result._content = json.dumps(data).encode()
+    result._content_consumed = True
+    return result
+
+
+class FakeGitHub:
+    """Only implement API operations permitted for a draft PR."""
+    def __init__(self):
+        self.calls = []
+        self.base = BASE
+        self.tip = self.pr = None
+        self.commits = {}
+        self.files = [{"path": FILE, "mode": "100644", "type": "blob", "sha": _oid(BEFORE)}]
+        self.truncated = False
+        self.hook = lambda method, path: None
+
+    @property
+    def writes(self):
+        return [(method, path, body) for method, path, body in self.calls if method != "GET"]
+
+    def request(self, session, method, url, *, headers, json, params, allow_redirects, timeout):
+        prefix = f"https://api.github.com/repos/{REPO}"
+        assert url.startswith(prefix) and session.trust_env is False
+        assert headers["Authorization"] == f"Bearer {TOKEN}"
+        assert allow_redirects is False and timeout
+        path, body = url[len(prefix):], json
+        self.calls.append((method, path, body))
+        forced = self.hook(method, path)
+        if forced is not None:
+            return forced
+        if method == "GET":
+            if path == "":
+                return _response({"default_branch": "main", "full_name": REPO})
+            if path == "/git/ref/heads/main":
+                return _response({"ref": "refs/heads/main", "object": {"sha": self.base, "type": "commit"}})
+            if path == "/pulls":
+                assert params["head"] == f"example:{BRANCH}" and params["state"] == "all"
+                return _response([self.pr] if self.pr else [])
+            if path == "/pulls/7":
+                return _response(self.pr)
+            if path == "/git/ref/heads/" + BRANCH:
+                if self.tip is None:
+                    return _response({}, 404)
+                return _response({"ref": "refs/heads/" + BRANCH, "object": {"sha": self.tip, "type": "commit"}})
+            if path.startswith("/commits/"):
+                return _response(self.commits[path.rsplit("/", 1)[1]])
+            if path == "/git/commits/" + self.base:
+                return _response({"sha": self.base, "tree": {"sha": TREE}})
+            if path == "/git/trees/" + TREE:
+                assert params == {"recursive": "1"}
+                return _response({"sha": TREE, "tree": self.files, "truncated": self.truncated})
+        if method == "POST":
+            if path == "/git/blobs":
+                assert body["encoding"] == "base64"
+                return _response({"sha": _oid(base64.b64decode(body["content"], validate=True))}, 201)
+            if path == "/git/trees":
+                assert body["base_tree"] == TREE
+                return _response({"sha": "d" * 40}, 201)
+            if path == "/git/commits":
+                sha = f"{len(self.commits) + 1:040x}"
+                self.commits[sha] = {"sha": sha, "committer": {"login": BOT}, "commit": body}
+                return _response({"sha": sha}, 201)
+            if path == "/git/refs":
+                assert body["ref"] == "refs/heads/" + BRANCH
+                if self.tip is not None:
+                    return _response({}, 422)
+                self.tip = body["sha"]
+                return _response({"object": {"sha": self.tip}}, 201)
+            if path == "/pulls":
+                assert self.tip and body["draft"] is True and body["head"] == BRANCH and body["base"] == "main"
+                assert not self.pr or self.pr["state"] == "closed"
+                self.pr = {**body, "number": 7, "state": "open", "user": {"login": BOT},
+                           "base": {"ref": "main", "repo": {"full_name": REPO}},
+                           "head": {"ref": BRANCH, "repo": {"full_name": REPO}, "sha": self.tip}}
+                return _response(self.pr, 201)
+        if method == "PATCH":
+            if path == "/git/refs/heads/" + BRANCH:
+                assert body["force"] is False
+                if self.tip not in self.commits[body["sha"]]["commit"]["parents"]:
+                    return _response({}, 422)
+                self.pr["head"]["sha"] = self.tip = body["sha"]
+                return _response({"object": {"sha": self.tip}})
+            if path == "/pulls/7":
+                assert set(body) == {"body"}
+                self.pr.update(body)
+                return _response(self.pr)
+        pytest.fail(f"Unexpected API operation {method} {path}")
+
+
+@pytest.fixture(autouse=True)
+def forbid_network(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Real network access attempted")
+
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(requests.Session, "send", forbidden)
+
+
+@pytest.fixture
+def job(tmp_path, monkeypatch):
+    root = tmp_path / "checkout"
+    path = root / FILE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(BEFORE)
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "schedule", "GITHUB_REF_TYPE": "branch",
+           "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": REPO, "GITHUB_REF_NAME": "main",
+           "GITHUB_RUN_ID": "12345", "GITHUB_WORKSPACE": str(root), "GITHUB_SHA": BASE,
+           "DEPREACH_GITHUB_TOKEN": TOKEN}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    fake = FakeGitHub()
+    monkeypatch.setattr(requests.Session, "request", lambda session, *a, **kw: fake.request(session, *a, **kw))
+    project = {"manifest": FILE, "provider": "pinned_requirements", "update": "proposed",
+               "lookup_issues": [], "status": "scanned", "completeness": "partial",
+               "inventory_reasons": ["transitive_closure_not_established"],
+               "input_sha256": hashlib.sha256(BEFORE).hexdigest()}
+    report = {"verification": "passed", "exit_code": 0, "projects": [project], "errors": [], "skipped": [],
+              "advisories": {"source": "osv", "mode": "snapshot", "sha256": "a" * 64},
+              "releases": {"pypi": {"source": "pypi", "mode": "snapshot", "sha256": "b" * 64},
+                           "npm": {"source": "npm", "mode": "disabled"}}}
+    return fake, root, [(path, BEFORE, AFTER)], report
+
+
+def _submit(job):
+    # A directly simulated delivery represents a fresh successful check of this batch.
+    updates = job[2]
+    job[3]["verified_inputs"] = {
+        side: github_pr.file_set_digest([(path.relative_to(job[1]).as_posix(), "100644", _oid(contents[index]))
+                                         for path, *contents in updates if path.is_relative_to(job[1])])
+        for index, side in enumerate(("before", "after"))
+    }
+    return github_pr.submit(*job[1:])
+
+
+def _blocked(job):
+    result = _submit(job)
+    assert result["status"] == "blocked" and result["reason"]
+    assert TOKEN not in str(result) and "private comment" not in str(result)
+    return result
+
+
+def _existing(job):
+    fake = job[0]
+    assert _submit(job)["status"] == "created"
+    fake.calls.clear()
+    return fake
+
+
+def test_draft_is_reproducible_without_rewriting_checkout_or_existing_history(job):
+    fake, root, updates, _ = job
+    result = _submit(job)
+    first = fake.tip
+    assert result == {"status": "created", "pull_request": 7, "head_sha": first, "base_sha": BASE}
+    assert (root / FILE).read_bytes() == BEFORE and fake.pr["draft"] is True
+    assert f"<!-- depreach:head:{first} -->" in fake.pr["body"]
+    assert f"https://github.com/{REPO}/actions/runs/12345" in fake.pr["body"]
+    assert TOKEN not in str(fake.pr) and "private comment" not in str(fake.pr)
+    assert fake.commits[first]["commit"]["parents"] == [BASE]
+    assert [path for _, path, _ in fake.writes] == [
+        "/git/blobs", "/git/trees", "/git/commits", "/git/refs", "/pulls"]
+    assert fake.writes[1][2]["tree"] == [{"path": FILE, "mode": "100644", "type": "blob", "sha": _oid(AFTER)}]
+    fake.calls.clear()
+    assert _submit(job) == {**result, "status": "unchanged"}
+    assert not fake.writes
+    updates[0] = (root / FILE, BEFORE, AFTER.replace(b"1.1", b"1.2"))
+    assert _submit(job)["status"] == "updated"
+    assert fake.tip != first and fake.commits[fake.tip]["commit"]["parents"] == [first, BASE]
+    assert fake.writes[-2] == ("PATCH", "/git/refs/heads/" + BRANCH, {"sha": fake.tip, "force": False})
+    assert fake.writes[-1][:2] == ("PATCH", "/pulls/7")
+    assert fake.pr["draft"] is True and f"<!-- depreach:head:{fake.tip} -->" in fake.pr["body"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("GITHUB_ACTIONS", "false"), ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "push"),
+    ("GITHUB_EVENT_NAME", "pull_request_target"), ("GITHUB_REF_TYPE", "tag"), ("DEPREACH_GITHUB_TOKEN", ""),
+    ("GITHUB_SERVER_URL", "https://example.invalid"), ("GITHUB_SHA", "abc"),
+    ("GITHUB_REF_NAME", "../main"), ("GITHUB_WORKSPACE", "outside"), ("GITHUB_RUN_ID", "1)"),
+    ("GITHUB_REPOSITORY", "user/service/../remote"),
+])
+def test_bad_event_or_context_prevents_api_calls(job, monkeypatch, key, value):
+    monkeypatch.setenv(key, value)
+    _blocked(job)
+    assert not job[0].calls
+
+
+def test_nondefault_branch_prevents_all_writes(job, monkeypatch):
+    monkeypatch.setenv("GITHUB_REF_NAME", "feature/test")
+    _blocked(job)
+    assert not job[0].writes
+
+
+@pytest.mark.parametrize("target,change", [
+    ("report", {"verification": "not_run"}), ("report", {"exit_code": 1}),
+    ("report", {"errors": [{"kind": "failed"}]}), ("report", {"skipped": [{"path": "missing"}]}),
+    ("project", {"status": "failed"}), ("project", {"update": "blocked"}),
+    ("project", {"lookup_issues": ["vdb_unsupported_package"]}),
+    ("project", {"inventory_reasons": ["missing_dependencies"]}), ("project", {"provider": "npm"}),
+    ("report", {"advisories": {"source": "vdb", "mode": "local", "update": "failed"}}),
+    ("report", {"advisories": {"source": "vdb", "mode": "local", "update": "skipped"}}),
+    ("report", {"advisories": {"source": "osv", "mode": "snapshot", "sha256": "invalid"}}),
+    ("report", {"advisories": {"source": "custom", "mode": "network"}}),
+    ("report", {"releases": {"pypi": {"source": "pypi", "mode": "disabled"}}}),
+    ("report", {"releases": {"pypi": {"source": "npm", "mode": "network"}}}),
+    ("report", {"releases": {"pypi": {"source": "pypi", "mode": "snapshot", "sha256": "bad"}}}),
+    ("report", {"releases": {}}),
+])
+def test_failed_checks_incomplete_coverage_or_unsuitable_data(job, target, change):
+    report = job[3]
+    (report if target == "report" else report["projects"][0]).update(change)
+    _blocked(job)
+    assert not job[0].calls
+
+
+@pytest.mark.parametrize("advisories", [
+    {"source": "vdb", "mode": "local", "update": "current"},
+    {"source": "vdb", "mode": "local", "update": "updated"},
+    {"source": "osv", "mode": "network"},
+])
+def test_manual_run_with_current_sources(job, monkeypatch, advisories):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    job[3].update(advisories=advisories)
+    job[3]["releases"]["pypi"] = {"source": "pypi", "mode": "network"}
+    assert _submit(job)["status"] == "created"
+
+
+@pytest.mark.parametrize("kind", ["outside", "workflow", "duplicate", "changed", "empty", "no_change", "too_many"])
+def test_only_verified_manifest_edits_reach_git(job, kind):
+    fake, root, updates, report = job
+    if kind in {"outside", "workflow"}:
+        path = root.parent / "requirements.txt" if kind == "outside" else root / ".github/workflows/requirements.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(BEFORE)
+        updates[0] = (path, BEFORE, AFTER)
+        report["projects"][0]["manifest"] = "../requirements.txt" if kind == "outside" else ".github/workflows/requirements.txt"
+    elif kind == "changed":
+        (root / FILE).write_bytes(b"edited")
+    elif kind == "empty":
+        updates.clear()
+    elif kind == "no_change":
+        updates[0] = (root / FILE, BEFORE, BEFORE)
+    else:
+        updates *= 2 if kind == "duplicate" else 26
+    _blocked(job)
+    assert not fake.calls
+
+
+@pytest.mark.parametrize("kind", ["truncated", "missing", "symlink", "sha", "branch"])
+def test_remote_tree_must_match_local_verified_bytes(job, kind):
+    fake = job[0]
+    if kind == "truncated":
+        fake.truncated = True
+    elif kind == "missing":
+        fake.files.clear()
+    elif kind == "symlink":
+        fake.files[0]["mode"] = "120000"
+    elif kind == "sha":
+        fake.files[0]["sha"] = OTHER
+    else:
+        fake.base = OTHER
+    _blocked(job)
+    assert not fake.writes
+
+
+@pytest.mark.parametrize("kind", ["orphan", "author", "fork", "tip", "ref", "marker", "head_marker",
+                                  "closed", "merged_retained", "ready", "base", "committer", "message"])
+def test_refuse_foreign_non_draft_or_detached_branches(job, kind):
+    fake = _existing(job)
+    pr = fake.pr
+    if kind == "orphan":
+        fake.pr = None
+    elif kind == "author":
+        pr["user"]["login"] = "other"
+    elif kind == "fork":
+        pr["head"]["repo"]["full_name"] = "fork/service"
+    elif kind == "tip":
+        pr["head"]["sha"] = OTHER
+    elif kind == "ref":
+        pr["head"]["ref"] = "unrelated-branch"
+    elif kind == "marker":
+        pr["body"] = f"<!-- depreach:head:{fake.tip} -->"
+    elif kind == "head_marker":
+        pr["body"] = pr["body"].replace(fake.tip, OTHER)
+    elif kind in {"closed", "merged_retained"}:
+        pr.update(state="closed", merged_at="2026-03-19" if kind == "merged_retained" else None)
+    elif kind == "ready":
+        pr["draft"] = False
+    elif kind == "base":
+        pr["base"]["ref"] = "other"
+    elif kind == "committer":
+        fake.commits[fake.tip]["committer"]["login"] = "developer"
+    else:
+        fake.commits[fake.tip]["commit"]["message"] = "unrelated change"
+    _blocked(job)
+    assert not fake.writes
+
+
+def test_base_race_after_building_commit_prevents_ref_or_pr_writes(job):
+    fake = job[0]
+
+    def race(method, path):
+        if method == "POST" and path == "/git/commits":
+            fake.base = OTHER
+
+    fake.hook = race
+    result = _blocked(job)
+    assert result["reason"] == "base_changed_rescan_required"
+    assert fake.tip is None and fake.pr is None
+
+
+def test_changed_base_requires_fresh_scan_even_for_identical_files(job, monkeypatch):
+    fake = _existing(job)
+    original = fake.tip
+    fake.base = OTHER
+    assert _blocked(job)["reason"] == "base_changed_rescan_required"
+    assert not fake.writes
+    monkeypatch.setenv("GITHUB_SHA", OTHER)
+    result = _submit(job)
+    assert result["status"] == "updated" and result["base_sha"] == OTHER
+    assert fake.commits[fake.tip]["commit"]["parents"] == [original, OTHER]
+    assert OTHER in fake.pr["body"] and fake.tip != original
+
+
+def test_tip_race_before_draft_creation(job):
+    fake = job[0]
+
+    def race(method, path):
+        if method == "GET" and fake.tip is not None:
+            fake.tip = OTHER
+
+    fake.hook = race
+    _blocked(job)
+    assert fake.pr is None
+
+
+def test_repeat_rechecks_branch_before_returning_unchanged(job):
+    fake = _existing(job)
+
+    def race(method, path):
+        if path.startswith("/git/trees/"):
+            fake.tip = OTHER
+
+    fake.hook = race
+    _blocked(job)
+    assert not fake.writes
+
+
+def test_competing_update_rejected_without_retry_or_force(job):
+    fake = _existing(job)
+    job[2][0] = (job[1] / FILE, BEFORE, b"demo==2.0\n")
+
+    def race(method, path):
+        if method == "PATCH" and path.startswith("/git/refs/"):
+            fake.tip = OTHER
+
+    fake.hook = race
+    _blocked(job)
+    assert fake.tip == OTHER
+    assert [path for method, path, _ in fake.writes if method == "PATCH"] == ["/git/refs/heads/" + BRANCH]
+
+
+@pytest.mark.parametrize("when", ["before_ref", "before_body", "unchanged"])
+def test_draft_hand_off_during_delivery_stops_further_updates(job, when):
+    fake = _existing(job)
+    original = fake.tip
+    if when != "unchanged":
+        job[2][0] = (job[1] / FILE, BEFORE, b"demo==2.0\n")
+
+    def race(method, path):
+        if when != "before_body" and path.startswith("/git/trees/"):
+            fake.pr["draft"] = False
+        if when == "before_body" and fake.tip != original:
+            fake.pr["state"] = "closed"
+
+    fake.hook = race
+    _blocked(job)
+    if when != "before_body":
+        assert fake.tip == original
+    assert not any(path == "/pulls/7" for _, path, _ in fake.writes)
+
+
+def test_merged_and_deleted_branch_allows_a_fresh_draft(job):
+    fake = _existing(job)
+    fake.pr.update(state="closed", merged_at="2026-03-19")
+    fake.tip = None
+    assert _submit(job)["status"] == "created"
+    assert fake.pr["draft"] is True and fake.pr["state"] == "open"
+
+
+def test_npm_updates_require_matching_source_and_complete_lockfile(job):
+    fake, root, updates, report = job
+    name = "app/package-lock.json"
+    path = root / name
+    before, after = b'{"version":"1"}', b'{"version":"2"}'
+    path.write_bytes(before)
+    updates[:] = [(path, before, after)]
+    fake.files[0].update(path=name, sha=_oid(before))
+    project = report["projects"][0]
+    project.update(manifest=name, provider="npm", input_sha256=hashlib.sha256(before).hexdigest(),
+                   completeness="complete", inventory_reasons=[])
+    _blocked(job)
+    assert not fake.calls
+    report["releases"]["npm"] = {"source": "npm", "mode": "network"}
+    project.update(completeness="partial", inventory_reasons=["unknown_peer"])
+    _blocked(job)
+    assert not fake.calls
+    project.update(completeness="complete", inventory_reasons=[])
+    assert _submit(job)["status"] == "created"
+    assert fake.writes[1][2]["tree"][0]["path"] == name
+
+
+@pytest.mark.parametrize("failure", [302, 403, 429, 500, "timeout", "wrong_blob"])
+def test_transport_errors_never_expose_response_or_token(job, failure):
+    fake = job[0]
+
+    def reject(method, path):
+        if path == "/git/blobs":
+            if failure == "timeout":
+                raise requests.Timeout(TOKEN)
+            return _response({"sha": OTHER, "message": TOKEN}, 201 if failure == "wrong_blob" else failure)
+
+    fake.hook = reject
+    _blocked(job)
+    assert fake.tip is None and fake.pr is None
+
+
+@pytest.mark.parametrize("outcome,code", [("passed", 0), ("failed", 3), ("blocked", 3), ("base_changed", 4)])
+def test_ci_delivers_only_after_passed_checks_without_editing_checkout(job, monkeypatch, outcome, code, docker):
+    from scripts import ci
+    from scripts.isolated_tests import run_checks
+
+    fake, root, updates, _ = job
+    advisory = {"id": "TEST-1", "affected": [{"package": {"ecosystem": "PyPI", "name": "demo"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.1"}]}]}]}
+    release = {"info": {"name": "demo", "version": "1.1", "requires_dist": [], "yanked": False},
+               "urls": [{"packagetype": "bdist_wheel", "filename": "demo-1.1-py3-none-any.whl", "yanked": False}]}
+    db, registry = root.parent / "advisories.json", root.parent / "releases.json"
+    db.write_text(json.dumps([advisory]), encoding="utf-8")
+    registry.write_text(json.dumps([release]), encoding="utf-8")
+    output = root.parent / "output"
+
+    def verify(checkout, proposals, **config):
+        assert checkout == root and proposals == updates and not fake.calls
+        if outcome == "base_changed":
+            fake.base = OTHER
+        if outcome in ("base_changed", "passed"):
+            return run_checks(checkout, proposals, **config)
+        return {"status": outcome}
+
+    monkeypatch.setattr("scripts.isolated_tests.run_checks", verify)
+    argv = [str(root), "--advisories", str(db), "--releases", str(registry), "-o", str(output),
+            "--verify-image", "sha256:" + "a" * 64, "--github-draft"]
+    assert ci.main(argv) == code
+    summary = json.loads((output / "summary.json").read_bytes())
+    assert (root / FILE).read_bytes() == BEFORE and not summary["applied"]
+    assert TOKEN not in json.dumps(summary)
+    if outcome in {"failed", "blocked"}:
+        assert not fake.calls and "delivery" not in summary
+    else:
+        assert summary["delivery"] == json.loads((output / "delivery.json").read_bytes())
+        assert summary["delivery"]["status"] == ("blocked" if code else "created")
+        assert bool(fake.writes) == (code == 0)

@@ -1,10 +1,12 @@
 import logging
 import os
 import re
-from scripts.source_store import download_purl_source
+from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
-from urllib.parse import urlparse
+
+from scripts.source_store import download_purl_source
 
 logger = logging.getLogger(__name__)
 
@@ -97,16 +99,33 @@ def extract_functions_from_diff(diff_text: str) -> set[str]:
 
     return changed_functions
 
+
+def _source_provenance(purl, lib_dir, source_context, library_source):
+    """The CLI forwards both downloaded and overridden source directories."""
+    if not library_source:
+        return "pypi_versioned_sdist"
+    origins = []
+    for record in source_context.get("sources", []):
+        if record.get("purl") != purl or not record.get("source"):
+            continue
+        if Path(record["source"]).resolve() == Path(lib_dir):
+            origins.append(record.get("provenance"))
+    if not origins:
+        return "user_supplied_version"
+    if origins[0] in ("pypi_versioned_sdist", "user_supplied_version") and all(p == origins[0] for p in origins):
+        return origins[0]
+    return "unknown"
+
+
 def check_reachability(vuln_references, component_usage=None, project_call_graph=None,
                        purl=None, imports_data="data", *, project_dir=None,
                        dependency_sources=(), library_source=None, include_tests=False,
-                       use_cache=False, cve="", analysis_session=None, source_context=None):
+                       use_cache=False, cve="", analysis_session=None, source_context=None, entrypoints=()):
     """Find possible calls to patch-associated functions in versioned source.
 
     A changed function is a candidate, not a confirmed exploit sink. Unknown
     source, mapping or dispatch is preserved in all output formats.
     """
-    from pathlib import Path
     from scripts.python_graph import build_python_graph, capture_sources
     from scripts.patch_mapping import map_patch
     from scripts.reachability_result import result
@@ -114,6 +133,11 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
     import json
     from scripts.cache import make_context, get_cached_reachability, cache_reachability
     from packageurl import PackageURL
+
+    if isinstance(entrypoints, str):
+        entrypoints = (entrypoints,)
+    requested = sorted(set(entrypoints))
+    selection = {"mode": "all_first_party", "reasons": []}
 
     try:
         package = PackageURL.from_string(purl)
@@ -146,29 +170,52 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
                        for snapshot in snapshots],
         }
         source_context = source_context or {}
+        provenance = _source_provenance(purl, lib_dir, source_context, library_source)
+        context_summary = {k: source_context[k] for k in ("fingerprint", "complete", "issues", "manifest_path")
+                           if k in source_context}
         from scripts.vulnerability_models import load_catalog, annotate_mappings
         models, model_digest = load_catalog()
-        context = make_context(project_digest,
-                               [f"{link}:{patch_digests.get(link, 'unavailable')}" for link in links] + [source_context.get("fingerprint", ""), model_digest, hashlib.sha256(json.dumps(reference_discovery, sort_keys=True).encode()).hexdigest()],
-                               dependency_digests=dependency_digests,
+        # The same graph can serve different target roots, but their mappings
+        # and reported provenance cannot share a cached finding.
+        source_fingerprint = source_context.get("fingerprint")
+        if not source_fingerprint:
+            # Library callers may supply a partial manifest without a digest.
+            relevant = {k: v for k, v in source_context.items() if k != "manifest_path"}
+            source_fingerprint = hashlib.sha256(json.dumps(relevant, sort_keys=True, default=str).encode()).hexdigest()
+        references = [f"{link}:{patch_digests.get(link, 'unavailable')}" for link in links]
+        references.extend([
+            json.dumps(["target", lib_dir, provenance]),
+            source_fingerprint, model_digest,
+            hashlib.sha256(json.dumps(reference_discovery, sort_keys=True).encode()).hexdigest(),
+        ])
+        if requested:
+            references.append(json.dumps(["selected_entrypoints_v1", requested]))
+        context = make_context(project_digest, references, dependency_digests=dependency_digests,
                                include_tests=include_tests)
         graph_key = make_context(project_digest, [], dependency_digests=dependency_digests, include_tests=include_tests)
         if use_cache:
             cached = get_cached_reachability(purl, cve, context)
             if cached:
-                return {**cached, "cache_hit": True, "source_snapshot": source_snapshot_info}
+                return {**cached, "cache_hit": True, "source_snapshot": source_snapshot_info,
+                        "source_context": context_summary}
         build = lambda: build_python_graph(project_dir, dependency_sources=sources, include_tests=include_tests, source_snapshots=snapshots)
         graph = analysis_session.graph(graph_key, build) if analysis_session else build()
+        all_roots = graph
+        if requested:
+            from scripts.python_graph import select_entrypoints
+            graph, selection = select_entrypoints(graph, requested)
     except (ValueError, OSError, requests.RequestException) as exc:
         return result(reasons=["dependency_source_unavailable"], error=str(exc))
 
     reference_gaps = {issue["reason"] for issue in reference_discovery["issues"]}
+    entry_gaps = set(selection["reasons"])
     reports, paths, mappings, reasons, digests = {}, [], [], set(reference_gaps), {}
     speculative_paths = []
     from scripts.source_uncertainty import source_issue_scope
     blocking_source_issues, unrelated_source_issues = source_issue_scope(graph, source_context)
     inventory_gaps = {item["reason"] for item in blocking_source_issues}
     reasons.update(inventory_gaps)
+    reasons.update(entry_gaps)
     patch_evidence = []
     reviewed_targets = []
     for link in links:
@@ -184,13 +231,15 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
         reviewed_targets.extend(reviews)
         mappings.extend({**item, "reference": link} for item in mapped)
         reasons.update(mapping_gaps)
-        target_gaps = graph.gaps([item["symbol"] for item in mapped]) if mapped else graph.gaps()
+        target_gaps = set(graph.gaps([item["symbol"] for item in mapped]) if mapped else graph.gaps())
+        target_gaps.update(entry_gaps)
         reasons.update(target_gaps)
         chain = graph.path((item["symbol"] for item in mapped), include_speculative=False)
         possible_chain = graph.path(item["symbol"] for item in mapped) if not chain else []
         if possible_chain:
             speculative_paths.append(graph.evidence(possible_chain))
             reasons.add("speculative_callback_path")
+            target_gaps.add("speculative_callback_path")
         evidence = graph.evidence(chain) if chain else []
         if evidence:
             paths.append(evidence)
@@ -204,12 +253,15 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
     function_results = []
     for symbol in sorted({item["symbol"] for item in mappings}):
         chain = graph.path([symbol], include_speculative=False)
+        blockers = set(graph.gaps([symbol])) | inventory_gaps | entry_gaps
+        if not chain and graph.path([symbol]):
+            blockers.add("speculative_callback_path")
         function_results.append({"symbol": symbol,
             "target_kind": graph.symbols.get(symbol, {}).get("kind", "function"),
             "call_path_status": "found" if chain else "not_found",
-            "status": "reachable" if chain else "unknown" if graph.gaps([symbol]) or inventory_gaps else "no_path_found",
+            "status": "reachable" if chain else "unknown" if blockers else "no_path_found",
             "paths": [graph.evidence(chain)] if chain else [],
-            "blocking_reasons": sorted(set(graph.gaps([symbol])) | inventory_gaps),
+            "blocking_reasons": sorted(blockers),
             "vulnerability_evidence": sorted({m.get("vulnerability_evidence", "patch_candidate") for m in mappings if m["symbol"] == symbol}),
             "mapping_evidence": sorted({m.get("mapping_evidence", "unknown") for m in mappings if m["symbol"] == symbol}),
             "mapping_methods": sorted({m["method"] for m in mappings if m["symbol"] == symbol})})
@@ -233,6 +285,10 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
         graph.callback_models, "disposition", lambda item: item["callback"] in path_symbols and item["caller"] in path_symbols)
     dispatch_samples, dispatch_counts, dispatch_omitted = bounded_models(
         graph.dispatch_models, "basis", lambda item: item["method"] in path_symbols)
+    if requested:
+        broader = all_roots.path((item["symbol"] for item in mappings), include_speculative=False)
+        selection["path_found_from_any_project_root"] = bool(broader)
+        selection["outside_selected_roots_only"] = bool(broader) and not paths and not entry_gaps
     report = result(status, reasons=reasons, paths=paths, mappings=mappings,
                   call_path_status="found" if paths else "not_found" if mappings else "not_evaluated",
                   function_results=function_results, patch_evidence=patch_evidence,
@@ -245,13 +301,14 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
                   speculative_paths=speculative_paths,
                   blocking_source_issues=blocking_source_issues,
                   nonblocking_source_issues=unrelated_source_issues,
-                  source_context={k: source_context[k] for k in ("fingerprint", "complete", "issues", "manifest_path") if k in source_context},
+                  source_context=context_summary,
                   analysis_metrics=analysis_session.metrics() if analysis_session else {"graph_builds": 1, "graph_hits": 0},
                   diagnostic_counts=dict(counts), diagnostics_total=len(graph.diagnostics),
                   diagnostics_omitted=len(graph.diagnostics) - len(samples),
                   references=reports, reference_discovery=reference_discovery,
                   patch_sha256=digests, diagnostics=samples,
-                  scope="all_first_party_functions_and_module_code",
+                  scope="selected_first_party_entrypoints" if requested else "all_first_party_functions_and_module_code",
+                  entrypoints=selection,
                   target_kind="patch_associated_code_or_data" if any(m.get("target_kind") == "data" for m in mappings) else "patch_associated_function",
                   unsupported_changes=[{"file": item["file"], "change_kind": item.get("change_kind"),
                                         "outcome": item.get("outcome")} for item in patch_evidence
@@ -259,7 +316,7 @@ def check_reachability(vuln_references, component_usage=None, project_call_graph
                   vulnerability_mapping="candidate_from_fix_reference",
                   exploitability="not_assessed",
                   library_source=lib_dir,
-                  source_provenance="user_supplied_version" if library_source else "pypi_versioned_sdist",
+                  source_provenance=provenance,
                   limitations=["Static possible call paths; not proof of execution or exploitability.",
                                "No path found is scoped to the modeled calls, not a safety verdict."],
                   analyzed_modules=len(graph.modules), analyzed_functions=len(graph.symbols),

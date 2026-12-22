@@ -158,8 +158,12 @@ class DependencyPaths:
                 return result
             parent = self.previous[ref]
             alternatives = sorted(self.parents[ref] - {parent})
-            steps.append({"from": parent, "to": ref, "purl": self.components[ref]["purl"],
-                          "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)})
+            step = {"from": parent, "to": ref, "purl": self.components[ref]["purl"],
+                    "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)}
+            if self.provider == "maven-tree":
+                fields = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
+                step.update(scope=fields["depreach:scope"], optional=fields["depreach:optional"])
+            steps.append(step)
             ref = parent
         result.update(status="resolved", steps=steps[::-1])
         return result

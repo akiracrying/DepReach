@@ -71,6 +71,30 @@ def _count(items):
     return min(len(items), 10000) if isinstance(items, list) else None
 
 
+def _export_counts(instances, ecosystem):
+    """Only numeric summaries of the routes reproduced from project findings."""
+    roots, targets = set(), set()
+    scopes = Counter()
+    other_parents = 0
+    for row in instances:
+        if row["relationship"] == "unknown":
+            continue
+        if row["relationship"] == "transitive":
+            roots.add(row["root_dependency"])
+        if ecosystem == "maven":
+            scopes[row["scope"]] += 1
+        else:
+            targets.add(row["target"])
+        other_parents += int(row["review_other_parents"])
+    result = {"roots_to_review": min(len(roots), 10000),
+              "paths_with_other_parents": min(other_parents, 10000)}
+    if ecosystem == "maven":
+        result.update({k + "_paths": min(scopes[k], 10000) for k in ("compile", "provided", "runtime", "test")})
+    else:
+        result["restore_targets"] = min(len(targets), 128)
+    return result
+
+
 def _packet(project, action, proposal, item, risks, checks):
     """Build fresh facts. Never copy an input object, diagnostic, path or free text."""
     facts = []
@@ -79,7 +103,7 @@ def _packet(project, action, proposal, item, risks, checks):
         facts.append({"id": f"e{len(facts) + 1}", "kind": kind, "value": values})
 
     pkg = PackageURL.from_string(action["purl"])
-    if pkg.type not in ("pypi", "npm", "cargo", "golang") or not pkg.version:
+    if pkg.type not in ("pypi", "npm", "cargo", "golang", "maven", "nuget") or not pkg.version:
         raise ValueError("Invalid plan identity")
     add("candidate", ecosystem=pkg.type, installed_version=_version(pkg.version, pkg.type),
         candidate_version=_version(action.get("candidate_version"), pkg.type),
@@ -87,11 +111,14 @@ def _packet(project, action, proposal, item, risks, checks):
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
     add("inventory", provider=_choice(project.get("provider"), (
-            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod")),
+            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod",
+            "maven-tree", "nuget-assets", "maven", "nuget-xml", "nuget", "gradle")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
         plain_pin=pkg.type == "pypi" and isinstance(action.get("pin_preview"), dict),
         direct=relations["direct"], transitive=relations["transitive"], unknown=relations["unknown"])
+    if (pkg.type, project.get("provider")) in (("maven", "maven-tree"), ("nuget", "nuget-assets")):
+        add("build_export", **_export_counts(action["instances"], pkg.type))
     reasons = item.get("reasons", []) + [item.get("reason"), proposal.get("reason")]
     add("proposal", project_status=_choice(project.get("update"), (
             "not_requested", "no_changes", "incomplete_inputs", "incomplete_constraints", "blocked",
@@ -173,6 +200,7 @@ def _packets(root, limit):
         if plan["schema_version"] != 1 or plan["mode"] != "dry_run" or not isinstance(plan["actions"], list):
             raise ValueError("Invalid plan")
         packages = set(project["packages"])
+        build_actions = None
         proposal = _read(directory / "proposal.json", optional=True)
         actions = {a["purl"]: a for a in proposal.get("actions", []) if a.get("purl")}
         risks = defaultdict(list)
@@ -185,6 +213,19 @@ def _packets(root, limit):
             purl = action["purl"]
             if purl not in packages:
                 raise ValueError("Plan identity outside CI inventory")
+            if purl.startswith(("pkg:maven/", "pkg:nuget/")):
+                # Do not let an edited plan attribute a relationship, context or
+                # version hint to the original export without matching findings.
+                if build_actions is None:
+                    from scripts.remediation import build_plan
+                    findings = _read(directory / "findings.json")
+                    built = build_plan([f for f in findings if f["purl"].startswith(("pkg:maven/", "pkg:nuget/"))])
+                    build_actions = {a["purl"]: a for a in built["actions"]}
+                expected = build_actions.get(purl)
+                if not expected or any(expected[k] != action.get(k) for k in (
+                        "instances", "advisories", "candidate_version", "status")):
+                    raise ValueError("Build plan and findings disagree")
+                action = expected
             item = actions.get(purl, {})
             if "candidate_version" in item and item["candidate_version"] != action.get("candidate_version"):
                 pkg = PackageURL.from_string(purl)

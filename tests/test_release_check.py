@@ -1,4 +1,5 @@
 """In-memory fixture contents and mocked, read-only Git. Never create a tag."""
+import ast
 import base64
 import hashlib
 import io
@@ -23,7 +24,9 @@ BASE = "depreach-1.2.3"
 WHEEL, SDIST = BASE + "-py3-none-any.whl", BASE + ".tar.gz"
 INFO = BASE + ".dist-info/"
 METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
-_SCAN_MODULES = (
+_REQUIRED_MODULES = (
+    "action_pin", "build_paths", "mitigations", "release_check", "pnpm_lock", "python_graph", "python_environment",
+    "analysis_session", "bom", "cache", "composition_analysis", "dependency_sources", "detect_type", "reachability",
     "ci_data", "ci_diff", "ci_html", "scan_summary", "html_report", "sarif_report", "reachability_result",
     "discovery", "inventory", "polyglot", "python_locks", "remediation", "package_metadata", "update_db",
     "osv", "osv_batch", "maven_tree", "maven_version", "nuget_assets", "nuget_version",
@@ -31,33 +34,13 @@ _SCAN_MODULES = (
     "node_symbols", "javascript_syntax", "javascript_bindings", "javascript_values",
     "npm_inventory", "npm_constraints", "npm_paths", "npm_sources", "source_store",
 )
-FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "scripts/__init__.py": b"",
-         "scripts/vulnerability_models.json": b"[]",
-         "scripts/check_node.cjs": b"// synthetic", "scripts/checked_modules.py": b"pass",
-         "scripts/check_pnpm.cjs": b"// synthetic", "scripts/checked_pnpm.py": b"pass",
-         "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
-         **{f"scripts/{module}.py": b"pass" for module in
-            ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",
-             "action_pin", "ci_components", "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
-             "action_explain", "explain_html", *_SCAN_MODULES,
-             "hashed_pins", "hashed_fix", "python_fix",
-             "fleet", "fleet_sources", "fleet_html",
-             "pnpm_fix", "pnpm_changes", "pnpm_ci",
-             "npm_fix", "npm_parent", "npm_stable", "ci_proposals",
-             "python_reviewed", "python_wheel_sources", "python_witness",
-             "python_coverage", "python_covered_lines", "python_test_evidence",
-             "review_catalog", "pub_lock", "swift_lock",
-             "cargo_registry", "cargo_fix", "python_pin_graph",
-             "doctor_sources", "doctor",
-             "uv_contract", "uv_fix", "uv_resolver",
-             "offline_install", "offline_bundle", "wheelhouse",
-             "flag_control", "flag_rule", "flag_edit",
-             "ci_supply", "supply_diff", "npm_supply", "supply_explain",
-             "go_list", "go_graph", "go_releases",
-             "go_fix", "go_artifacts", "go_contract",
-             "migration", "python_migrate",
-             "demo_extended", "demo_report",
-             "risk", "risk_data", "risk_fetch")}}
+FILES = {
+    **{path: b"pass" for path in release_check._RUNTIME_FILES if path.endswith(".py")},
+    "depreach.py": b"raise AssertionError('must never import this')\n", "scripts/__init__.py": b"",
+    "scripts/vulnerability_models.json": b"[]",
+    "scripts/check_node.cjs": b"// synthetic", "scripts/check_pnpm.cjs": b"// synthetic",
+    "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
+}
 ARGS = ["--tag", TAG, "--sha", SHA, "--main-sha", SHA]
 
 
@@ -196,7 +179,28 @@ def test_unstamped_local_archives_are_valid_but_not_publishable(checkout, tmp_pa
         release_check.check_release(TAG, SHA, SHA, local)
 
 
-@pytest.mark.parametrize("module", ["action_pin", *_SCAN_MODULES])
+def test_required_runtime_covers_unconditional_local_imports():
+    """Parse only the checkout. Never read or import Python from a distribution."""
+    root = Path(__file__).resolve().parents[1]
+    required = release_check._RUNTIME_FILES
+    imports = set()
+    for path in sorted(required):
+        if not path.endswith(".py"):
+            continue
+        for node in ast.parse((root / path).read_bytes(), filename=path).body:
+            if isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module = ("scripts." if node.level == 1 else "") + (node.module or "")
+                if module in {"scripts", "scripts."}:
+                    imports.update("scripts." + alias.name for alias in node.names)
+                else:
+                    imports.add(module)
+    local = {name.replace(".", "/") + ".py" for name in imports if name.startswith("scripts.")}
+    assert not local - required
+
+
+@pytest.mark.parametrize("module", _REQUIRED_MODULES)
 def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, module):
     monkeypatch.delitem(FILES, f"scripts/{module}.py")
     wheel(tmp_path)

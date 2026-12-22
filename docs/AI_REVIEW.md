@@ -23,6 +23,11 @@ Inspect `entries[].body`. Evidence is restricted to structured fields from
 the plan, metadata checks, rescan, open risks and application tests. Requests
 exclude code, paths, package names, free-form descriptions, URLs and owners.
 Use the one-based project and action indices to locate an item locally.
+For Maven and NuGet, DepReach recomputes the plan evidence from the saved
+project findings. It refuses inconsistent advice before contacting a
+provider. The `build_export` evidence gives counts of direct dependencies
+above affected packages, alternate routes and Maven scopes or NuGet targets.
+Package and target names stay local. Keep both report files in trusted storage.
 To request opinions, supply a model available to your account, configure
 the provider credential, remove `--dry-run` and choose a new output file.
 

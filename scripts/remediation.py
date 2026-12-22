@@ -10,10 +10,12 @@ from packageurl import PackageURL
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from scripts import go_list
+from scripts import go_list, maven_tree, maven_version, nuget_assets, nuget_version
 from scripts.npm_paths import instance_ref
 
-PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/")
+_BUILD = {"maven": maven_version.key, "nuget": nuget_version.key}
+_BUILD_RELEASE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){0,3}")
+PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/", "pkg:maven/", "pkg:nuget/")
 
 # Exclude VDB's unfixed and not-affected sentinels. An affected range alone
 # (especially an inclusive bound) is never an instruction to upgrade.
@@ -26,9 +28,9 @@ def _identity(purl):
     if not isinstance(purl, str):
         raise ValueError("A versioned package URL is required")
     package = PackageURL.from_string(purl)
-    if (package.type not in {"pypi", "npm", "cargo", "golang"} or not package.version
+    if (package.type not in {"pypi", "npm", "cargo", "golang", *_BUILD} or not package.version
             or (package.type in {"pypi", "cargo"} and package.namespace)):
-        raise ValueError("A versioned PyPI, npm, Cargo or Go package URL is required")
+        raise ValueError("A versioned PyPI, npm, Cargo, Go, Maven or NuGet package URL is required")
     return package
 
 
@@ -78,6 +80,34 @@ def _go_hint(package, hint):
     return None
 
 
+def _build_key(package):
+    """Block known affected target aliases without merging different installed PURLs."""
+    try:
+        if package.type == "nuget" and not package.namespace:
+            name = nuget_assets._name(package.name)
+        elif (package.type == "maven" and package.namespace
+              and max(len(package.namespace), len(package.name)) <= 255
+              and maven_tree._valid_ids(package.namespace, package.name, "jar", "")):
+            name = package.name
+        else:
+            return None
+        return package.type, package.namespace, name, _BUILD[package.type](package.version)
+    except ValueError:
+        return None
+
+
+def _build_hint(package, hint):
+    if (package.qualifiers or package.subpath or not isinstance(hint, str)
+            or not _BUILD_RELEASE.fullmatch(hint)):
+        return None
+    current = _build_key(package)
+    compare = _BUILD[package.type]
+    target = compare(hint)
+    if current and target > current[-1] and target not in {compare("99.99.9"), compare("88.88.8")}:
+        return hint
+    return None
+
+
 def version_hint(purl, prefix, hint):
     """Filter advisory hints to newer, plain releases of the exact queried package."""
     try:
@@ -85,9 +115,11 @@ def version_hint(purl, prefix, hint):
         source = PackageURL.from_string(prefix)
         if source.version or _package_key(source) != _package_key(package):
             return None
-        if package.type == "golang":
+        if package.type in _BUILD or package.type == "golang":
             if package.to_string() != purl or source.to_string() != prefix:
                 return None
+            if package.type in _BUILD:
+                return _build_hint(package, hint)
             return _go_hint(package, hint)
     except (ValueError, TypeError):
         return None
@@ -222,6 +254,10 @@ def _pnpm_context(manifest, path, ref, purl):
 
 def _instances(rows, purl):
     """Identify each direct declaration to inspect, even for duplicate PURLs."""
+    if purl.startswith(("pkg:maven/", "pkg:nuget/")):
+        from scripts.build_paths import instances
+        yield from instances(rows, purl)
+        return
     if purl.startswith("pkg:golang/"):
         yield from _go_instances(rows, purl)
         return
@@ -314,6 +350,10 @@ def build_plan(findings, requirements=None):
     if not isinstance(findings, list):
         raise ValueError("Expected a JSON array of DepReach findings")
     groups = defaultdict(list)
+    evidence = defaultdict(list)
+    candidates = defaultdict(set)
+    incomplete = set()
+    affected_builds = set()
     for row in findings:
         if not isinstance(row, dict):
             raise ValueError("Invalid finding")
@@ -323,7 +363,23 @@ def build_plan(findings, requirements=None):
         for key in ("component_refs", "installation_paths", "dependency_paths", "vdb_fix_versions", "osv_fix_versions"):
             if not isinstance(row.get(key, []), list):
                 raise ValueError(f"{key} must be an array")
-        groups[_package_key(package), _version_key(package)].append(row)
+        group = _package_key(package), _version_key(package)
+        groups[group].append(row)
+        field = "osv_fix_versions" if row.get("source") == "osv" else "vdb_fix_versions"
+        prefix = group[0].to_string()
+        hints = {version_hint(row["purl"], prefix, v) for v in row.get(field, [])}
+        evidence[group].append({"id": row.get("cve"), field: sorted(hints - {None})})
+        # Compare advice across native aliases while retaining each spelling's
+        # own findings, targets and paths. Variants cannot grant update advice.
+        key = _build_key(package) if package.type in _BUILD else None
+        if key:
+            affected_builds.add(key)
+        if not key or package.qualifiers or package.subpath:
+            key = group
+            hints.discard(None)
+        if not hints or hints == {None}:
+            incomplete.add(key)
+        candidates[key].update(hints)
 
     pins = _pins(requirements) if requirements is not None else None
     hashed = None
@@ -331,37 +387,40 @@ def build_plan(findings, requirements=None):
         from scripts.hashed_pins import parse_hashed
         hashed = parse_hashed(requirements)
     actions = []
-    for (identity, _), rows in sorted(groups.items(), key=lambda pair: pair[1][0]["purl"]):
+    for group, rows in sorted(groups.items(), key=lambda pair: pair[1][0]["purl"]):
+        identity = group[0]
         purl = rows[0]["purl"]
         package = _identity(purl)
-        prefix = identity.to_string()
-        advisories = []
-        for row in rows:
-            field = "osv_fix_versions" if row.get("source") == "osv" else "vdb_fix_versions"
-            hints = {version_hint(purl, prefix, v) for v in row.get(field, [])}
-            advisories.append({"id": row.get("cve"), field: sorted(hints - {None})})
-        action = {"purl": purl, "advisories": advisories, "instances": list(_instances(rows, purl)),
+        key = group
+        if package.type in _BUILD and not package.qualifiers and not package.subpath:
+            key = _build_key(package) or group
+        action = {"purl": purl, "advisories": evidence[group], "instances": list(_instances(rows, purl)),
                   "candidate_version": None, "verification": "not_run"}
         actions.append(action)
-        options = [a.get("vdb_fix_versions", a.get("osv_fix_versions")) for a in advisories]
-        if not all(options):
+        if key in incomplete:
             action.update(status="no_version_evidence",
                           next_action="Review the advisory and documented mitigations. Track upstream and rescan.")
             continue
-        candidates = {hint for values in options for hint in values}
-        if len(candidates) != 1:
+        if len(candidates[key]) != 1:
             action.update(status="conflicting_versions",
                           next_action="Reconcile release branches and advisories before changing a pin.")
             continue
-        candidate = candidates.pop()
+        candidate, = candidates[key]
         target = Version(candidate) if package.type == "pypi" else candidate
-        if (identity, target) in groups or (package.type == "golang" and (identity, candidate[1:]) in groups):
+        if ((identity, target) in groups or (package.type == "golang" and (identity, candidate[1:]) in groups)
+                or (package.type in _BUILD and _build_key(package._replace(version=candidate)) in affected_builds)):
             action.update(status="candidate_has_findings",
                           next_action="Review the findings for this target version before considering it.")
             continue
         action.update(status="review_candidate", candidate_version=candidate,
                       next_action="Verify the release and constraints, re-resolve, run tests and rescan every instance.")
-        if package.type == "golang":
+        if package.type in _BUILD:
+            transitive = any(i["relationship"] == "transitive" for i in action["instances"])
+            check = ("Review updates to each direct parent that selects this version." if transitive
+                     else "Check the declared versions and dependency constraints.")
+            action["next_action"] = (check + " Verify the release, resolve in a trusted build, run tests, "
+                                     "refresh the dependency export and rescan every context.")
+        elif package.type == "golang":
             action["next_action"] = ("Recheck the selected Go build list and verify the release. "
                                      "Update go.mod and go.sum in a trusted build, run tests, "
                                      "re-export the dependency graph and rescan.")

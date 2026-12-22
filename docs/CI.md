@@ -409,6 +409,11 @@ on the affected dependency paths. A `watch` recheck reuses validated
 target identities and connected Maven paths. It cannot confirm that a
 later build used the same inputs.
 
+The [review plan](AUTOFIX.md#maven-and-nuget-review-plans) names a direct
+dependency to check when the path supports that conclusion. Look in
+`project-NNNN/plan.json` for scope, target, alternate parents and reasons
+to withhold a version hint. A hint alone leaves the risk open.
+
 Each export is an independent input alongside any discovered declarations
 and locks. A stale export cannot suppress their findings. A version
 recorded in more than one input can produce more than one finding.

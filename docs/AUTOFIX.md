@@ -5,6 +5,33 @@ iteration reads a saved DepReach findings array and produces a **review plan**.
 It does not contact a registry, run project commands, edit packages, open PRs
 or mark findings resolved. AI credentials are unnecessary.
 
+## Maven and NuGet review plans
+
+Run `depreach ci . -o reports/build-review` or replay a saved findings
+array with `depreach fix --dry-run -i reports/build-review/findings.json
+-o reports/review-plan.json`. Look at each action's `instances`.
+For a [build export](CI.md#maven-and-nuget-build-exports), `root_dependency`
+is the first dependency on a validated path. A transitive package may have
+other parents. Check `review_other_parents` and the original graph. Review
+each Maven scope and each NuGet framework or runtime separately. A broken
+path, a missing context, or a declaration alone leaves the relationship
+unknown. A Maven occurrence that needs a sibling ordinal beyond the first
+also stays unknown because the path alone cannot establish that ordering.
+
+A version hint requires a plain package identity and a newer numeric
+release with one to four parts. The plan compares the installed version
+in its ecosystem, including supported prereleases. Every finding for a
+native-equivalent installed version in the plan must support one identical
+release spelling. An existing finding on an equivalent target blocks that
+hint, including `1.2.4.Final` in Maven and `1.2.4.0` for NuGet `1.2.4`.
+The source can omit hints. Only supplied evidence is compared.
+
+CI plans are per input. A replay over the combined findings can also
+detect conflicting advice across inputs. Neither checks the registry,
+modifies project files nor proves compatibility. Review the direct
+dependency, resolve in a trusted build, run tests, refresh the export
+and rescan. The risk remains open until reassessed.
+
 ## Go module update plans
 
 For `go.mod` and a [captured package list](CI.md#go-package-imports),

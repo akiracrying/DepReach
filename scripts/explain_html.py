@@ -71,6 +71,8 @@ footer{margin:20px 0;color:var(--muted);font-size:14px}
 _FACTS = {
     "candidate": ("Update candidate", "ecosystem installed_version candidate_version plan_status advisory_count"),
     "inventory": ("Inventory", "provider completeness lookup_gaps inventory_gaps plain_pin direct transitive unknown"),
+    "build_export": ("Build export", "roots_to_review paths_with_other_parents restore_targets compile_paths "
+                     "runtime_paths provided_paths test_paths"),
     "proposal": ("Proposal", "project_status action_status blockers eligible_for_staging"),
     "open_risks": ("Open risks", "count fix_statuses mitigations"),
     "project_batch_rescan": ("Project rescan", "status removed_count remaining_count"),
@@ -85,6 +87,8 @@ _FACTS = {
     "supply_policy": ("Supply chain policy", "enabled triggered"),
 }
 _LABELS = {
+    "nuget": "NuGet", "maven-tree": "Maven dependency tree", "nuget-assets": "NuGet restore assets",
+    "nuget-xml": "NuGet declarations", "roots_to_review": "Direct dependencies above affected packages",
     "pypi": "PyPI", "golang": "Go", "gomod": "go.mod", "go-list": "go list", "npm": "npm",
     "integrity_removed": "Strong integrity no longer confirmed", "install_script_added": "Install script added",
     "kind": "Change", "plain_pin": "Exact Python pin", "unknown": "Unknown", "fix_statuses": "Fix status",

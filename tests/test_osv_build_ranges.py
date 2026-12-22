@@ -168,8 +168,12 @@ def test_ci_and_watch_report_hints_without_authorizing_writes(tmp_path, ecosyste
     folder = out / project["artifacts"]
     risks = read(folder / "open-risks.json")
     assert {r["purl"] for r in risks} == {leaf, parent}
-    assert all(r["status"] == "open" and r["candidate_version"] is None for r in risks)
-    assert not read(folder / "plan.json")["actions"] and not (folder / "proposal.json").exists()
+    assert {(r["purl"], r["status"], r["candidate_version"]) for r in risks} == {
+        (leaf, "open", "1.2.4"), (parent, "open", "2.0.1")}
+    assert {(a["purl"], a["status"], a["verification"], a["candidate_version"])
+            for a in read(folder / "plan.json")["actions"]} == {
+        (leaf, "review_candidate", "not_run", "1.2.4"), (parent, "review_candidate", "not_run", "2.0.1")
+    } and not (folder / "proposal.json").exists()
 
     root.rename(tmp_path / "removed")
     revised = _advisory(ecosystem, interval(("introduced", "0"), ("fixed", "1.2.4-RC1")))

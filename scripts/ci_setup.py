@@ -44,6 +44,8 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.cargo_draft is not None:
+        args.draft_image = args.cargo_draft
     if args.fail_on_kev and not args.fetch_kev:
         parser.error("--fail-on-kev in a generated workflow requires --fetch-kev")
     if args.risk_max_age_days is not None and not 0 <= args.risk_max_age_days <= 3650:
@@ -105,6 +107,8 @@ def _github(args):
     checkout = {"uses": _CHECKOUT, "with": {"persist-credentials": False}}
     if args.draft_image:
         registry = {"allow-pypi": "true", "allow-npm": "true"}
+        if args.cargo_draft:
+            registry = {"allow-cargo": "true"}
         if args.python_draft:
             registry = {"allow-pypi": "true", "verify-python": args.python_draft, "download-wheels": "true"}
         if args.node_draft:
@@ -125,7 +129,7 @@ def _github(args):
                      "run": '[[ "$CHECK_IMAGE" =~ ^[a-z0-9._:/-]+@sha256:[a-f0-9]{64}$ ]]\n'
                             'docker pull "$CHECK_IMAGE"\n'},
                     {"uses": action, "with": {**policy, **registry,
-                                               "search-alternatives": "true",
+                                               **({} if args.cargo_draft else {"search-alternatives": "true"}),
                                                "verify-image": "${{ env.CHECK_IMAGE }}", "github-draft": "true",
                                                "github-token": "${{ github.token }}"}},
                 ],
@@ -252,6 +256,8 @@ def main(argv=None):
                         help="Include a daily 05:17 UTC trigger for the full scan or separate draft workflow")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
+    mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "
+                      "write permissions and a reviewed Cargo checker image pinned by registry digest.")
     mode.add_argument("--draft-image", help="Manual GitHub draft delivery only. Enables registry lookups and "
                       "write permissions. Requires a reviewed checker image pinned by registry digest.")
     mode.add_argument("--python-draft", choices=("unittest", "pytest"),

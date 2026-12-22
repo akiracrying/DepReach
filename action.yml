@@ -46,6 +46,9 @@ inputs:
   allow-npm:
     description: Query the npm registry for release metadata to propose lock updates.
     default: 'false'
+  allow-cargo:
+    description: Send crate names to index.crates.io to check Cargo.lock updates.
+    default: 'false'
   node-version:
     description: Exact Node.js version for npm engines constraints.
     default: ''
@@ -117,6 +120,7 @@ runs:
         NEW_ONLY: ${{ inputs.new-only }}
         ALLOW_PYPI: ${{ inputs.allow-pypi }}
         ALLOW_NPM: ${{ inputs.allow-npm }}
+        ALLOW_CARGO: ${{ inputs.allow-cargo }}
         NODE_VERSION: ${{ inputs.node-version }}
         TARGET_OS: ${{ inputs.target-os }}
         TARGET_CPU: ${{ inputs.target-cpu }}
@@ -152,7 +156,7 @@ runs:
         args = ["--fail-on", config["FAIL_ON"]]
         for key in ("REQUIRE_COMPLETE", "OMIT_DEV", "NEW_ONLY", "ALLOW_PYPI", "ALLOW_NPM", "REQUEST_DRAFT",
                     "SEARCH_ALTERNATIVES", "DOWNLOAD_WHEELS", "VERIFY_NODE", "DOWNLOAD_NPM_ARCHIVES",
-                    "FETCH_KEV", "FETCH_EPSS", "FAIL_ON_KEV"):
+                    "FETCH_KEV", "FETCH_EPSS", "FAIL_ON_KEV", "ALLOW_CARGO"):
             if config[key] not in ("true", "false"):
                 block("Expected a boolean action input.")
             if config[key] == "true" and key != "REQUEST_DRAFT":
@@ -174,6 +178,10 @@ runs:
         registry = config["ALLOW_PYPI"] == "true" or config["ALLOW_NPM"] == "true"
         if config["SEARCH_ALTERNATIVES"] == "true" and not registry:
             block("Alternative release search requires an explicitly enabled registry.")
+        if config["ALLOW_CARGO"] == "true":
+            if config["VERIFY_NODE"] == "true" or config["VERIFY_PYTHON"]:
+                block("Cargo proposals require a dedicated verification image for checks.")
+            registry = True
         event = config.get("GITHUB_EVENT_NAME", "")
         image = config["VERIFY_IMAGE"]
         for key in ("NODE_VERSION", "TARGET_OS", "TARGET_CPU", "LIBC"):

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts import npm_fix, python_fix
-from scripts.discovery import check_path, load_inventory
+from scripts.discovery import cargo_file, check_path, load_inventory
 from scripts.scan_summary import write_json
 
 
@@ -73,10 +73,12 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
     changes = {a["purl"]: a["target_purl"] for a in evidence["actions"] if a["status"] == "proposed"}
     proposed = Counter(c["purl"] for c in after["components"])
     expected = Counter(changes.get(c["purl"], c["purl"]) for c in before["components"])
+    allowed = {"cargo_features_and_target_unknown"} if coverage["provider"] == "cargo" else {
+        "transitive_closure_not_established"}
     if (not changes or proposed != expected or set(changes) & set(proposed)
-            or set(coverage["reasons"]) - {"transitive_closure_not_established"}):
+            or set(coverage["reasons"]) - allowed):
         raise ValueError("Unexpected update scope")
-    if coverage["provider"] == "npm":
+    if coverage["provider"] in {"npm", "cargo"}:
         by_ref = {c["bom-ref"]: c["purl"] for c in after["components"]}
         if any(by_ref.get(c["bom-ref"]) != changes.get(c["purl"], c["purl"]) for c in before["components"]):
             raise ValueError("Unexpected installation change")
@@ -95,22 +97,31 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
 
 def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options, provider, registries,
             *, candidates=None, python_checker=False, require_checks=False):
-    npm = inventory["provider"] == "npm"
-    registry = registries["npm" if npm else "pypi"]
-    if data is None or registry.info["mode"] == "disabled":
+    npm, cargo = inventory["provider"] == "npm", inventory["provider"] == "cargo"
+    registry = registries.get("cargo" if cargo else "npm" if npm else "pypi")
+    if (data is None and not cargo) or not registry or registry.info["mode"] == "disabled":
         return "not_requested", None
-    if gaps or set(inventory["reasons"]) - {"transitive_closure_not_established"}:
+    allowed = {"cargo_features_and_target_unknown"} if cargo else {"transitive_closure_not_established"}
+    if gaps or set(inventory["reasons"]) - allowed or (cargo and not inventory.get("manifest_sha256")):
         return "incomplete_inputs", None
     lookups = {"lookup_release": registry.lookup, "lookup_findings": provider.checked}
-    if npm:
+    if cargo:
+        from scripts import cargo_fix
+        raw, manifest = cargo_file(path), cargo_file(path.with_name("Cargo.toml"), 1024 * 1024)
+        if (hashlib.sha256(raw).hexdigest() != inventory["input_sha256"]
+                or hashlib.sha256(manifest).hexdigest() != inventory["manifest_sha256"]):
+            raise ValueError("Cargo inputs changed before verification")
+        updated, evidence = cargo_fix.propose_updates(raw, manifest, plan, **lookups)
+    elif npm:
         raw = path.read_bytes()
         direct = npm_fix.propose_updates(data, raw, plan, **lookups,
                                          node_version=options["node_version"], libc=options["libc"])
     else:
         raw = data
         direct = python_fix.propose_updates(raw, plan, **lookups, python_version=options["python_version"])
-    updated, evidence = _alternatives(raw, data, plan, options, provider, registry, direct,
-                                      npm=npm, candidates=candidates)
+    if not cargo:
+        updated, evidence = _alternatives(raw, data, plan, options, provider, registry, direct,
+                                          npm=npm, candidates=candidates)
     status = evidence["status"]
     evidence["project_tests"] = "not_run"
     constraints = evidence.get("constraints", {})

@@ -76,7 +76,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
         review = args.python_review.attach(path, inventory, bom, data, rows)
     if provider.info.get("update") == "failed":
         gaps.append("database_refresh_failed")
-    actionable = [r for r in rows if r["purl"].startswith(("pkg:pypi/", "pkg:npm/"))]
+    actionable = [r for r in rows if r["purl"].startswith(("pkg:pypi/", "pkg:npm/", "pkg:cargo/"))]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
     write_json(directory / "findings.json", rows)
@@ -85,7 +85,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy):
     try:
         status, proposal = prepare(path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
                                    releases, candidates=args.candidate_search,
-                                   require_checks=bool(args.verify_image),
+                                   require_checks=bool(args.verify_image or args.python_migration),
                                    python_checker=bool(args.verify_python and path == args.root.absolute() / "requirements.txt"))
     except Exception as exc:
         # Preserve positive matches even if the release service or rescan failed.
@@ -195,6 +195,7 @@ def _summarize(report, rows, args, *, diff=None):
         report.update(status="error", coverage="unknown", exit_code=4)
     elif (not report["versions_checked"] or (gaps and args.require_complete) or risk_incomplete
           or report.get("verification") in ("failed", "blocked")
+          or report.get("migration", {}).get("status") == "blocked"
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
     elif report["policy"]["triggered"] or kev_triggered:
@@ -215,6 +216,9 @@ def _markdown(report):
              "", "View summary.json for paths, gaps and project artifacts."]
     if report["applied"]:
         lines += ["", f"Changed {len(report['applied'])} file(s) in the checkout. Findings refer to the original files."]
+    if migration := report.get("migration"):
+        lines += ["", f"Python API migration · {migration['status']} · {len(migration['edits'])} call edits",
+                  "See migration.json for the version pair, source digests and edit coordinates."]
     if checks := report.get("python_checks") or report.get("node_checks"):
         lines += ["", f"Verified the same {checks['tests']} tests with {checks['profile']} in both copies."]
     if report.get("verification") in ("failed", "blocked"):
@@ -270,6 +274,8 @@ def _record_verification(report, output, root, proposals):
     projects = {p["manifest"]: p for p in report["projects"]}
     passed = report["verification"] == "passed"
     for path, before, after in proposals:
+        if path.suffix == ".py" and report.get("migration", {}).get("file") == path.name and path.parent == root:
+            continue
         project = projects[path.relative_to(root).as_posix()]
         artifact = output / project["artifacts"] / "proposal.json"
         data, _ = _document(artifact)
@@ -297,13 +303,17 @@ def _run(args, root, output):
     stage = "discovery"
     try:
         skip = {p.absolute() for p in (output, args.advisories, args.releases, args.npm_releases, args.mitigations,
-                                      args.kev, args.epss) if p}
+                                      args.kev, args.epss, args.cargo_releases) if p}
         if args.base_root:
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
         stage = "risk"
         args.signals = risk.load(args)
+        if args.python_migration:
+            stage = "migration_rule"
+            from scripts import migration
+            recipe = migration.load_rule(args.python_migration, (root, args.base_root))
         if inputs or args.base_root:
             if args.npm_reviewed_targets:
                 stage = "reviewed_targets"
@@ -325,6 +335,9 @@ def _run(args, root, output):
             stage = "releases"
             releases = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
                         "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
+            if args.cargo_releases or args.allow_cargo:
+                from scripts.cargo_registry import CargoReleases
+                releases["cargo"] = CargoReleases(snapshot=args.cargo_releases, network=args.allow_cargo)
             rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
         stage = "export"
         write_json(output / "findings.json", rows)
@@ -349,12 +362,18 @@ def _run(args, root, output):
             diff = compare_runs({"summary": base_report, "findings": base_rows},
                                 {"summary": report, "findings": rows}, same_run=True)
             write_json(output / "diff.json", diff)
+        regression = None
+        if args.python_migration:
+            stage = "migration"
+            regression = migration.prepare(root, output, report, proposals, recipe)
         _summarize(report, rows, args, diff=diff)
         if args.verify_image and proposals and report["exit_code"] == 0:
             stage = "verification"
             from scripts.isolated_tests import confirm, run_checks
             _check_inputs(root, skip, report, args)
             checks = dict(image=args.verify_image, timeout=args.verify_timeout, exclude=skip)
+            if regression is not None:
+                checks.update(regression=regression)
             if args.verify_python:
                 checks.update(python_profile=args.verify_python, lookup_release=releases["pypi"].lookup,
                               wheelhouse=args.wheelhouse, download=args.download_wheels)
@@ -365,7 +384,10 @@ def _run(args, root, output):
             tests = run_checks(root, proposals, **checks)
             if tests.get("status") == "passed":
                 verified = confirm(root, proposals, tests, **checks)
-                if not verified or tuple(proposals) != expected:
+                bound = regression is None or all(
+                    entry.get("regression_sha256") == report["migration"]["regression_sha256"]
+                    for entry in (tests, tests.get("before", {}), tests.get("after", {})))
+                if not verified or tuple(proposals) != expected or not bound:
                     tests = {"status": "blocked", "reasons": ["unconfirmed_verification_inputs"]}
                 else:
                     report["verified_inputs"] = verified
@@ -381,6 +403,8 @@ def _run(args, root, output):
                     for reason in field.get("reasons", [])
                     if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)})[:8]
             write_json(output / "verification.json", tests)
+            if args.python_migration:
+                migration.record(output, report, tests)
             _record_verification(report, output, root, expected)
             _summarize(report, rows, args, diff=diff)
         if (any(p.get("update") == "requires_wheel_validation" for p in report["projects"])
@@ -388,6 +412,8 @@ def _run(args, root, output):
             raise ValueError("Unverified wheel constraints")
         if args.apply and proposals and report["exit_code"] == 0:
             stage = "apply"
+            if args.python_migration and report["migration"]["status"] != "verified":
+                raise ValueError("Unverified migration")
             _check_inputs(root, skip, report, args)
             apply_updates(proposals)
             report["applied"] = [p.relative_to(root).as_posix() for p, _, _ in proposals]
@@ -431,6 +457,9 @@ def main(argv=None):
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata for v3 leaf updates")
     npm.add_argument("--allow-npm", action="store_true", help="Send npm names and versions to registry.npmjs.org")
+    cargo = parser.add_mutually_exclusive_group()
+    cargo.add_argument("--cargo-releases", type=Path, help="Local JSON array of crates.io sparse index records")
+    cargo.add_argument("--allow-cargo", action="store_true", help="Send crate names to index.crates.io")
     parser.add_argument("--search-alternatives", action="store_true",
                         help="Look up alternative releases and npm parents at explicitly enabled registries")
     delivery = parser.add_mutually_exclusive_group()
@@ -459,6 +488,8 @@ def main(argv=None):
     parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
     parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
+    parser.add_argument("--python-migration", type=Path,
+                        help="External reviewed Python rename rule and regression case. Writing requires --verify-python")
     parser.add_argument("--python-wheel-cache", type=Path, help="External wheel cache for static analysis only")
     parser.add_argument("--python-entrypoint", action="append", default=[], metavar="MODULE.FUNCTION",
                         help="Python function in each pinned requirements project, repeatable")
@@ -472,6 +503,13 @@ def main(argv=None):
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
     args = parser.parse_args(argv)
     risk.validate(parser, args)
+    if args.python_migration:
+        if args.github_draft or args.verify_node or (args.verify_image and not args.verify_python):
+            parser.error("--python-migration supports local preview or built-in Python checks only")
+        if args.apply and not args.verify_python:
+            parser.error("Applying a --python-migration requires --verify-python")
+        if not (args.releases or args.allow_pypi):
+            parser.error("--python-migration requires --releases or --allow-pypi")
     if args.python_version is None:
         args.python_version = "3.11" if args.verify_python else platform.python_version()
     if args.verify_python:
@@ -528,9 +566,14 @@ def main(argv=None):
             parser.error(str(exc))
     if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):
         parser.error("--offline cannot contact OSV, npm or PyPI")
+    if args.offline and args.allow_cargo:
+        parser.error("--offline is incompatible with --allow-cargo")
+    if (args.cargo_releases or args.allow_cargo) and (args.verify_python or args.verify_node):
+        parser.error("Use a dedicated --verify-image for Cargo checks")
     if args.github_draft and (not args.verify_image or args.offline or args.omit_dev or args.base_root):
         parser.error("--github-draft requires --verify-image and a full online default-branch scan")
-    if (args.apply or args.verify_image) and not (args.releases or args.allow_pypi or args.npm_releases or args.allow_npm):
+    if (args.apply or args.verify_image) and not (args.releases or args.allow_pypi or args.npm_releases
+                                                 or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")
     if not 1 <= args.verify_timeout <= 3600:
         parser.error("Expected --verify-timeout between 1 and 3600")

@@ -109,7 +109,7 @@ jobs:
           depreach --help
           depreach inventory --help
           depreach init --help
-          depreach demo --output demo
+          depreach demo --extended --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
           echo '[]' > empty.json
           depreach fix --dry-run -i empty.json

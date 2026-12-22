@@ -178,7 +178,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `npm-shrinkwrap.json` or `package-lock.json` v2/v3 with `package.json` | Installation locations, declared and alternate parents, supported semver ranges, peer and platform constraints. Shrinkwrap takes precedence |
 | `pnpm-lock.yaml` v9 | Importers, versioned snapshots, peer contexts and recorded edges |
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
-| `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges |
+| `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Transitive parents remain unknown |
 | `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps |
@@ -256,6 +256,7 @@ requested extras. Review those gaps before using the results. A separate
 | `--offline` | No refresh or live package lookups. The local VDB must be usable unless a snapshot is supplied |
 | `--advisories FILE` | One [OSV record](https://ossf.github.io/osv-schema/), an array of records or a complete `{"vulns":[...]}` response. A snapshot only covers data supplied by its producer |
 | `--source osv` | Sends package ecosystems, names and versions to the [OSV query API](https://google.github.io/osv.dev/post-v1-query/). Multiple pending lookups use [querybatch](https://google.github.io/osv.dev/post-v1-querybatch/) with up to 100 queries per request. Details are checked against the returned IDs and modification times |
+| `--cargo-releases FILE` or `--allow-cargo` | JSON array of crates.io sparse index entries or permission to send crate names to `index.crates.io` for lock update proposals. The action input is `allow-cargo` |
 | `--releases FILE` or `--allow-pypi` | A local document or array of [PyPI version responses](https://docs.pypi.org/api/json/), or permission to look up package names and versions online |
 | `--npm-releases FILE` or `--allow-npm` | A local document or array of [npm version responses](https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md), or permission to query the public npm registry |
 

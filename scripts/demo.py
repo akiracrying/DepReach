@@ -60,6 +60,7 @@ def _fixture(root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach demo", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--extended", action="store_true", help="Include Cargo, Python API migration and an HTML overview")
     parser.add_argument("--output", "-o", type=Path, required=True, help="A new directory for the example and reports")
     args = parser.parse_args(argv)
     root = args.output.absolute()
@@ -88,7 +89,16 @@ def main(argv=None):
                and [e["kind"] for e in events] == ["new_advisory"])
     print(f"Demo | {before['findings']} initial findings | {len(before['applied'])} files updated | "
           f"{after['findings']} still open | {len(events)} new watch events")
-    return 0 if success else 4
+    if not success:
+        return 4
+    if args.extended:
+        from scripts.demo_extended import run
+        from scripts.demo_report import write_overview
+        if status := run(root):
+            return status
+        write_overview(root)
+        print("Open " + ascii(str(root / "index.html")))
+    return 0
 
 
 if __name__ == "__main__":

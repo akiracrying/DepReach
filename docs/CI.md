@@ -400,6 +400,60 @@ Inspect `mitigation-control.json` alongside the project's `open-risks.json`.
 The control can change application behavior. It never suppresses a finding
 or overrides an exit policy.
 
+## Review npm lock changes before a CVE
+
+Compare the proposed checkout against a separately checked out, trusted
+base revision. Use the same target settings for both. With `--base-root`,
+DepReach compares active npm lock entries and writes `supply-chain.json`
+when an npm lock was read. No archive is downloaded to make this comparison.
+
+```bash
+depreach ci proposed --base-root trusted-base --offline \
+  --advisories trusted/osv.json --fail-on-supply-chain -o reports/review
+```
+
+| Change | What to check |
+|---|---|
+| `integrity_changed` | The same version now allows a different set of digests under a common strong algorithm. Compare against an independently trusted artifact. |
+| `integrity_removed` | A strong digest is no longer confirmed for the same version. Restore a verified integrity declaration. |
+| `source_changed` | The registry origin changed for a package at the same location, or a particular version points to a different tarball. Check the mirror and its provenance. |
+| `install_script_added` | A new installation declares a script or the flag appeared on an existing installation. Inspect the package's install hooks before permitting execution. |
+
+These are observations about [npm lock metadata](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/).
+They cannot prove that the configured registry served those bytes or
+that a script ran. They are separate from bulletin matches, SARIF and
+the severity threshold. A routine version change can change the tarball
+name and digest without raising an integrity event.
+
+The comparison pairs directories, honoring `npm-shrinkwrap.json` over
+`package-lock.json` (versions 2 and 3). It compares package names and
+installation locations. A moved or additional copy can use the same
+version's unambiguous earlier digest or source. An install script on a
+new path counts as new even after a move. Different hash algorithms
+without a comparable digest leave a gap. The comparison omits credentials,
+URL queries and fragments. Redaction, missing strong integrity, local or
+bundled sources, unsupported entries, unresolved dependency edges and
+limits can make coverage partial. Inspect `projects[].gaps`.
+
+The change gate is off by default. With `--fail-on-supply-chain`, a
+change returns 1. Incomplete comparison or a missing npm inventory
+returns 3 even when events were found. Input and export errors take
+precedence. DepReach still reports changes if no advisory matches.
+Use [the optional explanation command](AI_REVIEW.md#explain-an-npm-lock-change)
+to preview the facts a model would see.
+
+For GitHub pull requests, generate a read-only comparison with a pinned
+action. Review the YAML before adding `--write`.
+
+```bash
+depreach init . --action-sha "$DEPREACH_ACTION_SHA" --fail-on-supply-chain --fail-on high
+```
+
+The action input `fail-on-supply-chain: 'true'` requires `base-root`.
+The generator keeps this gate in the pull request job. Use `--new-only`
+to also restrict the severity policy to new findings. Daily, manual and
+draft jobs without a base do not inherit the change gate.
+
 ## Recheck without a checkout
 
 ```bash

@@ -46,6 +46,9 @@ def _image(value):
 def _validate(parser, args):
     if args.cargo_draft is not None:
         args.draft_image = args.cargo_draft
+    if args.fail_on_supply_chain and (args.platform != "github" or args.draft_image is not None
+                                      or args.node_draft or args.python_draft):
+        parser.error("--fail-on-supply-chain requires a read-only GitHub pull request workflow.")
     if args.python_version is not None:
         if not re.fullmatch(r"[1-9]\.[0-9]{1,2}(?:\.[0-9]{1,3})?", args.python_version):
             parser.error("Expected a numeric Python version.")
@@ -153,7 +156,12 @@ def _github(args):
             }},
         }
     steps = [checkout]
-    if args.new_only:
+    if args.new_only or args.fail_on_supply_chain:
+        comparison = {**policy, "base-root": "${{ github.workspace }}/.depreach-base"}
+        if args.new_only:
+            comparison["new-only"] = "true"
+        if args.fail_on_supply_chain:
+            comparison["fail-on-supply-chain"] = "true"
         # checkout can clean an existing destination. Never let a PR choose
         # that destination via a tracked directory or a dangling symlink.
         steps.extend([
@@ -163,8 +171,7 @@ def _github(args):
             {"uses": _CHECKOUT, "if": _PR,
              "with": {"ref": "${{ github.event.pull_request.base.sha }}", "path": ".depreach-base",
                       "persist-credentials": False}},
-            {"uses": action, "if": _PR, "with": {**policy, "base-root": "${{ github.workspace }}/.depreach-base",
-                                                  "new-only": "true"}},
+            {"uses": action, "if": _PR, "with": comparison},
             {"uses": action, "if": trusted, "with": policy},
         ])
     else:
@@ -229,6 +236,7 @@ def _workflows(args, root, included):
     update.fail_on = "never"
     update.fail_on_kev = False
     update.new_only = False
+    update.fail_on_supply_chain = False
     if profile == "node:test":
         update.node_draft, update.draft_image = True, NODE_IMAGE
         scan.node_target = {"node-version": NODE_VERSION, "target-os": "linux",
@@ -262,6 +270,8 @@ def main(argv=None):
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
+    parser.add_argument("--fail-on-supply-chain", action="store_true",
+                        help="Block npm integrity, source or install script changes in GitHub pull requests")
     parser.add_argument("--fetch-kev", action="store_true", help="Download the CISA KEV file in the generated job")
     parser.add_argument("--fetch-epss", action="store_true", help="Download the FIRST EPSS file in the generated job")
     parser.add_argument("--fail-on-kev", action="store_true", help="Block KEV matches in the scan job")

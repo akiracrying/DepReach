@@ -192,6 +192,43 @@ def test_comparison_inputs_remain_single_arguments(runner, monkeypatch):
     assert command[command.index("--base-root") + 1] == base
 
 
+def test_supply_gate_defaults_off_even_if_environment_key_is_absent(runner, monkeypatch):
+    assert SPEC["inputs"]["fail-on-supply-chain"]["default"] == "false"
+    monkeypatch.delenv("FAIL_ON_SUPPLY_CHAIN")
+    monkeypatch.setenv("BASE_ROOT", str(runner / "base"))
+    command, _ = run_step(monkeypatch)
+    assert "--base-root" in command and "--fail-on-supply-chain" not in command
+
+
+@pytest.mark.parametrize("event", ["pull_request", "schedule", "workflow_dispatch"])
+def test_supply_gate_with_explicit_base_is_read_only(runner, event, monkeypatch):
+    base = str(runner / "base $(ignored)")
+    monkeypatch.setenv("BASE_ROOT", base)
+    monkeypatch.setenv("FAIL_ON_SUPPLY_CHAIN", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    command, _ = run_step(monkeypatch, token="draft-test-token")
+    assert command.count("--fail-on-supply-chain") == 1
+    assert command[command.index("--base-root") + 1] == base
+    assert not {"--new-only", "--github-draft", "--apply", "--verify-image"} & set(command)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("case", ["missing_base", "relative_base", "draft", "invalid_bool"])
+def test_bad_supply_mode_stops_before_installation(runner, monkeypatch, event, case):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("FAIL_ON_SUPPLY_CHAIN", "true" if case != "invalid_bool" else "TRUE")
+    if case != "missing_base":
+        monkeypatch.setenv("BASE_ROOT", "relative" if case == "relative_base" else str(runner / "base"))
+    if case == "draft":
+        monkeypatch.setenv("ALLOW_NPM", "true")
+        monkeypatch.setenv("REQUEST_DRAFT", "true")
+        monkeypatch.setenv("VERIFY_IMAGE", IMAGE)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("unexpected child process"))
+    with pytest.raises(SystemExit):
+        exec(compile(PREPARE["run"], "action.yml:prepare", "exec"), {})
+    assert "Blocked" in Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+
+
 def test_search_requires_registry_opt_in(runner, monkeypatch):
     monkeypatch.setenv("SEARCH_ALTERNATIVES", "true")
     with pytest.raises(SystemExit):

@@ -150,6 +150,25 @@ jobs:
           depreach-review --help
           python -m scripts.npm_inventory --help
           python -c "from scripts.vulnerability_models import load_catalog; assert load_catalog()[0]"
+      - name: Gate a new npm install script and preview a redacted explanation
+        working-directory: ${{ runner.temp }}
+        run: |
+          source wheel-test/bin/activate
+          python -I "$GITHUB_WORKSPACE/tests/supply_example.py" old-web new-web --new-script
+          status=0
+          depreach ci new-web --base-root old-web --fail-on-supply-chain --offline --advisories empty.json -o supply || status=$?
+          test "$status" -eq 1
+          depreach explain supply --scope supply-chain --provider openai --model preview --dry-run --output supply-preview.json
+          python -I - <<'PY'
+          import json
+          from pathlib import Path
+          run = json.loads(Path("supply/summary.json").read_bytes())
+          assert run["findings"] == 0 and run["supply_chain"]["counts"] == {"install_script_added": 1}
+          preview = json.loads(Path("supply-preview.json").read_bytes())
+          assert preview["scan_exit_code"] == 1 and preview["status"] == "preview"
+          entry, = preview["entries"]
+          assert entry["event_index"] == 1 and "sample-kit" not in json.dumps(entry)
+          PY
       - name: Stage a platform-specific wheelhouse from the checked distribution
         working-directory: ${{ runner.temp }}
         run: |
@@ -204,10 +223,13 @@ jobs:
           echo 'demo>=1' > sample/requirements.in
           echo '[{"info":{"name":"demo","version":"1.0","requires_dist":["leaf>=1"]}},{"info":{"name":"leaf","version":"1.2","requires_dist":[]}}]' > sample/pypi.json
           echo '[]' > "$RUNNER_TEMP/osv.json"
+          python -I tests/supply_example.py "$RUNNER_TEMP/previous/sample/web" sample/web
       - id: local-action
         uses: ./
         with:
           advisories: ${{ runner.temp }}/osv.json
+          base-root: ${{ runner.temp }}/previous
+          fail-on-supply-chain: 'true'
           pypi-releases: sample/pypi.json
           python-version: '3.12.1'
       - name: Check action output
@@ -221,6 +243,11 @@ jobs:
           from pathlib import Path
           result = json.loads((Path(os.environ["REPORT"]) / "summary.json").read_text())
           assert result["python_version"] == "3.12.1"
+          changes = result["supply_chain"]
+          assert changes["fail_on"] and changes["coverage"] == "complete_for_inputs"
+          assert not changes["triggered"] and changes["events"] == 0
+          project, = json.loads((Path(os.environ["REPORT"]) / "supply-chain.json").read_bytes())["projects"]
+          assert project["manifest"] == "sample/web/package-lock.json" and project["compared"] == 1
           sample, = [p for p in result["projects"] if p["manifest"] == "sample/requirements.txt"]
           assert sample["pin_graph"]["status"] == "resolved" and sample["pin_graph"]["edges"] == 2
           PY

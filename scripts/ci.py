@@ -110,6 +110,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["static_evidence"] = review
     if "pin_graph" in inventory:
         summary["pin_graph"] = inventory["pin_graph"]
+    if args.base_root and inventory["provider"] == "npm":
+        args.supply_comparison.add(manifest, data, baseline=baseline)
     return summary, rows, proposal
 
 
@@ -199,15 +201,17 @@ def _summarize(report, rows, args, *, diff=None):
                   findings=len(rows), coverage="partial" if gaps else "complete_for_inputs",
                   policy={"fail_on": args.fail_on, "require_complete": args.require_complete,
                           "new_only": args.new_only, "triggered": _matches_policy(chosen, args.fail_on)})
+    supply = report.get("supply_chain", {})
     if report["errors"]:
         report.update(status="error", coverage="unknown", exit_code=4)
     elif (not report["versions_checked"] or (gaps and args.require_complete) or risk_incomplete
+          or (supply.get("fail_on") and supply["coverage"] != "complete_for_inputs")
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
-    elif report["policy"]["triggered"] or kev_triggered:
+    elif report["policy"]["triggered"] or kev_triggered or supply.get("triggered"):
         report.update(status="policy_failed", exit_code=1)
     else:
         report.update(status="observed" if gaps or rows else "scanned", exit_code=0)
@@ -223,6 +227,10 @@ def _markdown(report):
              "The scan covers versioned inputs. Runtime reachability was not assessed.",
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
+    if supply := report.get("supply_chain"):
+        state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
+        lines += ["", f"Supply chain changes · {supply['events']} · npm · {supply['coverage'].replace('_', ' ')}",
+                  f"Change policy {state}. Review supply-chain.json separately from advisory findings."]
     if report["applied"]:
         lines += ["", f"Changed {len(report['applied'])} file(s) in the checkout. Findings refer to the original files."]
     if migration := report.get("migration"):
@@ -316,13 +324,15 @@ def _record_verification(report, output, root, proposals):
 
 def _run(args, root, output):
     report = _new_report(args)
-    control, policy = None, None
+    control, policy, supply = None, None, None
     rows, proposals, diff = [], [], None
     stage = "discovery"
     try:
         skip = {p.absolute() for p in (output, args.advisories, args.releases, args.npm_releases, args.mitigations,
                                       args.kev, args.epss, args.cargo_releases) if p}
         if args.base_root:
+            from scripts.ci_supply import Comparison
+            args.supply_comparison = Comparison()
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
@@ -387,6 +397,13 @@ def _run(args, root, output):
             diff = compare_runs({"summary": base_report, "findings": base_rows},
                                 {"summary": report, "findings": rows}, same_run=True)
             write_json(output / "diff.json", diff)
+            stage = "supply_chain"
+            supply = args.supply_comparison.finish(base_report, report, fail_on=args.fail_on_supply_chain)
+            if supply:
+                report["supply_chain"] = supply["summary"]
+                write_json(output / "supply-chain.json", supply)
+                report["supply_chain_sha256"] = hashlib.sha256((output / "supply-chain.json").read_bytes()).hexdigest()
+                report["supply_base_sha256"] = hashlib.sha256((output / "base/summary.json").read_bytes()).hexdigest()
         regression = None
         if args.mitigation_rule:
             stage = "mitigation_rule"
@@ -476,7 +493,7 @@ def _run(args, root, output):
     if control:
         write_json(output / "mitigation-control.json", control.evidence)
     try:
-        write_report(output, report, rows)
+        write_report(output, report, rows, **({"supply": supply} if supply else {}))
     except Exception as exc:
         report["errors"].append({"stage": "html", "kind": type(exc).__name__})
         _summarize(report, rows, args, diff=diff)
@@ -582,6 +599,8 @@ def main(argv=None):
     parser.add_argument("--require-complete", action="store_true", help="Fail on coverage gaps")
     parser.add_argument("--base-root", type=Path, help="Compare another checkout using this run's advisory provider")
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
+    parser.add_argument("--fail-on-supply-chain", action="store_true",
+                        help="Stop on npm integrity, source or installation script changes. Requires --base-root")
     args = parser.parse_args(argv)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
@@ -670,6 +689,8 @@ def main(argv=None):
         parser.error("Expected --verify-timeout between 1 and 3600")
     if args.new_only and not args.base_root:
         parser.error("--new-only requires --base-root")
+    if args.fail_on_supply_chain and not args.base_root:
+        parser.error("--fail-on-supply-chain requires --base-root")
     if args.base_root:
         base, head = args.base_root.resolve(), args.root.resolve()
         if head.is_relative_to(base):

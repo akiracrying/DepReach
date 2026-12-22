@@ -38,7 +38,7 @@ gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;o
 .panel{padding:18px 20px}summary{cursor:pointer;padding:16px 18px;font-weight:600;overflow-wrap:anywhere}
 details[open] summary{border-bottom:1px solid var(--line)}.body{padding:16px 20px;overflow-wrap:anywhere}
 .tag{background:#e8eff7;color:#364f70;font-size:12px;border-radius:6px;padding:4px 8px;display:inline-block;font-weight:650}
-.high,.critical,.failed,.error,.policy_failed{background:#ffe5e3;color:#9e2829}
+.high,.critical,.failed,.error,.policy_failed,.triggered{background:#ffe5e3;color:#9e2829}
 .partial,.incomplete,.medium,.blocked,.incomplete_constraints{background:#fff1cf;color:#835010}
 .passed,.complete_for_inputs,.written{background:#dcf4ef;color:#09635a}
 .row{padding:10px 0}.row+.row{border-top:1px solid #e8edf2}
@@ -114,7 +114,7 @@ def _words(value):
 
 def _tag(value):
     key = str(value).lower()
-    style = key if key in {"high", "critical", "failed", "error", "policy_failed", "partial", "incomplete",
+    style = key if key in {"high", "critical", "failed", "error", "policy_failed", "triggered", "partial", "incomplete",
                            "medium", "blocked", "incomplete_constraints", "passed", "complete_for_inputs",
                            "written", "metadata_only"} else "neutral"
     return f'<span class="tag {style}">{_words(value)}</span>'
@@ -520,7 +520,8 @@ def _risk_overview(parts, signals, new_only):
 def _ci_overview(parts, summary, applied):
     signals = summary.get("risk") or {}
     policy = "triggered" if summary["policy"]["triggered"] else summary["policy"]["fail_on"]
-    policy_label = "Severity policy" if signals.get("fail_on_kev") else "Policy"
+    supply = summary.get("supply_chain")
+    policy_label = "Severity policy" if signals.get("fail_on_kev") or supply else "Policy"
     parts.append('<p class="sub">Version matches in the original inputs. Runtime reachability was not assessed.</p>'
                  '<div class="stats">')
     for label, count in (("Scanned inputs", summary["projects_scanned"]), ("Versions checked", summary["versions_checked"]),
@@ -532,8 +533,13 @@ def _ci_overview(parts, summary, applied):
         draft += f' #{_text(delivery["pull_request"])}'
     if delivery.get("reason"):
         draft += ' · ' + _words(delivery["reason"])
-    parts.append(f'</div><div class="bar"><span>{policy_label} {_tag(policy)}</span>'
-                 f'<span>Application tests {_tag(summary.get("verification", "not_run"))}</span>'
+    parts.append(f'</div><div class="bar"><span>{policy_label} {_tag(policy)}</span>')
+    if supply:
+        state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
+        if supply["fail_on"] and supply["coverage"] != "complete_for_inputs":
+            state = "incomplete"
+        parts.append(f'<span>Supply chain policy {_tag(state)}</span>')
+    parts.append(f'<span>Application tests {_tag(summary.get("verification", "not_run"))}</span>'
                  f'<span>Files written {_tag(len(applied))}</span><span>Draft PR {draft}</span></div>')
     if checks := summary.get("python_checks") or summary.get("node_checks"):
         parts.append(f'<p>Both copies passed the same {_text(checks["tests"])} tests '
@@ -573,7 +579,38 @@ def _ci_overview(parts, summary, applied):
             ("new", "added_instances", "resolved", "unchanged", "uncertain", "coverage_regressions")) + '</div>')
 
 
-def write_report(output, summary, rows, *, watch=None):
+def _supply_overview(parts, supply):
+    labels = {"integrity_removed": "Strong integrity no longer confirmed",
+              "integrity_changed": "Integrity changed for the same version",
+              "source_changed": "Source changed", "install_script_added": "New install script flag"}
+    advice = {
+        "integrity_removed": "Restore a verified digest before installing this version.",
+        "integrity_changed": "Compare the artifact against an independently trusted copy.",
+        "source_changed": "Confirm the registry and artifact location with the package owner.",
+        "install_script_added": "Review the package's install hooks before permitting execution.",
+    }
+    counts = supply["summary"]
+    noun = "change" if counts["events"] == 1 else "changes"
+    parts.append('<section id="supply-chain" class="section"><h2>Supply chain changes</h2>'
+                 '<div class="panel"><div class="bar">'
+                 f'<strong>{counts["events"]} npm {noun}</strong>{_tag(counts["coverage"])}</div>'
+                 '<p>Review lockfile metadata against the trusted base. Changes alone do not establish compromise.</p>')
+    if counts["gaps"]:
+        parts.append(f'<p>Comparison gaps · {_reasons(counts["gaps"])}</p>')
+
+    def row(event):
+        label = labels[event["kind"]]
+        old = event["previous_purl"]
+        previous = _text(old) + " → " if old and old != event["purl"] else ""
+        return (f'<article class="row watch-event"><div><strong>{label}</strong>'
+                f'<code>{previous}{_text(event["purl"])}</code><p class="sub">{advice[event["kind"]]}</p></div>'
+                f'<div><code>{_text(event["manifest"])}</code><code>{_text(event["location"])}</code></div></article>')
+
+    _section(parts, map(row, supply["events"]), 1_000_000, "supply-chain.json")
+    parts.append('</div></section>')
+
+
+def write_report(output, summary, rows, *, watch=None, supply=None):
     """Render bounded finding details. JSON remains the complete record."""
     source = summary.get("advisories", {})
     applied = set(summary["applied"])
@@ -596,6 +633,8 @@ def write_report(output, summary, rows, *, watch=None):
         _watch_overview(parts, summary, watch)
     else:
         _ci_overview(parts, summary, applied)
+        if supply:
+            _supply_overview(parts, supply)
     inventory = "Saved inventory" if recheck else "Inventory and update status"
     parts.append(f'<h2 class="section">{inventory}</h2><div class="panel">')
     risks = {(row["manifest"], row["purl"], row["cve"]): None for row in islice(rows, _LIMIT)}

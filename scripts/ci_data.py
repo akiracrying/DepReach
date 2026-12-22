@@ -231,6 +231,7 @@ class _ReleaseCache:
 class Releases(_ReleaseCache):
     def __init__(self, *, snapshot=None, network=False):
         super().__init__()
+        self._graph_limits = CandidateSearch()
         self.data = {}
         self.info = {"source": "pypi", "mode": "network" if network else "disabled"}
         if snapshot is not None:
@@ -249,6 +250,11 @@ class Releases(_ReleaseCache):
                     raise ValueError("Duplicate release in snapshot")
                 self.data[key] = row
             self.info.update(mode="snapshot", sha256=digest, records=len(rows))
+
+    def graph_lookup(self, name, version):
+        if self.info["mode"] == "network":
+            return self.lookup(name, version, search=self._graph_limits)
+        return self.lookup(name, version)
 
     def _lookup(self, name, version):
         name = canonicalize_name(name, validate=True)

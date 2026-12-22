@@ -30,7 +30,8 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
              "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
              "python_reviewed", "python_wheel_sources", "python_witness",
              "review_catalog", "pub_lock", "swift_lock",
-             "cargo_registry", "cargo_fix",
+             "cargo_registry", "cargo_fix", "python_pin_graph",
+             "doctor_sources", "doctor",
              "migration", "python_migrate",
              "demo_extended", "demo_report",
              "risk", "risk_data", "risk_fetch")}}

@@ -238,7 +238,10 @@ def _proposal(evidence, eligible):
     if len(actions) > 30:
         parts.append('<p>Showing 30 changes. See proposal.json for all decisions.</p>')
     rescan = evidence.get("rescan")
-    if rescan:
+    if rescan and rescan.get("status") == "blocked":
+        parts.append(f'<p class="rescan">Proposed inventory rescan {_tag("blocked")} '
+                     f'{_words(rescan["reason"])} · {_reasons(rescan.get("pin_graph", {}).get("reasons", []))}</p>')
+    elif rescan:
         parts.append(f'<p class="rescan">Proposed inventory rescan {_tag(rescan["status"])}'
                      f' · {_text(rescan["versions_checked"])} versions checked'
                      f' · {len(rescan["removed"])} matches removed · {len(rescan["remaining"])} remaining</p>')
@@ -257,6 +260,11 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
              f'<p class="sub">{_reasons(reasons)}</p></div>'
              f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
+        graph = project.get("pin_graph")
+        if graph:
+            parts.append(f'<p>Python dependency graph {_tag(graph["status"])} · '
+                         f'{_text(graph["roots"])} direct · {_text(graph["reachable"])} of {_text(graph["pins"])} '
+                         f'pins linked · {_text(graph["edges"])} edges</p>')
         directory = project["artifacts"]
         if project.get("findings"):
             items = _artifact(output, directory, "open-risks.json")

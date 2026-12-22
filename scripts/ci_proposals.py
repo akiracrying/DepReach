@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts import npm_fix, python_fix
-from scripts.discovery import cargo_file, check_path, load_inventory
+from scripts.discovery import declaration_bytes, check_path, load_inventory
 from scripts.scan_summary import write_json
 
 
@@ -60,7 +60,8 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
     return direct
 
 
-def _rescan(path, updated, before, evidence, options, provider, directory, source_findings):
+def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
+            pin_manifest=None, pin_lookup=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -69,7 +70,15 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             manifest = path.with_name("package.json")
             check_path(manifest)
             target.with_name("package.json").write_bytes(manifest.read_bytes())
-        after, coverage, _, _ = load_inventory(target, **options)
+        if pin_manifest is not None:
+            target.with_name("requirements.in").write_bytes(pin_manifest)
+        after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+    if pin_manifest is not None:
+        graph = coverage.get("pin_graph", {})
+        if coverage.get("manifest_sha256") != hashlib.sha256(pin_manifest).hexdigest():
+            raise ValueError("Missing or changed root declarations")
+        if graph.get("status") != "resolved":
+            return {"status": "blocked", "reason": "proposed_graph_incomplete", "pin_graph": graph}
     changes = {a["purl"]: a["target_purl"] for a in evidence["actions"] if a["status"] == "proposed"}
     proposed = Counter(c["purl"] for c in after["components"])
     expected = Counter(changes.get(c["purl"], c["purl"]) for c in before["components"])
@@ -90,6 +99,7 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
         raise ValueError("Candidate still has findings")
     write_json(directory / "proposed-sbom.json", after)
     return {"status": "passed", "instances": sum(proposed.values()), "versions_checked": len(proposed),
+            **({"pin_graph": graph} if pin_manifest is not None else {}),
             "input_sha256": coverage["input_sha256"], "completeness": coverage["completeness"],
             "remaining": [{"purl": p, "advisory": a} for p, a in sorted(remaining)],
             "removed": [{"purl": p, "advisory": a} for p, a in sorted(previous - remaining)]}
@@ -102,12 +112,13 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
     if (data is None and not cargo) or not registry or registry.info["mode"] == "disabled":
         return "not_requested", None
     allowed = {"cargo_features_and_target_unknown"} if cargo else {"transitive_closure_not_established"}
-    if gaps or set(inventory["reasons"]) - allowed or (cargo and not inventory.get("manifest_sha256")):
+    if (gaps or set(inventory["reasons"]) - allowed or (cargo and not inventory.get("manifest_sha256"))
+            or "pin_graph" in inventory and inventory["pin_graph"]["status"] != "resolved"):
         return "incomplete_inputs", None
     lookups = {"lookup_release": registry.lookup, "lookup_findings": provider.checked}
     if cargo:
         from scripts import cargo_fix
-        raw, manifest = cargo_file(path), cargo_file(path.with_name("Cargo.toml"), 1024 * 1024)
+        raw, manifest = declaration_bytes(path), declaration_bytes(path.with_name("Cargo.toml"), 1024 * 1024)
         if (hashlib.sha256(raw).hexdigest() != inventory["input_sha256"]
                 or hashlib.sha256(manifest).hexdigest() != inventory["manifest_sha256"]):
             raise ValueError("Cargo inputs changed before verification")
@@ -130,11 +141,25 @@ def prepare(path, directory, bom, inventory, data, plan, findings, gaps, options
         if constraints.get("unresolved_dependencies") or (missing and not python_checker):
             status = "incomplete_constraints"
         else:
-            evidence["rescan"] = _rescan(path, updated, bom, evidence, options, provider, directory, findings)
-            if missing:
+            params = {}
+            if "pin_graph" in inventory:
+                roots = declaration_bytes(path.with_name("requirements.in"), 1024 * 1024)
+                if hashlib.sha256(roots).hexdigest() != inventory["manifest_sha256"]:
+                    raise ValueError("Python roots changed")
+                params.update(pin_manifest=roots, pin_lookup=registry.graph_lookup)
+            evidence["rescan"] = _rescan(path, updated, bom, evidence, options, provider, directory, findings, **params)
+            if evidence["rescan"]["status"] != "passed":
+                status = "incomplete_constraints"
+            elif missing:
                 # PyPI may omit requirements. Only the built-in offline wheel resolver can fill this gap.
                 status = "requires_wheel_validation"
                 evidence["wheel_validation"] = "pending"
+    if status == "incomplete_constraints":
+        reason = evidence.get("rescan", {}).get("reason", status)
+        evidence.update(reason=reason, status=status)
+        for item in evidence["actions"]:
+            if item["status"] == "proposed":
+                item.update(status="blocked", reasons=[reason])
     evidence.update(apply_eligible=status == "proposed" and not (python_checker or require_checks),
                     before_sha256=hashlib.sha256(raw).hexdigest(),
                     after_sha256=hashlib.sha256(updated).hexdigest())

@@ -16,6 +16,34 @@ hooks. Missing data stays visible even when zero findings are returned.
 The default provider refreshes the local VDB when needed. For a disconnected
 run, use `--offline` with a populated local VDB or `--advisories`.
 
+## Check local readiness
+
+```bash
+depreach doctor /path/to/checkout
+depreach doctor . --json --advisories /data/osv.json --releases /data/pypi.json
+```
+
+`doctor` checks offline scan inputs, inventory coverage and the automatic
+test profile. It reads both local VDB tables or a supplied OSV snapshot.
+It never refreshes a database, installs packages, tests a Docker daemon,
+runs project commands or matches advisories. A ready input may still have
+partial coverage and open findings. The checks cannot establish whether a
+snapshot covers all versions in a checkout or is current.
+
+| Exit | Interpretation |
+|---|---|
+| 0 | A local source has usable records and all discovered inputs have versioned packages. Partial inventories are shown. |
+| 2 | Invalid arguments |
+| 3 | Missing or empty advisory data, discovery gaps, no versioned dependencies or a missing required checker profile |
+| 4 | An invalid or unreadable local input or unavailable VDB support |
+
+`--require-autofix` also requires a supported test profile. The profile is
+a static hint for `init`. Image availability, archive verification and
+actual test results remain runtime checks. For a paired Python project,
+`pin_graph.status` shows whether [release metadata](AUTOFIX.md#trace-python-pins)
+was supplied and whether the graph was reconstructed. A missing local VDB
+can be expected on a new runner. A normal online `ci` run can refresh it.
+
 ## Generate a pipeline
 
 These commands print YAML by default. Supply the full SHA of a reviewed
@@ -26,6 +54,16 @@ built and published from the [container instructions](CONTAINER.md).
 depreach init /path/to/checkout --action-sha "$DEPREACH_ACTION_SHA" --new-only --fail-on high
 depreach init /path/to/checkout --platform gitlab --image "$DEPREACH_IMAGE"
 ```
+
+Set `--python-version 3.12.1` for target Python markers on GitHub or GitLab.
+A read-only GitHub workflow can use `--pypi-releases .github/depreach/pypi.json`
+to pass local PyPI metadata to the Action. Its inputs are `python-version`
+and `pypi-releases`. Use an ordinary file under the workspace with a relative
+slash-separated path, up to 1024 characters, and no links or parent segments.
+This option makes no requests to PyPI. The advisory source has its own
+network settings. A checkout can supply unreviewed metadata on a PR.
+Content from a fork cannot establish trusted release evidence.
+The Action rejects this option with `allow-pypi` or draft delivery.
 
 ### Automatic setup on GitHub
 

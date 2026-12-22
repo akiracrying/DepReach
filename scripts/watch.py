@@ -163,7 +163,13 @@ def _load(previous):
             # A CI proposal already disclosed this exact candidate in its report.
             proposal, _ = _read(previous / directory / "proposal.json")
             for action in proposal["actions"]:
-                if action["status"] == "proposed":
+                # The candidate was observed even when a later constraint
+                # check prevented applying it. Rechecking it is not a new release.
+                stopped = (project["update"] == proposal.get("status") == "incomplete_constraints"
+                           and action["status"] == "blocked"
+                           and proposal.get("reason") in ("incomplete_constraints", "proposed_graph_incomplete")
+                           and action.get("reasons") == [proposal["reason"]])
+                if action["status"] == "proposed" or stopped:
                     _require(action["purl"] in packages[path])
                     reported.add(_release_id(path, action["purl"], _text(action["target_purl"])))
     _require(summary["versions_checked"] == sum(project["versions_checked"] for project in summary["projects"]))

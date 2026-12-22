@@ -38,6 +38,43 @@ def preview(root, capsys, *args):
     return yaml.safe_load(output.out), output
 
 
+def test_paired_scan_passes_target_and_explicit_release_snapshot_to_both_branches(tmp_path, capsys):
+    workflow, _ = preview(tmp_path, capsys, *GH, "--new-only", "--python-version", "3.12.1",
+                          "--pypi-releases", ".github/depreach/pypi.json")
+    steps = [s for s in workflow["jobs"]["scan"]["steps"] if s.get("uses") == ACTION]
+    assert len(steps) == 2
+    for step in steps:
+        assert step["with"]["python-version"] == "3.12.1"
+        assert step["with"]["pypi-releases"] == ".github/depreach/pypi.json"
+        assert not {"allow-pypi", "github-draft"} & step["with"].keys()
+    assert workflow["permissions"] == {"contents": "read"}
+
+
+def test_python_target_in_gitlab(tmp_path, capsys):
+    data, _ = preview(tmp_path, capsys, *GL, "--python-version", "3.10")
+    assert "--python-version 3.10\n" in data["depreach-review"]["script"][0]
+
+
+@pytest.mark.parametrize("value", ["", "/tmp/file.json", "D:/x", ".", "..", ".github/../data", "x//file", "-h",
+                                  "a/b/", ".github/-file", "x\\y", "x\ninclude:", "x' && bash", "$X", "x" * 256])
+def test_snapshot_is_a_plain_relative_workspace_path(tmp_path, value):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *GH, "--pypi-releases=" + value])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("options", [[*GL, "--pypi-releases", "data.json"],
+                                     [*GH, "--pypi-releases", "data.json", "--autofix"],
+                                     [*GH, "--pypi-releases", "data.json", "--python-draft", "pytest"],
+                                     [*GH, "--pypi-releases", "data.json", "--draft-image", IMAGE],
+                                     [*GH, "--python-version", "3.12", "--python-draft", "pytest"],
+                                     [*GL, "--python-version", "3.12\nbad"], [*GH, "--python-version", "v3"]])
+def test_python_options_must_fit_the_worker(tmp_path, options):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *options])
+    assert exc.value.code == 2
+
+
 def test_default_github_preview_does_not_read_project_or_write_files(tmp_path, monkeypatch, capsys):
     root = tmp_path / "private-token and $name"
     root.mkdir()

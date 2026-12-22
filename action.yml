@@ -43,6 +43,12 @@ inputs:
   allow-pypi:
     description: Query PyPI for release metadata to propose pin updates.
     default: 'false'
+  pypi-releases:
+    description: Workspace-relative path to a trusted local PyPI release JSON snapshot for read-only scans.
+    default: ''
+  python-version:
+    description: Target Python version for dependency markers and constraints. The scanner still runs on Python 3.11.
+    default: ''
   allow-npm:
     description: Query the npm registry for release metadata to propose lock updates.
     default: 'false'
@@ -119,6 +125,8 @@ runs:
         BASE_ROOT: ${{ inputs.base-root }}
         NEW_ONLY: ${{ inputs.new-only }}
         ALLOW_PYPI: ${{ inputs.allow-pypi }}
+        PYPI_RELEASES: ${{ inputs.pypi-releases }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
         ALLOW_NPM: ${{ inputs.allow-npm }}
         ALLOW_CARGO: ${{ inputs.allow-cargo }}
         NODE_VERSION: ${{ inputs.node-version }}
@@ -137,6 +145,7 @@ runs:
         import json
         import os
         import re
+        import stat
         import subprocess
         import sys
         import tempfile
@@ -163,6 +172,33 @@ runs:
                 args.append("--" + key.lower().replace("_", "-"))
         if config["NEW_ONLY"] == "true" and not config["BASE_ROOT"]:
             block("new-only requires base-root.")
+        if version := config["PYTHON_VERSION"]:
+            if not re.fullmatch(r"[1-9]\.[0-9]{1,2}(?:\.[0-9]{1,3})?", version):
+                block("Expected a numeric python-version.")
+            if config["VERIFY_PYTHON"] and not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", version):
+                block("Built-in Python checks require Python 3.11.")
+            args += ["--python-version", version]
+        if releases := config["PYPI_RELEASES"]:
+            if config["ALLOW_PYPI"] == "true" or config["REQUEST_DRAFT"] == "true":
+                block("Do not combine pypi-releases with allow-pypi or github-draft.")
+            workspace = Path(config["GITHUB_WORKSPACE"])
+            parts = releases.split("/")
+            if (not workspace.is_absolute() or ".." in workspace.parts or len(releases) > 1024
+                    or any(part in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,254}", part)
+                           for part in parts)):
+                block("Expected a relative pypi-releases path inside the workspace.")
+            snapshot = workspace.joinpath(*parts)
+            try:
+                for path in (*reversed(snapshot.parents), snapshot):
+                    info = path.lstat()
+                    if (stat.S_ISLNK(info.st_mode)
+                            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        block("Links are not supported in pypi-releases paths.")
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 128 * 1024 * 1024:
+                    block("Expected a non-empty, unlinked pypi-releases file of at most 128 MiB.")
+            except OSError:
+                block("Cannot inspect the pypi-releases file.")
+            args += ["--releases", str(snapshot)]
         if config["FAIL_ON_KEV"] == "true" and not config["KEV"] and config["FETCH_KEV"] != "true":
             block("fail-on-kev requires kev or fetch-kev.")
         if age := config["RISK_MAX_AGE_DAYS"]:

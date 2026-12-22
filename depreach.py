@@ -411,6 +411,9 @@ def main():
     if sys.argv[1:2] == ["explain"]:
         from scripts.ci_explain import main as explain_updates
         return explain_updates(sys.argv[2:])
+    if sys.argv[1:2] == ["fleet"]:
+        from scripts.fleet import main as fleet
+        return fleet(sys.argv[2:])
     if sys.argv[1:2] == ["watch"]:
         from scripts.watch import main as watch
         return watch(sys.argv[2:])
@@ -435,6 +438,7 @@ def main():
   depreach init [ROOT]           Generate a pinned GitHub or GitLab pipeline
   depreach demo -o DIR          Try the offline update and monitoring example
   depreach watch RUN -o DIR     Recheck saved inventories without a checkout
+  depreach fleet RUNS -o DIR    Group findings across saved service reports offline
   depreach inventory --help     Export installed Python metadata to CycloneDX
   depreach fix --dry-run        Preview updates for an existing findings report
   depreach explain RUN --help   Preview or request advisory AI explanations""")

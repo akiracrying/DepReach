@@ -3,6 +3,7 @@ import json
 
 from scripts.ci_html import _hash
 from scripts.demo_extended import control_is_preview
+from scripts.discovery import check_path
 from scripts.scan_summary import atomic_output
 
 
@@ -58,6 +59,16 @@ def _facts(root):
     # The narrative describes fixed, authored examples. Avoid publishing it for a different outcome.
     if numbers != (3, 2, 1, 1, 1, 1, 0, 1) or migration["status"] != "preview" or not control_is_preview(root):
         raise ValueError("Unexpected demo outcome")
+    for filename in ("index.html", "fleet.json"):
+        path = root / "fleet" / filename
+        check_path(path)
+        if not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("Unexpected demo outcome")
+    fleet = read("fleet/fleet.json")
+    if (fleet["status"] != "observed" or fleet["coverage"] != "partial" or fleet["exit_code"] != 0
+            or fleet["counts"] != {"services": 4, "available": 4, "unavailable": 0, "partial": 4, "projects": 6,
+                                   "findings": 4, "unconfirmed": 0, "groups": 4, "kev": 1, "critical": 0}):
+        raise ValueError("Unexpected demo outcome")
     return numbers
 
 
@@ -76,6 +87,16 @@ def write_overview(root):
 <main><h1>From a finding to an update</h1>
 <p>Explore four scenarios, including what happens when no fixed version is available. Each report was generated locally.
 The demo checks dependency metadata and rescans the edited files. Application tests did not run.</p>
+<section class="panel"><div class="row"><div><span class="kicker">Fleet overview</span>
+<h2>4 services · 6 projects · 4 current findings</h2></div><span class="pill">Partial coverage</span></div>
+<p>Compare the latest SBOM recheck for <code>storefront</code>, the Rust rescan for <code>inventory</code>
+and the Python previews for <code>converter</code> and <code>renderer</code>.
+Filter by KEV to find the proposed API migration.</p>
+<nav class="links" aria-label="Fleet reports"><a class="button" href="fleet/index.html">Open fleet overview →</a>
+<a href="fleet/fleet.json">Fleet report (JSON)</a></nav>
+<details><summary>Rebuild this view offline</summary>
+<p>From the demo directory, run <code>depreach fleet services -o fleet-review</code> with a new output directory.</p>
+</details></section>
 <section class="panel"><div class="row"><div><span class="kicker">01 · Python, npm and Go</span>
 <h2>One repository, three dependency trees</h2></div><span class="pill">Partial coverage</span></div>
 <div class="stats"><div>Initial findings<b>{initial}</b></div><div>Files updated<b>{files}</b></div>

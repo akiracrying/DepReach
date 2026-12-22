@@ -15,6 +15,7 @@ _PIN = b"demo==1.2.0\n"
 _CONTROL_PIN = b"demo-render==1.0.0\n"
 _CONTROL_PURL = "pkg:pypi/demo-render@1.0.0"
 _CONTROL_ID = "EXAMPLE-CONTROL"
+_SERVICES = {"storefront": "watch", "inventory": "rust-after", "converter": "migration", "renderer": "control"}
 _FLAGS = (b'{\n  "options": {"renderPreviews": true, "keepHistory": true},\n'
           b'  "profile": "sample-renderer"\n}\n')
 _DISABLED = _FLAGS.replace(b'"renderPreviews": true', b'"renderPreviews": false')
@@ -175,6 +176,35 @@ def _complete(root):
         and (root / "python-app/requirements.txt").read_bytes() == _PIN
         and control_is_preview(root)
     )
+
+
+def run_fleet(root: Path) -> int:
+    """Keep only the latest verified inventory of each authored example for offline replay."""
+    from scripts import fleet
+    from scripts.fleet_sources import Budget, load_service
+
+    check_path(root)
+    services = root / "services"
+    budget = Budget()
+    snapshots = {}
+    for label, source in _SERVICES.items():
+        # The fleet reader supplies only its allowlisted JSON artifacts, after
+        # validating their relationships, checksums and file identities.
+        snapshots[label] = {}
+        load_service(root / source, label, budget, capture=snapshots[label])
+    services.mkdir(mode=0o700)
+    for label, captured in snapshots.items():
+        directory = services / label
+        check_path(services)
+        directory.mkdir(mode=0o700)
+        for key, raw in captured.items():
+            path = directory / key
+            check_path(directory)
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            check_path(path.parent)
+            with path.open("xb") as stream:
+                stream.write(raw)
+    return fleet.main([str(services), "-o", str(root / "fleet")])
 
 
 def run(root: Path) -> int:

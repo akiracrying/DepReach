@@ -61,7 +61,7 @@ def _fixture(root):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach demo", description=__doc__, allow_abbrev=False)
     parser.add_argument("--extended", action="store_true",
-                        help="Include a Cargo update, Python API migration, temporary control and HTML overview")
+                        help="Include Cargo, Python API migration, a temporary control and a four-service fleet view")
     parser.add_argument("--output", "-o", type=Path, required=True, help="A new directory for the example and reports")
     args = parser.parse_args(argv)
     root = args.output.absolute()
@@ -93,11 +93,17 @@ def main(argv=None):
     if not success:
         return 4
     if args.extended:
-        from scripts.demo_extended import run
+        from scripts.demo_extended import run, run_fleet
         from scripts.demo_report import write_overview
         if status := run(root):
             return status
-        write_overview(root)
+        try:
+            if status := run_fleet(root):
+                return status
+            write_overview(root)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            print("Extended demo could not create or validate the fleet overview.")
+            return 4
         print("Open " + ascii(str(root / "index.html")))
     return 0
 

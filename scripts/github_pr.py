@@ -150,7 +150,42 @@ def _known_source(info, expected):
         info.get("mode") == "snapshot" and re.fullmatch(r"[a-f0-9]{64}", info.get("sha256", "")))
 
 
+def _check_hashed_change(project, report, proposals, before, after):
+    """Bind the built-in Python checks to exactly the tested version and digest edits."""
+    from scripts.hashed_pins import parse_hashed, render_hashed
+    from scripts.remediation import version_hint
+
+    checks = report.get("python_checks")
+    verified = report.get("verified_inputs")
+    _check(len(proposals) == len(report["projects"]) == 1 and project["manifest"] == "requirements.txt"
+           and project["provider"] == "pinned_requirements" and project.get("hash_mode") == "declared"
+           and project.get("input_sha256") == hashlib.sha256(before).hexdigest()
+           and project.get("declared_hashes_verified") is True
+           and ("pin_graph" not in project or project["pin_graph"].get("status") == "resolved")
+           and isinstance(verified, dict) and verified.keys() == {"before", "after"}
+           and all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in verified.values())
+           and verified["before"] != verified["after"]
+           and isinstance(checks, dict) and checks.get("profile") in ("unittest", "pytest")
+           and _valid_suite(checks) and "node_checks" not in report, "unverified_hashed_update")
+    old, new = parse_hashed(before), parse_hashed(after)
+    _check(old and new and old.keys() == new.keys(), "invalid_hashed_update")
+    updates = {}
+    for package, pin in old.items():
+        target = new[package]
+        if target.version != pin.version:
+            prefix = "pkg:pypi/" + package
+            _check(target.sha256 != pin.sha256 and version_hint(prefix + "@" + pin.version, prefix, target.version),
+                   "invalid_hashed_update")
+            updates[package] = target.version, target.sha256
+    # Reconstruct from the approved original, preserving every other byte,
+    # including comments, continuation lines and hashes of unchanged packages.
+    _check(updates and len(old) + len(updates) <= 64 and render_hashed(before, updates) == after,
+           "invalid_hashed_update")
+
+
 def _changes(root, proposals, report):
+    from scripts.hashed_fix import requested
+
     _check(report.get("verification") == "passed" and report.get("exit_code") == 0
            and not report.get("errors") and not report.get("skipped"), "verification_incomplete")
     projects = {p["manifest"]: p for p in report["projects"]}
@@ -170,8 +205,15 @@ def _changes(root, proposals, report):
         name = path.relative_to(root).as_posix()
         _check(_INPUT.fullmatch(name) and name not in changes and name in projects, "unsupported_update_path")
         kind = "cargo" if path.name == "Cargo.lock" else "pypi" if name.endswith(".txt") else "npm"
+        project = projects[name]
+        if kind == "pypi":
+            _check(isinstance(before, bytes) and isinstance(after, bytes), "unverified_change")
+        hashed = project.get("hash_mode") == "declared" or (kind == "pypi" and (requested(before) or requested(after)))
+        if hashed:
+            _check_hashed_change(project, report, proposals, before, after)
+            check_path(path)
+            _check(path.lstat().st_nlink == 1, "checkout_changed")
         if kind == "cargo":
-            project = projects[name]
             _check(project["provider"] == "cargo" and not report.get("python_checks") and not report.get("node_checks")
                    and project.get("input_sha256") == hashlib.sha256(before).hexdigest()
                    and project.get("manifest_sha256") == hashlib.sha256(
@@ -180,7 +222,7 @@ def _changes(root, proposals, report):
         _check(_known_source(report.get("releases", {}).get(kind, {}), kind), "unverified_releases")
         _check(projects[name]["update"] == "proposed" and before != after and len(after) <= 8 * 1024 * 1024,
                "unverified_change")
-        current = declaration_bytes(path) if "project_directory" in report else path.read_bytes()
+        current = declaration_bytes(path) if hashed or "project_directory" in report else path.read_bytes()
         _check(current == before, "checkout_changed")
         changes[name] = (before, after)
     return changes

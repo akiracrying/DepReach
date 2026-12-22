@@ -78,6 +78,7 @@ _FACTS = {
     "snapshot_selection": ("Release selection", "minimum_version selected_version boundary_count rejected_count"),
     "parent_updates": ("Parent updates", "parent_count proposed_count target_versions"),
     "unchanged_requirements": ("Unchanged npm requirements", "child_count installation_count"),
+    "wheel_hashes": ("Declared wheel hashes", "update_includes_hash hashes_verified"),
     "lock_change": ("npm lock change", "kind version_relation"),
     "comparison": ("Comparison", "coverage project_gap_count compared added removed"),
     "supply_policy": ("Supply chain policy", "enabled triggered"),

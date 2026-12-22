@@ -273,6 +273,15 @@ def confirm(root, updates, report, *, image, timeout, exclude, python_profile=No
             return None
     if python_profile or node_profile:
         prepared = report.get("wheel_preparation" if python_profile else "module_preparation", {})
+        if python_profile:
+            from scripts.checked_wheels import declared_wheels_match
+            from scripts.hashed_fix import requested
+            _, before, after = updates[0]
+            if not isinstance(prepared, dict):
+                return None
+            if requested(before) or requested(after) or prepared.get("declared_hashes_verified"):
+                if not declared_wheels_match(before, after, prepared):
+                    return None
         count = "wheels" if python_profile else "packages"
         checker = _CHECKER if python_profile else _NODE_CHECKER
         if (not _matching_suites(report) or prepared.get("status") != "prepared"

@@ -78,7 +78,7 @@ def repo(tmp_path, monkeypatch):
 
 @pytest.fixture
 def checker(repo, monkeypatch):
-    state = SimpleNamespace(copies=[], fail_on=0, edit=None)
+    state = SimpleNamespace(copies=[], fail_on=0, edit=None, pins=_PINS)
 
     def fake(command, **kwargs):
         assert command[:2] == ["trusted-docker", "run"] and IMAGE in command
@@ -87,7 +87,7 @@ def checker(repo, monkeypatch):
         folder = _snapshot(command)
         assert not folder.is_relative_to(repo)
         assert {file.name for file in folder.iterdir()} == {_FILE, "requirements.txt", "app.py"}
-        assert (folder / "requirements.txt").read_bytes() == _PINS
+        assert (folder / "requirements.txt").read_bytes() == state.pins
         assert (repo / _FILE).read_bytes() == _BEFORE
         state.copies.append((folder / _FILE).read_bytes())
         if len(state.copies) == 2 and state.edit:
@@ -105,6 +105,18 @@ def _args(repo, *, policy=True, rule=None):
     if policy:
         args += ["--mitigations", str(repo.parent / "policy.json")]
     return args
+
+
+def test_wheel_hash_does_not_prevent_a_separate_approved_flag_change(repo, checker):
+    pins = b"demo==1.0 --hash=sha256:" + b"a" * 64 + b"\n"
+    checker.pins = pins
+    (repo / "requirements.txt").write_bytes(pins)
+    out = repo.parent / "flag-only"
+    assert ci.main([*_args(repo), "--verify-image", IMAGE, "--apply", "-o", str(out)]) == 0
+    assert checker.copies == [_BEFORE, _AFTER]
+    assert (repo / "requirements.txt").read_bytes() == pins
+    assert (repo / _FILE).read_bytes() == _AFTER
+    assert read(out / "summary.json")["applied"] == [_FILE]
 
 
 def _private_data_absent(out):

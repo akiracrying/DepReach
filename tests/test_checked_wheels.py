@@ -79,6 +79,7 @@ def prepare(repo, *, before=OLD, after=NEW, online=False, **override):
     if result["status"] == "blocked":
         assert result["before"] == result["after"] == {"wheels": 0, "manifest_sha256": None}
         assert len(result["reasons"]) == 1
+        assert "declared_hashes_verified" not in result
     return result
 
 
@@ -125,6 +126,7 @@ def test_local_source_is_exact_read_only_and_nonrecursive(repo, monkeypatch):
     original = copy.deepcopy(repo.packages)
     report = prepare(repo)
     assert report["source"] == "wheelhouse"
+    assert "declared_hashes_verified" not in report
     check_staged(repo, report)
     assert repo.packages == original
     for key, row in repo.files.items():
@@ -231,7 +233,8 @@ def test_never_overwrite_existing_destination_or_write_in_wheelhouse(repo):
     assert not repo.calls
 
 
-def test_partial_stage_cleaned_up_on_error(repo, monkeypatch):
+@pytest.mark.parametrize("hashed", [False, True])
+def test_partial_stage_cleaned_up_on_error(repo, monkeypatch, hashed):
     original = Path.open
 
     def fail(path, *args, **kwargs):
@@ -240,7 +243,7 @@ def test_partial_stage_cleaned_up_on_error(repo, monkeypatch):
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", fail)
-    blocked(repo)
+    blocked(repo, **(_pair(repo) if hashed else {}))
 
 
 @pytest.mark.parametrize("kind", ["size", "aggregate", "deadline"])
@@ -358,3 +361,120 @@ def test_streamed_bytes_are_hashed_even_when_both_sizes_match(repo, monkeypatch)
 def test_local_source_refuses_redirected_wheel_url_even_with_matching_hash(repo):
     repo.files[BEFORE]["url"] = "https://example.invalid/" + repo.files[BEFORE]["filename"]
     blocked(repo, "invalid_wheel_url")
+
+
+def _hashed(repo, key, *, continued=False):
+    name = "Example_Pkg" if key != COMMON else "base"
+    separator = " \\\r\n    " if continued else " "
+    digest = hashlib.sha256(repo.raw[key]).hexdigest()
+    return f"{name}=={key[1]}{separator}--hash=sha256:{digest}\r\n".encode("ascii")
+
+
+def _pair(repo):
+    return {"before": b"# " + SECRET.encode() + b"\r\n" + _hashed(repo, BEFORE) + _hashed(repo, COMMON, continued=True),
+            "after": _hashed(repo, COMMON) + _hashed(repo, AFTER, continued=True)}
+
+
+@pytest.mark.parametrize("online", [False, True])
+def test_declared_hashes_bind_every_release_without_changing_canonical_staging(repo, monkeypatch, online):
+    pair = _pair(repo)
+    assert wheels._versions(pair["before"]) == {"example-pkg": "1.0", "base": "3.1"}
+    assert wheels._versions(pair["after"]) == {"example-pkg": "1.1", "base": "3.1"}
+    repo.files[COMMON]["digests"]["sha256"] = repo.files[COMMON]["digests"]["sha256"].upper()
+    calls = transport(repo, monkeypatch) if online else []
+    report = prepare(repo, online=online, **pair)
+    check_staged(repo, report)
+    assert report["declared_hashes_verified"] is True
+    assert len(calls) == (3 if online else 0)
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_downgrading_or_switching_hash_mode_stops_before_metadata(repo, side):
+    pair = _pair(repo)
+    pair[side] = OLD if side == "before" else NEW
+    blocked(repo, "pin_hash_mode_mismatch", **pair)
+    assert not repo.calls
+
+
+@pytest.mark.parametrize("case", ["missing", "extra", "duplicate", "directive", "wrong_algorithm", "marker"])
+def test_invalid_or_incomplete_declarations_never_reach_lookup(repo, case):
+    pair = _pair(repo)
+    common = _hashed(repo, COMMON)
+    pair["after"] = _hashed(repo, AFTER) + {
+        "missing": b"base==3.1\n",
+        "extra": common.rstrip() + b" --hash=sha256:" + b"7" * 64 + b"\n",
+        "duplicate": common + common.replace(b"base", b"BASE"),
+        "directive": common + b"-r private-requirements.txt\n",
+        "wrong_algorithm": common.replace(b"sha256:", b"sha1:"),
+        "marker": common.replace(b"3.1 ", b'3.1; python_version == "3.11" '),
+    }[case]
+    blocked(repo, "unsupported_requirements", **pair)
+    assert not repo.calls
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_unchanged_release_rejects_a_replaced_hash_in_either_direction(repo, side):
+    pair = _pair(repo)
+    original = repo.files[COMMON]["digests"]["sha256"].encode("ascii")
+    pair[side] = pair[side].replace(original, b"a" * 64)
+    blocked(repo, "declared_hash_mismatch", **pair)
+    assert not repo.calls
+
+
+def test_declared_hashes_do_not_enable_an_implicit_source_or_a_different_package_set(repo):
+    pair = _pair(repo)
+    blocked(repo, "invalid_wheel_source", wheelhouse=None, **pair)
+    blocked(repo, "pin_set_mismatch", before=pair["before"], after=_hashed(repo, AFTER))
+    assert not repo.calls
+    blocked(repo, "release_lookup_failed", lookup_release=None, **pair)
+
+
+def test_candidate_must_not_retain_the_outdated_hash(repo, monkeypatch):
+    pair = _pair(repo)
+    pair["after"] = pair["after"].replace(repo.files[AFTER]["digests"]["sha256"].encode("ascii"),
+                                          repo.files[BEFORE]["digests"]["sha256"].encode("ascii"))
+    calls = transport(repo, monkeypatch)
+    blocked(repo, "declared_hash_mismatch", online=True, **pair)
+    assert not calls
+
+
+@pytest.mark.parametrize("key", [BEFORE, AFTER, COMMON])
+@pytest.mark.parametrize("online", [False, True])
+def test_all_declared_hashes_match_metadata_before_any_wheel_io(repo, monkeypatch, key, online):
+    def forbidden(*args, **kwargs):
+        pytest.fail("No archive read, download or staging before checking every declaration")
+
+    for function in ("_local", "_download", "_stage"):
+        monkeypatch.setattr(wheels, function, forbidden)
+    repo.files[key]["digests"]["sha256"] = "0" * 64
+    blocked(repo, "declared_hash_mismatch", online=online, **_pair(repo))
+
+
+@pytest.mark.parametrize("key", [BEFORE, AFTER, COMMON])
+@pytest.mark.parametrize("case,reason", [
+    ("absent", "release_identity_mismatch"), ("ambiguous", "ambiguous_wheel"),
+    ("no_digest", "invalid_wheel_hash"), ("no_wheel", "no_compatible_wheel"),
+])
+def test_declared_hash_cannot_replace_independent_metadata_or_choose_a_wheel(repo, key, case, reason):
+    if case == "absent":
+        repo.packages[key] = None
+    elif case == "ambiguous":
+        other = copy.deepcopy(repo.files[key])
+        other.pop("url")
+        other["filename"] = other["filename"].replace(f"-{key[1]}-", f"-{key[1]}-2-")
+        other["digests"]["sha256"] = "f" * 64
+        repo.packages[key]["urls"].append(other)
+    elif case == "no_digest":
+        repo.files[key].pop("digests")
+    else:
+        repo.files[key]["yanked"] = True
+    blocked(repo, reason, **_pair(repo))
+
+
+@pytest.mark.parametrize("key", [BEFORE, AFTER, COMMON])
+def test_matching_metadata_and_pin_still_require_the_exact_archive(repo, key):
+    path = repo.store / repo.files[key]["filename"]
+    path.write_bytes(b"!" * len(repo.raw[key]))
+    blocked(repo, "wheel_hash_mismatch", **_pair(repo))
+    path.unlink()
+    blocked(repo, "wheel_read_failed", **_pair(repo))

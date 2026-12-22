@@ -258,6 +258,10 @@ def build_plan(findings, requirements=None):
         groups[_package_key(package), _version_key(package)].append(row)
 
     pins = _pins(requirements) if requirements is not None else None
+    hashed = None
+    if requirements is not None and pins is None and b"--hash" in requirements:
+        from scripts.hashed_pins import parse_hashed
+        hashed = parse_hashed(requirements)
     actions = []
     for (identity, _), rows in sorted(groups.items(), key=lambda pair: pair[1][0]["purl"]):
         purl = rows[0]["purl"]
@@ -301,6 +305,11 @@ def build_plan(findings, requirements=None):
             if pin and pin[2] == package.version and not package.qualifiers and not package.subpath:
                 action["pin_preview"] = {"line": pin[0], "before": f"{pin[1]}=={pin[2]}",
                                          "after": f"{pin[1]}=={candidate}"}
+            elif (hashed and identity.name in hashed and hashed[identity.name].version == package.version
+                  and not package.qualifiers and not package.subpath):
+                action["pin_preview_unavailable"] = "requires_wheel_hash"
+                action["next_action"] = ("Verify both wheel sets and run the Python tests before updating "
+                                         "the pin and its SHA-256 hash together.")
             else:
                 action["pin_preview_unavailable"] = ("unsupported_requirements" if pins is None
                                                      else "no_matching_plain_pin")

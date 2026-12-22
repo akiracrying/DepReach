@@ -64,8 +64,28 @@ def _check_node_ref(provider, package, ref):
                  and location.removeprefix("node_modules/").rsplit("/node_modules/", 1)[-1] == name)
 
 
+def _nuget_target(component, package):
+    """Keep just the target identity needed to distinguish restored package instances."""
+    from scripts.nuget_assets import component_ref, valid_target
+
+    _require(package.type == "nuget" and not package.namespace and not package.qualifiers)
+    fields = {}
+    properties = component.get("properties")
+    _require(isinstance(properties, list))
+    for prop in properties:
+        key = prop["name"]
+        if key in ("depreach:framework", "depreach:rid"):
+            _require(key not in fields)
+            fields[key] = _text(prop["value"])
+    tfm, rid = fields["depreach:framework"], fields.get("depreach:rid")
+    _require(valid_target(tfm, rid))
+    target = tfm + ("/" + rid if rid else "")
+    _require(component["bom-ref"] == component_ref(target, package.name, package.version))
+    return target, [{"name": key, "value": value} for key, value in fields.items()]
+
+
 def _project_bom(bom, project, *, scoped=False):
-    """Keep package identities and recorded edges. Drop all opaque properties."""
+    """Keep package identities, bound build targets and recorded edges. Drop opaque properties."""
     _require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5")
     clean = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
              "metadata": {}, "components": [], "dependencies": []}
@@ -75,6 +95,10 @@ def _project_bom(bom, project, *, scoped=False):
     # npm and pnpm share PURLs. Only the service profile fixes the shape
     # of their installation references (other scans can include workspaces).
     node = scoped and project["provider"] in ("npm", "pnpm")
+    assets = project["provider"] == "nuget-assets"
+    targets = {}
+    if assets:
+        _require(root is not None and root["bom-ref"] == _ROOT)
     if node:
         expected = instance_ref("") if project["provider"] == "npm" else _ROOT
         _require(root is not None and root["bom-ref"] == expected)
@@ -91,7 +115,7 @@ def _project_bom(bom, project, *, scoped=False):
         _require(ref not in refs and component["type"] == "library")
         refs.add(ref)
         if "purl" not in component:
-            _require(not node and "component_without_purl" in project["lookup_issues"])
+            _require(not (node or assets) and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
         _text(component["name"])
@@ -101,16 +125,27 @@ def _project_bom(bom, project, *, scoped=False):
         if node:
             _check_node_ref(project["provider"], pkg, ref)
         by_package[component["purl"]].append(ref)
-        clean["components"].append({key: component[key] for key in
-                                    ("type", "bom-ref", "name", "version", "group", "purl") if key in component})
+        kept = {key: component[key] for key in
+                ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
+        if assets:
+            targets[ref], kept["properties"] = _nuget_target(component, pkg)
+        clean["components"].append(kept)
     _require(sorted(by_package) == project["packages"])
     _require(isinstance(bom["dependencies"], list))
     for edge in bom["dependencies"]:
         ref = _text(edge["ref"])
         children = _strings(edge["dependsOn"])
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
+        if assets:
+            _require(all(child in targets and (ref == _ROOT or targets[ref] == targets[child]) for child in children))
         parents.add(ref)
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
+    if project["provider"] == "maven-tree":
+        from scripts.maven_tree import retain_context
+
+        _require(root is not None and root["bom-ref"] == _ROOT)
+        if retain_context(bom, clean):
+            _require("maven_tree_incomplete" in project["inventory_reasons"])
     return clean, by_package
 
 
@@ -323,7 +358,7 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         bom = boms[manifest]
         write_json(directory / "sbom.json", bom)
         # A missing version cannot be a bridge in a path to another package.
-        paths = DependencyPaths({**bom, "components": [c for c in bom["components"] if c.get("purl")]})
+        paths = DependencyPaths(bom, provider=project["provider"])
         findings, checked, gaps = ci._matches(bom, paths, provider, manifest, inventory_paths=True)
         if signals is not None:
             signals.enrich(findings)

@@ -23,6 +23,7 @@ PROVIDERS = {
     "Cargo.lock": "cargo", "composer.lock": "composer", "packages.lock.json": "nuget",
     "go.mod": "gomod", "Gemfile.lock": "bundler", "gradle.lockfile": "gradle",
     "go-deps.json": "go-list",
+    "maven-deps.json": "maven-tree", "project.assets.json": "nuget-assets",
     "bom.json": "cyclonedx", "sbom.json": "cyclonedx", "cyclonedx.json": "cyclonedx",
     "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
 }
@@ -83,7 +84,7 @@ class _Inventory:
         self.components = []
         self.edges = defaultdict(set)
         self.reasons = set()
-        if not include_dev and provider not in {"composer", "pub"}:
+        if not include_dev and provider not in {"composer", "pub", "maven-tree"}:
             self.reasons.add("dev_scope_not_distinguishable")
 
     def add(self, package, *, ref=None, **properties):
@@ -146,7 +147,7 @@ def read_lock(path: Path, *, include_dev=True):
         raise ValueError("Dependency inventory exceeds 16 MiB")
     data = raw.decode("utf-8-sig")
     try:
-        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift"):
+        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift", "maven-tree", "nuget-assets"):
             data = _object(json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_constant))
             if provider == "cyclonedx" and (path.name in {"sbom.json", "bom.json"} or path.name.endswith(".sbom.json")):
                 if "spdxVersion" in data or "sbom" in data:
@@ -156,6 +157,15 @@ def read_lock(path: Path, *, include_dev=True):
         elif provider == "cargo":
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
+        if provider in ("maven-tree", "nuget-assets"):
+            if provider == "maven-tree":
+                from scripts.maven_tree import project
+            else:
+                from scripts.nuget_assets import project
+            metrics = project(inventory, data, _ROOT)
+            result = inventory.export(raw)
+            result["depreach"].update(evidence="resolution_export", resolution_graph=metrics)
+            return result
         if provider == "go-list":
             from scripts import go_graph, go_list
             metrics = go_graph.project(inventory, go_list.parse(data), _ROOT)

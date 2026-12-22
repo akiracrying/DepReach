@@ -119,10 +119,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["static_evidence"] = review
         if args.python_coverage:
             summary["test_evidence"] = args.python_review.test_evidence
-    if "pin_graph" in inventory:
-        summary["pin_graph"] = inventory["pin_graph"]
-    if "go_imports" in inventory:
-        summary["go_imports"] = inventory["go_imports"]
+    for key in ("pin_graph", "go_imports", "resolution_graph"):
+        if key in inventory:
+            summary[key] = inventory[key]
     if args.base_root and inventory["provider"] == "npm":
         args.supply_comparison.add(manifest, data, baseline=baseline)
     return summary, rows, proposal

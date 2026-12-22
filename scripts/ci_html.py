@@ -297,6 +297,13 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
              f'<p class="sub">{_reasons(reasons)}</p></div>'
              f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
+        if resolved := project.get("resolution_graph"):
+            source = "Maven dependency tree" if project["provider"] == "maven-tree" else "NuGet restore"
+            targets = f' · {_text(resolved["targets"])} targets' if "targets" in resolved else ""
+            parts.append(f'<p>{source}{targets} · {_text(resolved["direct"])} direct · '
+                         f'{_text(resolved["transitive"])} transitive · '
+                         f'{_text(resolved["disconnected"])} unlinked. '
+                         'Build export only. Check that it matches the intended build.</p>')
         if imports := project.get("go_imports"):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
@@ -440,7 +447,12 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         if len(steps) > 24 or path.get("truncated"):
             explanation += " → …"
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
-        body.append(f'<div class="path"><code>{explanation}</code><br><small>{_text(identity)}</small></div>')
+        context = ""
+        if target := path.get("target"):
+            context = f'<strong>NuGet target · {_text(target)}</strong><br>'
+        elif scope := path.get("scope"):
+            context = f'<strong>Maven scope · {_text(scope)}</strong><br>'
+        body.append(f'<div class="path">{context}<code>{explanation}</code><br><small>{_text(identity)}</small></div>')
     if not paths:
         body.append('<p>Path unavailable</p>')
     if len(paths) > 10:

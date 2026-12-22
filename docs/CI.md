@@ -313,6 +313,8 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Transitive parents remain unknown |
 | `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps |
 | `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded |
+| `maven-deps.json` | [Maven dependency tree](#maven-and-nuget-build-exports) with one path per recorded occurrence |
+| `project.assets.json` | [NuGet restore graph](#maven-and-nuget-build-exports) with separate targets for each framework and runtime |
 | `pom.xml` | Maven declarations including simple local properties and managed versions. Parent inheritance, mediation and imported BOMs can change the resolved set |
 | `packages.config`, `*.csproj`, `*.fsproj`, `*.vbproj` | NuGet declarations. Project references require a single exact version such as `[1.2.3]`. A sibling NuGet lock takes precedence over project files |
 | `spdx.json`, `*.spdx.json` | SPDX 2.2 or 2.3 JSON with versioned package URLs, including a GitHub `sbom` envelope |
@@ -359,6 +361,55 @@ include the GitHub owner and repository, even for private libraries.
 DepReach constructs `https://github.com/OWNER/REPOSITORY` from the
 accepted components. Use a local snapshot or VDB if this must stay private.
 The scanner never follows the repository URL.
+
+### Maven and NuGet build exports
+
+Scan a trusted build's exported dependency data to see which direct
+requirement led to a matching version. DepReach discovers both filenames
+automatically. It reads JSON locally and never invokes Maven, MSBuild or
+NuGet. The export can be copied into a separate scan directory. Keep its
+provenance with the corresponding commit, configuration and build job.
+Do not upload raw build inputs to a public report. They can contain local
+paths and internal feed names.
+
+For Maven, generate a fresh, unfiltered [JSON tree](https://maven.apache.org/plugins/maven-dependency-plugin/examples/tree-mojo.html)
+in your trusted build. Use the default non-verbose mode. For example, run
+this command in each module with the [reviewed plugin version](https://maven.apache.org/plugins-archives/maven-dependency-plugin-3.9.0/tree-mojo.html).
+
+```sh
+mvn org.apache.maven.plugins:maven-dependency-plugin:3.9.0:tree \
+  -DoutputType=json -DoutputFile=maven-deps.json
+```
+
+The scanner records the declared scope of each occurrence. `--omit-dev`
+skips Maven test subtrees. Separate parents, classifiers and artifact types
+remain distinguishable. A match for a group and artifact can require
+review of a specific variant. The JSON alone cannot prove which export
+filters were applied, so coverage stays partial. Conflicting versions are
+reported separately. An unresolved parent breaks the path through it.
+
+For .NET, scan the `obj/project.assets.json` file after your trusted
+[NuGet restore](https://learn.microsoft.com/en-us/nuget/concepts/dependency-resolution).
+The v3 reader compares target entries with library identities, connects
+the project's package declarations and follows the recorded dependency
+edges. It distinguishes targets such as `net8.0` and `net8.0/linux-x64`.
+Ambiguous versions, project references and unknown constraints can leave
+unlinked packages. A restore error prevents use of the paths. The file
+alone does not reliably separate development dependencies. Keep it in the
+build workspace and regenerate it after changing inputs or targets.
+
+Run `depreach doctor .` and `depreach ci . -o reports/build-review` as
+usual. `resolution_graph` in the project summary counts direct, transitive
+and unlinked occurrences. HTML, JSON and SARIF show the target or scope
+on the affected dependency paths. A `watch` recheck reuses validated
+target identities and connected Maven paths. It cannot confirm that a
+later build used the same inputs.
+
+Each export is an independent input alongside any discovered declarations
+and locks. A stale export cannot suppress their findings. A version
+recorded in more than one input can produce more than one finding.
+The scanner does not select a winning build, infer runtime calls or
+automatically change these projects.
 
 ### Go package imports
 

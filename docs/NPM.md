@@ -71,6 +71,46 @@ conclusion. A path for one installation says nothing about another copy.
 The standalone command also accepts `--scan --entry-file main.cjs
 --reviewed-targets FILE --cache-only` with a populated local VDB.
 
+### Compare a reviewed npm target with Node coverage
+
+Use one raw [Node V8 coverage report](https://nodejs.org/api/cli.html#node_v8_coveragedir)
+from an existing, trusted test run. Keep that installation at its original
+absolute path. Keep the report, installed copy, reviewed catalog and archive
+cache outside the checkout being scanned. Scan a single npm project with
+the same `package.json` and lock bytes.
+
+```sh
+depreach ci app --offline --advisories trusted/osv.json \
+  --npm-entry-file main.cjs --npm-archive-cache trusted/archives \
+  --npm-reviewed-targets trusted/reviewed.json \
+  --npm-coverage "$V8_REPORT_FILE" \
+  --npm-coverage-root "$TESTED_PROJECT_ROOT" -o reports/test-evidence
+```
+
+`TESTED_PROJECT_ROOT` contains `node_modules`, the manifest and the lock.
+Use one report JSON file, up to 32 MiB. A test runner may produce more
+than one file. Select the process of interest. DepReach never combines
+counts across runs or runs the tests for this command.
+
+Each `test_evidence.instances` item refers to a specific installed copy.
+The scanner follows the reviewed static path, verifies the exact module
+and function bytes, and compares the function name and [V8 range](https://v8.dev/blog/javascript-code-coverage)
+in UTF-16 code units with the byte span. It selects files by their reviewed
+paths. It never follows a URL from a coverage report. Mapped sources,
+ambiguous ranges, changed bytes and missing evidence yield no positive result.
+
+| Status | Meaning |
+|---|---|
+| `function_count_reported` | At least one matching function has a positive counter. Inspect the individual instances to see which copy. |
+| `not_observed` | The matched functions have zero counts in this file. Another process or input can give a different result. |
+| `unknown` | At least one required input, path or range could not be tied to the reviewed target. |
+| `unsupported` | This finding lacks a supported reviewed target. |
+
+Use the HTML finding, `findings.json` or SARIF `properties.test_evidence`.
+The counts do not identify the caller or prove the identity of the build.
+They have no effect on reachability, policy, mitigation status or update
+eligibility. A later `watch` run cannot reuse them.
+
 ## Installation evidence
 
 The development checkout adds an installation path per reported locked

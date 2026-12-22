@@ -70,10 +70,14 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     if args.signals is not None:
         args.signals.enrich(rows)
     review = None
+    test_evidence = None
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
         from scripts.node_evidence import review_ci
         review = review_ci(rows, data, args.reviewed_catalog, args.npm_entry_file,
                            args.npm_archive_cache, directory.parent)
+        if args.npm_coverage:
+            from scripts.node_test_evidence import correlate
+            test_evidence = correlate(rows, data, args.reviewed_catalog, args.v8, args.npm_coverage_root)
     if inventory["provider"] == "pinned_requirements" and args.python_reviewed_targets:
         review = args.python_review.attach(path, inventory, bom, data, rows)
     if provider.info.get("update") == "failed":
@@ -119,6 +123,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["static_evidence"] = review
         if args.python_coverage:
             summary["test_evidence"] = args.python_review.test_evidence
+        if test_evidence is not None:
+            summary["test_evidence"] = test_evidence
     for key in ("pin_graph", "go_imports", "resolution_graph"):
         if key in inventory:
             summary[key] = inventory[key]
@@ -396,6 +402,13 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        if args.npm_coverage:
+            stage = "npm_coverage"
+            from scripts.discovery import NPM
+            from scripts.node_coverage import load_coverage as load_v8
+            if len(inputs) != 1 or inputs[0].name not in NPM or inputs[0].parent != root or report["skipped"]:
+                raise ValueError("Test evidence requires a single root npm project")
+            args.v8 = load_v8(args.npm_coverage, args.npm_coverage_root, (root, output))
         coverage = None
         if args.python_coverage:
             stage = "python_coverage"
@@ -768,6 +781,8 @@ def main(argv=None):
     parser.add_argument("--python-entrypoint", action="append", default=[], metavar="MODULE.FUNCTION",
                         help="Python function in each pinned requirements project, repeatable")
     parser.add_argument("--npm-reviewed-targets", type=Path, help="Trusted, version-specific JS review catalog")
+    parser.add_argument("--npm-coverage", type=Path, help="One raw Node V8 coverage JSON from a trusted test run")
+    parser.add_argument("--npm-coverage-root", type=Path, help="External npm project with the tested node_modules")
     parser.add_argument("--npm-entry-file", action="append", default=[], metavar="FILE",
                         help="Relative JS entry file in each npm project, repeatable")
     parser.add_argument("--npm-archive-cache", type=Path, help="Local verified npm archive cache. Never downloads.")
@@ -852,6 +867,12 @@ def main(argv=None):
         except ValueError as exc:
             parser.error(str(exc))
     review = (args.npm_reviewed_targets, args.npm_entry_file, args.npm_archive_cache)
+    if args.npm_coverage or args.npm_coverage_root:
+        if not (args.npm_coverage and args.npm_coverage_root and all(review)):
+            parser.error("--npm-coverage and --npm-coverage-root require a complete npm reviewed-target setup")
+        if (args.apply or args.verify_image or args.github_draft or args.base_root or args.project_directory
+                or args.python_coverage or args.python_coverage_root):
+            parser.error("Use --npm-coverage in a dedicated read-only scan of one revision")
     if any(review[:2]) or args.npm_archive_cache and not args.verify_node:
         if not all(review):
             parser.error("Provide --npm-reviewed-targets, --npm-entry-file and --npm-archive-cache together")

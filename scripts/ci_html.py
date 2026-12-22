@@ -308,6 +308,17 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if evidence := project.get("test_evidence"):
+            counts = evidence["counts"]
+            node = evidence["scope"] == "node_v8_function_ranges"
+            label = "Node V8 function counts" if node else "Python body lines"
+            observed = counts.get("function_count_reported" if node else "body_line_reported", 0)
+            parts.append(f'<p>{label} · Findings with test evidence · {_text(observed)} reported · '
+                         f'{_text(counts.get("not_observed", 0))} not observed · '
+                         f'{_text(counts.get("unknown", 0))} unknown · '
+                         f'{_text(counts.get("unsupported", 0))} unsupported</p>')
+            if node and not evidence["installation_matches_inputs"]:
+                parts.append('<p>Could not match the test installation to the manifest and lock.</p>')
         graph = project.get("pin_graph")
         if graph:
             parts.append(f'<p>Python dependency graph {_tag(graph["status"])} · '
@@ -397,9 +408,31 @@ def _risk_display(signals):
     return f' data-kev="{status}"', " ".join(badges), '<div class="risk-detail">' + "".join(detail) + '</div>'
 
 
+def _v8_evidence(data):
+    parts = ['<div class="label">Test evidence</div>', _tag(data["status"])]
+    for row in data["instances"][:10]:
+        name = f' · {_text(row["qualified_name"])}' if row["qualified_name"] else ""
+        if row["count"] is None:
+            detail = _words(row["reason"])
+        elif row["count"]:
+            detail = f'V8 reported a function count of {_text(row["count"])}.'
+        else:
+            detail = "V8 recorded zero calls in this process. Other runs may call the function."
+        parts.append(f'<p><code>{_text(row["component_ref"])}{name}</code> · {detail}</p>')
+    if not data["instances"]:
+        parts.append(f'<p>{_words(data["reason"])}</p>')
+    elif len(data["instances"]) > 10:
+        parts.append('<p>Showing 10 targets. See findings.json for the full list.</p>')
+    parts.append('<p>Counts refer to one Node coverage file. Check that it came from this build. '
+                 'They cannot identify the caller or establish production use or the advisory conditions.</p>')
+    return "".join(parts)
+
+
 def _test_evidence(data):
     if not data:
         return ""
+    if data.get("scope") == "node_v8_function_ranges":
+        return _v8_evidence(data)
     state = data["status"]
     if state in {"body_line_reported", "not_observed"}:
         symbol = f'<code>{_text(data["qualified_name"])}</code>'

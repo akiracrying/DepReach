@@ -362,6 +362,10 @@ DepReach constructs `https://github.com/OWNER/REPOSITORY` from the
 accepted components. Use a local snapshot or VDB if this must stay private.
 The scanner never follows the repository URL.
 
+For npm, [compare a reviewed function with a Node coverage file](NPM.md#compare-a-reviewed-npm-target-with-node-coverage)
+using `--npm-coverage` and `--npm-coverage-root`. The results are specific
+to one test process and one installed copy. Use a separate read-only run.
+
 ### Maven and NuGet build exports
 
 Scan a trusted build's exported dependency data to see which direct

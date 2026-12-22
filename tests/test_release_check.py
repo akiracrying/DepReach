@@ -23,6 +23,14 @@ BASE = "depreach-1.2.3"
 WHEEL, SDIST = BASE + "-py3-none-any.whl", BASE + ".tar.gz"
 INFO = BASE + ".dist-info/"
 METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
+_SCAN_MODULES = (
+    "ci_data", "ci_diff", "ci_html", "scan_summary", "html_report", "sarif_report", "reachability_result",
+    "discovery", "inventory", "polyglot", "python_locks", "remediation", "package_metadata", "update_db",
+    "osv", "osv_batch", "maven_tree", "maven_version", "nuget_assets", "nuget_version",
+    "node_coverage", "node_test_evidence", "node_evidence", "node_entrypoints", "node_imports", "node_resolution",
+    "node_symbols", "javascript_syntax", "javascript_bindings", "javascript_values",
+    "npm_inventory", "npm_constraints", "npm_paths", "npm_sources", "source_store",
+)
 FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "scripts/__init__.py": b"",
          "scripts/vulnerability_models.json": b"[]",
          "scripts/check_node.cjs": b"// synthetic", "scripts/checked_modules.py": b"pass",
@@ -31,7 +39,7 @@ FILES = {"depreach.py": b"raise AssertionError('must never import this')\n", "sc
          **{f"scripts/{module}.py": b"pass" for module in
             ("ci", "ai_review", "watch", "watch_events", "demo", "ci_explain", "ci_setup", "ci_profile", "node_reviewed",
              "action_pin", "ci_components", "export_inventory", "check_python", "checked_wheels", "isolated_tests", "spdx",
-             "action_explain", "explain_html",
+             "action_explain", "explain_html", *_SCAN_MODULES,
              "hashed_pins", "hashed_fix", "python_fix",
              "fleet", "fleet_sources", "fleet_html",
              "pnpm_fix", "pnpm_changes", "pnpm_ci",
@@ -188,8 +196,9 @@ def test_unstamped_local_archives_are_valid_but_not_publishable(checkout, tmp_pa
         release_check.check_release(TAG, SHA, SHA, local)
 
 
-def test_action_pin_reader_is_required_even_in_unstamped_local_archives(tmp_path, monkeypatch):
-    monkeypatch.delitem(FILES, "scripts/action_pin.py")
+@pytest.mark.parametrize("module", ["action_pin", *_SCAN_MODULES])
+def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, module):
+    monkeypatch.delitem(FILES, f"scripts/{module}.py")
     wheel(tmp_path)
     sdist(tmp_path)
     with pytest.raises(ValueError, match="missing runtime"):

@@ -235,6 +235,16 @@ def _proposal(evidence, eligible):
                          'pnpm 11.25.0 in isolated Node containers.</p>')
         else:
             parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
+    elif evidence.get("verification") == "verified_maven_archives":
+        pin = ("Set the transitive version in <code>dependencyManagement</code>"
+               if evidence.get("strategy") == "maven_transitive_management" else "Update the direct version")
+        parts.append(f'<p>Maven · {pin} in <code>pom.xml</code>.</p>'
+                     f'<p>Matched SHA-256 for {_text(evidence.get("packages_checked"))} POM and JAR pairs, '
+                     'including the candidate. Dependency edges unchanged. '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if not eligible:
+            parts.append('<p>Check both builds and their tests in a trusted <code>--verify-image</code> '
+                         'before applying the change.</p>')
     elif evidence.get("verification") == "verified_nuget_archives":
         pin = ("Promote a transitive package to an exact direct reference"
                if evidence.get("strategy") == "nuget_transitive_pin" else "Update an exact direct reference")
@@ -281,7 +291,8 @@ def _proposal(evidence, eligible):
         elif action.get("status") == "proposed" and (
                 evidence.get("transitive_resolution") in ("uv_offline", "closed_go_requirements")
                 or evidence.get("status") == "requires_wheel_validation"
-                or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin")):
+                or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin",
+                                                "maven_direct_pin", "maven_transitive_management")):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])
@@ -313,12 +324,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
              f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
         if resolved := project.get("resolution_graph"):
-            source = "Maven dependency tree" if project["provider"] == "maven-tree" else "NuGet restore"
+            source = {"maven-tree": "Maven dependency tree", "maven-repository": "Local Maven repository",
+                      "nuget-assets": "NuGet restore"}.get(project["provider"], "Dependency tree")
+            note = ("Modeled from local POMs. Check both versions in your build."
+                    if project["provider"] == "maven-repository"
+                    else "Build export only. Check that it matches the intended build.")
             targets = f' · {_text(resolved["targets"])} targets' if "targets" in resolved else ""
             parts.append(f'<p>{source}{targets} · {_text(resolved["direct"])} direct · '
                          f'{_text(resolved["transitive"])} transitive · '
-                         f'{_text(resolved["disconnected"])} unlinked. '
-                         'Build export only. Check that it matches the intended build.</p>')
+                         f'{_text(resolved["disconnected"])} unlinked. {note}</p>')
         if imports := project.get("go_imports"):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '

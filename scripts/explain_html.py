@@ -92,6 +92,7 @@ _FACTS = {
     "unchanged_requirements": ("Unchanged npm requirements", "child_count installation_count"),
     "pnpm_graph": ("Verified pnpm graph", "incoming_requirements unchanged_children archives_verified frozen_install_verified"),
     "wheel_hashes": ("Declared wheel hashes", "update_includes_hash hashes_verified"),
+    "maven_pin": ("Maven update", "managed_version release_pairs archives_verified"),
     "nuget_pin": ("NuGet package pin", "promoted_to_direct explicit_pin incoming_requirements "
                   "packages_checked archives_verified"),
     "lock_change": ("npm lock change", "kind version_relation"),
@@ -99,6 +100,8 @@ _FACTS = {
     "supply_policy": ("Supply chain policy", "enabled triggered"),
 }
 _LABELS = {
+    "maven-repository": "Local Maven repository", "managed_version": "Use dependencyManagement",
+    "release_pairs": "POM and JAR pairs checked",
     "nuget": "NuGet", "maven-tree": "Maven dependency tree", "nuget-assets": "NuGet restore assets",
     "nuget-xml": "NuGet declarations", "roots_to_review": "Direct dependencies above affected packages",
     "pypi": "PyPI", "golang": "Go", "gomod": "go.mod", "go-list": "go list", "npm": "npm",

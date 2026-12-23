@@ -4,6 +4,27 @@ test -w .
 test ! -e .env
 test ! -e stamp
 touch stamp
+if test -f maven-contract.txt; then
+    test ! -w /input
+    test ! -e /input/.env
+    for file in pom.xml maven-contract.txt; do
+        test -f "/input/$file"
+        test ! -w "/input/$file"
+        cmp "$file" "/input/$file"
+    done
+    read -r old_pom new_pom mode < maven-contract.txt
+    pom="$(sha256sum pom.xml)"
+    case "${pom%% *}" in
+        "$old_pom") exit 0 ;;
+        "$new_pom")
+            if test "$mode" = reject; then
+                exit 46
+            fi
+            test "$mode" = accept
+            exit 0 ;;
+        *) exit 1 ;;
+    esac
+fi
 if test -f Sample.csproj || test -f nuget-contract.txt; then
     test ! -w /input
     test ! -e /input/.env

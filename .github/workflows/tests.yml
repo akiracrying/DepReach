@@ -89,7 +89,7 @@ jobs:
           export DEPREACH_DOTNET_SMOKE_BINARY="$(command -v dotnet)"
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
-          python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py -q -rs
+          python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py -q -rs
       - name: Compare Go package imports with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |
@@ -124,7 +124,7 @@ jobs:
           test -n "$DEPREACH_SMOKE_IMAGE"
           export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
           test -x "$DEPREACH_GO_SMOKE_BINARY"
-          python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py tests/test_nuget_smoke.py tests/test_pnpm_image.py -q -rs
+          python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py tests/test_nuget_smoke.py tests/test_maven_smoke.py tests/test_pnpm_image.py -q -rs
       - name: Check built-in Python verification with synthetic wheels and no registry access inside the test containers
         if: matrix.python == '3.11'
         env:

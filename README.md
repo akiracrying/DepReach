@@ -106,7 +106,9 @@ Already have a trusted scheduled job for a single Python or Node project?
 Use [the Action's `autofix` input](docs/CI.md#choose-a-checker-at-run-time)
 to detect its package manager and tests on each run. With an explicit
 GitHub token the job can open a draft after isolated checks. Pull requests
-stay read-only. For C# projects see [offline NuGet patch updates](docs/AUTOFIX.md#nuget-patch-updates-for-net-8).
+stay read-only. The CLI can also prepare [Maven patch updates](docs/AUTOFIX.md#maven-patch-updates-from-a-local-repository)
+and [offline NuGet updates](docs/AUTOFIX.md#nuget-patch-updates-for-net-8)
+from approved local artifacts.
 
 Add `--ai-preview` to include an [offline explanation preview](docs/AI_REVIEW.md#explanations-in-github-actions)
 in the job artifact. Open `ai-review.html` to see the evidence, then

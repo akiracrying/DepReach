@@ -96,8 +96,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     options = _options(args)
     pypi = releases["pypi"]
     lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
-    bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, capture_supply=bool(args.base_root),
-                                                workspace_paths=workspace_paths, **options)
+    if args.maven_repo:
+        bom, inventory, paths, data = args.paired_update.inventory(path)
+    else:
+        bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, capture_supply=bool(args.base_root),
+                                                    workspace_paths=workspace_paths, **options)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest,
@@ -250,7 +253,10 @@ def _check_inputs(root, skip, report, args):
     for path, project in zip(inputs, report["projects"]):
         if project["manifest"] != path.relative_to(root).as_posix():
             raise ValueError("Inventory moved")
-        _, current, _, _ = load_inventory(path, workspace_paths=candidates.get(path.parent), **_options(args))
+        if project.get("provider") == "maven-repository":
+            _, current, _, _ = args.paired_update.inventory(path, fresh=True)
+        else:
+            _, current, _, _ = load_inventory(path, workspace_paths=candidates.get(path.parent), **_options(args))
         if any(project.get(key) != current.get(key)
                for key in ("provider", "input_sha256", "manifest_sha256", "workspace_files")):
             raise ValueError("Inventory changed")
@@ -305,7 +311,8 @@ def _summarize(report, rows, args, *, diff=None):
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
-          or any(p.get("provider") in ("gomod", "nuget") and p.get("update") == "blocked" for p in scanned)
+          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven")
+                 and p.get("update") == "blocked" for p in scanned)
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
     elif report["policy"]["triggered"] or kev_triggered or supply.get("triggered"):
@@ -500,6 +507,12 @@ def _run(args, root, output):
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
         args.paired_update = None
+        if args.maven_repo:
+            from scripts.maven_fix import Update
+            stage = "maven_inputs"
+            if inputs != [root / "pom.xml"] or report["skipped"]:
+                raise ValueError("A Maven update requires a single root project")
+            args.paired_update = Update(args, root, output)
         if args.go_proxy:
             from scripts.go_fix import Update
             stage = "go_inputs"
@@ -911,6 +924,8 @@ def main(argv=None):
     parser.add_argument("--go-releases", type=Path, help="Absolute path to trusted go mod download -json receipts")
     parser.add_argument("--nuget-feed", type=Path, help="Absolute path to a separate local NuGet archive directory")
     parser.add_argument("--nuget-releases", type=Path, help="Absolute path to trusted NuGet SHA-512 release records")
+    parser.add_argument("--maven-repo", type=Path, help="Absolute path to a separate local Maven repository")
+    parser.add_argument("--maven-releases", type=Path, help="Absolute path to trusted POM and JAR SHA-256 records")
     npm = parser.add_mutually_exclusive_group()
     npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata for v3 leaf updates")
     npm.add_argument("--allow-npm", action="store_true", help="Send npm names and versions to registry.npmjs.org")
@@ -984,6 +999,9 @@ def main(argv=None):
         _validate_autofix_profile(parser, args)
     if args.scan_directory is not None:
         _validate_scan_directory(parser, args)
+    if args.maven_repo or args.maven_releases:
+        from scripts import maven_fix
+        maven_fix.validate(parser, args)
     if args.nuget_feed or args.nuget_releases:
         from scripts import nuget_fix
         nuget_fix.validate(parser, args)
@@ -1088,7 +1106,7 @@ def main(argv=None):
     elif args.scan_directory is not None:
         args.project_directory = args.scan_directory
         _scope_root(parser, args)
-    if (args.apply or args.verify_image) and not (args.go_proxy or args.nuget_feed or args.mitigation_rule
+    if (args.apply or args.verify_image) and not (args.go_proxy or args.nuget_feed or args.maven_repo or args.mitigation_rule
                                                  or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")

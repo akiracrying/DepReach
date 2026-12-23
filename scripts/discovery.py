@@ -140,7 +140,7 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
-        if self.provider in ("maven-tree", "nuget-assets") and ref in self.components:
+        if self.provider in ("maven-tree", "maven-repository", "nuget-assets") and ref in self.components:
             props = {p["name"]: p["value"] for p in self.components[ref].get("properties", [])}
             if self.provider == "nuget-assets":
                 result["target"] = props["depreach:framework"]
@@ -148,6 +148,8 @@ class DependencyPaths:
                     result["target"] += "/" + rid
             elif scope := props.get("depreach:scope"):
                 result["scope"] = scope
+                if self.provider == "maven-repository":
+                    result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
             return result
@@ -160,7 +162,7 @@ class DependencyPaths:
             alternatives = sorted(self.parents[ref] - {parent})
             step = {"from": parent, "to": ref, "purl": self.components[ref]["purl"],
                     "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)}
-            if self.provider == "maven-tree":
+            if self.provider in ("maven-tree", "maven-repository"):
                 fields = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
                 step.update(scope=fields["depreach:scope"], optional=fields["depreach:optional"])
             steps.append(step)

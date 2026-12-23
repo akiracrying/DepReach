@@ -101,14 +101,23 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             raise ValueError("Missing or changed root declarations")
         if graph.get("status") != "resolved":
             return {"status": "blocked", "reason": "proposed_graph_incomplete", "pin_graph": graph}
+    return verify_inventory(before, after, coverage, evidence, provider, directory, source_findings,
+                            nuget=nuget_project is not None, pin_graph=graph if pin_manifest is not None else None)
+
+
+def verify_inventory(before, after, coverage, evidence, provider, directory, source_findings, *,
+                     nuget=False, pin_graph=None):
+    """Confirm exact package changes and rescan all versions in a freshly parsed proposal."""
     changes = {a["purl"]: a["target_purl"] for a in evidence["actions"] if a["status"] == "proposed"}
     proposed = Counter(c["purl"] for c in after["components"])
     expected = Counter(changes.get(c["purl"], c["purl"]) for c in before["components"])
     allowed = {"cargo": {"cargo_features_and_target_unknown"},
                "gomod": {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}}.get(
                    coverage["provider"], {"transitive_closure_not_established"})
-    if nuget_project is not None:
+    if nuget:
         allowed = {"version_ranges_not_validated"}
+    if coverage["provider"] == "maven-repository":
+        allowed = set()
     if (not changes or proposed != expected or set(changes) & set(proposed)
             or set(coverage["reasons"]) - allowed):
         raise ValueError("Unexpected update scope")
@@ -124,7 +133,7 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
         raise ValueError("Candidate still has findings")
     write_json(directory / "proposed-sbom.json", after)
     return {"status": "passed", "instances": sum(proposed.values()), "versions_checked": len(proposed),
-            **({"pin_graph": graph} if pin_manifest is not None else {}),
+            **({"pin_graph": pin_graph} if pin_graph is not None else {}),
             "input_sha256": coverage["input_sha256"], "completeness": coverage["completeness"],
             "remaining": [{"purl": p, "advisory": a} for p, a in sorted(remaining)],
             "removed": [{"purl": p, "advisory": a} for p, a in sorted(previous - remaining)]}

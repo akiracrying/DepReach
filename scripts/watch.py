@@ -156,12 +156,15 @@ def _project_bom(bom, project, *, scoped=False):
             _require(all(child in targets and (ref == _ROOT or targets[ref] == targets[child]) for child in children))
         parents.add(ref)
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
-    if project["provider"] == "maven-tree":
+    if project["provider"] in ("maven-tree", "maven-repository"):
         from scripts.maven_tree import retain_context
 
         _require(root is not None and root["bom-ref"] == _ROOT)
         if retain_context(bom, clean):
             _require("maven_tree_incomplete" in project["inventory_reasons"])
+        if project["provider"] == "maven-repository":
+            _require(project["manifest"] == "pom.xml" and project["completeness"] == "complete"
+                     and not project["inventory_reasons"] and len(by_package) == len(clean["components"]))
     if go_build:
         # A saved graph must still describe import edges from this build.
         # DependencyPaths below derives the witnesses again from those edges.

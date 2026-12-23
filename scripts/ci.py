@@ -430,6 +430,14 @@ def _run(args, root, output):
             stage = "discovery"
         if args.scan_directory and (inputs != [root / args.scan_manifest] or report["skipped"]):
             raise ValueError("Unexpected inventory in selected read-only service")
+        if args.reviewed_evidence:
+            stage = "reviewed_evidence"
+            from scripts.discovery import NPM
+            expected = NPM if args.npm_reviewed_targets else {"requirements.txt"}
+            if (len(inputs) != 1 or inputs[0].name not in expected or inputs[0].parent != root
+                    or report["skipped"]):
+                raise ValueError("Reviewed evidence requires a single matching root project")
+            stage = "discovery"
         if args.npm_coverage:
             stage = "npm_coverage"
             from scripts.discovery import NPM
@@ -764,6 +772,28 @@ def _scope_root(parser, args):
     args.root = args.workspace / args.project_directory
 
 
+def _configure_evidence(parser, args):
+    from scripts.evidence_bundle import load
+
+    allowed = {
+        "root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
+        "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
+        "python_version", "target_os", "target_cpu", "node_version", "libc", "reviewed_evidence",
+    }
+    if (len(args.reviewed_evidence) != 1
+            or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
+        parser.error("--reviewed-evidence requires one file and a dedicated read-only scan of one revision")
+    args.reviewed_evidence = args.reviewed_evidence[0]
+    if args.output is None:
+        args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
+    try:
+        fields = load(args.reviewed_evidence, args.root.absolute(), args.output.absolute())
+    except (OSError, ValueError, RuntimeError):
+        parser.error("Invalid external reviewed evidence configuration")
+    for name, value in fields.items():
+        setattr(args, name, value)
+
+
 def _validate_autofix_profile(parser, args):
     from scripts.isolated_tests import NODE_IMAGE, PYTHON_IMAGE
     allowed = {
@@ -863,6 +893,8 @@ def main(argv=None):
     parser.add_argument("--target-cpu", help="npm architecture such as x64")
     parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
+    parser.add_argument("--reviewed-evidence", type=Path, action="append",
+                        help="External absolute JSON file with reviewed targets, archives and optional test evidence")
     parser.add_argument("--python-coverage", type=Path, help="External coverage.py JSON report from a trusted test run")
     parser.add_argument("--python-coverage-root", type=Path, help="External installed package tree for the same run")
     parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
@@ -884,6 +916,8 @@ def main(argv=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm integrity, source or installation script changes. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.reviewed_evidence:
+        _configure_evidence(parser, args)
     if args.autofix_profile:
         _validate_autofix_profile(parser, args)
     if args.scan_directory is not None:

@@ -461,6 +461,83 @@ For npm, [compare a reviewed function with a Node coverage file](NPM.md#compare-
 using `--npm-coverage` and `--npm-coverage-root`. The results are specific
 to one test process and one installed copy. Use a separate read-only run.
 
+### Attach reviewed evidence
+
+Use `reviewed-evidence` to connect a trusted test run to one root project in a
+read-only job. DepReach reads a JSON file from outside the application checkout.
+It expands the file into the same inputs as the individual review flags.
+Prepare the files in a trusted build step. Do not select the descriptor or
+archives from an untrusted pull request. The scanner neither installs the
+application nor collects coverage.
+
+For a root `requirements.txt` project, a file named `bundle.json` might contain
+
+```json
+{
+  "schema_version": 1,
+  "ecosystem": "pypi",
+  "entrypoints": ["app.main"],
+  "targets": "reviewed.json",
+  "archives": "wheels",
+  "coverage": {"report": "coverage.json", "root": "site-packages"}
+}
+```
+
+Use [the Python catalog and matching wheels](PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci).
+The optional [coverage.py report](PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage)
+refers to the installed package tree from that test run.
+
+For a root `package-lock.json` or `npm-shrinkwrap.json` use
+[the npm catalog and matching tarballs](NPM.md#reviewed-targets) with an
+optional [raw V8 report](NPM.md#compare-a-reviewed-npm-target-with-node-coverage).
+Its root is the tested project including `node_modules`. Preserve the paths
+recorded by V8. Copying an installation without preserving its file URLs
+may leave observations unknown.
+
+```json
+{
+  "schema_version": 1,
+  "ecosystem": "npm",
+  "entrypoints": ["main.cjs"],
+  "targets": "reviewed.json",
+  "archives": "archives",
+  "coverage": {"report": "coverage/v8.json", "root": "installed"}
+}
+```
+
+Omit the whole `coverage` object for static analysis alone. Paths other than
+entry points are relative to the descriptor's directory. Keep every resource
+outside both the application checkout and the scan output. Use simple ASCII
+names with letters, digits, dot, underscore or hyphen and forward slashes.
+Links, parent traversal, duplicate fields and descriptors over 64 KiB are rejected.
+
+For a local run with a trusted OSV snapshot, use
+
+```bash
+depreach ci . --offline --advisories "$TRUSTED/advisories.json" \
+  --reviewed-evidence "$TRUSTED/bundle.json" -o "$REPORT"
+```
+
+In an existing GitHub Actions job with `contents: read`, add this step
+after checkout and trusted evidence preparation. Replace the placeholder
+with a reviewed commit SHA. The Action installs DepReach with its Node
+parsers for both kinds of descriptor.
+
+```yaml
+- uses: akiracrying/DepReach@REVIEWED_COMMIT_SHA
+  with:
+    reviewed-evidence: ${{ runner.temp }}/review/bundle.json
+    advisories: ${{ runner.temp }}/review/advisories.json
+    fail-on: high
+```
+
+Use a separate job for comparisons, proposals, verification or GitHub drafts.
+An invalid descriptor exits with code 2. A missing matching root manifest,
+extra projects or skipped inputs stop the scan with code 4. A changed module
+can leave the observation `unknown`. A reported line, a V8 count or lack of a
+test observation never closes the risk, establishes exploitability or
+changes the severity gate. Check `findings.json`, the HTML report and SARIF.
+
 ### Maven and NuGet build exports
 
 Scan a trusted build's exported dependency data to see which direct

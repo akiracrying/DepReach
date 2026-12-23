@@ -34,6 +34,9 @@ inputs:
   advisories:
     description: Absolute path to a trusted OSV snapshot. Uses offline mode unless a registry is explicitly enabled.
     default: ''
+  reviewed-evidence:
+    description: Absolute path to external JSON referencing reviewed targets, archives and optional coverage for a single Python or npm project. Read-only.
+    default: ''
   base-root:
     description: Absolute path to a separate checkout to compare against the workspace.
     default: ''
@@ -158,6 +161,7 @@ runs:
         OMIT_DEV: ${{ inputs.omit-dev }}
         SOURCE: ${{ inputs.source }}
         ADVISORIES: ${{ inputs.advisories }}
+        REVIEWED_EVIDENCE: ${{ inputs.reviewed-evidence }}
         BASE_ROOT: ${{ inputs.base-root }}
         NEW_ONLY: ${{ inputs.new-only }}
         FAIL_ON_SUPPLY_CHAIN: ${{ inputs.fail-on-supply-chain }}
@@ -270,6 +274,21 @@ runs:
         if config.get("AUTOFIX", "false") not in ("true", "false"):
             block("Expected a boolean autofix input.")
         automatic = config.get("AUTOFIX") == "true"
+        evidence = config.get("REVIEWED_EVIDENCE", "")
+        if evidence:
+            if (registry or image or releases or automatic or config["VERIFY_PYTHON"] or config["BASE_ROOT"]
+                    or config["REQUEST_DRAFT"] == "true" or config["OMIT_DEV"] == "true"
+                    or config["PROJECT_DIRECTORY"] or config.get("SCAN_DIRECTORY")):
+                block("Use reviewed-evidence in a dedicated read-only scan of one revision.")
+            path = Path(evidence)
+            try:
+                if (not path.is_absolute() or ".." in path.parts or path.suffix != ".json"
+                        or any(ord(char) < 32 for char in evidence)
+                        or path.resolve().is_relative_to(Path(config["GITHUB_WORKSPACE"]).resolve())):
+                    block("Expected an absolute reviewed-evidence JSON path outside the checkout.")
+            except (OSError, ValueError, RuntimeError):
+                block("Invalid reviewed-evidence path.")
+            args += ["--reviewed-evidence", evidence]
         trusted_auto = (automatic and event in ("schedule", "workflow_dispatch")
                         and config.get("GITHUB_ACTIONS") == "true"
                         and config.get("GITHUB_SERVER_URL") == "https://github.com"
@@ -381,7 +400,8 @@ runs:
         subprocess.run([sys.executable, "-I", "-m", "venv", venv], cwd=work, env=clean, check=True)
         # A GitHub action archive does not include Git tags.
         build = {**clean, "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH": "0.0.0"}
-        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", config["GITHUB_ACTION_PATH"]],
+        package = config["GITHUB_ACTION_PATH"] + ("[node]" if evidence else "")
+        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", package],
                        cwd=work, env=build, check=True)
         profile = "read_only_event"
         if trusted_auto:
@@ -423,7 +443,7 @@ runs:
       env:
         SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
         DRAFT_TOKEN: >-
-          ${{ inputs.scan-directory == '' && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
+          ${{ inputs.scan-directory == '' && inputs.reviewed-evidence == '' && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
           && github.server_url == 'https://github.com' && inputs.github-token || '' }}

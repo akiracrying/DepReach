@@ -127,16 +127,19 @@ def _hash(content):
 
 def _sources(summary, *, risk_sources=None):
     parts = ['<details class="sources"><summary>Data sources</summary><div class="body">']
-    for purpose, source in [("Advisories", summary.get("advisories", {})),
-                            *(("Releases", item) for item in summary.get("releases", {}).values())]:
-        name = source.get("source")
+    for purpose, key, source in [("Advisories", "", summary.get("advisories", {})),
+                                 *(("Releases", k, item) for k, item in summary.get("releases", {}).items())]:
+        name = source.get("source", key)
         label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm",
-                 "cargo": "crates.io", "go": "Go modules"}.get(name, "Unknown")
+                 "cargo": "crates.io", "go": "Go modules", "maven": "Maven repository",
+                 "nuget": "NuGet repository"}.get(name, "Unknown")
         parts.append(f'<div class="source"><strong>{purpose} · {label}</strong> {_tag(source.get("mode"))}')
         if source.get("update"):
             parts.append(' Database refresh ' + _tag(source["update"]))
         if "records" in source:
             parts.append(f' · {_text(source["records"])} records')
+        if name == "go" and source.get("mode") == "public_proxy" and "modules" in source:
+            parts.append(f' · {_text(source["modules"])} releases checked with the Go proxy and checksum database')
         if "snapshot_time" in source or source.get("mode") == "snapshot":
             parts.append(f'<p>Snapshot date · {_text(source.get("snapshot_time") or "unavailable")}</p>')
         if source.get("sha256"):

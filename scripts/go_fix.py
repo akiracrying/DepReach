@@ -1,5 +1,7 @@
 """Stage an authenticated Go module change in a single, fully enumerated project."""
 import hashlib
+import re
+from types import SimpleNamespace
 
 from packageurl import PackageURL
 
@@ -32,9 +34,10 @@ def _check_mode(root):
 
 
 def validate(parser, args):
-    if args.go_proxy is None and args.go_releases is None:
+    public = getattr(args, "allow_go", False)
+    if not public and args.go_proxy is None and args.go_releases is None:
         return
-    if not (args.go_proxy and args.go_releases):
+    if not public and not (args.go_proxy and args.go_releases):
         parser.error("Provide both --go-releases and --go-proxy to prepare a Go module update")
     if (args.github_draft or args.base_root or args.omit_dev or args.verify_node or args.verify_python
             or args.uv_binary or args.uv_cache or args.python_migration or args.mitigation_rule
@@ -43,6 +46,11 @@ def validate(parser, args):
         parser.error("Use a dedicated full project scan for a Go update")
     if args.apply and not args.verify_image:
         parser.error("Applying a Go update requires --verify-image or --verify-go")
+    if public:
+        if (not args.verify_go or args.offline or args.go_proxy or args.go_releases
+                or args.mitigation_rule or args.mitigations):
+            parser.error("--allow-go requires --verify-go without --offline or local Go inputs")
+        return
     try:
         for path in (args.go_proxy, args.go_releases):
             if (not path.is_absolute() or ".." in path.parts or str(path).startswith(("\\", "//"))
@@ -69,10 +77,44 @@ class Update(PairedUpdate):
         self.root, self.output = root, output
         self.mod, self.sums = root / "go.mod", root / "go.sum"
         self.outside = (root, output)
-        self.releases = GoReleases(args.go_releases, outside=self.outside)
+        self.public = getattr(args, "allow_go", False)
+        if self.public:
+            self.releases = SimpleNamespace(info={"mode": "public_proxy", "source": "go"})
+        else:
+            self.releases = GoReleases(args.go_releases, outside=self.outside)
+            self.receipts = self.releases
         self.proposals = ()
         self.evidence = {"schema_version": 1, "provider": "gomod", "actions": [], "status": "blocked",
                          "verification": "not_run", "project_tests": "not_run", "apply_eligible": False}
+        if self.public:
+            self.evidence["download"] = "public_proxy"
+
+    def _download(self, inventory):
+        """Only exact dependency coordinates leave this process. No checkout mount."""
+        from scripts import go_download, go_downloads
+        _check_mode(self.root)
+        try:
+            mod = _read(self.mod, 256 * 1024)
+            sums = _read(self.sums, 4 * 1024 * 1024)
+            if _digest(mod) != inventory["input_sha256"]:
+                raise go_contract.Blocked("go_inputs_changed")
+            requests = go_downloads.requests_for(mod, sums, self.name, self.version)
+            payload = go_download.fetch(self.root, requests, timeout=self.args.verify_timeout)
+            if mod != _read(self.mod, 256 * 1024) or sums != _read(self.sums, 4 * 1024 * 1024):
+                raise go_contract.Blocked("go_inputs_changed")
+            proxy, receipts = go_downloads.materialize(self.args.download_directory, requests, payload)
+            self.receipts = GoReleases(receipts, outside=self.outside)
+            self.args.go_proxy, self.args.go_releases = proxy, receipts
+            self.download_inputs = (mod, sums)
+        except go_contract.Blocked:
+            raise
+        except FileNotFoundError:
+            raise go_contract.Blocked("go_sum_missing") from None
+        except (ValueError, OSError, RuntimeError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else ""
+            if not re.fullmatch("go_download_[a-z_]{1,60}", reason):
+                reason = "go_download_failed"
+            raise go_contract.Blocked(reason) from None
 
     def _compute(self, releases):
         _check_mode(self.root)
@@ -81,6 +123,8 @@ class Update(PairedUpdate):
             sums = _read(self.sums, 4 * 1024 * 1024)
         except FileNotFoundError:
             raise go_contract.Blocked("go_sum_missing") from None
+        if self.public and self.download_inputs != (mod, sums):
+            raise go_contract.Blocked("go_inputs_changed")
         artifacts = go_artifacts.Artifacts(self.args.go_proxy, releases, outside=self.outside)
         updated, after, proof = go_contract.prepare(mod, sums, self.name, self.version, lookup=artifacts.lookup)
         if updated == mod:
@@ -116,9 +160,13 @@ class Update(PairedUpdate):
                                                  "candidate_version": self.version, "status": "proposed", "reasons": []})
                 if provider.checked(target):
                     raise go_contract.Blocked("candidate_has_findings")
-                changes, proof = self._compute(self.releases)
+                if self.public:
+                    self._download(inventory)
+                changes, proof = self._compute(self.receipts)
                 if proof["before_sha256"] != inventory["input_sha256"]:
                     raise ValueError("Go module changed before staging")
+                if self.public:
+                    self.releases.info.update(sha256=self.receipts.info["sha256"], modules=proof["archives_checked"])
                 self.proof = proof
                 self.evidence.update(proof, verification="verified_go_artifacts", archive_verified=True,
                                      transitive_resolution="closed_go_requirements")
@@ -140,7 +188,7 @@ class Update(PairedUpdate):
                 if _digest(raw) != report["advisories"]["sha256"]:
                     return False
             fresh = GoReleases(self.args.go_releases, outside=self.outside)
-            return (fresh.info == self.releases.info
+            return (fresh.info == self.receipts.info
                     and self._compute(fresh) == (self.proposals, self.proof))
         except (ValueError, OSError, RuntimeError, KeyError):
             return False

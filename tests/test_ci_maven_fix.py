@@ -184,6 +184,7 @@ def test_local_review_and_watch_retain_graph_but_do_not_repeat_update(tmp_path, 
     html = (out / "index.html").read_text(encoding="utf-8")
     assert "Maven ·" in html and "POM and JAR pairs" in html and ">preview<" in html
     assert "Local Maven repository" in html and "NuGet restore" not in html and "Build export only" not in html
+    assert "Releases · Maven repository" in html
     assert ("dependencyManagement" in html) is transitive
     page, data = tmp_path / "explanation.html", tmp_path / "explanation.json"
     monkeypatch.setattr(ci_explain, "_ask", lambda *_: pytest.fail("unexpected provider"))

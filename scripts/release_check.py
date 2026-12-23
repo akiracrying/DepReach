@@ -119,6 +119,7 @@ _RUNTIME_FILES = {
     "scripts/npm_bundle.py", "scripts/preview_bundle.py", "scripts/check_preview.py",
     "scripts/flag_control.py", "scripts/flag_rule.py", "scripts/flag_edit.py", "scripts/mitigations.py",
     "scripts/ci_supply.py", "scripts/supply_diff.py", "scripts/npm_supply.py", "scripts/supply_explain.py",
+    "scripts/pnpm_supply.py", "scripts/pnpm_workspace.py",
     "scripts/reach_explain.py", "scripts/reach_guidance.py",
     "scripts/go_list.py", "scripts/go_graph.py", "scripts/go_releases.py",
     "scripts/go_fix.py", "scripts/go_artifacts.py", "scripts/go_contract.py",

@@ -218,7 +218,7 @@ def _pin_graph(bom, meta, raw, roots, pin_lookup):
 
 
 def load_inventory(path, *, include_dev, python_version, target_os=None, target_cpu=None,
-                   node_version=None, libc=None, pin_lookup=None):
+                   node_version=None, libc=None, pin_lookup=None, capture_supply=False, workspace_paths=None):
     """Return sanitized CycloneDX, coverage, paths, and optional private update inputs."""
     reader = _reader(path.name)
     check_path(path)
@@ -268,15 +268,26 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
         from scripts.python_environment import read_environment
         bom = read_environment(path, python_version=python_version)
     elif reader == "pnpm":
-        from scripts.pnpm_lock import read_pnpm_lock
-        bom = read_pnpm_lock(path, include_dev=include_dev)
-        try:
-            project = declaration_bytes(path.with_name("package.json"), 1024 * 1024)
-        except (ValueError, OSError):
-            # The lock alone still supports inventory. Writing also needs a bound manifest.
-            pass
+        if capture_supply or workspace_paths:
+            from scripts.pnpm_lock import read_pnpm_capture
+            bom, capture = read_pnpm_capture(path, include_dev=include_dev, workspace_paths=workspace_paths)
+            if capture_supply:
+                raw = capture
         else:
-            bom["depreach"]["manifest_sha256"] = hashlib.sha256(project).hexdigest()
+            from scripts.pnpm_lock import read_pnpm_lock
+            bom = read_pnpm_lock(path, include_dev=include_dev)
+        if "workspace_files" in bom["depreach"]:
+            # Use the same bytes whose declarations matched the importer.
+            if recorded := bom["depreach"]["workspace_files"].get("package.json"):
+                bom["depreach"]["manifest_sha256"] = recorded
+        else:
+            try:
+                project = declaration_bytes(path.with_name("package.json"), 1024 * 1024)
+            except (ValueError, OSError):
+                # The lock alone still supports inventory. Writing also needs a bound manifest.
+                pass
+            else:
+                bom["depreach"]["manifest_sha256"] = hashlib.sha256(project).hexdigest()
     elif reader == "yarn":
         from scripts.yarn_lock import read_yarn_lock
         bom = read_yarn_lock(path, include_dev=include_dev)

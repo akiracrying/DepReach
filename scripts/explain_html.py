@@ -210,6 +210,8 @@ def _facts(entry, anchor, reach):
         elif not reach and kind in _FACTS:
             expected = key
             title, fields = _FACTS[kind]
+            if kind == "lock_change" and entry.get("manager") == "pnpm":
+                title = "pnpm version declaration"
             details = [(_value(field), _value(values[field])) for field in fields.split() if field in values]
         else:
             continue
@@ -280,6 +282,10 @@ def render(report: dict) -> str:
     csp = f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
     scope, preview = report["scope"], report["dry_run"]
     title, _, _, source = _SCOPES[scope]
+    if scope == "supply-chain":
+        pnpm = sum(item.get("manager") == "pnpm" for item in report["entries"])
+        if pnpm:
+            title = ("pnpm" if pnpm == len(report["entries"]) else "npm + pnpm") + " lockfile changes"
     mode = "Request preview" if preview else "AI review"
     provider = {"openai": "OpenAI", "claude": "Claude", "deepseek": "DeepSeek"}.get(report["provider"], "")
     cards = [_entry(item, i, scope, preview) for i, item in enumerate(report["entries"], 1)]

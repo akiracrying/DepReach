@@ -1,7 +1,8 @@
-"""Read a pnpm v9 project document without accessing the workspace or a registry.
+"""Read a pnpm v9 project document without consulting a registry.
 
 Snapshot keys identify instances. Peer suffixes distinguish copies but do not
 establish edges: only the importers and snapshot maps do that.
+Only an explicit discovery allowlist enables a separate workspace proof.
 """
 import hashlib
 import re
@@ -85,7 +86,7 @@ def _read(path):
         raise ValueError("Invalid or unsupported pnpm YAML document") from None
     if data.get("lockfileVersion") != "9.0":
         raise ValueError("Expected a pnpm v9.0 lockfile")
-    return raw, data
+    return raw, data, info
 
 
 def _identity(key):
@@ -160,7 +161,7 @@ def _importers(inv, importers):
     return roots
 
 
-def _component(inv, packages, key):
+def _component(inv, packages, key, declarations):
     parts = _identity(key)
     if not parts:
         inv.reasons.add("pnpm_non_registry_or_patched_snapshot")
@@ -188,6 +189,8 @@ def _component(inv, packages, key):
     inv.add(PackageURL(type="npm", namespace=namespace or None, name=short, version=version))
     ref = "depreach:pnpm:" + digest
     inv.components[-1]["bom-ref"] = ref
+    if declarations is not None and base in packages:
+        declarations.observe(name, version, inv.components[-1]["purl"], resolution)
     return ref
 
 
@@ -214,9 +217,9 @@ def _dependencies(inv, key, snapshot, packages):
     return [child for child in children.values() if child]
 
 
-def read_pnpm_lock(path, *, include_dev=True):
+def _project(path, include_dev, declarations, workspace_paths=None):
     """Project all workspace importers onto a shared root with direct-edge provenance."""
-    raw, data = _read(Path(path))
+    raw, data, lock_info = _read(Path(path))
     inv = _Inventory("pnpm", include_dev)
     # pnpm identifies dev roots. Only snapshots reachable from selected roots are
     # retained for a production profile, including dependencies shared with dev.
@@ -240,7 +243,7 @@ def read_pnpm_lock(path, *, include_dev=True):
                 inv.reasons.add("missing_dependency")
                 refs[key] = None
                 continue
-            refs[key] = _component(inv, packages, key)
+            refs[key] = _component(inv, packages, key, declarations)
             if refs[key]:
                 graph[key] = _dependencies(inv, key, _mapping(snapshots[key]), packages)
                 pending.extend(graph[key])
@@ -251,16 +254,36 @@ def read_pnpm_lock(path, *, include_dev=True):
         pending.extend(sorted(snapshots.keys() - refs.keys()))
         visit()
     origins = []
-    for path, entries in roots.items():
+    for importer, entries in roots.items():
         selected = []
         for name, kind, key in entries:
             if refs[key]:
                 inv.link(_ROOT, [refs[key]])
                 selected.append({"name": name, "kind": kind, "ref": refs[key]})
-        origins.append({"path": path, "dependencies": selected})
+        origins.append({"path": importer, "dependencies": selected})
     for key, children in graph.items():
         for child in children:
             inv.link(refs[key], [refs[child]])
     result = inv.export(raw)
     result["depreach"].update(importers=origins, lockfile_version="9.0")
+    if workspace_paths:
+        from scripts.pnpm_workspace import confirm
+
+        files = confirm(Path(path).absolute(), lock_info, data, workspace_paths)
+        if files:
+            result["depreach"]["workspace_files"] = files
     return result
+
+
+def read_pnpm_lock(path, *, include_dev=True):
+    """Keep the inventory independent of optional supply comparison metadata."""
+    return _project(path, include_dev, None)
+
+
+def read_pnpm_capture(path, *, include_dev=True, workspace_paths=None):
+    """Collect private supply observations while projecting the very same selected snapshots."""
+    from scripts.pnpm_supply import _Declarations
+
+    declarations = _Declarations()
+    bom = _project(path, include_dev, declarations, workspace_paths)
+    return bom, declarations.finish(bom["depreach"])

@@ -136,6 +136,12 @@ and the original scan artifacts intact.
 
 ## Explain an npm lock change
 
+This scope also covers pnpm v9. The pnpm request uses counts of version
+declarations shared across importers and peer contexts. It has no install
+script evidence. The response cannot choose the install script check.
+An implicit tarball declaration does not identify a registry. Regenerate
+older mixed reports that were produced before pnpm comparison support.
+
 Start with a [base comparison](CI.md#review-npm-lock-changes-before-a-cve).
 You can review a supply event even when there are no advisory matches.
 

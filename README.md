@@ -59,9 +59,11 @@ Generate a [separate monitor](docs/CI.md#generate-a-monitor) with
 on the first run of each revision and then reuses that revision's report.
 When a fix is pending, the monitor can also [track a review date and newly published release metadata](docs/CI.md#follow-up-when-there-is-no-verified-update).
 
-With a base checkout, review [npm supply chain changes](docs/CI.md#review-npm-lock-changes-before-a-cve)
-even when no advisory matches. A new install script, a changed source or
-different integrity for the same release can stop the pull request check.
+With a base checkout, review [npm and pnpm supply chain changes](docs/CI.md#review-npm-lock-changes-before-a-cve)
+even when no advisory matches. A new npm install script flag, a changed
+source declaration or different integrity for the same release can stop
+the pull request check. A shared version in pnpm v9 produces one signal
+even when several workspace packages use it.
 
 The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.

@@ -90,7 +90,7 @@ _SERVICE_LOCKS = {("Cargo.lock", "cargo"): "pkg:cargo/",
                   ("packages.lock.json", "nuget"): "pkg:nuget/"}
 
 
-def _project_bom(bom, project, *, scoped=False):
+def _project_bom(bom, project, *, scoped=False, include_dev=True):
     """Keep package identities, bound build targets and recorded edges. Drop opaque properties."""
     _require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5")
     clean = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
@@ -102,6 +102,12 @@ def _project_bom(bom, project, *, scoped=False):
     # of their installation references (other scans can include workspaces).
     node = scoped and project["provider"] in ("npm", "pnpm")
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
+    composer = project["provider"] == "composer"
+    if "composer_graph" in project:
+        _require(composer)
+    if composer:
+        _require(project["manifest"].split("/")[-1] == "composer.lock"
+                 and root is not None and root["bom-ref"] == _ROOT)
     assets = project["provider"] == "nuget-assets"
     go_build = project["provider"] == "go-list"
     if go_build:
@@ -135,6 +141,9 @@ def _project_bom(bom, project, *, scoped=False):
         _text(component["version"])
         pkg = _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
+        if composer:
+            _require(pkg.type == "composer" and pkg.namespace and not pkg.qualifiers and not pkg.subpath
+                     and ref == f"depreach:composer:{ordinal}")
         if node:
             _check_node_ref(project["provider"], pkg, ref)
         if service_lock or scoped and project["provider"] in ("maven", "gomod"):
@@ -158,6 +167,10 @@ def _project_bom(bom, project, *, scoped=False):
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
         if assets:
             targets[ref], kept["properties"] = _nuget_target(component, pkg)
+        if composer and "composer_graph" in project:
+            scope, = component["properties"]
+            _require(scope.keys() == {"name", "value"})
+            kept["properties"] = [scope]
         clean["components"].append(kept)
     _require(sorted(by_package) == project["packages"])
     _require(isinstance(bom["dependencies"], list))
@@ -165,15 +178,16 @@ def _project_bom(bom, project, *, scoped=False):
         ref = _text(edge["ref"])
         children = _strings(edge["dependsOn"])
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
-        if service_lock:
+        if service_lock or composer:
             _require(_ROOT not in children and ref not in children)
-            if project["provider"] == "composer":
-                _require(ref != _ROOT)
         if assets:
             _require(all(child in targets and (ref == _ROOT or targets[ref] == targets[child]) for child in children))
         parents.add(ref)
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
-    if service_lock and project["provider"] != "composer":
+    if composer:
+        from scripts.composer_projection import validate_saved
+        validate_saved(clean, project, include_dev=include_dev)
+    elif service_lock:
         _require(DependencyPaths(clean, provider=project["provider"]).previous.keys() == refs)
     if project["provider"] in ("maven-tree", "maven-repository"):
         from scripts.maven_tree import retain_context
@@ -291,7 +305,8 @@ def _load(previous, *, read=None, include_imports=False):
         _require(0 <= project["versions_checked"] <= len(project["packages"]))
         bom, checksum = read(previous / directory / "sbom.json")
         _require(project["sbom_sha256"] == checksum)
-        boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary)
+        boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary,
+                                                  include_dev=summary["include_dev"])
         if project.get("update") in ("proposed", "incomplete_constraints", "requires_wheel_validation"):
             # A CI proposal already disclosed this exact candidate in its report.
             proposal, _ = read(previous / directory / "proposal.json")
@@ -465,6 +480,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         write_json(directory / "open-risks.json", risks)
         summary = {k: project[k] for k in ("manifest", "artifacts", "provider", "input_sha256",
                                            "status", "completeness", "inventory_reasons", "instances", "packages")}
+        if "composer_graph" in project:
+            summary["composer_graph"] = project["composer_graph"]
         summary.update(manifest_sha256=project.get("manifest_sha256"),
                        sbom_sha256=hashlib.sha256((directory / "sbom.json").read_bytes()).hexdigest(),
                        open_risks_sha256=hashlib.sha256((directory / "open-risks.json").read_bytes()).hexdigest(),

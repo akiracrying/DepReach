@@ -167,7 +167,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             summary["test_evidence"] = args.python_review.test_evidence
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
-    for key in ("pin_graph", "go_imports", "resolution_graph", "workspace_files"):
+    for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files"):
         if key in inventory:
             summary[key] = inventory[key]
     if workspace_paths and inventory["provider"] == "pnpm":

@@ -50,14 +50,21 @@ def _image(value):
 def _validate(parser, args):
     if args.watch:
         from scripts.ci_html import WATCH_LABELS
-        allowed = {"root", "action_sha", "write", "watch", "daily", "fail_on", "require_complete"}
+        allowed = {"root", "action_sha", "write", "watch", "watch_registry", "watch_mitigations",
+                   "daily", "fail_on", "require_complete"}
         if (len(set(args.watch)) != len(args.watch)
                 or args.watch != ["any"] and not set(args.watch) <= WATCH_LABELS.keys()):
             parser.error("--watch requires distinct event names or any by itself")
+        if len(set(args.watch_registry)) != len(args.watch_registry):
+            parser.error("Choose each --watch-registry only once")
+        if "release_metadata_available" in args.watch and not args.watch_registry:
+            parser.error("Use --watch-registry to check release metadata with an approved registry")
+        if "mitigation_expired" in args.watch and not args.watch_mitigations:
+            parser.error("Use --watch-mitigations to provide a trusted policy for expiration checks")
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--watch generates a separate read-only GitHub workflow")
-    elif args.require_complete:
-        parser.error("--require-complete in init requires --watch")
+    elif args.require_complete or args.watch_registry or args.watch_mitigations:
+        parser.error("--require-complete, --watch-registry and --watch-mitigations in init require --watch")
     if args.cargo_draft is not None:
         args.draft_image = args.cargo_draft
     if args.fail_on_supply_chain and (args.platform != "github" or args.draft_image is not None
@@ -407,6 +414,10 @@ def main(argv=None):
                         help="Include a daily trigger at 05:17 UTC for scans or drafts, or 05:37 UTC for watch")
     parser.add_argument("--watch", action="append", metavar="EVENT",
                         help="Generate a standalone GitHub monitor. Repeat for multiple watch events or use any.")
+    parser.add_argument("--watch-registry", action="append", choices=("pypi", "npm", "cargo"), default=[],
+                        help="Allow a public registry to receive candidate package details during rechecks. Repeatable.")
+    parser.add_argument("--watch-mitigations", action="store_true",
+                        help="Read the approved non-secret policy from the DEPREACH_MITIGATIONS repository variable")
     parser.add_argument("--require-complete", action="store_true",
                         help="With --watch, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",

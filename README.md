@@ -55,6 +55,7 @@ without a project checkout. It uploads the next snapshot even when an event stop
 Generate a [separate monitor](docs/CI.md#generate-a-monitor) with
 `depreach init . --watch new_advisory --daily`. It collects a new inventory
 on the first run of each revision and then reuses that revision's report.
+When a fix is pending, the monitor can also [track a review date and newly published release metadata](docs/CI.md#follow-up-when-there-is-no-verified-update).
 
 With a base checkout, review [npm supply chain changes](docs/CI.md#review-npm-lock-changes-before-a-cve)
 even when no advisory matches. A new install script, a changed source or

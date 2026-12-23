@@ -185,7 +185,8 @@ jobs:
             echo 'demo==1.0' > onboarding/requirements.txt
             printf 'import unittest\nclass Demo(unittest.TestCase):\n    def test_api(self): pass\n' > onboarding/test_demo.py
             depreach init onboarding --autofix --daily --new-only --write
-            depreach init onboarding --watch new_advisory --watch severity_changed --daily --write
+            depreach init onboarding --watch new_advisory --watch severity_changed --daily --write \
+              --watch release_metadata_available --watch-registry pypi --watch mitigation_expired --watch-mitigations
             for name in history watch; do
               grep -F "akiracrying/DepReach/$name@$GITHUB_SHA" onboarding/.github/workflows/depreach-watch.yml
             done

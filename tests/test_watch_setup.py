@@ -1,4 +1,5 @@
-"""Check the generated monitor and its two local guards without invoking GitHub."""
+"""Check the generated monitor and its local steps without invoking GitHub."""
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,9 +15,11 @@ _TOKEN = "${{ github.token }}"
 _DOWNLOAD = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
 
 
-def _workflow(*, daily=False, events=("new_advisory",), complete=False, threshold="never"):
+def _workflow(*, daily=False, events=("new_advisory",), complete=False, threshold="never",
+              registries=(), mitigations=False):
     args = SimpleNamespace(action_sha=COMMIT.upper(), daily=daily, watch=list(events),
-                           require_complete=complete, fail_on=threshold)
+                           require_complete=complete, fail_on=threshold, watch_registry=list(registries),
+                           watch_mitigations=mitigations)
     document = watch_setup.github(args)
     text = yaml.dump(document, Dumper=ci_setup._WorkflowDumper, sort_keys=False, width=160)
     parsed = yaml.safe_load(text)
@@ -47,7 +50,7 @@ def test_monitor_on_default_branch_only_and_no_project_writes(daily):
 
 
 @pytest.mark.parametrize(("events", "complete", "threshold"), [
-    (["any"], False, "never"), (["new_advisory", "mitigation_expired"], True, "high"),
+    (["any"], False, "never"), (["new_advisory", "severity_changed"], True, "high"),
 ])
 def test_one_exact_artifact_or_one_fresh_scan(events, complete, threshold):
     doc = _workflow(events=events, complete=complete, threshold=threshold)
@@ -83,8 +86,75 @@ def _guard(monkeypatch, step, **env):
     assert env.keys() == step["env"].keys()
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    # Only the two authored, constant Python guards. No shell, actions or project code.
+    # Only the authored, constant Python steps. No shell, actions or project code.
     exec(compile(step["run"], "depreach-watch.yml", "exec"), {})
+
+
+@pytest.mark.parametrize(("daily", "registries", "mitigations"), [
+    (False, ["pypi"], False), (True, ["npm", "cargo"], False),
+    (False, [], True), (True, ["cargo", "npm", "pypi"], True),
+])
+def test_watch_only_registries_and_shared_opt_in_policy(daily, registries, mitigations):
+    events = (["release_metadata_available"] if registries else []) + (["mitigation_expired"] if mitigations else [])
+    doc = _workflow(daily=daily, events=events, complete=True, registries=registries, mitigations=mitigations)
+    steps = doc["jobs"]["monitor"]["steps"]
+    assert ("schedule" in doc["on"]) == daily
+    _, validate, *prepare, download, watch, checkout, scan, _ = steps
+    assert validate["env"]["MODE"] == _MODE
+    assert download["uses"] == _DOWNLOAD and checkout["uses"] == CHECKOUT
+    shared = {"require-complete": "true"}
+    if mitigations:
+        step, = prepare
+        assert step["id"] == "mitigations" and "if" not in step
+        assert step["env"] == {"POLICY": "${{ vars.DEPREACH_MITIGATIONS }}"}
+        assert step["shell"] == "python3 -I -S {0}" and step["working-directory"] == "${{ runner.temp }}"
+        assert "${{" not in step["run"] and "GITHUB_OUTPUT" not in step["run"]
+        assert str(doc).count("vars.DEPREACH_MITIGATIONS") == 1
+        shared["mitigations"] = "${{ runner.temp }}/depreach-mitigations.json"
+    else:
+        assert not prepare and "DEPREACH_MITIGATIONS" not in str(doc)
+    assert scan["with"] == {"fail-on": "never", **shared}
+    assert watch["with"] == {
+        "previous": download["with"]["path"], "fail-on-event": ",".join(events),
+        **shared, **{"allow-" + name: "true" for name in registries},
+    }
+
+
+def _policy(size):
+    # Keep the character count below Windows' environment variable limit even at 32 KiB.
+    raw = ' {\r\n"owner":"private-${{ github.token }}-' + "é" * 15000 + '"}\r\n'
+    return raw + " " * (size - len(raw.encode("utf-8")))
+
+
+def test_prepare_preserves_exact_utf8_at_limit_and_never_overwrites(tmp_path, monkeypatch, capsys):
+    step = _workflow(mitigations=True)["jobs"]["monitor"]["steps"][2]
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path.resolve()))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    text = _policy(32 * 1024)
+    _guard(monkeypatch, step, POLICY=text)
+    path, = tmp_path.iterdir()
+    assert path.name == "depreach-mitigations.json"
+    assert path.read_bytes() == text.encode("utf-8") and path.stat().st_size == 32 * 1024
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(SystemExit, match="Cannot prepare the mitigation policy"):
+        _guard(monkeypatch, step, POLICY='{"schema_version":1,"mitigations":[]}')
+    assert path.read_bytes() == text.encode("utf-8")
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("text", [
+    "", " ", "{}", "[]", "true", "null", '"private"', '{"private":', '{"a":1,"a":2}',
+    r'{"a":[{"private":1,"\u0070rivate":2}]}', '{"a":NaN}', '{"a":Infinity}',
+    pytest.param(_policy(32 * 1024 + 1), id="too-many-utf8-bytes"),
+])
+def test_invalid_policy_fails_privately_before_creating_any_file(tmp_path, monkeypatch, capsys, text):
+    step = _workflow(mitigations=True)["jobs"]["monitor"]["steps"][2]
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path.resolve()))
+    with pytest.raises(SystemExit) as exc:
+        _guard(monkeypatch, step, POLICY=text)
+    assert str(exc.value) == "Cannot prepare the mitigation policy." and exc.value.__suppress_context__
+    assert not list(tmp_path.iterdir()) and capsys.readouterr() == ("", "")
 
 
 def test_history_guard_rejects_missing_ambiguous_or_imprecise_ids(monkeypatch):

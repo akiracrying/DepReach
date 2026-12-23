@@ -90,6 +90,39 @@ _SERVICE_LOCKS = {("Cargo.lock", "cargo"): "pkg:cargo/",
                   ("packages.lock.json", "nuget"): "pkg:nuget/"}
 
 
+def _bun_package(component):
+    """Rebuild the npm identity. The opaque slot hash cannot imply a package name."""
+    from scripts.bun_lock import VERSION, _NAME
+
+    ref, name, version = component["bom-ref"], component["name"], component["version"]
+    group = _text(component["group"]) if "group" in component else None
+    qualified = f"{group}/{name}" if group else name
+    _require(re.fullmatch(r"depreach:bun:[0-9a-f]{64}", ref)
+             and "/" not in name and len(qualified) <= 214 and _NAME.fullmatch(qualified)
+             and len(version) <= 256 and VERSION.fullmatch(version))
+    return PackageURL(type="npm", namespace=group, name=name, version=version)
+
+
+def _check_bun_graph(bom, project, include_dev):
+    """Check the saved lock projection before using its root for any new findings."""
+    from scripts.bun_lock import _MAX_EDGES, _MAX_PACKAGES, graph_digest
+
+    reasons = set(project["inventory_reasons"])
+    blocked = reasons & {"bun_manifest_missing", "bun_manifest_invalid", "bun_manifest_mismatch",
+                         "bun_workspaces_unconfirmed", "bun_resolution_unsupported"}
+    _require(project["installed_tree_verified"] is False and "bun_installation_not_verified" in reasons
+             and project["completeness"] == ("partial" if bom["components"] else "unknown")
+             and ("no_versioned_components" in reasons) == (not bom["components"])
+             and project["inventory_reasons"] == sorted(reasons)
+             and ("bun_manifest_missing" in reasons) == (project["manifest_sha256"] is None)
+             and len(blocked) <= 1)
+    if blocked:
+        _require(all(edge["ref"] != _ROOT for edge in bom["dependencies"]))
+    _require(len(bom["components"]) <= _MAX_PACKAGES
+             and sum(len(edge["dependsOn"]) for edge in bom["dependencies"]) <= _MAX_EDGES
+             and project["bun_graph_sha256"] == graph_digest(bom, {**project, "include_dev": include_dev}))
+
+
 def _project_bom(bom, project, *, scoped=False, include_dev=True):
     """Keep package identities, bound build targets and recorded edges. Drop opaque properties."""
     _require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5")
@@ -102,6 +135,11 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     # of their installation references (other scans can include workspaces).
     node = scoped and project["provider"] in ("npm", "pnpm")
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
+    bun = project["provider"] == "bun"
+    _require(bun == (project["manifest"].rsplit("/", 1)[-1] == "bun.lock")
+             and bun == ("bun_graph_sha256" in project))
+    if bun:
+        _require(root == {"type": "application", "bom-ref": _ROOT, "name": "project"})
     composer = project["provider"] == "composer"
     if "composer_graph" in project:
         _require(composer)
@@ -131,15 +169,16 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     for ordinal, component in enumerate(bom["components"], 1):
         ref = _text(component["bom-ref"])
         _require(ref not in refs and component["type"] == "library")
+        _require(bun == ref.startswith("depreach:bun:"))
         refs.add(ref)
         if "purl" not in component:
-            _require(not (node or assets or go_build or service_lock)
+            _require(not (node or assets or go_build or service_lock or bun)
                      and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
         _text(component["name"])
         _text(component["version"])
-        pkg = _cdx_package(component)
+        pkg = _bun_package(component) if bun else _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
         if composer:
             _require(pkg.type == "composer" and pkg.namespace and not pkg.qualifiers and not pkg.subpath
@@ -178,13 +217,17 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         ref = _text(edge["ref"])
         children = _strings(edge["dependsOn"])
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
-        if service_lock or composer:
+        if service_lock or composer or bun:
             _require(_ROOT not in children and ref not in children)
+        if bun:
+            _require(children and children == sorted(children))
         if assets:
             _require(all(child in targets and (ref == _ROOT or targets[ref] == targets[child]) for child in children))
         parents.add(ref)
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
-    if composer:
+    if bun:
+        _check_bun_graph(clean, project, include_dev)
+    elif composer:
         from scripts.composer_projection import validate_saved
         validate_saved(clean, project, include_dev=include_dev)
     elif service_lock:
@@ -297,6 +340,8 @@ def _load(previous, *, read=None, include_imports=False):
         _require(project["artifacts"] == directory and project["status"] == "scanned")
         _require(project["completeness"] in ("complete", "partial", "unknown"))
         _text(project["provider"])
+        if project["provider"] == "bun":
+            _require(summary["coverage"] == "partial" and project["update"] == "not_requested")
         _strings(project["inventory_reasons"])
         _strings(project["lookup_issues"])
         _require(re.fullmatch(r"[a-f0-9]{64}", project["input_sha256"]))
@@ -482,6 +527,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
                                            "status", "completeness", "inventory_reasons", "instances", "packages")}
         if "composer_graph" in project:
             summary["composer_graph"] = project["composer_graph"]
+        if project["provider"] == "bun":
+            summary.update(bun_graph_sha256=project["bun_graph_sha256"], installed_tree_verified=False)
         summary.update(manifest_sha256=project.get("manifest_sha256"),
                        sbom_sha256=hashlib.sha256((directory / "sbom.json").read_bytes()).hexdigest(),
                        open_risks_sha256=hashlib.sha256((directory / "open-risks.json").read_bytes()).hexdigest(),

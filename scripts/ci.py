@@ -67,7 +67,7 @@ def _options(args):
 def _workspace_candidates(root, inputs, skipped):
     """Only offer discovered files to the closest lock. Do not follow YAML paths."""
     roots = {item.parent for item in inputs if item.name in ("pnpm-lock.yaml", "package-lock.json",
-                                                              "npm-shrinkwrap.json", "yarn.lock")}
+                                                              "npm-shrinkwrap.json", "yarn.lock", "bun.lock")}
     available = {item.parent: set() for item in inputs if item.name == "pnpm-lock.yaml"}
     if available:
         for gap in skipped:
@@ -155,6 +155,10 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if inventory["provider"] == "bun":
+        from scripts.bun_lock import graph_digest
+        summary["installed_tree_verified"] = inventory["installed_tree_verified"]
+        summary["bun_graph_sha256"] = graph_digest(bom, dict(summary, include_dev=inventory["include_dev"]))
     if inventory["provider"] == "pnpm" and args.verify_image and not baseline:
         summary["checker"] = "pnpm_node_test" if args.verify_node else "custom_image"
     if inventory["provider"] == "pinned_requirements":

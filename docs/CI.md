@@ -506,6 +506,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `npm-shrinkwrap.json` or `package-lock.json` v2/v3 with `package.json` | Installation locations, declared and alternate parents, supported semver ranges, peer and platform constraints. Shrinkwrap takes precedence |
 | `pnpm-lock.yaml` v9 | Importers, versioned snapshots, peer contexts and recorded edges. [Update one shared version](AUTOFIX.md#update-one-shared-pnpm-version) in a supported single-project lock |
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
+| `bun.lock` v1 | [Bun dependency paths](#bun-dependency-paths) from text locks. Registry copies stay distinct. Binary `bun.lockb` is unsupported |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates). An eligible `composer.json` can establish [PHP dependency paths](#composer-dependency-paths) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
@@ -641,6 +642,30 @@ extra projects or skipped inputs stop the scan with code 4. A changed module
 can leave the observation `unknown`. A reported line, a V8 count or lack of a
 test observation never closes the risk, establishes exploitability or
 changes the severity gate. Check `findings.json`, the HTML report and SARIF.
+
+### Bun dependency paths
+
+Commit the [Bun text lockfile](https://bun.com/docs/pm/lockfile) and the
+matching `package.json`. Run `depreach ci . -o reports/bun`. The reader
+accepts comments and trailing commas in the lock, keeps supported registry
+versions and records one component per slot. It never runs Bun, fetches a
+locator or executes an install script. An adjacent `bun.lock` or `bun.lockb`
+also blocks npm edits to that project, including when the entry is a broken
+link.
+
+For a single matching root, the nearest matching slot must also satisfy the
+declared package name or alias and version range. If a parent needs `leaf@1`
+and its own slot contains `leaf@2`, a top-level `leaf@1` cannot explain that
+edge. Review `dependency_paths` in `findings.json`. A missing, malformed or
+stale manifest leaves registry versions visible without a confirmed root
+path. Multi-workspace locks, custom sources, peer resolution and platform
+conditions can also leave gaps. `--omit-dev` retains uncertain entries.
+
+This is a read-only inventory. `bun_installation_not_verified` keeps coverage
+partial even for a resolved path. The path alone cannot show whether the
+package was installed or called. `watch` rechecks the saved graph against
+its input digests, scope and recorded gaps. Keep reports from trusted jobs
+since those checks do not authenticate the producer.
 
 ### Composer dependency paths
 

@@ -104,10 +104,11 @@ def test_apply_without_checker_never_writes_even_when_all_metadata_matches(case)
 
 
 @pytest.mark.parametrize("name", [".pnpmfile.cjs", ".pnpmfile.mjs", ".npmrc", "pnpm-workspace.yaml",
-                                  "pnpm-workspace.yml", "pnpm-lock.branch.yaml", "bun.lock"])
+                                  "pnpm-workspace.yml", "pnpm-lock.branch.yaml", "bun.lock", "bun.lockb"])
 def test_project_configuration_outside_the_profile_stops_before_checks(case, name):
     (case.root / name).write_bytes(b"PRIVATE_USER_DATA")
-    summary = _run(case, "--verify-image", IMAGE, "--apply", status=3)
+    # A broken text lock is a malformed second inventory. The binary format stays unsupported.
+    summary = _run(case, "--verify-image", IMAGE, "--apply", status=4 if name == "bun.lock" else 3)
     assert not case.observed and summary["findings"] == 1
     assert all(b"PRIVATE_USER_DATA" not in p.read_bytes() for p in case.output.rglob("*") if p.is_file())
 

@@ -86,7 +86,8 @@ def test_local_go_proxy_is_self_contained(tmp_path, monkeypatch):
 def test_go_list_tracks_imports_with_unchanged_module_files(tmp_path, monkeypatch):
     app, env = _fixture(tmp_path)
     db = write(tmp_path / "osv.json", [{"id": "TEST-GO-LEAF", "affected": [
-        {"package": {"ecosystem": "Go", "name": "example.org/leaf"}, "versions": ["1.2.3"]}]}])
+        {"package": {"ecosystem": "Go", "name": "example.org/leaf"}, "versions": ["1.2.3"],
+         "ecosystem_specific": {"imports": [{"path": "example.org/leaf/codec", "symbols": ["Encode"]}]}}]}])
 
     def forbidden(*args, **kwargs):
         pytest.fail("The offline scanner must not access the network or run the Go tool")
@@ -118,6 +119,10 @@ def test_go_list_tracks_imports_with_unchanged_module_files(tmp_path, monkeypatc
     # Let Go record checksums for the two local archives on the initial list.
     finding, = scan("before", "example.org/bridge", "mod", 1, [_BRIDGE, _LEAF])
     assert finding["purl"] == _LEAF and finding["cve"] == "TEST-GO-LEAF"
+    evidence = finding["go_package_evidence"]
+    assert evidence["status"] == "imported" and evidence["symbols_declared"]
+    assert evidence["imported_refs"] == ["go-import:example.org/leaf/codec"]
+    assert evidence["calls_evaluated"] is False and evidence["is_reachable"] is None
     path, = finding["dependency_paths"]
     assert path["status"] == "resolved"
     assert [(step["to"], step["purl"]) for step in path["steps"]] == [
@@ -130,6 +135,15 @@ def test_go_list_tracks_imports_with_unchanged_module_files(tmp_path, monkeypatc
     assert all(b"example.org/leaf v1.2.3" in data for data in before)
     # Another package in exactly the same bridge archive does not import leaf.
     assert scan("after", "example.org/bridge/plain", "readonly", 0, [_BRIDGE]) == []
+    # Keep the module present at exactly the same version but import only
+    # its other package. Module policy remains independent of package scope.
+    write(db, [{"id": "TEST-GO-BRIDGE", "affected": [
+        {"package": {"ecosystem": "Go", "name": "example.org/bridge"}, "versions": ["1.0.0"],
+         "ecosystem_specific": {"imports": [{"path": "example.org/bridge"}]}}]}])
+    other, = scan("other", "example.org/bridge/plain", "readonly", 1, [_BRIDGE])
+    assert other["purl"] == _BRIDGE and other["go_package_evidence"]["status"] == "not_in_export"
+    assert other["go_package_evidence"]["imported_refs"] == []
+    assert other["reachability"]["is_reachable"] is None
     assert (module.read_bytes(), sums.read_bytes()) == before
 
     receipt = subprocess.run(

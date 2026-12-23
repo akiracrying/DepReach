@@ -462,6 +462,33 @@ def _test_evidence(data):
             ' This does not establish a production call path or the advisory conditions.</p>')
 
 
+def _go_scope(data, matches):
+    status = data["status"]
+    message = {
+        "imported": "A root import chain includes a package listed by OSV.",
+        "not_in_export": "No OSV-listed package appears in this export. Other builds may differ.",
+        "unknown": "The available evidence cannot establish a package match.",
+    }[status]
+    parts = [f'<strong>OSV package scope</strong> {_tag(status)}']
+    if not data["complete"]:
+        parts.append(_tag("partial"))
+    if data["platform_restricted"]:
+        parts.append(_tag("platform restrictions"))
+    if data["symbols_declared"]:
+        parts.append(_tag("symbols listed"))
+    parts.append(f'<p>{message}</p>')
+    packages = sorted(data["affected_packages"], key=lambda name: "go-import:" + name not in matches)
+    if packages:
+        names = ", ".join(f'<code>{_text(name, 1024)}</code>' for name in packages[:10])
+        more = " … See findings.json for the full list." if len(packages) > 10 else ""
+        parts.append(f'<p>OSV packages for this version · {names}{more}</p>')
+    if data["reasons"]:
+        parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
+    parts.append('<p class="sub">Calls and platform conditions were not assessed. '
+                 'Runtime reachability remains unknown. The finding stays open.</p>')
+    return " ".join(parts)
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
@@ -478,24 +505,36 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")
+    paths = row.get("installation_paths", row.get("dependency_paths", []))
+    matches = set()
     if is_go_list:
-        body.append('<div class="label">Go package imports</div>'
-                    '<p>These imports lead to a module version listed in an advisory. '
-                    'Calls to affected functions were not assessed.</p>')
+        body.append('<div class="label">Go package imports</div>')
+        if imports := row.get("go_package_evidence"):
+            matches = set(imports["imported_refs"])
+            body.append(_go_scope(imports, matches))
+            if matches:
+                paths = sorted(paths, key=lambda path: path["component_ref"] not in matches)
+        else:
+            body.append('<p>These imports lead to a module version listed in an advisory. '
+                        'Calls to affected functions were not assessed.</p>')
     else:
         body.append('<div class="label">Dependency evidence</div>')
-    paths = row.get("installation_paths", row.get("dependency_paths", []))
     for path in paths[:10]:
         steps = path.get("steps", [])
+        matched = path.get("component_ref") in matches
         if is_go_list and steps:
             explanation = " → ".join(_text(step["to"].removeprefix("go-import:"), 180) for step in steps[:24])
         else:
             explanation = " → ".join(_text(step["purl"], 180) for step in steps[:24]) if steps else _reasons(path["reasons"])
         if len(steps) > 24 or path.get("truncated"):
             explanation += " → …"
+            if matched:
+                explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
-        if target := path.get("target"):
+        if matched:
+            context = '<strong>Matched OSV package</strong><br>'
+        elif target := path.get("target"):
             context = f'<strong>NuGet target · {_text(target)}</strong><br>'
         elif scope := path.get("scope"):
             context = f'<strong>Maven scope · {_text(scope)}</strong><br>'

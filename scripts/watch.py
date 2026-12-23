@@ -96,8 +96,13 @@ def _project_bom(bom, project, *, scoped=False):
     # of their installation references (other scans can include workspaces).
     node = scoped and project["provider"] in ("npm", "pnpm")
     assets = project["provider"] == "nuget-assets"
+    go_build = project["provider"] == "go-list"
+    if go_build:
+        from scripts import go_graph, go_list
+        _require(project["manifest"].split("/")[-1] == "go-deps.json")
+        versions = {}
     targets = {}
-    if assets or scoped and project["provider"] in ("maven", "gomod", "go-list"):
+    if assets or go_build or scoped and project["provider"] in ("maven", "gomod"):
         _require(root is not None and root["bom-ref"] == _ROOT)
     if node:
         expected = instance_ref("") if project["provider"] == "npm" else _ROOT
@@ -115,7 +120,7 @@ def _project_bom(bom, project, *, scoped=False):
         _require(ref not in refs and component["type"] == "library")
         refs.add(ref)
         if "purl" not in component:
-            _require(not (node or assets) and "component_without_purl" in project["lookup_issues"])
+            _require(not (node or assets or go_build) and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
         _text(component["name"])
@@ -126,11 +131,14 @@ def _project_bom(bom, project, *, scoped=False):
             _check_node_ref(project["provider"], pkg, ref)
         if scoped and project["provider"] in ("maven", "gomod"):
             _require(ref == f'depreach:{project["provider"]}:{ordinal}')
-        if scoped and project["provider"] == "go-list":
-            from scripts import go_list
+        if go_build:
             module = f"{pkg.namespace}/{pkg.name}"
             name = ref.removeprefix("go-import:")
-            _require(name != ref and go_list._path(name)
+            _require(pkg.type == "golang" and pkg.namespace and not pkg.qualifiers and not pkg.subpath
+                     and go_list._path(module) and "+" not in module and go_list._HOST.fullmatch(module.split("/")[0])
+                     and go_list._version(module, pkg.version)
+                     and versions.setdefault(module, pkg.version) == pkg.version
+                     and name != ref and go_list._path(name)
                      and (name == module or name.startswith(module + "/")))
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
@@ -154,6 +162,17 @@ def _project_bom(bom, project, *, scoped=False):
         _require(root is not None and root["bom-ref"] == _ROOT)
         if retain_context(bom, clean):
             _require("maven_tree_incomplete" in project["inventory_reasons"])
+    if go_build:
+        # A saved graph must still describe import edges from this build.
+        # DependencyPaths below derives the witnesses again from those edges.
+        edges = {ref: [] for ref in refs}
+        for edge in clean["dependencies"]:
+            _require(_ROOT not in edge["dependsOn"])
+            edges[edge["ref"]] = edge["dependsOn"]
+        _require(not go_graph._cyclic(edges))
+        if project["completeness"] == "complete":
+            proof = DependencyPaths(clean, provider="go-list")
+            _require(not project["inventory_reasons"] and proof.previous.keys() == refs)
     return clean, by_package
 
 
@@ -373,7 +392,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         write_json(directory / "sbom.json", bom)
         # A missing version cannot be a bridge in a path to another package.
         paths = DependencyPaths(bom, provider=project["provider"])
-        findings, checked, gaps = ci._matches(bom, paths, provider, manifest, inventory_paths=True)
+        findings, checked, gaps = ci._matches(bom, paths, provider, manifest, inventory_paths=True,
+                                              inventory_complete=project["completeness"] == "complete")
         if project["provider"] in ("maven-tree", "nuget-assets"):
             # The inventory is fixed during a recheck. Recover the previous
             # comparison evidence from that SBOM, never from saved display paths.

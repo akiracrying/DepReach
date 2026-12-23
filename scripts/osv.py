@@ -243,6 +243,10 @@ class OsvIndex:
             return [], ["osv_unsupported_package"]
         records = self.by_package.get(package_key(package), [])
         findings, issues = [], set()
+        imports = None
+        if package.type == "golang" and records:
+            from scripts.go_osv import ImportScopes
+            imports = ImportScopes(package, package_key(package)[1], _match, server_matched=server_matched)
         if server_matched and not records:
             issues.add("osv_package_mismatch")
         for group in _groups(records):
@@ -279,4 +283,8 @@ class OsvIndex:
                 "references": sorted({r["url"] for record, _ in hits for r in record.get("references", [])
                                       if isinstance(r.get("url"), str) and r["url"].startswith("https://")}),
             })
+            if imports is not None:
+                scope = imports.project(group)
+                if scope is not None:
+                    findings[-1]["go_import_scope"] = scope
         return sorted(findings, key=lambda f: f["cve"]), sorted(issues)

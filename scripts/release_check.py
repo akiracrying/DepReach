@@ -123,6 +123,7 @@ _RUNTIME_FILES = {
     "scripts/pnpm_supply.py", "scripts/pnpm_workspace.py",
     "scripts/reach_explain.py", "scripts/reach_guidance.py",
     "scripts/go_list.py", "scripts/go_graph.py", "scripts/go_releases.py",
+    "scripts/go_scope.py", "scripts/go_osv.py",
     "scripts/go_fix.py", "scripts/go_artifacts.py", "scripts/go_contract.py",
     "scripts/migration.py", "scripts/python_migrate.py",
     "scripts/demo_extended.py", "scripts/demo_report.py",

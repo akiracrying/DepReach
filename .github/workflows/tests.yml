@@ -642,21 +642,50 @@ jobs:
           REPORT: ${{ steps.changed.outputs.report-path }}
           EVENTS: ${{ steps.changed.outputs.events }}
           ARTIFACT: ${{ steps.changed.outputs.artifact-name }}
+          SAVED_ID: ${{ steps.changed.outputs.artifact-id }}
         run: |
           test "$OUTCOME" = failure
           test "$STATUS" = 1
           test "$EVENTS" = 1
           test -n "$ARTIFACT"
+          [[ "$SAVED_ID" =~ ^[1-9][0-9]*$ ]]
           python3 -I tests/watch_example.py check "$REPORT"
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - name: Restore this upload by ID
+        id: restore
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: ${{ steps.changed.outputs.artifact-name }}
+          artifact-ids: ${{ steps.changed.outputs.artifact-id }}
+          merge-multiple: 'true'
           path: ${{ runner.temp }}/after-change
+      - name: Retry the same ID once in a separate directory
+        id: retry
+        if: steps.restore.outcome == 'failure'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ steps.changed.outputs.artifact-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/after-retry
+      - name: Verify the restored report before using it as a baseline
+        id: verified
+        env:
+          FIRST: ${{ steps.restore.outcome }}
+          RETRY: ${{ steps.retry.outcome }}
+          ORIGINAL: ${{ steps.changed.outputs.report-path }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/skipped) restored="$RUNNER_TEMP/after-change" ;;
+            failure/success) restored="$RUNNER_TEMP/after-retry" ;;
+            *) exit 1 ;;
+          esac
+          python3 -I tests/watch_example.py check "$restored"
+          diff --brief --recursive -- "$ORIGINAL" "$restored"
+          echo "path=$restored" >> "$GITHUB_OUTPUT"
       - name: Repeat from the uploaded report
         id: repeated
         uses: ./watch
         with:
-          previous: ${{ runner.temp }}/after-change
+          previous: ${{ steps.verified.outputs.path }}
           advisories: ${{ runner.temp }}/new.json
           fail-on-event: new_advisory
       - name: Verify no duplicate alert and one open risk

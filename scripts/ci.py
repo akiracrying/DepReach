@@ -335,7 +335,7 @@ def _markdown(report):
         outcome = "No temporary control was applied." if control["status"] == "blocked" else "The advisory remains open."
         lines += ["", f"Temporary control · {control['status']} · project tests {control['project_tests']}",
                   outcome + " See mitigation-control.json for the decision."]
-    if checks := report.get("python_checks") or report.get("node_checks"):
+    if checks := report.get("python_checks") or report.get("node_checks") or report.get("go_checks"):
         lines += ["", f"Verified the same {checks['tests']} tests with {checks['profile']} in both copies."]
     if report.get("verification") in ("failed", "blocked"):
         lines += ["", "The update was withheld. See verification.json for test and dependency preparation details."]
@@ -629,6 +629,8 @@ def _run(args, root, output):
                               download=args.download_npm_archives)
                 if pnpm:
                     checks["lookup_release"] = releases["npm"].cached
+            if args.verify_go:
+                checks.update(go_inputs=(args.go_proxy, args.go_releases, output))
             expected = tuple(proposals)
             tests = run_checks(root, proposals, **checks)
             if hashed:
@@ -648,11 +650,16 @@ def _run(args, root, output):
                     tests = {"status": "blocked", "reasons": ["unconfirmed_verification_inputs"]}
                 else:
                     report["verified_inputs"] = verified
-                    if args.verify_python or args.verify_node:
-                        key = "python_checks" if args.verify_python else "node_checks"
-                        report[key] = {"profile": args.verify_python or "node:test",
+                    if args.verify_python or args.verify_node or args.verify_go:
+                        key = "python_checks" if args.verify_python else "go_checks" if args.verify_go else "node_checks"
+                        report[key] = {"profile": args.verify_python or ("go test" if args.verify_go else "node:test"),
                                        "tests": tests["after"]["tests"],
                                        "suite_sha256": tests["after"]["suite_sha256"]}
+                        if args.verify_go:
+                            from scripts.isolated_tests import GO_VERSION
+                            report[key].update(toolchain=GO_VERSION, checker_sha256=tests["checker_sha256"],
+                                               input_sha256={s: tests["go_preparation"][s]["manifest_sha256"]
+                                                             for s in ("before", "after")})
                         if pnpm:
                             staged = tests["module_preparation"]
                             _, before, after = expected[0]
@@ -664,7 +671,8 @@ def _run(args, root, output):
             report["verification"] = tests["status"] if tests["status"] in ("failed", "passed") else "blocked"
             if report["verification"] != "passed":
                 report["verification_reasons"] = sorted({
-                    reason for field in (tests, tests.get("wheel_preparation", {}), tests.get("module_preparation", {}))
+                    reason for field in (tests, tests.get("wheel_preparation", {}), tests.get("module_preparation", {}),
+                                         tests.get("go_preparation", {}))
                     for reason in field.get("reasons", [])
                     if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)})[:8]
             write_json(output / "verification.json", tests)
@@ -914,6 +922,8 @@ def main(argv=None):
                           help="Run built-in checks in a local Python 3.11 Docker image for root requirements.txt")
     profiles.add_argument("--verify-node", action="store_true",
                           help="Run node:test in a local Node 24 Docker image for a root npm v3 or pnpm v9 lock")
+    profiles.add_argument("--verify-go", action="store_true",
+                          help="Run go test in a pinned offline Docker image with --go-proxy and --go-releases")
     parser.add_argument("--download-npm-archives", action="store_true",
                         help="Allow verified downloads from registry.npmjs.org including the CLI for pnpm checks")
     wheels = parser.add_mutually_exclusive_group()
@@ -954,6 +964,13 @@ def main(argv=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.verify_go:
+        from scripts.isolated_tests import GO_IMAGE
+        if not (args.go_proxy and args.go_releases):
+            parser.error("--verify-go needs both --go-proxy and --go-releases")
+        if args.verify_image is not None and args.verify_image != GO_IMAGE:
+            parser.error("--verify-go requires the exact built-in Go image")
+        args.verify_image = GO_IMAGE
     if args.reviewed_evidence:
         _configure_evidence(parser, args)
     if args.autofix_profile:

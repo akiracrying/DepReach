@@ -251,6 +251,9 @@ def _proposal(evidence, eligible):
                      f'Direct modules {_text(checks.get("direct"))} · Indirect {_text(checks.get("indirect"))} · '
                      f'New checksums {_text(checks.get("sums_added"))}. '
                      f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if evidence.get("project_tests", "not_run") == "not_run":
+            parts.append('<p>Use <code>--verify-go</code> to check module selection and compare '
+                         'the test suite with the same approved local modules before applying.</p>')
     if evidence.get("reason") or evidence.get("kind"):
         parts.append(f'<p>Update stopped · {_words(evidence.get("reason") or evidence["kind"])}</p>')
     direct = evidence.get("direct_reasons", [])
@@ -664,9 +667,12 @@ def _ci_overview(parts, summary, applied):
         parts.append(f'<span>Supply chain policy {_tag(state)}</span>')
     parts.append(f'<span>Application tests {_tag(summary.get("verification", "not_run"))}</span>'
                  f'<span>Files written {_tag(len(applied))}</span><span>Draft PR {draft}</span></div>')
-    if checks := summary.get("python_checks") or summary.get("node_checks"):
+    if checks := summary.get("python_checks") or summary.get("node_checks") or summary.get("go_checks"):
         parts.append(f'<p>Both copies passed the same {_text(checks["tests"])} tests '
                      f'with {_text(checks["profile"])}.</p>')
+        if summary.get("go_checks"):
+            parts.append(f'<p>Go {_text(checks["toolchain"])} · Checked module versions against '
+                         'the approved local proxy in separate offline containers.</p>')
     if control := summary.get("mitigation_control"):
         outcome = "No temporary control was applied." if control["status"] == "blocked" else "The advisory remains open."
         parts.append(f'<section class="panel"><h2>Temporary control {_tag(control["status"])}</h2>'

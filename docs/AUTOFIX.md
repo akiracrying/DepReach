@@ -143,7 +143,8 @@ depreach ci /work/app -o reports/go-apply --offline \
    checksums. Historical entries are retained after format and ordering
    checks. See `project-0001/proposal.json` for hashes of both files,
    module counts and the advisory rescan of the proposed versions.
-3. Use a digest-pinned [custom checker](#test-the-project-before-writing) with its own
+3. Use [the built-in Go profile](#built-in-go-checks) or a digest-pinned
+   [custom checker](#test-the-project-before-writing) with its own
    approved offline modules and toolchain. The verifier mounts only the
    project snapshots. Have the checker confirm the selected versions, run
    tests with `-mod=readonly` and reject any module file changes. Omit
@@ -170,6 +171,50 @@ each direction. Only simple stored or deflated ZIPs with portable ASCII
 names are accepted. A failed check blocks writing. The original findings
 and partial coverage remain visible even after success. `--require-complete`
 stops on this limitation. The Go updater does not open a GitHub draft.
+
+### Built-in Go checks
+
+Use an isolated Linux x86-64 Docker worker with a disposable checkout
+and no secrets. Provision the [Go 1.26.12 bookworm image](https://hub.docker.com/_/golang)
+by its Linux amd64 manifest digest on the worker. Pulling the image is a
+separate preparation step and requires access to the registry.
+
+```bash
+docker pull docker.io/library/golang@sha256:a446c5af8caa4baa7ca94c57ed5c790ad749df3e5795c2fbf429c54c6488655a
+
+depreach ci /work/app -o reports/go-checked --offline \
+  --advisories /trusted/osv.json --go-proxy /trusted/proxy \
+  --go-releases /trusted/downloads.json --verify-go
+```
+
+Use a fresh output directory and add `--apply` when ready to write.
+With `--verify-go` the default checker image is fixed. Omit that flag
+to use an operator-provided `--verify-image` instead.
+
+For each project snapshot DepReach creates a separate
+[file proxy](https://go.dev/ref/mod#file-proxy) from the verified bytes.
+The read-only mount contains just the selected versions, generated
+metadata and any previously checked module declaration still required
+by a parent. The worker receives neither the original proxy nor the
+receipt file. It has no network access. Automatic toolchain downloads,
+workspaces and cgo are disabled.
+
+Inside each container the checker confirms the hashes of `go.mod` and
+`go.sum` and the exact versions from `go list -mod=readonly -m -json all`.
+It then runs [`go test`](https://pkg.go.dev/cmd/go#hdr-Test_packages)
+with `-mod=readonly -count=1 -json -buildvcs=false ./...`. The project
+must run at least one top-level `Test`. A skipped test, changed module
+file, failed build, failed test or more than 8 MiB of standard output
+from either command blocks the update. A package without test files
+may coexist with passing tests elsewhere.
+
+Inspect `go_checks` in `summary.json` and `verification.json`. The two
+copies must agree on the number and hash of package-qualified test
+names, including subtests. Test names and logs stay in the container.
+Test identities, module archives, receipts and the source snapshot
+are checked separately. A pass covers the observed suite on this Go
+toolchain and target. Other build tags, cgo, production configuration
+and the completeness of the tests remain outside that result.
 
 ## Trace Python pins
 

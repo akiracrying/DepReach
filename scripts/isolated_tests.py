@@ -36,6 +36,23 @@ NODE_VERSION = "24.22.3"
 NODE_IMAGE = "docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530"
 _NODE_CHECKER = Path(__file__).with_name("check_node.cjs")
 _PNPM_CHECKER = Path(__file__).with_name("check_pnpm.cjs")
+GO_VERSION = "1.26.12"
+GO_IMAGE = "docker.io/library/golang@sha256:a446c5af8caa4baa7ca94c57ed5c790ad749df3e5795c2fbf429c54c6488655a"
+_GO_CHECKER = Path(__file__).with_name("check_go.go")
+# Build only the shipped standard-library checker from outside the application.
+# Start with an empty environment and a read-only local file proxy. The temporary
+# Go build directory needs an executable filesystem for the test binaries.
+_GO_COMMAND = (
+    "/bin/sh", "-ec",
+    "cp -R /input/. /work/ && mkdir /work/.tmp && "
+    "exec /usr/bin/env -i PATH=/usr/local/go/bin:/usr/bin:/bin HOME=/tmp "
+    "GOPROXY=file:///proxy GOSUMDB=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 "
+    "GOENV=off GOCACHE=/tmp/cache GOMODCACHE=/tmp/modules GOTMPDIR=/work/.tmp "
+    "GOMAXPROCS=2 /bin/sh -ec 'cd /checker && "
+    f'test "$(go env GOVERSION)" = "go{GO_VERSION}" && '
+    "GO111MODULE=off go build -buildvcs=false -o /work/.tmp/verify /checker/run.go && "
+    "cd /work && exec /work/.tmp/verify'",
+)
 _HEX = re.compile(r"[a-f0-9]{64}")
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
@@ -76,7 +93,11 @@ def _regression_matches(data, digest):
     return data.get("regression_sha256") == digest
 
 
-def _command(profile, node_profile=False, module=None, *, pnpm=False):
+def _command(profile, node_profile=False, module=None, *, pnpm=False, go_profile=False):
+    if go_profile:
+        if go_profile is not True or profile is not None or node_profile is not False or module or pnpm:
+            raise _Blocked("invalid_go_profile")
+        return _GO_COMMAND
     if node_profile:
         if profile is not None or node_profile is not True:
             raise _Blocked("invalid_node_profile")
@@ -102,9 +123,19 @@ def _valid_suite(data):
 
 
 def _matching_suites(report):
-    before, after = report["before"], report["after"]
-    return (_valid_suite(before) and _valid_suite(after)
+    before, after = report.get("before"), report.get("after")
+    return (isinstance(before, dict) and isinstance(after, dict)
+            and _valid_suite(before) and _valid_suite(after)
             and (before["tests"], before["suite_sha256"]) == (after["tests"], after["suite_sha256"]))
+
+
+def _validate_go(go_inputs, image, download, regression, wheelhouse, archive_cache, lookup_release):
+    if (image != GO_IMAGE or type(go_inputs) is not tuple or len(go_inputs) != 3 or download
+            or not all(isinstance(item, Path) and item.is_absolute() for item in go_inputs)
+            or regression is not None or wheelhouse is not None or archive_cache is not None
+            or lookup_release is not None):
+        raise _Blocked("invalid_go_profile")
+    return go_inputs
 
 
 class _Blocked(Exception):
@@ -247,12 +278,13 @@ def _is_pnpm(root, updates, node_profile):
 
 def confirm(root, updates, report, *, image, timeout, exclude, python_profile=None,
             lookup_release=None, wheelhouse=None, download=False, node_profile=False, archive_cache=None,
-            regression: bytes | None = None):
+            regression: bytes | None = None, go_inputs=None):
     """Rebuild the two fingerprints from the live checkout just before use."""
     if (report.get("status") != "passed" or report.get("schema_version") != 1
             or report.get("image") != image or report.get("timeout_seconds") != timeout
             or report.get("reasons") != [] or report.get("python_profile") != python_profile
-            or report.get("node_profile", False) is not node_profile):
+            or report.get("node_profile", False) is not node_profile
+            or report.get("go_profile", False) is not (go_inputs is not None)):
         return None
     try:
         root = root.resolve(strict=True)
@@ -279,7 +311,16 @@ def confirm(root, updates, report, *, image, timeout, exclude, python_profile=No
                     or not confirm_preparation(before, after, declaration_bytes(root / "package.json", 1024 * 1024),
                                                 report.get("module_preparation"), lookup_release=lookup_release)):
                 return None
-        command = list(_command(python_profile, node_profile, module, pnpm=pnpm))
+        if go_inputs is not None:
+            from scripts import checked_go
+            proxy, receipts, output = _validate_go(go_inputs, image, download, regression, wheelhouse,
+                                                   archive_cache, lookup_release)
+            if (not _matching_suites(report)
+                    or report.get("checker_sha256") != hashlib.sha256(_GO_CHECKER.read_bytes()).hexdigest()
+                    or not checked_go.confirm(root, updates, report.get("go_preparation"),
+                                              proxy=proxy, receipts=receipts, output=output)):
+                return None
+        command = list(_command(python_profile, node_profile, module, pnpm=pnpm, go_profile=go_inputs is not None))
         hashes, _, inputs = _snapshots(root, updates, (None, None), {p.absolute() for p in exclude})
     except (_Blocked, OSError, ValueError):
         return None
@@ -375,16 +416,16 @@ def _suite_result(args, cwd, timeout, outcome, regression_sha256=None):
 
 
 def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node_profile=False,
-         module=None, regression_sha256=None, registry_sha256=None):
+         module=None, regression_sha256=None, registry_sha256=None, go_profile=False):
     name = "depreach-" + uuid.uuid4().hex
     private = snapshot.parent / name
     private.mkdir(mode=0o700)
     if _LOCAL_ID.fullmatch(image):
         _inspect_id(docker, image, private, timeout)
-    command = _command(python_profile, node_profile, module, pnpm=registry_sha256 is not None)
+    command = _command(python_profile, node_profile, module, pnpm=registry_sha256 is not None, go_profile=go_profile)
     extra = []
-    if python_profile or node_profile:
-        kind = "wheels" if python_profile else "modules"
+    if python_profile or node_profile or go_profile:
+        kind = "wheels" if python_profile else "proxy" if go_profile else "modules"
         extra = ["--mount", f"type=bind,source={snapshot.parent / 'checker'},target=/checker,readonly",
                  "--mount", f"type=bind,source={snapshot.parent / kind / snapshot.name},target=/{kind},readonly"]
     if registry_sha256 is not None:
@@ -397,11 +438,11 @@ def _run(docker, snapshot, image, timeout, outcome, *, python_profile=None, node
             "--cpus=1", "--memory=1g", "--memory-swap=1g", "--ulimit", "nofile=1024:1024",
             "--mount", f"type=bind,source={snapshot},target=/input,readonly",
             "--tmpfs", "/work:rw,exec,nosuid,nodev,size=512m,mode=1777",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777" if python_profile or registry_sha256
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777" if python_profile or registry_sha256 or go_profile
             else "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
             *extra, "--env", "HOME=/tmp", "--workdir=/work", "--entrypoint", command[0], image, *command[1:]]
     try:
-        if python_profile or node_profile:
+        if python_profile or node_profile or go_profile:
             code = _suite_result(args, private, timeout, outcome, regression_sha256)
         else:
             code = _invoke(args, private, timeout)
@@ -490,7 +531,7 @@ def _stage_python(parent, root, updates, report, lookup_release, wheelhouse, dow
 def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: str,
                timeout: int = 300, exclude=(), python_profile=None, lookup_release=None,
                wheelhouse=None, download=False, node_profile=False, archive_cache=None,
-               regression: bytes | None = None) -> dict:
+               regression: bytes | None = None, go_inputs=None) -> dict:
     """Return bounded evidence, never output from a target or Docker daemon."""
     report = {"schema_version": 1, "image": None, "status": "blocked", "reasons": []}
     for side in ("before", "after"):
@@ -501,9 +542,13 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                 or not (_IMAGE.fullmatch(image) or _LOCAL_ID.fullmatch(image))):
             raise _Blocked("invalid_image_reference")
         report["image"] = image
-        if python_profile is not None or node_profile:
-            command = _command(python_profile, node_profile)
-            if node_profile:
+        go_profile = go_inputs is not None
+        if python_profile is not None or node_profile or go_profile:
+            command = _command(python_profile, node_profile, go_profile=go_profile)
+            if go_profile:
+                _validate_go(go_inputs, image, download, regression, wheelhouse, archive_cache, lookup_release)
+                report["go_profile"] = True
+            elif node_profile:
                 report["node_profile"] = True
             else:
                 report["python_profile"] = python_profile
@@ -552,6 +597,15 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                 _stage_python(Path(folder), root, updates, report, lookup_release, wheelhouse, download, regression)
             if node_profile:
                 _stage_node(Path(folder), root, updates, report, archive_cache, download, lookup_release=lookup_release)
+            if go_profile:
+                from scripts import checked_go
+                proxy, receipts, output = go_inputs
+                _stage_checker(Path(folder), report, _GO_CHECKER, "run.go")
+                prepared = checked_go.prepare(root, updates, Path(folder) / "proxy",
+                                              proxy=proxy, receipts=receipts, output=output)
+                report["go_preparation"] = prepared
+                if prepared["status"] != "prepared":
+                    raise _Blocked("go_preparation_failed")
             for side, directory in zip(("before", "after"), directories):
                 outcome = report[side]
                 digest = None
@@ -560,7 +614,8 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                     if not digest:
                         raise _Blocked("missing_registry_digest")
                 _run(docker, directory, image, timeout, outcome, python_profile=python_profile,
-                     node_profile=node_profile, module=module, regression_sha256=expected, registry_sha256=digest)
+                     node_profile=node_profile, module=module, regression_sha256=expected, registry_sha256=digest,
+                     go_profile=go_profile)
                 if outcome["status"] != "passed":
                     report["reasons"].append(f"{side}_{outcome['status']}")
                     if outcome.get("cleanup_confirmed") is False:
@@ -568,7 +623,7 @@ def run_checks(root: Path, updates: list[tuple[Path, bytes, bytes]], *, image: s
                     if side == "after" and outcome["status"] == "failed":
                         report["status"] = "failed"
                     return report
-            if (python_profile or node_profile) and not _matching_suites(report):
+            if (python_profile or node_profile or go_profile) and not _matching_suites(report):
                 raise _Blocked("test_suite_changed")
         report.update(status="passed", verified_inputs=inputs)
     except _Blocked as exc:

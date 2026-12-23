@@ -105,6 +105,7 @@ _RUNTIME_FILES = {
     "scripts/hashed_pins.py", "scripts/hashed_fix.py", "scripts/python_fix.py",
     "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",
     "scripts/check_pnpm.cjs", "scripts/checked_pnpm.py",
+    "scripts/check_go.go", "scripts/checked_go.py",
     "scripts/npm_fix.py", "scripts/npm_parent.py", "scripts/npm_stable.py", "scripts/ci_proposals.py",
     "scripts/watch_events.py", "scripts/spdx.py",
     "scripts/risk.py", "scripts/risk_data.py", "scripts/risk_fetch.py",
@@ -137,7 +138,7 @@ _RUNTIME_FILES = {
 def _source_hashes(files):
     _require(_RUNTIME_FILES <= files.keys(), "Distribution is missing runtime files")
     return {path: hashlib.sha256(data).hexdigest() for path, data in files.items()
-            if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs)", path)}
+            if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs|go)", path)}
 
 
 def _wheel(data, version):

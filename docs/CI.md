@@ -696,6 +696,7 @@ requested extras. Review those gaps before using the results. A separate
 | `--source osv` | Sends package ecosystems, names and versions to the [OSV query API](https://google.github.io/osv.dev/post-v1-query/). Multiple pending lookups use [querybatch](https://google.github.io/osv.dev/post-v1-querybatch/) with up to 100 queries per request. Details are checked against the returned IDs and modification times |
 | `--cargo-releases FILE` or `--allow-cargo` | JSON array of crates.io sparse index entries or permission to send crate names to `index.crates.io` for lock update proposals. The action input is `allow-cargo` |
 | `--go-proxy DIR` and `--go-releases FILE` | Separate, absolute paths to an approved local module proxy and trusted Go download receipts. CLI only. Preview by default, project tests required before writing |
+| `--verify-go` | [Run the built-in Go checks](AUTOFIX.md#built-in-go-checks) before and after a proposed update using the local proxy and receipts. Requires the pinned image on a trusted Linux Docker worker. |
 | `--releases FILE` or `--allow-pypi` | A local document or array of [PyPI version responses](https://docs.pypi.org/api/json/), or permission to look up package names and versions online |
 | `--npm-releases FILE` or `--allow-npm` | A local document or array of [npm version responses](https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md), or permission to query the public npm registry |
 

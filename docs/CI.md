@@ -979,6 +979,13 @@ copies open. An unverified or ambiguous build path for a shared finding
 blocks the comparison with exit code 3 under `--new-only`. The recorded
 gap identifies which scan lacked evidence. Keep both exports current.
 
+For partial npm inventories the comparison also tracks each missing
+dependency edge. A new gap can hide a vulnerable copy even if the total
+number of gaps and their reasons stay the same. In that case the finding
+stays in `uncertain` and `--new-only` returns 3. The project summary stores
+up to 2,048 distinct SHA-256 digests in `npm_gap_ids`. Older summaries and
+overflows require identical input hashes to compare partial inventories.
+
 | Code | Meaning |
 |---|---|
 | 0 | Scan finished within policy. Read coverage and finding counts |

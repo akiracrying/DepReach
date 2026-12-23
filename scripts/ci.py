@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from scripts import risk
 from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
-from scripts.ci_diff import compare_runs, fingerprint
+from scripts.ci_diff import compare_runs, fingerprint, npm_gap_ids
 from scripts.ci_html import write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
@@ -160,6 +160,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if inventory["provider"] == "npm" and inventory["reasons"]:
+        summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if inventory["provider"] == "bun":
         from scripts.bun_lock import graph_digest
         summary["installed_tree_verified"] = inventory["installed_tree_verified"]

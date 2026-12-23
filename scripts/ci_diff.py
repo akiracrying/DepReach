@@ -81,6 +81,35 @@ def _same_source(base, head, same_run):
     return same_run is True and left.get("mode") == right.get("mode")
 
 
+_MAX_NPM_GAPS = 2048
+
+
+def npm_gap_ids(issues):
+    """Keep distinct missing edges even when their human-readable reason is identical."""
+    ids = set()
+    for issue in issues:
+        # An issue can contain a locator or version expression. Do not copy raw values into reports.
+        encoded = json.dumps(["depreach.npm.gap.v1", issue], sort_keys=True, separators=(",", ":"))
+        ids.add(hashlib.sha256(encoded.encode()).hexdigest())
+        if len(ids) > _MAX_NPM_GAPS:
+            return None
+    return sorted(ids)
+
+
+def _new_npm_gaps(base, head):
+    if head.get("provider") != "npm" or not head.get("inventory_reasons"):
+        return False
+    before, after = (project.get("npm_gap_ids") for project in (base, head))
+    for ids in (before, after):
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= _MAX_NPM_GAPS
+                or not all(isinstance(item, str) and re.fullmatch("[a-f0-9]{64}", item) for item in ids)):
+            # Old or truncated summaries cannot establish continuity across changed inputs.
+            digest = head.get("input_sha256")
+            return not (isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest)
+                        and digest == base.get("input_sha256"))
+    return not set(after).issubset(before)
+
+
 def _inventory(summary, rows, side, gaps):
     projects, packages = {}, {}
     counts = Counter(row["manifest"] for row in rows)
@@ -146,7 +175,8 @@ def _coverage(base, head, old_projects, projects, gaps):
             gaps.add((path, "inventory_provider_changed"))
         if old.get("completeness") == "complete" and current.get("completeness") != "complete":
             gaps.add((path, "reduced_inventory_coverage"))
-        if set(current.get("inventory_reasons", [])) - set(old.get("inventory_reasons", [])):
+        if (set(current.get("inventory_reasons", [])) - set(old.get("inventory_reasons", []))
+                or _new_npm_gaps(old, current)):
             gaps.add((path, "additional_inventory_gaps"))
 
 

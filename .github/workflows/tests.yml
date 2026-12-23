@@ -159,7 +159,7 @@ jobs:
           python -I tests/autofix_image.py npm "$NODE_IMAGE"
           export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$NODE_IMAGE")"
           test -n "$DEPREACH_NODE_SMOKE_IMAGE"
-          python -m pytest tests/test_node_checker_smoke.py tests/test_npm_stable_smoke.py -q -rs
+          python -m pytest tests/test_node_checker_smoke.py tests/test_npm_stable_smoke.py tests/test_pilot_lifecycle.py -q -rs
       - name: Check the CLI image with a read-only offline checkout
         if: matrix.python == '3.11'
         run: |

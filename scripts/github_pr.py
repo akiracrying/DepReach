@@ -108,6 +108,25 @@ def _check_pnpm_layout(tree, directory):
                    "unsupported_pnpm_layout")
 
 
+def _check_go_layout(tree):
+    """Include remote workspace and vendoring inputs even if excluded by the checker."""
+    from scripts import ci_profile, go_profile
+
+    blocked = ci_profile._MARKERS | go_profile._CONFIG
+    seen = set()
+    for item in tree:
+        path = item["path"]
+        key = _tree_key(path)
+        parts = key.split("/")
+        _check(key not in seen and "\\" not in path and all(not p.endswith((".", " ")) for p in path.split("/"))
+               and (path.startswith(".github/workflows/") or path in ("go.mod", "go.sum")
+                    or not any(p in blocked for p in parts)),
+               "unsupported_go_layout")
+        _check((item["type"] == "tree" and item["mode"] == "040000")
+               or (item["type"] == "blob" and item["mode"] in ("100644", "100755")), "unsupported_tree_entry")
+        seen.add(key)
+
+
 def _component_tree(tree, directory):
     """Project the exact Git subtree into the service-relative paths tested by the checker."""
     prefix = directory + "/"
@@ -232,7 +251,7 @@ def _check_pnpm_change(root, project, report, proposals, pnpm_proof):
            } and _valid_suite(report["node_checks"]), reason)
 
 
-def _changes(root, proposals, report, *, pnpm_proof=None):
+def _changes(root, proposals, report, *, pnpm_proof=None, go_proof=None):
     from scripts.hashed_fix import requested
 
     _check(report.get("verification") == "passed" and report.get("exit_code") == 0
@@ -240,6 +259,13 @@ def _changes(root, proposals, report, *, pnpm_proof=None):
     projects = {p["manifest"]: p for p in report["projects"]}
     _check(any(_known_source(report.get("advisories", {}), source) for source in ("vdb", "osv")),
            "unverified_advisories")
+    if (go_proof is not None or "go_checks" in report or report.get("autofix_profile") == "go"
+            or any(p.get("provider") == "gomod" for p in projects.values())):
+        from scripts import github_go
+        _check(pnpm_proof is None, "unverified_go_update")
+        changes = github_go.changes(root, proposals, report, go_proof)
+        _check(changes, "unverified_go_update")
+        return changes
     for item in projects.values():
         _check(item["status"] == "scanned" and not item["lookup_issues"]
                and (item["completeness"] == "complete" or
@@ -282,7 +308,8 @@ def _changes(root, proposals, report, *, pnpm_proof=None):
     return changes
 
 
-def _deliver(api, repository, base, expected, run_id, changes, verified, *, directory=""):
+def _deliver(api, repository, base, expected, run_id, changes, verified, *, directory="", reconfirm=None):
+    go = "go.mod" in changes
     branch_name, title, marker = _BRANCH, _TITLE, _MARKER
     prefix = scope = ""
     if directory:
@@ -296,12 +323,14 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
     _check(repo["default_branch"] == base and base != branch_name, "wrong_base_branch")
     if directory:
         _check(repo["full_name"] == repository and not repo.get("fork"), "invalid_actions_context")
+    if go:
+        _check(repo.get("full_name") == repository and repo.get("fork") is False, "invalid_actions_context")
 
     def ref(name, *, missing_ok=False):
         current = api.request("GET", "/git/ref/heads/" + quote(name, safe="/"), missing_ok=missing_ok)
         if current is None and missing_ok:
             return None
-        if directory:
+        if directory or go:
             _check(current["ref"] == "refs/heads/" + name and current["object"]["type"] == "commit",
                    "invalid_git_object")
         return _sha(current["object"]["sha"])
@@ -316,7 +345,7 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
     owner = repository.split("/")[0]
     params = {"state": "all", "head": f"{owner}:{branch_name}", "per_page": 2, "sort": "created", "direction": "desc"}
     pulls = api.request("GET", "/pulls", params=params)
-    if directory:
+    if directory or go:
         _check(isinstance(pulls, list) and all(p["state"] == "closed" for p in pulls[1:]), "pull_request_ownership")
     prior = pulls[0] if pulls else None
     tip = ref(branch_name, missing_ok=True)
@@ -331,7 +360,7 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
                and pull["head"]["sha"] == sha and pull["user"]["login"] == "github-actions[bot]"
                and marker in (pull.get("body") or ""),
                "pull_request_ownership")
-        if directory:
+        if directory or go:
             _check(pull["base"]["repo"]["full_name"] == repository and pull["title"] == title
                    and pull["body"].startswith(marker + "\n") and scope in pull["body"], "pull_request_ownership")
         _check(f"<!-- depreach:head:{recorded_tip} -->" in pull["body"], "unrecognized_branch_tip")
@@ -342,7 +371,7 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
     if tip:
         _check(prior and f"<!-- depreach:head:{tip} -->" in prior["body"], "unrecognized_branch_tip")
         commit = api.request("GET", "/commits/" + tip)
-        _check((not directory or commit["sha"] == tip)
+        _check((not (directory or go) or commit["sha"] == tip)
                and (commit.get("committer") or {}).get("login") == "github-actions[bot]"
                and commit["commit"]["message"].startswith(title + "\n\n" + marker + "\n"),
                "branch_ownership")
@@ -351,8 +380,10 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
     tree = api.request("GET", "/git/trees/" + base_tree, params={"recursive": "1"})
     _check(tree.get("truncated") is False, "incomplete_remote_tree")
     source = tree["tree"]
-    if directory or "pnpm-lock.yaml" in changes:
+    if directory or go or "pnpm-lock.yaml" in changes:
         _check(original["sha"] == expected and tree["sha"] == base_tree, "incomplete_remote_tree")
+    if go:
+        _check_go_layout(source)
     if "pnpm-lock.yaml" in changes:
         _check_pnpm_layout(source, directory)
     if directory:
@@ -378,6 +409,8 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
         return {"status": "unchanged", "pull_request": prior["number"], "head_sha": tip, "base_sha": expected}
     if not same:
         check_base()
+        if go:
+            _check(reconfirm and reconfirm(), "unverified_go_update")
         for entry in entries:
             content = changes[entry["path"].removeprefix(prefix)][1]
             response = api.request("POST", "/git/blobs", body={
@@ -418,7 +451,7 @@ def _deliver(api, repository, base, expected, run_id, changes, verified, *, dire
             "head_sha": tip, "base_sha": expected}
 
 
-def submit(root, proposals, report, *, pnpm_proof=None):
+def submit(root, proposals, report, *, pnpm_proof=None, go_proof=None):
     """Read the explicit Actions token only in an authorized draft job."""
     try:
         _check(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_EVENT_NAME") in
@@ -436,9 +469,15 @@ def submit(root, proposals, report, *, pnpm_proof=None):
         else:
             _check(workspace.resolve() == root.resolve(), "invalid_actions_context")
             directory = ""
-        changes = _changes(root, proposals, report, pnpm_proof=pnpm_proof)
+        changes = _changes(root, proposals, report, pnpm_proof=pnpm_proof, go_proof=go_proof)
+        verified = report["verified_inputs"].copy()
+
+        def reconfirm():
+            return (_changes(root, proposals, report, go_proof=go_proof) == changes
+                    and report["verified_inputs"] == verified)
+
         return _deliver(GitHub(repository, token), repository, base, _sha(os.environ["GITHUB_SHA"]), run_id,
-                        changes, report["verified_inputs"], directory=directory)
+                        changes, verified, directory=directory, reconfirm=reconfirm)
     except DeliveryBlocked as exc:
         return {"status": "blocked", "reason": str(exc)}
     except (OSError, requests.RequestException, ValueError, KeyError, TypeError, AttributeError, IndexError):

@@ -18,19 +18,27 @@ _PROFILES = {
 }
 
 
-def select(root: Path) -> dict:
+def select(root: Path, *, go: bool = False) -> dict:
     """Only a recognized test runner and its corresponding inventory may opt in."""
-    runner, reason = ci_profile.detect_profile(root)
-    profile = (_PROFILES.get((runner, reason)) if type(runner) is str and type(reason) is str else None)
+    if go is False:
+        runner, reason = ci_profile.detect_profile(root)
+        profile = (_PROFILES.get((runner, reason)) if type(runner) is str and type(reason) is str else None)
+    else:
+        from scripts import go_profile
+        profile = "go" if go is True and go_profile.supported(root) is True else None
+        reason = "go_module_tests"
     if not profile:
         return {"profile": None, "reason": "unsupported_project", "args": [], "image": None}
-    if profile in ("unittest", "pytest"):
+    if profile == "go":
+        image = isolated_tests.GO_IMAGE
+        checks = ["--allow-go", "--verify-go"]
+    elif profile in ("unittest", "pytest"):
         image = isolated_tests.PYTHON_IMAGE
-        checks = ["--allow-pypi", "--verify-python", profile, "--download-wheels"]
+        checks = ["--search-alternatives", "--allow-pypi", "--verify-python", profile, "--download-wheels"]
     else:
         image = isolated_tests.NODE_IMAGE
-        checks = ["--allow-npm", "--verify-node", "--download-npm-archives"]
-    args = ["--autofix-profile", profile, "--github-draft", "--verify-image", image, "--search-alternatives"]
+        checks = ["--search-alternatives", "--allow-npm", "--verify-node", "--download-npm-archives"]
+    args = ["--autofix-profile", profile, "--github-draft", "--verify-image", image]
     return {"profile": profile, "reason": reason, "args": args + checks, "image": image}
 
 
@@ -42,7 +50,7 @@ def _pull(root, image):
     check_path(work)
     root = root.resolve(strict=True)
     if (not root.is_dir() or work.resolve(strict=True).is_relative_to(root)
-            or image not in (isolated_tests.PYTHON_IMAGE, isolated_tests.NODE_IMAGE)
+            or image not in (isolated_tests.PYTHON_IMAGE, isolated_tests.NODE_IMAGE, isolated_tests.GO_IMAGE)
             or not isolated_tests._IMAGE.fullmatch(image)):
         raise ValueError
     docker = isolated_tests._docker(root)
@@ -56,14 +64,14 @@ def main(argv=None):
     try:
         # This is a private machine-readable interface. An option parser's
         # default diagnostics can echo arbitrary input to the workflow log.
-        if not args or tuple(args[1:]) not in ((), ("--pull",)):
+        if not args or tuple(args[1:]) not in ((), ("--pull",), ("--allow-go",), ("--pull", "--allow-go")):
             raise ValueError
         root = Path(args[0])
         if not root.is_absolute() or ".." in root.parts or str(root).startswith(("\\\\", "//")):
             raise ValueError
         with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
-            result = select(root)
-            if len(args) == 2 and result["profile"] is not None:
+            result = select(root, go=True) if "--allow-go" in args[1:] else select(root)
+            if "--pull" in args[1:] and result["profile"] is not None:
                 _pull(root, result["image"])
     except Exception:
         print("DepReach could not prepare automatic dependency checks.", file=sys.stderr)

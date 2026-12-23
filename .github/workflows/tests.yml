@@ -175,7 +175,7 @@ jobs:
           DEPREACH_GO_CHECKER_IMAGE: docker.io/library/golang@sha256:a446c5af8caa4baa7ca94c57ed5c790ad749df3e5795c2fbf429c54c6488655a
         run: |
           docker pull "$DEPREACH_GO_CHECKER_IMAGE"
-          python -m pytest tests/test_go_image.py tests/test_go_download.py -q -rs
+          python -m pytest tests/test_go_image.py tests/test_go_download.py tests/test_go_public_image.py -q -rs
 
   distribution:
     runs-on: ubuntu-latest

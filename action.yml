@@ -98,13 +98,16 @@ inputs:
     description: Submit verified updates in a scheduled or manually dispatched default-branch job.
     default: 'false'
   autofix:
-    description: Choose the root Python or Node checker, allow its public registry and prepare verified drafts only on a trusted manual or scheduled run. Other events scan read-only.
+    description: Choose the root Python or Node checker, or Go with allow-go. Prepare verified drafts only on a trusted manual or scheduled run. Other events scan read-only.
+    default: 'false'
+  allow-go:
+    description: With autofix, select only a standalone Go project with public modules. Allow proxy.golang.org and sum.golang.org to receive required module names and versions on trusted runs.
     default: 'false'
   project-directory:
     description: Run a verified draft job for a single detected Python, npm or pnpm service under the workspace.
     default: ''
   scan-directory:
-    description: Scan one detected Maven or Go service in a mixed workspace with read-only permissions.
+    description: Scan one detected Maven, Go, Cargo, Composer, Bundler or NuGet service with read-only permissions.
     default: ''
   github-token:
     description: Explicit GitHub Actions token for the optional draft job.
@@ -141,7 +144,7 @@ outputs:
     description: Explanation status if requested. Independent of the scanner exit code.
     value: ${{ steps.explain.outputs.status }}
   autofix-profile:
-    description: Selected unittest, pytest, npm or pnpm profile, or the reason for a read-only scan when autofix was requested.
+    description: Selected unittest, pytest, npm, pnpm or Go profile, or the reason for a read-only scan when autofix was requested.
     value: ${{ steps.prepare.outputs.autofix-profile }}
 runs:
   using: composite
@@ -189,6 +192,8 @@ runs:
         DOWNLOAD_NPM_ARCHIVES: ${{ inputs.download-npm-archives }}
         REQUEST_DRAFT: ${{ inputs.github-draft }}
         AUTOFIX: ${{ inputs.autofix }}
+        ALLOW_GO: ${{ inputs.allow-go }}
+        DEPREACH_FORK: ${{ github.event.repository.fork }}
         PROJECT_DIRECTORY: ${{ inputs.project-directory }}
         SCAN_DIRECTORY: ${{ inputs.scan-directory }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -281,6 +286,9 @@ runs:
         if config.get("AUTOFIX", "false") not in ("true", "false"):
             block("Expected a boolean autofix input.")
         automatic = config.get("AUTOFIX") == "true"
+        go_only = config.get("ALLOW_GO", "false") == "true"
+        if config.get("ALLOW_GO", "false") not in ("true", "false") or go_only and not automatic:
+            block("Use allow-go only with autofix for a public Go project.")
         evidence = config.get("REVIEWED_EVIDENCE", "")
         if evidence:
             if (registry or image or releases or automatic or config["VERIFY_PYTHON"] or config["BASE_ROOT"]
@@ -301,7 +309,9 @@ runs:
                        and config.get("GITHUB_SERVER_URL") == "https://github.com"
                        and config.get("GITHUB_REF_TYPE") == "branch" and bool(config["DEFAULT_BRANCH"])
                        and config.get("GITHUB_REF_NAME") == config["DEFAULT_BRANCH"])
-        trusted_auto = automatic and trusted_run
+        trusted_auto = automatic and trusted_run and (not go_only or config.get("DEPREACH_FORK") == "false")
+        if trusted_auto and go_only and (config["KEV"] or config["EPSS"]):
+            block("Use only public risk feeds with Go AutoFix.")
         if policy := config.get("MITIGATIONS"):
             if (not trusted_run or automatic or evidence or registry or image or releases
                     or config["VERIFY_PYTHON"] or config["PROJECT_DIRECTORY"] or config.get("SCAN_DIRECTORY")
@@ -437,15 +447,20 @@ runs:
         profile = "read_only_event"
         if trusted_auto:
             try:
-                reply = subprocess.run([python, "-I", "-m", "scripts.action_autofix", config["GITHUB_WORKSPACE"], "--pull"],
+                command = [python, "-I", "-m", "scripts.action_autofix", config["GITHUB_WORKSPACE"], "--pull"]
+                if go_only:
+                    command.append("--allow-go")
+                reply = subprocess.run(command,
                                        cwd=work, env=clean, timeout=210, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
                 selected = json.loads(reply.stdout)
                 if selected["profile"] is None and selected["args"] == [] and selected["image"] is None:
                     profile = "unsupported_project"
-                elif (selected["profile"] in ("unittest", "pytest", "npm", "pnpm")
+                elif (selected["profile"] in (("go",) if go_only else ("unittest", "pytest", "npm", "pnpm"))
                       and isinstance(selected["args"], list) and "--github-draft" in selected["args"]
-                      and selected["args"][:2] == ["--autofix-profile", selected["profile"]]):
+                      and selected["args"][:2] == ["--autofix-profile", selected["profile"]]
+                      and ("--allow-go" in selected["args"]) == go_only
+                      and ("--verify-go" in selected["args"]) == go_only):
                     profile = selected["profile"]
                     if "--offline" in args:
                         args.remove("--offline")
@@ -476,6 +491,7 @@ runs:
         DRAFT_TOKEN: >-
           ${{ inputs.scan-directory == '' && inputs.reviewed-evidence == '' && inputs.mitigations == ''
           && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
+          && (inputs.allow-go != 'true' || github.event.repository.fork == false)
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
           && github.server_url == 'https://github.com' && inputs.github-token || '' }}

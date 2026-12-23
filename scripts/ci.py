@@ -101,6 +101,10 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     else:
         bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, capture_supply=bool(args.base_root),
                                                     workspace_paths=workspace_paths, **options)
+    if args.scan_directory and args.omit_dev and inventory["provider"] == "composer":
+        from scripts.ci_components import _SCANS
+        if not bom["components"] or set(inventory["reasons"]) - _SCANS["composer.lock"][1]:
+            raise ValueError("No consistent Composer inventory after filtering development packages")
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest,

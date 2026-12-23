@@ -287,8 +287,8 @@ without changing a successful scan's outcome. A missing or invalid service
 report fails the overview after it publishes results for the other services.
 The individual verification jobs retain their own status.
 
-An independent Maven or Go directory can join the overview alongside
-one or more Python or Node.js services with supported test profiles.
+Independent services can join the overview alongside one or more
+Python or Node.js services with supported test profiles.
 For example, consider this checkout.
 
 ```text
@@ -305,9 +305,29 @@ generates one draft job and two read-only jobs. The workflow defaults to
 workflow continues to scan the entire repository. The overview covers
 the configured service list. Regenerate and review it when adding services.
 
-For these read-only jobs each service has one of `pom.xml`,
-`maven-deps.json`, `go.mod` or `go-deps.json`. A matching `go.sum`
-can accompany `go.mod`. The scanner neither invokes a build tool nor
+Use one inventory per read-only directory. The overview keeps the
+coverage limitations of each input. A lockfile alone cannot confirm
+the production build or that an affected function ran.
+
+| Service | Inventory | Optional companion |
+|---|---|---|
+| Maven | `pom.xml` or `maven-deps.json` | None |
+| Go | `go.mod` or `go-deps.json` | `go.sum` alongside `go.mod` |
+| Rust | `Cargo.lock` with one local root and crates.io dependencies | Single-package `Cargo.toml` |
+| PHP | `composer.lock` | `composer.json` |
+| Ruby | `Gemfile.lock` with a single RubyGems source | `Gemfile` |
+| .NET | `packages.lock.json` | One `.csproj`, `.fsproj` or `.vbproj` |
+
+For these jobs DepReach only checks declared package identities. It
+does not execute Gemfiles, parse companion .NET project files or infer
+direct dependencies from `composer.json`. Missing edges, conflicting
+project files and shared workspace configuration can prevent the entire
+set of draft jobs from being generated. The default scans development
+dependencies too. With `--omit-dev`, Cargo, Bundler and NuGet report
+their inability to separate scopes. The Composer inventory must still
+contain a consistent runtime set after filtering.
+
+The scanner neither invokes a build tool nor
 requests a release from a package registry. The selected advisory source
 and optional risk feeds still apply. The Action passes `scan-directory`
 to the CLI as `--scan-directory`. Reproduce the search job locally with

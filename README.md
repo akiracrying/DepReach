@@ -94,7 +94,8 @@ for up to eight Python, npm or pnpm projects. For a single-project
 the pinned pnpm CLI from the npm registry and tests both frozen installs.
 With multiple services, open the `depreach-fleet-…` artifact to see findings,
 test outcomes and missing reports together. The same dashboard can include
-independent read-only Maven and Go services. Ambiguous layouts keep only
+independent read-only Maven, Go, Rust, PHP, Ruby and .NET services.
+Ambiguous layouts keep only
 the read-only workflows. The command does not activate a schedule or open a PR.
 
 The default advisory source uses a local VDB database. Add `--source osv`

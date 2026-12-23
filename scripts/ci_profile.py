@@ -47,6 +47,8 @@ _MARKERS = ({name.casefold() for name in (*MANIFESTS, *polyglot.PROVIDERS)} | se
     "setup.py", "setup.cfg", "uv.toml", "tox.ini", "pixi.toml", "environment.yml", "environment.yaml",
     "pip-inspect.json", "packages.config", "settings.gradle", "settings.gradle.kts", "pom.xml",
     ".mvn", ".mvnrc", "settings.xml", "maven.config",
+    ".cargo", ".bundle", "nuget.config", "directory.build.props", "directory.build.targets",
+    "directory.packages.props", "global.json", "directory.build.rsp", "msbuild.rsp",
 })
 _REQUIREMENTS = re.compile(r"(?:requirements|constraints)(?:[-_.].+)?\.(?:txt|in|pip)")
 _PYLOCK = re.compile(r"pylock(?:\..+)?\.toml")

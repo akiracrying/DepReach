@@ -17,6 +17,7 @@ _CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
 _DOWNLOAD = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
 _ACTION = "akiracrying/DepReach@"
 _GITHUB = ".github/workflows/depreach.yml"
+_WATCH = ".github/workflows/depreach-watch.yml"
 _DRAFT = ".github/workflows/depreach-updates.yml"
 _GITLAB = ".gitlab-ci.yml"
 _INCLUDE = "depreach.gitlab-ci.yml"
@@ -47,6 +48,16 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.watch:
+        from scripts.ci_html import WATCH_LABELS
+        allowed = {"root", "action_sha", "write", "watch", "daily", "fail_on", "require_complete"}
+        if (len(set(args.watch)) != len(args.watch)
+                or args.watch != ["any"] and not set(args.watch) <= WATCH_LABELS.keys()):
+            parser.error("--watch requires distinct event names or any by itself")
+        if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
+            parser.error("--watch generates a separate read-only GitHub workflow")
+    elif args.require_complete:
+        parser.error("--require-complete in init requires --watch")
     if args.cargo_draft is not None:
         args.draft_image = args.cargo_draft
     if args.fail_on_supply_chain and (args.platform != "github" or args.draft_image is not None
@@ -286,6 +297,9 @@ def _scan_job(args, directory, condition):
 
 
 def _workflows(args, root, included):
+    if args.watch:
+        from scripts.watch_setup import github
+        return {_WATCH: github(args)}
     if args.platform == "gitlab":
         return {_INCLUDE if included else _GITLAB: _gitlab(args, included)}
     if not args.autofix:
@@ -390,7 +404,11 @@ def main(argv=None):
                              "registry lookups, archive downloads, isolated tests and write permissions. "
                              "Independent Maven and Go services in a mixed workflow get read-only scans.")
     parser.add_argument("--daily", action="store_true",
-                        help="Include a daily 05:17 UTC trigger for the full scan or separate draft workflow")
+                        help="Include a daily trigger at 05:17 UTC for scans or drafts, or 05:37 UTC for watch")
+    parser.add_argument("--watch", action="append", metavar="EVENT",
+                        help="Generate a standalone GitHub monitor. Repeat for multiple watch events or use any.")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="With --watch, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",
                         help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
     mode = parser.add_mutually_exclusive_group()

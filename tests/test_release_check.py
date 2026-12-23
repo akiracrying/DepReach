@@ -26,7 +26,7 @@ INFO = BASE + ".dist-info/"
 METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "build_paths", "build_diff",
-    "mitigations", "release_check", "pnpm_lock",
+    "mitigations", "release_check", "pnpm_lock", "watch_setup",
     "python_graph", "python_environment",
     "nuget_contract", "nuget_packages", "nuget_fix", "paired_update",
     "analysis_session", "bom", "cache", "composition_analysis", "dependency_sources", "detect_type", "reachability",

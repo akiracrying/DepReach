@@ -185,6 +185,10 @@ jobs:
             echo 'demo==1.0' > onboarding/requirements.txt
             printf 'import unittest\nclass Demo(unittest.TestCase):\n    def test_api(self): pass\n' > onboarding/test_demo.py
             depreach init onboarding --autofix --daily --new-only --write
+            depreach init onboarding --watch new_advisory --watch severity_changed --daily --write
+            for name in history watch; do
+              grep -F "akiracrying/DepReach/$name@$GITHUB_SHA" onboarding/.github/workflows/depreach-watch.yml
+            done
             for name in depreach depreach-updates; do
               grep -F "akiracrying/DepReach@$GITHUB_SHA" "onboarding/.github/workflows/$name.yml"
             done
@@ -430,6 +434,8 @@ jobs:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
     needs: distribution
     runs-on: ubuntu-latest
+    outputs:
+      saved: ${{ steps.repeated.outputs.artifact-id }}
     permissions:
       contents: read
     steps:
@@ -489,6 +495,32 @@ jobs:
           test "$EVENTS" = 0
           test "$UNCONFIRMED" = 0
           python3 -I tests/watch_example.py repeat "$REPORT"
+
+  history_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: watch_smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate this run and the exact saved report against GitHub metadata
+        env:
+          DEPREACH_HISTORY_TOKEN: ${{ github.token }}
+          SAVED_ID: ${{ needs.watch_smoke.outputs.saved }}
+        run: python3 -I -S tests/history_example.py
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ needs.watch_smoke.outputs.saved }}
+          merge-multiple: 'true'
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/specific-report
+      - name: Verify the contents of the single selected artifact
+        run: python3 -I -S tests/watch_example.py repeat "$RUNNER_TEMP/specific-report"
 
   fleet_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

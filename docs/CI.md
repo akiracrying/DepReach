@@ -945,6 +945,57 @@ does not establish that the current project can accept the candidate.
 Re-run `ci` on a fresh checkout before changing any files. No scheduled tasks
 or outgoing notifications are created by this command.
 
+### Generate a monitor
+
+Use the monitor for a service that can receive new security advisories between
+deployments. The following command previews one standalone GitHub workflow.
+Add `--write` to create `.github/workflows/depreach-watch.yml` alongside the
+other workflows. Keep that file name. If the installed package has no bundled
+revision, pass `--action-sha` with the full reviewed DepReach commit.
+
+```bash
+depreach init . --watch new_advisory --watch severity_changed --daily --fail-on high
+```
+
+The workflow runs on a manual dispatch from the default branch and, with
+`--daily`, at 05:37 UTC. It needs `contents: read` and `actions: read` on
+GitHub.com. The generator neither activates workflows nor changes repository
+settings. Protect the default branch and restrict who can edit workflows.
+
+| Situation | What the job does |
+|---|---|
+| First run of a revision | Check out the exact SHA and scan the whole project. Apply `--fail-on` to the inventory. |
+| Same revision with a trusted report | Download that one artifact and run the [watch Action](#watch-in-github-actions) without checking out the project. Apply the requested event policy. |
+| New SHA, confirmed expiration or manual `fresh` | Start a new inventory. This resets event history. |
+| Missing or ambiguous artifact for a previous run, invalid identity or unreadable API response | Stop the job. Inspect the failed run and use a manual `fresh` scan to replace the baseline if needed. |
+
+Use `--watch any` alone to stop on any change, or repeat `--watch EVENT`
+for distinct [event names](#stop-ci-on-a-change). `--require-complete` applies
+to both scan and recheck. The initial severity threshold is independent of
+the event policy on subsequent runs. For example, a new low-severity advisory
+can trigger `new_advisory` even with `--fail-on high`. Use the other workflow
+modes separately for PR comparison, draft changes and AI previews.
+
+The generated monitor starts without registry lookups or a mitigation policy.
+`release_metadata_available` needs a registry and `mitigation_expired` needs
+an active measure. Selecting these event names alone does not connect their
+sources. The [watch Action](#watch-in-github-actions) accepts these inputs
+explicitly.
+
+The selector checks the [current GitHub Actions context](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+and the [workflow run history](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+for the same repository, workflow, branch and SHA. It inspects up to 100 runs.
+The newest eligible completed manual or scheduled run may have succeeded or
+failed. A policy failure can still have a valid report. A previous run with
+multiple attempts needs a fresh baseline. The selector checks the
+[artifact metadata](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)
+for that run, including its origin, digest field and size under 128 MiB.
+The [pinned download action](https://github.com/actions/download-artifact/blob/37930b1c2abaa49bbe596cd826c3c89aef350131/action.yml)
+receives one numeric artifact ID and run ID. The tool relies on trusted
+GitHub storage and a protected workflow. It does not attest the deployment.
+If the deployed dependency set changes independently of the commit, use
+`fresh` to rescan the project or supply the actual deployed inventory.
+
 ### Watch in GitHub Actions
 
 The `watch` Action takes a complete, trusted `ci` or `watch` report. It does

@@ -41,8 +41,10 @@ def test_watch_exposes_only_fixed_counters_and_new_report_outputs():
     assert all(_SPEC["inputs"][key]["default"] == "false" for key in _FLAGS)
     outputs = {"exit-code": "status", "report-path": "report", "artifact-name": "artifact",
                "events": "events", "unconfirmed": "unconfirmed"}
-    assert {name: item["value"] for name, item in _SPEC["outputs"].items()} == {
-        key: _expression("steps.watch.outputs." + field) for key, field in outputs.items()}
+    expected = {key: _expression("steps.watch.outputs." + field) for key, field in outputs.items()}
+    expected["artifact-id"] = _expression("steps.upload.outputs.artifact-id")
+    assert _UPLOAD["id"] == "upload"
+    assert {name: item["value"] for name, item in _SPEC["outputs"].items()} == expected
     assert _SETUP["uses"] == "actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1"
     assert _SETUP["with"] == {"python-version": "3.11", "token": ""}
     assert _WATCH["id"] == "watch"

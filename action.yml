@@ -131,6 +131,9 @@ outputs:
   artifact-name:
     description: Run-local artifact name for downloading this report in a dependent job.
     value: ${{ steps.scan.outputs.artifact }}
+  artifact-id:
+    description: Numeric ID returned by a successful upload. Empty if no report was stored.
+    value: ${{ steps.upload.outputs.artifact-id }}
   ai-status:
     description: Explanation status if requested. Independent of the scanner exit code.
     value: ${{ steps.explain.outputs.status }}
@@ -549,6 +552,7 @@ runs:
                 print("\nSee `ai-review.html` and `ai-review.json` in the scan artifact.", file=summary)
             print("\nThe explanation has no effect on scan policy or delivery.", file=summary)
     - name: Upload DepReach reports
+      id: upload
       if: always() && steps.scan.outputs.report != ''
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       continue-on-error: true

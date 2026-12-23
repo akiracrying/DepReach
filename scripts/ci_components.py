@@ -147,8 +147,8 @@ def _scan_input(path):
             and any(row.get("purl") and row.get("version") for row in bom["components"]))
 
 
-def select_components(root: Path) -> tuple[dict[str, str], dict[str, str], str]:
-    """Return disjoint draft profiles and read-only inventory names, or neither."""
+def select_components(root: Path, *, include_read_only: bool = False) -> tuple[dict[str, str], dict[str, str], str]:
+    """Select all services. A scan-only set requires explicit opt-in and at least two services."""
     try:
         root = Path(root).absolute()
         if ".." in root.parts or str(root).startswith(("\\\\", "//")):
@@ -165,7 +165,9 @@ def select_components(root: Path) -> tuple[dict[str, str], dict[str, str], str]:
         if isinstance(layout, str):
             return {}, {}, layout
         projects, prefixes = layout
-        if not any(name in _PROFILES for name in projects.values()):
+        read_only = not any(name in _PROFILES for name in projects.values())
+        if read_only and (include_read_only is not True or len(projects) < 2
+                          or not all(name in _SCANS for name in projects.values())):
             return {}, {}, "unsupported_project"
         issue = _audit(root, skip, projects, prefixes)
         if issue:
@@ -183,6 +185,8 @@ def select_components(root: Path) -> tuple[dict[str, str], dict[str, str], str]:
             if (profile, reason) not in _PROFILES[name]:
                 return {}, {}, "unsupported_component"
             profiles[path] = profile
+        if read_only:
+            return {}, scans, "read_only_components"
         return profiles, scans, "mixed_component_profiles" if scans else "component_profiles"
     except (OSError, ValueError, TypeError, RecursionError, OverflowError):
         return {}, {}, "unsafe_project"

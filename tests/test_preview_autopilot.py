@@ -49,7 +49,7 @@ def _check(text, sha, drafts):
     steps = {step["id"]: step for step in job["steps"] if "id" in step}
     assert steps["history"]["uses"] == f"{_REPO}/history@{sha}"
     assert steps["watch"]["uses"] == f"{_REPO}/watch@{sha}"
-    assert steps["watch"]["with"]["fail-on-event"] == "new_advisory,severity_changed"
+    assert steps["watch"]["with"]["fail-on-event"] == "new_advisory,severity_changed,fix_hints_changed"
     assert steps["scan"]["uses"] == f"{_REPO}@{sha}" and steps["scan"]["with"] == {"fail-on": "high"}
     if drafts:
         updates = flows[2]

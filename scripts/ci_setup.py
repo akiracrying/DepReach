@@ -19,6 +19,7 @@ _ACTION = "akiracrying/DepReach@"
 _GITHUB = ".github/workflows/depreach.yml"
 _WATCH = ".github/workflows/depreach-watch.yml"
 _DRAFT = ".github/workflows/depreach-updates.yml"
+_SERVICES = ".github/workflows/depreach-services.yml"
 _GITLAB = ".gitlab-ci.yml"
 _INCLUDE = "depreach.gitlab-ci.yml"
 _PR = "github.event_name == 'pull_request'"
@@ -321,17 +322,30 @@ def _scan_job(args, directory, condition):
     }
 
 
+def _service_overview(args, directories):
+    """Keep independent scan jobs off the PR path and give none a draft token."""
+    condition = (f"({_MANUAL} || github.event_name == 'schedule') && github.ref_type == 'branch' && "
+                 "github.ref_name == github.event.repository.default_branch")
+    jobs = {_service_key(path): _scan_job(args, path, condition) for path in directories}
+    jobs["overview"] = _overview(jobs, args.action_sha)
+    return {
+        "name": "Dependency reports by service",
+        "on": {"workflow_dispatch": {}, "schedule": [{"cron": "17 5 * * *"}]},
+        "permissions": {"contents": "read"},
+        "concurrency": {"group": "depreach-service-reports", "cancel-in-progress": False},
+        "jobs": jobs,
+    }
+
+
 def _workflows(args, root, included):
     if args.autopilot:
         from scripts.watch_setup import github
         monitor = argparse.Namespace(**vars(args))
-        monitor.watch = ["new_advisory", "severity_changed"]
+        monitor.watch = ["new_advisory", "severity_changed", "fix_hints_changed"]
         if args.source == "osv":
             monitor.watch.append("go_import_match")
         planned = _automatic(args, root)
-        result = {_GITHUB: planned[_GITHUB], _WATCH: github(monitor)}
-        if _DRAFT in planned:
-            result[_DRAFT] = planned[_DRAFT]
+        result = {_GITHUB: planned.pop(_GITHUB), _WATCH: github(monitor), **planned}
         print("Autopilot compares pull requests with their base and monitors the default branch daily. "
               "Review the generated files before enabling workflows.", file=sys.stderr)
         return result
@@ -393,8 +407,13 @@ def _automatic(args, root):
     scans = {}
     if not profiles and reason in ("multiple_projects", "unsupported_project"):
         from scripts.ci_components import select_components
-        profiles, scans, reason = select_components(root)
+        profiles, scans, reason = select_components(root, include_read_only=args.autopilot)
     scan = argparse.Namespace(**vars(args))
+    if args.autopilot and scans and not profiles:
+        scan.daily = False
+        print(f"Read-only reports for {len(scans)} independent services. "
+              "The overview runs daily without update permissions.", file=sys.stderr)
+        return {_GITHUB: _github(scan), _SERVICES: _service_overview(args, scans)}
     if not profiles:
         print(f"Read-only workflow only ({reason}). Review inventory and tests before enabling drafts.",
               file=sys.stderr)
@@ -539,7 +558,7 @@ def main(argv=None):
         workflows = _workflows(args, root, included)
         # A stale draft workflow may still have write permissions even
         # after a repository loses its eligible checker profile.
-        targets = (_GITHUB, _WATCH, _DRAFT) if args.autopilot else workflows
+        targets = (_GITHUB, _WATCH, _DRAFT, _SERVICES) if args.autopilot else workflows
         for filename in targets:
             if _existing(root / filename) and args.write:
                 raise FileExistsError

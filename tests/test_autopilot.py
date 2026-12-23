@@ -52,7 +52,7 @@ def _monitor(workflow, threshold):
     assert by_id["history"]["uses"] == "akiracrying/DepReach/history@" + COMMIT
     assert by_id["scan"]["uses"] == ACTION and by_id["scan"]["with"] == {"fail-on": threshold}
     assert by_id["watch"]["uses"] == "akiracrying/DepReach/watch@" + COMMIT
-    assert by_id["watch"]["with"] == {"fail-on-event": "new_advisory,severity_changed",
+    assert by_id["watch"]["with"] == {"fail-on-event": "new_advisory,severity_changed,fix_hints_changed",
                                        "previous": "$" + "{{ runner.temp }}/previous"}
     for forbidden in ("github-draft", "verify-image", "secrets.", "allow-", "download-wheels", "ai-mode",
                       "mitigations", "contents: write"):
@@ -124,7 +124,8 @@ def test_one_command_matches_explicit_daily_drafts_and_separate_monitor(repo, ca
     level = threshold or "high"
     explicit = [".", *GH, "--daily", "--fail-on", level]
     (manual_scan, manual_drafts), _ = _preview(repo, capsys, [*explicit, "--autofix", "--new-only"])
-    (manual_watch,), _ = _preview(repo, capsys, [*explicit, "--watch", "new_advisory", "--watch", "severity_changed"])
+    (manual_watch,), _ = _preview(repo, capsys, [
+        *explicit, "--watch", "new_advisory", "--watch", "severity_changed", "--watch", "fix_hints_changed"])
     # The preset grants write access to the named draft job only.
     manual_drafts["jobs"]["propose"]["permissions"] = manual_drafts["permissions"]
     manual_drafts["permissions"] = _READ

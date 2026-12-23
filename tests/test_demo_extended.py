@@ -42,6 +42,29 @@ class _Links(HTMLParser):
             self.links.append(dict(attrs)["href"])
 
 
+def test_readme_demo_does_not_change_project_detection_or_generated_workflows(tmp_path, capsys):
+    from scripts.discovery import discover
+    from tests.test_ci_profile import _python
+    from tests.test_ci_setup import GH
+    from tests.test_component_setup import _preview, _scan_inputs
+
+    _python(tmp_path)
+    args = [str(tmp_path), *GH, "--autopilot"]
+    before, _ = _preview(tmp_path, capsys, args)
+    assert len(before) == 3
+    root = tmp_path / ".depreach-ci/demo"
+    assert demo.main(["--extended", "-o", str(root)]) == 0
+    capsys.readouterr()
+    assert (root / "fleet/index.html").is_file()
+    assert discover(tmp_path) == ([tmp_path / "requirements.txt"], [])
+    after, _ = _preview(tmp_path, capsys, args)
+    assert before == after
+    workflow, _ = _preview(tmp_path, capsys, [str(tmp_path), *GH, "--fail-on", "never",
+                                             "--ai-preview", "--ai-scope", "dependencies"])
+    step, = _scan_inputs(workflow[0])
+    assert step["with"]["ai-scope"] == "dependencies" and step["with"]["ai-mode"] == "preview"
+
+
 def test_extended_cli_keeps_the_ordinary_demo_and_links_the_fleet(tmp_path, capsys):
     root = tmp_path / "extended"
     assert demo.main(["--extended", "-o", str(root)]) == 0

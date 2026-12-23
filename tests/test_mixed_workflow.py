@@ -8,8 +8,19 @@ from unittest.mock import patch
 
 _DIRECTORY = "service/backend"
 _LOCKED = "service/orders"
+_BUN = "service/frontend"
+_APP = {"name": "private-web", "dependencies": {"private-bridge": "^1.0.0"}}
+_SRI = "sha512-" + "A" * 86 + "=="
 _PURL = "pkg:maven/org.example/private-codec@1.2.3"
 _FILES = {
+    "service/frontend/package.json": json.dumps(_APP).encode(),
+    "service/frontend/bun.lock": json.dumps({
+        "lockfileVersion": 1, "configVersion": 1, "workspaces": {"": _APP},
+        "packages": {
+            "private-bridge": ["private-bridge@1.0.0", "", {"dependencies": {"private-leaf": "2"}}, _SRI],
+            "private-leaf": ["private-leaf@2.0.1", "", {}, _SRI],
+        },
+    }).encode(),
     "service/orders/Orders.csproj": b'<Project Sdk="Microsoft.NET.Sdk"/>\n',
     "service/orders/packages.lock.json": json.dumps({"version": 1, "dependencies": {"net8.0": {
         "Orders.Client": {"type": "Direct", "resolved": "2.0.0", "dependencies": {"Orders.Parser": "1.0.0"}},
@@ -38,6 +49,8 @@ _OSV = json.dumps([{"id": "TEST-MIXED-01", "affected": [{
     "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.4"}]}],
 }]}, {"id": "TEST-MIXED-02", "affected": [{
     "package": {"ecosystem": "NuGet", "name": "Orders.Parser"}, "versions": ["1.0.0"],
+}]}, {"id": "TEST-MIXED-03", "affected": [{
+    "package": {"ecosystem": "npm", "name": "private-leaf"}, "versions": ["2.0.1"],
 }]}]).encode()
 
 
@@ -52,11 +65,12 @@ def _prepare(root, temp):
         stream.write(_OSV)
 
 
-def _verify(root, temp, report, locked):
+def _verify(root, temp, report, locked, bun):
     # The local action can build its own code under .cache. No service
     # may gain artifacts, lose files or have its inputs rewritten.
     assert report.is_relative_to(temp) and not report.is_relative_to(root)
     assert locked != report and locked.is_relative_to(temp) and not locked.is_relative_to(root)
+    assert bun not in (report, locked) and bun.is_relative_to(temp) and not bun.is_relative_to(root)
     assert (temp / "mixed-osv.json").read_bytes() == _OSV
     assert {p.name for p in root.iterdir()} == {".cache", "worker", "service"}
     for directory in (root / "worker", root / "service"):
@@ -65,11 +79,31 @@ def _verify(root, temp, report, locked):
             assert not path.is_symlink()
             name = path.relative_to(root).as_posix()
             if path.is_dir():
-                assert name in {"worker/tests", "service/backend", "service/orders"}
+                assert name in {"worker/tests", _DIRECTORY, _LOCKED, _BUN}
             else:
                 assert name in _FILES and path.is_file()
     for relative, raw in _FILES.items():
         assert (root / relative).read_bytes() == raw
+
+    frontend = json.loads((bun / "summary.json").read_bytes())
+    assert frontend["project_directory"] == _BUN and frontend["exit_code"] == 0
+    assert not frontend["applied"] and not frontend["errors"] and not frontend["skipped"]
+    service, = frontend["projects"]
+    assert service["provider"] == "bun" and service["update"] == "not_requested"
+    assert service["inventory_reasons"] == ["bun_installation_not_verified"]
+    finding, = json.loads((bun / "findings.json").read_bytes())
+    assert finding["cve"] == "TEST-MIXED-03" and finding["reachability"]["is_reachable"] is None
+    path, = finding["dependency_paths"]
+    assert [s["purl"] for s in path["steps"]] == ["pkg:npm/private-bridge@1.0.0", "pkg:npm/private-leaf@2.0.1"]
+    preview = json.loads((bun / "ai-review.json").read_bytes())
+    assert preview["dry_run"] and preview["advisory_only"] and not preview["includes_code"]
+    entry, = preview["entries"]
+    packet = json.loads(entry["body"]["input"])
+    assert packet["scope"] == "dependency_paths_only"
+    evidence, = [e["value"] for e in packet["evidence"] if e["kind"] == "dependency_paths"]
+    assert evidence["transitive"] == 1 and not evidence["direct"] and not evidence["unknown"]
+    assert not any(name in json.dumps(preview).lower() for name in ("private-", "test-mixed", "bun.lock", _BUN))
+    assert not {"proposal.json", "delivery.json", "verification.json"} & {p.name for p in bun.rglob("*")}
 
     orders = json.loads((locked / "summary.json").read_bytes())
     assert orders["project_directory"] == _LOCKED and orders["exit_code"] == 0
@@ -138,7 +172,7 @@ def test_job_uses_a_push_only_local_action_and_no_credentials():
     assert set(job) == {"if", "runs-on", "permissions", "steps"}
     assert job["if"] == jobs["action_smoke"]["if"] and job["if"].startswith("github.event_name == 'push' && ")
     assert job["permissions"] == {"contents": "read"} and job["runs-on"] == "ubuntu-latest"
-    checkout, prepare, action, locked, verify = job["steps"]
+    checkout, prepare, action, locked, bun, verify = job["steps"]
     assert checkout["uses"] == jobs["action_smoke"]["steps"][0]["uses"]
     assert checkout["with"] == {"path": ".cache/depreach", "persist-credentials": False}
     helper = "python3 -I -B .cache/depreach/tests/test_mixed_workflow.py "
@@ -149,7 +183,14 @@ def test_job_uses_a_push_only_local_action_and_no_credentials():
     assert locked == {"id": "locked", "uses": "./.cache/depreach", "with": {
         "advisories": "${{ runner.temp }}/mixed-osv.json", "scan-directory": _LOCKED,
     }}
+    assert bun == {"id": "frontend", "uses": "./.cache/depreach", "with": {
+        "advisories": "${{ runner.temp }}/mixed-osv.json", "scan-directory": _BUN,
+        "ai-mode": "preview", "ai-scope": "dependencies",
+    }}
     assert verify["env"] == {
+        "BUN_REPORT": "${{ steps.frontend.outputs.report-path }}",
+        "BUN_STATUS": "${{ steps.frontend.outputs.exit-code }}",
+        "BUN_PREVIEW": "${{ steps.frontend.outputs.ai-status }}",
         "REPORT": "${{ steps.scoped.outputs.report-path }}", "STATUS": "${{ steps.scoped.outputs.exit-code }}",
         "AI_STATUS": "${{ steps.scoped.outputs.ai-status }}",
         "LOCKED_REPORT": "${{ steps.locked.outputs.report-path }}",
@@ -181,7 +222,13 @@ def test_replay_mixed_smoke_offline(tmp_path, monkeypatch):
     locked = temp / "locked"
     assert ci.main([str(root), "--scan-directory", _LOCKED, "--advisories", str(temp / "mixed-osv.json"),
                     "--offline", "--output", str(locked)]) == 0
-    _verify(root, temp, report, locked)
+    bun = temp / "frontend"
+    assert ci.main([str(root), "--scan-directory", _BUN, "--advisories", str(temp / "mixed-osv.json"),
+                    "--offline", "--output", str(bun)]) == 0
+    with patch.dict(os.environ, {"DEPREACH_AI_MODE": "preview", "DEPREACH_AI_SCOPE": "dependencies",
+                                 "DEPREACH_AI_PROVIDER": "openai"}, clear=True):
+        assert action_explain.main([str(bun)]) == 0
+    _verify(root, temp, report, locked, bun)
 
 
 if __name__ == "__main__":
@@ -193,6 +240,8 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["verify"]:
         assert os.environ["STATUS"] == "0" and os.environ["AI_STATUS"] == "preview"
         assert os.environ["LOCKED_STATUS"] == "0"
-        _verify(workspace, runner, Path(os.environ["REPORT"]), Path(os.environ["LOCKED_REPORT"]))
+        assert os.environ["BUN_STATUS"] == "0" and os.environ["BUN_PREVIEW"] == "preview"
+        _verify(workspace, runner, Path(os.environ["REPORT"]), Path(os.environ["LOCKED_REPORT"]),
+                Path(os.environ["BUN_REPORT"]))
     else:
         raise SystemExit(2)

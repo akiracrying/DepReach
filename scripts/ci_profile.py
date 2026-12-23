@@ -43,7 +43,7 @@ COMPANIONS = {"requirements.txt": {"requirements.in", "pyproject.toml"},
 # Inspect names only, never load a manager's configuration or run a build.
 _MARKERS = ({name.casefold() for name in (*MANIFESTS, *polyglot.PROVIDERS)} | set(COMPANIONS) | _CONFIG | {
     "go.work", "go.work.sum", "lerna.json", "nx.json", "rush.json", "workspace.json", "turbo.json",
-    ".yarnrc", ".yarnrc.yml", "npm-shrinkwrap.json", "bunfig.toml", "deno.json", "deno.jsonc",
+    ".yarnrc", ".yarnrc.yml", "npm-shrinkwrap.json", "bun.lock", "bunfig.toml", "deno.json", "deno.jsonc",
     "setup.py", "setup.cfg", "uv.toml", "tox.ini", "pixi.toml", "environment.yml", "environment.yaml",
     "pip-inspect.json", "packages.config", "settings.gradle", "settings.gradle.kts", "pom.xml",
     ".mvn", ".mvnrc", "settings.xml", "maven.config",

@@ -16,6 +16,7 @@ _DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _MAX_COMPONENTS = 8
 _MAX_ENTRIES = 25_000
 _COMPANIONS = {**ci_profile.COMPANIONS,
+               "bun.lock": {"package.json"},
                "Cargo.lock": {"Cargo.toml"}, "composer.lock": {"composer.json"},
                "Gemfile.lock": {"Gemfile"}, "packages.lock.json": set(),
                "go.mod": {"go.sum"}, "pom.xml": set(), "maven-deps.json": set(), "go-deps.json": set()}
@@ -25,6 +26,7 @@ _PROFILES = {"requirements.txt": {("unittest", "python_unittest_import"), ("pyte
 # Allow intrinsic limits of static inventories, not unresolved inputs, parent
 # projects, multi-module POMs, local replacements or broken build exports.
 _SCANS = {
+    "bun.lock": ("bun", {"bun_installation_not_verified"}),
     "pom.xml": ("maven", {"transitive_closure_not_established", "maven_version_mediation_unknown",
                           "maven_build_not_evaluated"}),
     "go.mod": ("gomod", {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}),
@@ -143,7 +145,7 @@ def _scan_input(path):
     return (not redirected(after) and os.path.samestat(before, after) and before.st_size == after.st_size
             and before.st_mtime_ns == after.st_mtime_ns and after.st_nlink == 1
             and coverage["provider"] == provider and set(coverage["reasons"]) <= limits
-            and (provider not in {"cargo", "bundler", "nuget"}
+            and (provider not in {"cargo", "bundler", "nuget", "bun"}
                  or all(row["bom-ref"] in paths.previous for row in bom["components"]))
             and any(row.get("purl") and row.get("version") for row in bom["components"]))
 

@@ -136,7 +136,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     node = scoped and project["provider"] in ("npm", "pnpm")
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
     bun = project["provider"] == "bun"
-    _require(bun == (project["manifest"].rsplit("/", 1)[-1] == "bun.lock")
+    _require(bun == (project.get("manifest", "").rsplit("/", 1)[-1] == "bun.lock")
              and bun == ("bun_graph_sha256" in project))
     if bun:
         _require(root == {"type": "application", "bom-ref": _ROOT, "name": "project"})
@@ -227,6 +227,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
     if bun:
         _check_bun_graph(clean, project, include_dev)
+        if scoped:
+            _require(DependencyPaths(clean, provider="bun").previous.keys() == refs)
     elif composer:
         from scripts.composer_projection import validate_saved
         validate_saved(clean, project, include_dev=include_dev)
@@ -315,7 +317,12 @@ def _load(previous, *, read=None, include_imports=False):
                     ("package-lock.json", "npm"): "pkg:npm/"}
         read_only = {("pom.xml", "maven"): "pkg:maven/", ("maven-deps.json", "maven-tree"): "pkg:maven/",
                      ("go.mod", "gomod"): "pkg:golang/", ("go-deps.json", "go-list"): "pkg:golang/",
+                     ("bun.lock", "bun"): "pkg:npm/",
                      **_SERVICE_LOCKS}
+        if profile == ("bun.lock", "bun"):
+            from scripts.ci_components import _SCANS
+            _require(set(project["inventory_reasons"]) == _SCANS["bun.lock"][1]
+                     and summary.get("verification", "not_run") == "not_run")
         if profile in _SERVICE_LOCKS:
             from scripts.ci_components import _SCANS
             limits = _SCANS[profile[0]][1]

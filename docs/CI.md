@@ -20,6 +20,23 @@ For projects managed by uv, an explicit [offline resolver](AUTOFIX.md#offline-uv
 can prepare an update to a direct or transitive dependency. Normal scans
 read `uv.lock` without running uv.
 
+## Preview a read-only GitHub workflow
+
+From a reviewed [development build](PREVIEW.md) with its Action revision
+embedded, run the following in a trusted checkout.
+
+```bash
+depreach init . --fail-on never --ai-preview --ai-scope dependencies
+```
+
+This prints YAML without writing it, running the application or contacting a
+model. From source, add `--action-sha` with the full reviewed commit available
+on GitHub. Review the YAML, then repeat with `--write` to create the file.
+After a workflow run, open `index.html` and `ai-review.html` in its report
+artifact. `--fail-on never` makes findings informational. Input errors and
+missing lookup data can still fail a job. For verified update drafts and
+daily monitoring, see [autopilot](#start-with-one-command).
+
 ## Choose a checker at run time
 
 For a single Python, npm or pnpm project at the repository root, an
@@ -354,6 +371,7 @@ the production build or that an affected function ran.
 | PHP | `composer.lock` | `composer.json` |
 | Ruby | `Gemfile.lock` with a single RubyGems source | `Gemfile` |
 | .NET | `packages.lock.json` | One `.csproj`, `.fsproj` or `.vbproj` |
+| Bun | `bun.lock` and a matching single-root `package.json` | None |
 
 DepReach uses declared package identities and recorded edges. It
 does not execute Gemfiles or parse companion .NET project files.
@@ -362,8 +380,10 @@ Missing edges, conflicting
 project files and shared workspace configuration can prevent the entire
 set of draft jobs from being generated. The default scans development
 dependencies too. With `--omit-dev`, Cargo, Bundler and NuGet report
-their inability to separate scopes. The Composer inventory must still
-contain a consistent runtime set after filtering.
+their inability to separate scopes. The Composer and Bun inventories must
+still contain a consistent runtime set after filtering. A Bun service
+requires a path from the root to each supported registry slot. An
+unresolved peer or additional package manager can prevent selection.
 
 The scanner neither invokes a build tool nor
 requests a release from a package registry. The selected advisory source
@@ -1122,8 +1142,8 @@ file and 256 MiB read in total. The HTML marks any display truncation at
 2,000 groups, 5,000 rows or 8 MiB. Keep JSON and HTML private as they include
 service names, package identities and manifest paths.
 
-Try `depreach demo --extended -o example` and
-`depreach fleet example/services -o review` for a disconnected example
+Try `depreach demo --extended -o .depreach-ci/demo` and open
+`.depreach-ci/demo/fleet/index.html` for a disconnected example
 covering four services, six projects and a saved inventory recheck.
 
 ## Recheck without a checkout

@@ -280,7 +280,10 @@ jobs:
           assert {j["steps"][-1]["with"]["project-directory"] for j in jobs} == {"services/api", "services/worker"}
           PY
           fi
-          depreach demo --extended --output demo
+          depreach demo --extended --ai-preview --output demo
+          test -s demo/dependency-review.html
+          test -s demo/dependency-review.json
+          test -s demo/original/index.html
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json --html preview.html
           test -s preview.html
           echo '[]' > empty.json

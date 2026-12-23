@@ -3,7 +3,7 @@ import json
 
 from scripts.ci_html import _hash
 from scripts.demo_extended import control_is_preview
-from scripts.discovery import check_path
+from scripts.discovery import check_path, declaration_bytes
 from scripts.scan_summary import atomic_output
 
 
@@ -72,8 +72,42 @@ def _facts(root):
     return numbers
 
 
-def write_overview(root):
+def _review_panel(root):
+    """Only show the authored example when its actual preview matches the narrative."""
+    for name in ("original/index.html", "dependency-review.html", "dependency-review.json"):
+        path = root / name
+        check_path(path)
+        if not path.is_file() or path.lstat().st_nlink != 1 or not path.lstat().st_size:
+            raise ValueError("Missing offline review")
+    report = json.loads(declaration_bytes(root / "dependency-review.json"))
+    if (report["scope"] != "dependencies" or report["status"] != "preview"
+            or report["dry_run"] is not True or report["includes_code"] is not False
+            or report["scan_unchanged"] is not True or report["advisory_only"] is not True):
+        raise ValueError("Unexpected review outcome")
+    totals = []
+    for item in report["entries"]:
+        evidence, = [e for e in item["evidence"] if e["kind"] == "dependency_paths"]
+        counts = evidence["value"]
+        totals.append((item["project_index"], counts["direct"], counts["transitive"], counts["unknown"]))
+    if sorted(totals) != [(1, 0, 0, 1), (2, 0, 2, 0), (3, 1, 0, 0)]:
+        raise ValueError("Unexpected dependency paths")
+    return """<section class="panel"><div class="row"><div><span class="kicker">AI review · Offline preview</span>
+<h2>What would a model receive?</h2></div><span class="pill ok">Nothing sent</span></div>
+<p>Inspect three example requests from the scan before updates. Each request uses counts and
+coverage limits. Package names, file paths and source code stay out of the request.</p>
+<div class="stats"><div>Findings<b>3</b></div><div>Direct copies<b>1</b></div>
+<div>Transitive copies<b>2</b></div><div>Unknown path<b>1</b></div></div>
+<p>The npm finding covers two copies. The Go module is direct. The Python pin alone
+cannot identify its parent. These paths say how a package enters the project.</p>
+<nav class="links" aria-label="Offline AI preview">
+<a class="button" href="dependency-review.html">Review the evidence →</a>
+<a href="dependency-review.json">Request bodies (JSON)</a>
+<a href="original/index.html">Compare with the scan</a></nav></section>"""
+
+
+def write_overview(root, *, ai_preview=False):
     initial, files, still_open, events, rust, _, left, edits = _facts(root)
+    review = _review_panel(root) if ai_preview else ""
     csp = f"default-src 'none'; style-src 'sha256-{_hash(_STYLE)}'; base-uri 'none'; form-action 'none'"
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -87,6 +121,7 @@ def write_overview(root):
 <main><h1>From a finding to an update</h1>
 <p>Explore four scenarios, including what happens when no fixed version is available. Each report was generated locally.
 The demo checks dependency metadata and rescans the edited files. Application tests did not run.</p>
+{review}
 <section class="panel"><div class="row"><div><span class="kicker">Fleet overview</span>
 <h2>4 services · 6 projects · 4 current findings</h2></div><span class="pill">Partial coverage</span></div>
 <p>Compare the latest SBOM recheck for <code>storefront</code>, the Rust rescan for <code>inventory</code>

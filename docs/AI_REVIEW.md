@@ -51,6 +51,13 @@ making any provider request. A conflict at either path stops the command.
 
 ## Review dependency paths
 
+To try this on fictional data without an API key, run
+`depreach demo --extended --ai-preview -o .depreach-ci/demo`. Open
+`.depreach-ci/demo/index.html` to compare the original scan, anonymized
+evidence and request bodies. The example uses two transitive copies of a
+single npm package. Its synthetic updates run separately and leave that
+original report unchanged. No request leaves the machine.
+
 Use this review to decide which dependency to examine first, including
 when the advisory has no suggested fix. Start with a trusted, read-only
 `depreach ci` report with inventory findings. Preview the exact request.

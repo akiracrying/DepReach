@@ -433,7 +433,7 @@ def main(argv=None):
                              "a daily draft workflow with registry downloads, isolated tests and write access. "
                              "Preview the YAML first, then add --write to create the files.")
     parser.add_argument("--fail-on-supply-chain", action="store_true",
-                        help="Block npm integrity, source or install script changes in GitHub pull requests")
+                        help="Block npm or pnpm integrity and source changes or new npm install scripts in pull requests")
     parser.add_argument("--fetch-kev", action="store_true", help="Download the CISA KEV file in the generated job")
     parser.add_argument("--fetch-epss", action="store_true", help="Download the FIRST EPSS file in the generated job")
     parser.add_argument("--fail-on-kev", action="store_true", help="Block KEV matches in the scan job")

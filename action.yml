@@ -47,7 +47,7 @@ inputs:
     description: Apply the policy to new findings only. Requires base-root.
     default: 'false'
   fail-on-supply-chain:
-    description: Stop on npm integrity, source or install script changes in a read-only scan. Requires base-root.
+    description: Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires base-root.
     default: 'false'
   allow-pypi:
     description: Query PyPI for release metadata to propose pin updates.

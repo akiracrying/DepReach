@@ -703,6 +703,7 @@ def _ci_overview(parts, summary, applied):
 
 
 def _supply_overview(parts, supply):
+    from scripts.ci_supply import label as manager_label
     labels = {"integrity_removed": "Strong integrity no longer confirmed",
               "integrity_changed": "Integrity changed for the same version",
               "source_changed": "Source changed", "install_script_added": "New install script flag"}
@@ -716,18 +717,25 @@ def _supply_overview(parts, supply):
     noun = "change" if counts["events"] == 1 else "changes"
     parts.append('<section id="supply-chain" class="section"><h2>Supply chain changes</h2>'
                  '<div class="panel"><div class="bar">'
-                 f'<strong>{counts["events"]} npm {noun}</strong>{_tag(counts["coverage"])}</div>'
+                 f'<strong>{counts["events"]} {manager_label(counts)} {noun}</strong>{_tag(counts["coverage"])}</div>'
                  '<p>Review lockfile metadata against the trusted base. Changes alone do not establish compromise.</p>')
+    if counts["provider"] in ("pnpm", "mixed"):
+        parts.append('<p>pnpm checks declarations once per package version across importers and peer contexts. '
+                     'An implicit source identifies no registry. Install scripts are outside this check.</p>')
     if counts["gaps"]:
         parts.append(f'<p>Comparison gaps · {_reasons(counts["gaps"])}</p>')
 
     def row(event):
         label = labels[event["kind"]]
+        pnpm = event["manifest"].split("/")[-1] == "pnpm-lock.yaml"
+        if pnpm and event["kind"] == "source_changed":
+            label = "Tarball declaration changed"
         old = event["previous_purl"]
         previous = _text(old) + " → " if old and old != event["purl"] else ""
         return (f'<article class="row watch-event"><div><strong>{label}</strong>'
                 f'<code>{previous}{_text(event["purl"])}</code><p class="sub">{advice[event["kind"]]}</p></div>'
-                f'<div><code>{_text(event["manifest"])}</code><code>{_text(event["location"])}</code></div></article>')
+                f'<div><code>{_text(event["manifest"])}</code>'
+                f'<code>{"Shared version declaration" if pnpm else _text(event["location"])}</code></div></article>')
 
     _section(parts, map(row, supply["events"]), 1_000_000, "supply-chain.json")
     parts.append('</div></section>')

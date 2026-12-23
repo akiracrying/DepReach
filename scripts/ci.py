@@ -58,12 +58,40 @@ def _options(args):
                 target_os=args.target_os, target_cpu=args.target_cpu, node_version=args.node_version, libc=args.libc)
 
 
-def _scan(path, manifest, directory, args, provider, releases, policy, *, baseline=False):
+def _workspace_candidates(root, inputs, skipped):
+    """Only offer discovered files to the closest lock. Do not follow YAML paths."""
+    roots = {item.parent for item in inputs if item.name in ("pnpm-lock.yaml", "package-lock.json",
+                                                              "npm-shrinkwrap.json", "yarn.lock")}
+    available = {item.parent: set() for item in inputs if item.name == "pnpm-lock.yaml"}
+    if available:
+        for gap in skipped:
+            if gap["reason"] != "unsupported_or_missing_lock" or not gap["path"].endswith("/package.json"):
+                continue
+            item = root / gap["path"]
+            parent = next((p for p in item.parents if p in roots), None)
+            if parent in available:
+                available[parent].add(item.relative_to(parent).as_posix())
+    return available
+
+
+def _uncovered_manifests(skipped, projects):
+    """A workspace binding can close only the missing-lock gap for that exact file."""
+    covered = set()
+    for project in projects:
+        if project.get("provider") == "pnpm" and "workspace_files" in project:
+            parent = Path(project["manifest"]).parent
+            covered.update((parent / member).as_posix() for member in project["workspace_files"]
+                           if member.endswith("/package.json"))
+    return [gap for gap in skipped if gap["reason"] != "unsupported_or_missing_lock" or gap["path"] not in covered]
+
+
+def _scan(path, manifest, directory, args, provider, releases, policy, *, baseline=False, workspace_paths=None):
     from scripts.mitigations import open_risks
     options = _options(args)
     pypi = releases["pypi"]
     lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
-    bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, **options)
+    bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, capture_supply=bool(args.base_root),
+                                                workspace_paths=workspace_paths, **options)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest)
@@ -125,10 +153,15 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             summary["test_evidence"] = args.python_review.test_evidence
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
-    for key in ("pin_graph", "go_imports", "resolution_graph"):
+    for key in ("pin_graph", "go_imports", "resolution_graph", "workspace_files"):
         if key in inventory:
             summary[key] = inventory[key]
-    if args.base_root and inventory["provider"] == "npm":
+    if workspace_paths and inventory["provider"] == "pnpm":
+        declared = {item["path"] + "/package.json" for item in inventory["importers"]}
+        unconfirmed = (workspace_paths & declared) - inventory.get("workspace_files", {}).keys()
+        if unconfirmed:
+            summary["unconfirmed_workspace_members"] = sorted(unconfirmed)
+    if args.base_root and inventory["provider"] in ("npm", "pnpm"):
         args.supply_comparison.add(manifest, data, baseline=baseline)
     return summary, rows, proposal
 
@@ -204,13 +237,15 @@ def _check_inputs(root, skip, report, args):
     inputs, skipped = discover(root, skip=skip)
     if getattr(args, "autofix_profile", None):
         _confirm_profile(root, args, inputs, skipped)
-    if skipped != report["skipped"] or len(inputs) != len(report["projects"]):
+    candidates = _workspace_candidates(root, inputs, skipped)
+    if _uncovered_manifests(skipped, report["projects"]) != report["skipped"] or len(inputs) != len(report["projects"]):
         raise ValueError("Discovery scope changed")
     for path, project in zip(inputs, report["projects"]):
         if project["manifest"] != path.relative_to(root).as_posix():
             raise ValueError("Inventory moved")
-        _, current, _, _ = load_inventory(path, **_options(args))
-        if any(project.get(key) != current.get(key) for key in ("provider", "input_sha256", "manifest_sha256")):
+        _, current, _, _ = load_inventory(path, workspace_paths=candidates.get(path.parent), **_options(args))
+        if any(project.get(key) != current.get(key)
+               for key in ("provider", "input_sha256", "manifest_sha256", "workspace_files")):
             raise ValueError("Inventory changed")
         if project.get("provider") == "pnpm" and project.get("update") == "proposed":
             from scripts.pnpm_ci import supported_layout
@@ -288,7 +323,8 @@ def _markdown(report):
         lines += ["", f"Automatic checker profile · {report['autofix_profile']}"]
     if supply := report.get("supply_chain"):
         state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
-        lines += ["", f"Supply chain changes · {supply['events']} · npm · {supply['coverage'].replace('_', ' ')}",
+        from scripts.ci_supply import label
+        lines += ["", f"Supply chain changes · {supply['events']} · {label(supply)} · {supply['coverage'].replace('_', ' ')}",
                   f"Change policy {state}. Review supply-chain.json separately from advisory findings."]
     if report["applied"]:
         lines += ["", f"Changed {len(report['applied'])} file(s) in the checkout. Findings refer to the original files."]
@@ -327,12 +363,13 @@ def _scan_projects(args, root, output, report, inputs, provider, releases, polic
     report["advisories"] = provider.info
     report["releases"] = {name: registry.info for name, registry in releases.items()}
     rows, proposals = [], []
+    candidates = _workspace_candidates(root, inputs, report["skipped"])
     for number, path in enumerate(inputs, 1):
         manifest = path.relative_to(root).as_posix()
         directory = output / f"project-{number:04d}"
         try:
             project, findings, proposal = _scan(path, manifest, directory, args, provider, releases, policy,
-                                                 baseline=baseline)
+                                                 baseline=baseline, workspace_paths=candidates.get(path.parent))
             rows.extend(findings)
             if "pin_graph_lookup_failed" in project["inventory_reasons"]:
                 report["errors"].append({"stage": "release_graph", "manifest": manifest,
@@ -350,6 +387,7 @@ def _scan_projects(args, root, output, report, inputs, provider, releases, polic
             report["errors"].append({"stage": "scan", "manifest": manifest, "kind": type(exc).__name__})
             project = {"manifest": manifest, "status": "failed"}
         report["projects"].append(project)
+    report["skipped"] = _uncovered_manifests(report["skipped"], report["projects"])
     return rows, proposals
 
 
@@ -914,7 +952,7 @@ def main(argv=None):
     parser.add_argument("--base-root", type=Path, help="Compare another checkout using this run's advisory provider")
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
     parser.add_argument("--fail-on-supply-chain", action="store_true",
-                        help="Stop on npm integrity, source or installation script changes. Requires --base-root")
+                        help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     if args.reviewed_evidence:
         _configure_evidence(parser, args)

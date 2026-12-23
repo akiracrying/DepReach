@@ -838,8 +838,8 @@ or overrides an exit policy.
 
 Compare the proposed checkout against a separately checked out, trusted
 base revision. Use the same target settings for both. With `--base-root`,
-DepReach compares active npm lock entries and writes `supply-chain.json`
-when an npm lock was read. No archive is downloaded to make this comparison.
+DepReach compares active npm and pnpm v9 lock entries and writes `supply-chain.json`
+when a supported lock was read. No archive is downloaded to make this comparison.
 
 ```bash
 depreach ci proposed --base-root trusted-base --offline \
@@ -870,11 +870,45 @@ bundled sources, unsupported entries, unresolved dependency edges and
 limits can make coverage partial. Inspect `projects[].gaps`.
 
 The change gate is off by default. With `--fail-on-supply-chain`, a
-change returns 1. Incomplete comparison or a missing npm inventory
+change returns 1. Incomplete comparison or a missing supported lock inventory
 returns 3 even when events were found. Input and export errors take
 precedence. DepReach still reports changes if no advisory matches.
 Use [the optional explanation command](AI_REVIEW.md#explain-an-npm-lock-change)
 to preview the facts a model would see.
+
+### Shared versions in pnpm workspaces
+
+For `pnpm-lock.yaml` v9, compare each selected package version once. An
+importer and two peer contexts sharing a release use the same integrity
+declaration. The event's `location` is its package URL. Two different
+versions count as a removal and an addition. They cannot establish a
+digest change for one release. The comparison makes no claim about
+install scripts in pnpm projects.
+
+For the same version, switching between an omitted tarball and an explicit
+canonical npm tarball gives `source_changed`. This describes the declaration
+in the lock. The actual registry selected by local configuration is unknown.
+An external tarball or an unsupported resolution leaves a gap. With an
+incomplete inventory, DepReach keeps confirmed pairs and omits counts
+of added and removed versions for that pnpm project.
+
+The scanner can match nested `package.json` files to checked importers in
+a simple `pnpm-workspace.yaml`. Every selected member must agree with the
+lock's dependency declarations, including exact specifier strings. A
+missing member lock remains a gap if DepReach cannot establish this
+relationship. For a known importer that cannot be confirmed, look for
+`pnpm_workspace_unconfirmed` and the project's `unconfirmed_workspace_members`.
+The report records hashes of verified files. Use exact member paths or a
+single final `*` segment. The checker accepts up to 100 importers, 1,000
+discovered candidate paths and 4 MiB of configuration and manifests.
+The workspace file is limited to 64 KiB, each manifest to 1 MiB.
+This recognition is for scanning. Automated pnpm updates still require
+one root importer.
+
+Separate npm and pnpm directories can be compared together. The
+`summary.provider` field is `npm`, `pnpm` or `mixed`. Multiple managers
+in the same directory, including a switch between base and head, give
+`npm_multiple_managers`. Review each lock separately.
 
 For GitHub pull requests, generate a read-only comparison with a pinned
 action. Review the YAML before adding `--write`.

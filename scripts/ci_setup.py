@@ -48,6 +48,18 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.autopilot:
+        allowed = {"root", "action_sha", "write", "autopilot", "ai_preview",
+                   "fail_on", "fail_on_supply_chain"}
+        if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
+            parser.error("--autopilot selects GitHub checks, daily monitoring and eligible drafts. "
+                         "Only --action-sha, --write, --ai-preview, --fail-on and "
+                         "--fail-on-supply-chain can override this setup.")
+        args.autofix = True
+        args.new_only = True
+        args.daily = True
+    if args.fail_on is None:
+        args.fail_on = "high" if args.autopilot else "never"
     if args.watch:
         from scripts.ci_html import WATCH_LABELS
         allowed = {"root", "action_sha", "write", "watch", "watch_registry", "watch_mitigations",
@@ -304,6 +316,17 @@ def _scan_job(args, directory, condition):
 
 
 def _workflows(args, root, included):
+    if args.autopilot:
+        from scripts.watch_setup import github
+        monitor = argparse.Namespace(**vars(args))
+        monitor.watch = ["new_advisory", "severity_changed"]
+        planned = _automatic(args, root)
+        result = {_GITHUB: planned[_GITHUB], _WATCH: github(monitor)}
+        if _DRAFT in planned:
+            result[_DRAFT] = planned[_DRAFT]
+        print("Autopilot compares pull requests with their base and monitors the default branch daily. "
+              "Review the generated files before enabling workflows.", file=sys.stderr)
+        return result
     if args.watch:
         from scripts.watch_setup import github
         return {_WATCH: github(args)}
@@ -311,6 +334,10 @@ def _workflows(args, root, included):
         return {_INCLUDE if included else _GITLAB: _gitlab(args, included)}
     if not args.autofix:
         return {_DRAFT if args.draft_image else _GITHUB: _github(args)}
+    return _automatic(args, root)
+
+
+def _automatic(args, root):
     from scripts.ci_profile import detect_profile
     profile, reason = detect_profile(root)
     profiles = {"": profile} if profile in ("unittest", "pytest", "node:test") else {}
@@ -318,12 +345,14 @@ def _workflows(args, root, included):
     if not profiles and reason in ("multiple_projects", "unsupported_project"):
         from scripts.ci_components import select_components
         profiles, scans, reason = select_components(root)
+    scan = argparse.Namespace(**vars(args))
     if not profiles:
         print(f"Read-only workflow only ({reason}). Review inventory and tests before enabling drafts.",
               file=sys.stderr)
-        return {_GITHUB: _github(args)}
+        if args.autopilot:
+            scan.daily = False  # The separate monitor covers scheduled checks.
+        return {_GITHUB: _github(scan)}
 
-    scan = argparse.Namespace(**vars(args))
     # Only the trusted workflow needs a scheduled trigger. Let that job
     # attempt repairs regardless of the initial PR severity threshold.
     scan.daily = False
@@ -339,13 +368,15 @@ def _workflows(args, root, included):
         else:
             key = "propose"
         jobs[key] = job
+    if scans or args.autopilot:
+        # Only the verified update jobs created above need write access.
+        for job in jobs.values():
+            job["permissions"] = workflow["permissions"].copy()
+        workflow["permissions"] = {"contents": "read"}
     if scans:
         print(f"Trusted workflow includes {len(profiles) + len(scans)} services "
               f"({len(profiles)} eligible for drafts, {len(scans)} scan-only). "
               "Only draft jobs have write access. Pull requests scan the full checkout.", file=sys.stderr)
-        for job in jobs.values():
-            job["permissions"] = workflow["permissions"].copy()
-        workflow["permissions"] = {"contents": "read"}
         condition = next(iter(jobs.values()))["if"]
         for directory in scans:
             jobs[_service_key(directory)] = _scan_job(args, directory, condition)
@@ -395,7 +426,12 @@ def main(argv=None):
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
-    parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
+    parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"),
+                        help="Default high with --autopilot, never otherwise")
+    parser.add_argument("--autopilot", action="store_true",
+                        help="Prepare GitHub pull request checks, a daily monitor and, when supported, "
+                             "a daily draft workflow with registry downloads, isolated tests and write access. "
+                             "Preview the YAML first, then add --write to create the files.")
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Block npm integrity, source or install script changes in GitHub pull requests")
     parser.add_argument("--fetch-kev", action="store_true", help="Download the CISA KEV file in the generated job")
@@ -443,14 +479,17 @@ def main(argv=None):
             raise ValueError("Expected project directory")
         included = args.platform == "gitlab" and _existing(root / _GITLAB)
         workflows = _workflows(args, root, included)
-        for filename in workflows:
+        # A stale draft workflow may still have write permissions even
+        # after a repository loses its eligible checker profile.
+        targets = (_GITHUB, _WATCH, _DRAFT) if args.autopilot else workflows
+        for filename in targets:
             if _existing(root / filename) and args.write:
                 raise FileExistsError
         for number, (filename, workflow) in enumerate(workflows.items()):
             text = yaml.dump(workflow, Dumper=_WorkflowDumper, sort_keys=False, width=160)
             if args.write:
-                # Create the read-only workflow first. An exclusive second
-                # write also protects files that appear after preflight.
+                # Create read-only workflows first. Exclusive writes also
+                # protect files that appear after preflight.
                 _save_new(root / filename, text.encode("utf-8"))
                 print(f"Created {filename}")
             else:

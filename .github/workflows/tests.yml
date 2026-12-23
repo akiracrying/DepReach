@@ -42,10 +42,20 @@ jobs:
           python -m pip install --only-binary=:all: --no-deps coverage==7.18.0
           python -c "import coverage; assert coverage.__version__ == '7.18.0'"
           python -m pytest tests/test_python_coverage_smoke.py -q -rs
+      - name: Reuse the Maven tree plugin on repeated test branch pushes
+        if: matrix.python == '3.11' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/ci-')
+        id: tree-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/tree-cache
+          key: depreach-test-maven-tree-3.9.0-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}
       - name: Prepare the Maven tree plugin outside the source checkout
         if: matrix.python == '3.11'
         working-directory: ${{ runner.temp }}
+        env:
+          CACHED: ${{ steps.tree-cache.outputs.cache-hit }}
         run: |
+          set -euo pipefail
           mkdir plugin-seed
           cd plugin-seed
           cat > pom.xml <<'POM'
@@ -54,8 +64,21 @@ jobs:
             <groupId>depreach.tools</groupId><artifactId>plugin-seed</artifactId><version>1.0</version>
           </project>
           POM
-          mvn -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/tree-cache" \
-            org.apache.maven.plugins:maven-dependency-plugin:3.9.0:tree -DoutputType=json -DoutputFile=seed.json
+          mode=-U
+          if [[ "$CACHED" == true ]]; then mode=-o; fi
+          for delay in 0 30 90; do
+            if ((delay)); then sleep "$delay"; fi
+            if mvn -B -ntp "$mode" -Dmaven.repo.local="$RUNNER_TEMP/tree-cache" \
+              org.apache.maven.plugins:maven-dependency-plugin:3.9.0:tree \
+              -DoutputType=json -DoutputFile=seed.json > seed.log 2>&1; then
+              cat seed.log
+              break
+            fi
+            cat seed.log
+            if [[ "$mode" == -o || "$delay" == 90 ]] || ! grep -Eq 'status code: 429|Too Many Requests' seed.log; then
+              exit 1
+            fi
+          done
           test -s seed.json
       - name: Compare offline Maven and NuGet exports from local synthetic packages
         if: matrix.python == '3.11'
@@ -301,6 +324,7 @@ jobs:
           if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
             "$launcher" init ../sample --daily > generated.yml
             grep -F "akiracrying/DepReach@$GITHUB_SHA" generated.yml
+            "$DEPREACH_PYTHON" -I "$GITHUB_WORKSPACE/tests/test_preview_autopilot.py" "$GITHUB_SHA"
           fi
           "$launcher" doctor ../sample --advisories "$RUNNER_TEMP/feed.json" --releases "$RUNNER_TEMP/releases.json" --json
           "$launcher" ci ../sample --offline --advisories ../empty.json --releases ../releases.json -o npm-run

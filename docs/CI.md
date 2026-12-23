@@ -152,6 +152,39 @@ network settings. A checkout can supply unreviewed metadata on a PR.
 Content from a fork cannot establish trusted release evidence.
 The Action rejects this option with `allow-pypi` or draft delivery.
 
+### Start with one command
+
+Use the [preview build](PREVIEW.md) or supply a reviewed Action SHA.
+Run this in a trusted GitHub project.
+
+```bash
+depreach init . --autopilot
+```
+
+Read the preview and the selected checker profiles on stderr. Add
+`--write` to create new files in `.github/workflows`. Review and commit the
+files in your repository to enable the workflows. DepReach never pushes
+them, changes repository settings or starts a schedule during generation.
+
+| Generated file | When it runs | What to expect |
+|---|---|---|
+| `depreach.yml` | Pull requests and manual dispatch | Read-only. PRs check new findings and additional affected instances against the base checkout. Manual runs check the full inventory. The default threshold is high. |
+| `depreach-watch.yml` | Daily at 05:37 UTC or manually on the default branch | Read-only. A new commit needs a fresh inventory. The initial scan uses the same severity threshold. Later [rechecks](#generate-a-monitor) flag new advisories or changed severity at any level. |
+| `depreach-updates.yml` | Daily at 05:17 UTC or manually on the default branch | Only generated for supported test profiles. Selected jobs can download packages, run isolated tests and propose drafts. Write access is confined to these jobs. No automatic merge. |
+
+If no checker applies, the first two workflows still work. Existing files
+with any of the three names block `--write` before the first write, including
+a previous draft workflow that may still have write access. Files created
+concurrently are never overwritten. An interrupted write can leave a
+partial set. Review any existing automations separately.
+
+Use `--fail-on never` for an informational severity check, or choose
+`any`, `high` or `critical`. This choice does not disable monitor events.
+Add `--fail-on-supply-chain` only where the repository has supported lock
+inputs. By default lock signals are informational. Add `--ai-preview`
+to inspect anonymous requests in scan and update artifacts. The monitor
+uses no model. For additional controls use the separate commands below.
+
 ### Automatic setup on GitHub
 
 ```bash

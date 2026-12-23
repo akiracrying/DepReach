@@ -69,11 +69,12 @@ Provide SPDX or CycloneDX from a build, and optionally
 [prioritize findings with KEV and EPSS](docs/CI.md#prioritize-findings-with-kev-and-epss).
 Use [`depreach init`](docs/CI.md#generate-a-pipeline) to generate a pinned
 GitHub or GitLab pipeline. With a trusted build that bundles its Action
-revision, preview a read-only pull request check and a separate daily
-draft workflow in one command.
+revision, [preview the complete GitHub setup](docs/CI.md#start-with-one-command)
+in a trusted checkout. This includes read-only checks on pull requests,
+daily monitoring and, for supported projects, verified update drafts.
 
 ```bash
-depreach init . --autofix --daily --new-only --fail-on high
+depreach init . --autopilot
 ```
 
 For a source checkout or an unstamped package, add
@@ -87,7 +88,8 @@ for up to eight Python, npm or pnpm projects. For a single-project
 the pinned pnpm CLI from the npm registry and tests both frozen installs.
 With multiple services, open the `depreach-fleet-…` artifact to see findings,
 test outcomes and missing reports together. The same dashboard can include
-independent read-only Maven and Go services. Ambiguous layouts get a read-only workflow.
+independent read-only Maven and Go services. Ambiguous layouts keep only
+the read-only workflows. The command does not activate a schedule or open a PR.
 
 Already have a trusted scheduled job for a single Python or Node project?
 Use [the Action's `autofix` input](docs/CI.md#choose-a-checker-at-run-time)

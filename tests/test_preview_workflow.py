@@ -50,4 +50,9 @@ def test_windows_requires_the_exact_download_and_verifies_it_before_installation
     assert script.index("-I -S $verifier") < script.index("-m venv") < script.index("npm.cmd install")
     assert "--only-binary=:all:" in script and "npm.cmd install --offline --ignore-scripts" in script
     assert "python report/findings.json" in script and "node report/findings.json" in script
+    assert "Join-Path $PSScriptRoot 'test_preview_autopilot.py'" in script
+    assert script.index("npm.cmd install") < script.index("& $interpreter -I $autopilot $Commit")
+    check = '"$DEPREACH_PYTHON" -I "$GITHUB_WORKSPACE/tests/test_preview_autopilot.py" "$GITHUB_SHA"'
+    consumer, = [step["run"] for step in _DIST["steps"] if check in step.get("run", "")]
+    assert consumer.index("npm install --offline --ignore-scripts") < consumer.index(check)
     assert "depreach-preview-" not in (_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")

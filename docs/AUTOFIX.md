@@ -1023,7 +1023,8 @@ The scanner checks the tested files against the same Git subtree and
 prefixes the proposal path with the service directory before creating a
 commit. A sibling's files cannot substitute for that subtree.
 
-In mixed repositories, separate Maven and Go jobs use `scan-directory`.
+In [mixed repositories](CI.md#independent-services-in-one-repository),
+separate Maven, Go, Cargo, Composer, Bundler and NuGet jobs use `scan-directory`.
 They have read-only permissions and receive no draft token or checker
 image. A read-only inventory cannot authorize an update in another service.
 

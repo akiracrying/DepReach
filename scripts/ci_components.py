@@ -1,12 +1,14 @@
 """Select independent subprojects for CI setup, or abstain for the entire tree."""
+import hashlib
 import os
 import re
 import stat
 from pathlib import Path
 
 from scripts import ci_profile
-from scripts.discovery import EXCLUDED, discover, load_inventory, redirected
+from scripts.discovery import EXCLUDED, declaration_bytes, discover, load_inventory, redirected
 from scripts.isolated_tests import excluded_name
+from scripts.polyglot import tomllib
 
 
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
@@ -14,6 +16,8 @@ _DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _MAX_COMPONENTS = 8
 _MAX_ENTRIES = 25_000
 _COMPANIONS = {**ci_profile.COMPANIONS,
+               "Cargo.lock": {"Cargo.toml"}, "composer.lock": {"composer.json"},
+               "Gemfile.lock": {"Gemfile"}, "packages.lock.json": set(),
                "go.mod": {"go.sum"}, "pom.xml": set(), "maven-deps.json": set(), "go-deps.json": set()}
 _PROFILES = {"requirements.txt": {("unittest", "python_unittest_import"), ("pytest", "python_pytest_pin")},
              "package-lock.json": {("node:test", "npm_node_test_import")},
@@ -26,6 +30,11 @@ _SCANS = {
     "go.mod": ("gomod", {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}),
     "maven-deps.json": ("maven-tree", {"maven_tree_coverage_not_verified"}),
     "go-deps.json": ("go-list", set()),
+    "Cargo.lock": ("cargo", {"cargo_features_and_target_unknown"}),
+    "composer.lock": ("composer", {"composer_root_requirements_unknown", "version_ranges_not_validated",
+                                   "composer_platform_requirement_unmodeled"}),
+    "Gemfile.lock": ("bundler", {"bundler_platform_selection_unknown", "version_ranges_not_validated"}),
+    "packages.lock.json": ("nuget", {"version_ranges_not_validated"}),
 }
 
 
@@ -69,7 +78,48 @@ def _audit(root, skip, projects, prefixes):
     accepted = {"pyproject.toml"}
     for component, lock in projects.items():
         accepted.update(component + "/" + filename for filename in _COMPANIONS[lock] | {lock})
-    return ci_profile.audit_layout(root, skip, accepted, prefixes, max_entries=_MAX_ENTRIES)
+
+    # Discovery hides .NET project files next to a lock. Admit at most one
+    # literal sibling per lock, subject to the same file and link checks.
+    nuget = {component for component, lock in projects.items() if lock == "packages.lock.json"}
+
+    def companion(path, _info):
+        if path.suffix not in {".csproj", ".fsproj", ".vbproj"}:
+            return
+        folder = path.parent.relative_to(root).as_posix()
+        parts = path.stem.split(".")
+        if (folder in nuget and len(path.name) <= 128 and not _DEVICE.fullmatch(parts[0].lower())
+                and all(_SEGMENT.fullmatch(part) for part in parts)):
+            nuget.remove(folder)
+            accepted.add(path.relative_to(root).as_posix())
+
+    return ci_profile.audit_layout(root, skip, accepted, prefixes, max_entries=_MAX_ENTRIES,
+                                   visit=companion if nuget else None)
+
+
+def _standalone_cargo(path, digest):
+    """The lock alone cannot exclude inherited workspace settings."""
+    manifest = path.with_name("Cargo.toml")
+    raw = declaration_bytes(manifest, 1024 * 1024)
+    if hashlib.sha256(raw).hexdigest() != digest or manifest.lstat().st_nlink != 1:
+        return False
+    data = tomllib.loads(raw.decode("utf-8-sig"))
+    package = data.get("package")
+    if (not isinstance(package, dict) or not isinstance(package.get("name"), str)
+            or not package["name"] or data.keys() & {"patch", "replace"}):
+        return False
+    # Also covers version.workspace, target-specific deps and inherited lints.
+    pending = [("", data)]
+    while pending:
+        name, table = pending.pop()
+        if "workspace" in table:
+            return False
+        for key, value in table.items():
+            if isinstance(value, dict):
+                if name.endswith("dependencies") and value.keys() & {"git", "path", "registry", "registry-index"}:
+                    return False
+                pending.append((key, value))
+    return True
 
 
 def _scan_input(path):
@@ -82,13 +132,18 @@ def _scan_input(path):
             or path.name == "go.mod" and before.st_size > 1024 * 1024):
         return False
     try:
-        bom, coverage, _, _ = load_inventory(path, include_dev=True, python_version="3.11")
+        bom, coverage, paths, _ = load_inventory(path, include_dev=True, python_version="3.11")
+        if (provider == "cargo" and "manifest_sha256" in coverage
+                and not _standalone_cargo(path, coverage["manifest_sha256"])):
+            return False
     except (OSError, ValueError, TypeError, RecursionError, OverflowError):
         return False
     after = path.lstat()
     return (not redirected(after) and os.path.samestat(before, after) and before.st_size == after.st_size
             and before.st_mtime_ns == after.st_mtime_ns and after.st_nlink == 1
             and coverage["provider"] == provider and set(coverage["reasons"]) <= limits
+            and (provider not in {"cargo", "bundler", "nuget"}
+                 or all(row["bom-ref"] in paths.previous for row in bom["components"]))
             and any(row.get("purl") and row.get("version") for row in bom["components"]))
 
 

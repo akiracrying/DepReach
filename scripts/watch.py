@@ -84,6 +84,12 @@ def _nuget_target(component, package):
     return target, [{"name": key, "value": value} for key, value in fields.items()]
 
 
+_SERVICE_LOCKS = {("Cargo.lock", "cargo"): "pkg:cargo/",
+                  ("composer.lock", "composer"): "pkg:composer/",
+                  ("Gemfile.lock", "bundler"): "pkg:gem/",
+                  ("packages.lock.json", "nuget"): "pkg:nuget/"}
+
+
 def _project_bom(bom, project, *, scoped=False):
     """Keep package identities, bound build targets and recorded edges. Drop opaque properties."""
     _require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5")
@@ -95,6 +101,7 @@ def _project_bom(bom, project, *, scoped=False):
     # npm and pnpm share PURLs. Only the service profile fixes the shape
     # of their installation references (other scans can include workspaces).
     node = scoped and project["provider"] in ("npm", "pnpm")
+    service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
     assets = project["provider"] == "nuget-assets"
     go_build = project["provider"] == "go-list"
     if go_build:
@@ -102,7 +109,7 @@ def _project_bom(bom, project, *, scoped=False):
         _require(project["manifest"].split("/")[-1] == "go-deps.json")
         versions = {}
     targets = {}
-    if assets or go_build or scoped and project["provider"] in ("maven", "gomod"):
+    if assets or go_build or service_lock or scoped and project["provider"] in ("maven", "gomod"):
         _require(root is not None and root["bom-ref"] == _ROOT)
     if node:
         expected = instance_ref("") if project["provider"] == "npm" else _ROOT
@@ -120,7 +127,8 @@ def _project_bom(bom, project, *, scoped=False):
         _require(ref not in refs and component["type"] == "library")
         refs.add(ref)
         if "purl" not in component:
-            _require(not (node or assets or go_build) and "component_without_purl" in project["lookup_issues"])
+            _require(not (node or assets or go_build or service_lock)
+                     and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
         _text(component["name"])
@@ -129,8 +137,13 @@ def _project_bom(bom, project, *, scoped=False):
         _require(pkg is not None and pkg.to_string() == component["purl"])
         if node:
             _check_node_ref(project["provider"], pkg, ref)
-        if scoped and project["provider"] in ("maven", "gomod"):
+        if service_lock or scoped and project["provider"] in ("maven", "gomod"):
             _require(ref == f'depreach:{project["provider"]}:{ordinal}')
+        if service_lock:
+            _require(pkg.name and not pkg.qualifiers and not pkg.subpath
+                     and bool(pkg.namespace) == (pkg.type == "composer"))
+            if pkg.namespace:
+                _require(re.fullmatch(r"[a-z0-9_][a-z0-9_.-]*", pkg.namespace))
         if go_build:
             module = f"{pkg.namespace}/{pkg.name}"
             name = ref.removeprefix("go-import:")
@@ -152,10 +165,16 @@ def _project_bom(bom, project, *, scoped=False):
         ref = _text(edge["ref"])
         children = _strings(edge["dependsOn"])
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
+        if service_lock:
+            _require(_ROOT not in children and ref not in children)
+            if project["provider"] == "composer":
+                _require(ref != _ROOT)
         if assets:
             _require(all(child in targets and (ref == _ROOT or targets[ref] == targets[child]) for child in children))
         parents.add(ref)
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
+    if service_lock and project["provider"] != "composer":
+        _require(DependencyPaths(clean, provider=project["provider"]).previous.keys() == refs)
     if project["provider"] in ("maven-tree", "maven-repository"):
         from scripts.maven_tree import retain_context
 
@@ -238,7 +257,17 @@ def _load(previous, *, read=None, include_imports=False):
                     ("pnpm-lock.yaml", "pnpm"): "pkg:npm/",
                     ("package-lock.json", "npm"): "pkg:npm/"}
         read_only = {("pom.xml", "maven"): "pkg:maven/", ("maven-deps.json", "maven-tree"): "pkg:maven/",
-                     ("go.mod", "gomod"): "pkg:golang/", ("go-deps.json", "go-list"): "pkg:golang/"}
+                     ("go.mod", "gomod"): "pkg:golang/", ("go-deps.json", "go-list"): "pkg:golang/",
+                     **_SERVICE_LOCKS}
+        if profile in _SERVICE_LOCKS:
+            from scripts.ci_components import _SCANS
+            limits = _SCANS[profile[0]][1]
+            omit_unknown = not summary["include_dev"] and profile[1] != "composer"
+            dev_gap = "dev_scope_not_distinguishable"
+            _require(project["completeness"] == "partial" and project["inventory_reasons"]
+                     and set(project["inventory_reasons"]) <= limits | {dev_gap}
+                     and (dev_gap in project["inventory_reasons"]) == omit_unknown
+                     and summary.get("verification", "not_run") == "not_run")
         if profile in read_only:
             _require(project["packages"] and project["update"] == "not_requested"
                      and not summary["applied"] and not summary.get("delivery"))

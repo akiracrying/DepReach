@@ -509,7 +509,7 @@ jobs:
         with:
           path: .cache/depreach
           persist-credentials: false
-      - name: Prepare independent Python and Maven services and a local OSV snapshot
+      - name: Prepare independent Python, Maven and .NET services and a local OSV snapshot
         run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py prepare
       - id: scoped
         uses: ./.cache/depreach
@@ -517,11 +517,18 @@ jobs:
           scan-directory: service/backend
           advisories: ${{ runner.temp }}/mixed-osv.json
           ai-mode: preview
-      - name: Check the scoped Maven report, anonymized preview and untouched services
+      - id: locked
+        uses: ./.cache/depreach
+        with:
+          scan-directory: service/orders
+          advisories: ${{ runner.temp }}/mixed-osv.json
+      - name: Check scoped Maven and NuGet reports, anonymized preview and untouched services
         env:
           REPORT: ${{ steps.scoped.outputs.report-path }}
           STATUS: ${{ steps.scoped.outputs.exit-code }}
           AI_STATUS: ${{ steps.scoped.outputs.ai-status }}
+          LOCKED_REPORT: ${{ steps.locked.outputs.report-path }}
+          LOCKED_STATUS: ${{ steps.locked.outputs.exit-code }}
         run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py verify
 
   evidence_smoke:

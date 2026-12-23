@@ -7,8 +7,14 @@ from unittest.mock import patch
 
 
 _DIRECTORY = "service/backend"
+_LOCKED = "service/orders"
 _PURL = "pkg:maven/org.example/private-codec@1.2.3"
 _FILES = {
+    "service/orders/Orders.csproj": b'<Project Sdk="Microsoft.NET.Sdk"/>\n',
+    "service/orders/packages.lock.json": json.dumps({"version": 1, "dependencies": {"net8.0": {
+        "Orders.Client": {"type": "Direct", "resolved": "2.0.0", "dependencies": {"Orders.Parser": "1.0.0"}},
+        "Orders.Parser": {"type": "Transitive", "resolved": "1.0.0"},
+    }}}).encode(),
     "worker/requirements.txt": b"private-sibling==1.0.0\n",
     "worker/tests/test_worker.py": b"""import unittest
 
@@ -30,6 +36,8 @@ class Worker(unittest.TestCase):
 _OSV = json.dumps([{"id": "TEST-MIXED-01", "affected": [{
     "package": {"ecosystem": "Maven", "name": "org.example:private-codec"},
     "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.4"}]}],
+}]}, {"id": "TEST-MIXED-02", "affected": [{
+    "package": {"ecosystem": "NuGet", "name": "Orders.Parser"}, "versions": ["1.0.0"],
 }]}]).encode()
 
 
@@ -44,10 +52,11 @@ def _prepare(root, temp):
         stream.write(_OSV)
 
 
-def _verify(root, temp, report):
-    # The local action can build its own code under .cache. Neither service
+def _verify(root, temp, report, locked):
+    # The local action can build its own code under .cache. No service
     # may gain artifacts, lose files or have its inputs rewritten.
     assert report.is_relative_to(temp) and not report.is_relative_to(root)
+    assert locked != report and locked.is_relative_to(temp) and not locked.is_relative_to(root)
     assert (temp / "mixed-osv.json").read_bytes() == _OSV
     assert {p.name for p in root.iterdir()} == {".cache", "worker", "service"}
     for directory in (root / "worker", root / "service"):
@@ -56,11 +65,28 @@ def _verify(root, temp, report):
             assert not path.is_symlink()
             name = path.relative_to(root).as_posix()
             if path.is_dir():
-                assert name in {"worker/tests", "service/backend"}
+                assert name in {"worker/tests", "service/backend", "service/orders"}
             else:
                 assert name in _FILES and path.is_file()
     for relative, raw in _FILES.items():
         assert (root / relative).read_bytes() == raw
+
+    orders = json.loads((locked / "summary.json").read_bytes())
+    assert orders["project_directory"] == _LOCKED and orders["exit_code"] == 0
+    assert orders["findings"] == 1 and orders["coverage"] == "partial"
+    assert not orders["applied"] and not orders["errors"] and not orders["skipped"]
+    service, = orders["projects"]
+    assert service["provider"] == "nuget" and service["manifest"] == "packages.lock.json"
+    assert service["update"] == "not_requested" and service["versions_checked"] == 2
+    item, = json.loads((locked / "findings.json").read_bytes())
+    assert item["cve"] == "TEST-MIXED-02" and item["purl"] == "pkg:nuget/Orders.Parser@1.0.0"
+    path, = item["dependency_paths"]
+    assert path["status"] == "resolved" and len(path["steps"]) == 2
+    assert path["steps"][0]["purl"] == "pkg:nuget/Orders.Client@2.0.0"
+    result, = json.loads((locked / "results.sarif").read_bytes())["runs"][0]["results"]
+    assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == _LOCKED + "/packages.lock.json"
+    assert not {"ai-review.json", "delivery.json", "proposal.json", "verification.json"} & {
+        p.name for p in locked.rglob("*")}
 
     def read(name):
         return json.loads((report / name).read_bytes())
@@ -112,7 +138,7 @@ def test_job_uses_a_push_only_local_action_and_no_credentials():
     assert set(job) == {"if", "runs-on", "permissions", "steps"}
     assert job["if"] == jobs["action_smoke"]["if"] and job["if"].startswith("github.event_name == 'push' && ")
     assert job["permissions"] == {"contents": "read"} and job["runs-on"] == "ubuntu-latest"
-    checkout, prepare, action, verify = job["steps"]
+    checkout, prepare, action, locked, verify = job["steps"]
     assert checkout["uses"] == jobs["action_smoke"]["steps"][0]["uses"]
     assert checkout["with"] == {"path": ".cache/depreach", "persist-credentials": False}
     helper = "python3 -I -B .cache/depreach/tests/test_mixed_workflow.py "
@@ -120,9 +146,14 @@ def test_job_uses_a_push_only_local_action_and_no_credentials():
     assert action == {"id": "scoped", "uses": "./.cache/depreach", "with": {
         "advisories": "${{ runner.temp }}/mixed-osv.json", "scan-directory": _DIRECTORY, "ai-mode": "preview",
     }}
+    assert locked == {"id": "locked", "uses": "./.cache/depreach", "with": {
+        "advisories": "${{ runner.temp }}/mixed-osv.json", "scan-directory": _LOCKED,
+    }}
     assert verify["env"] == {
         "REPORT": "${{ steps.scoped.outputs.report-path }}", "STATUS": "${{ steps.scoped.outputs.exit-code }}",
         "AI_STATUS": "${{ steps.scoped.outputs.ai-status }}",
+        "LOCKED_REPORT": "${{ steps.locked.outputs.report-path }}",
+        "LOCKED_STATUS": "${{ steps.locked.outputs.exit-code }}",
     }
 
 
@@ -147,7 +178,10 @@ def test_replay_mixed_smoke_offline(tmp_path, monkeypatch):
     with patch.dict(os.environ, {"DEPREACH_AI_MODE": "preview", "DEPREACH_AI_SCOPE": "updates",
                                  "DEPREACH_AI_PROVIDER": "openai"}, clear=True):
         assert action_explain.main([str(report)]) == 0
-    _verify(root, temp, report)
+    locked = temp / "locked"
+    assert ci.main([str(root), "--scan-directory", _LOCKED, "--advisories", str(temp / "mixed-osv.json"),
+                    "--offline", "--output", str(locked)]) == 0
+    _verify(root, temp, report, locked)
 
 
 if __name__ == "__main__":
@@ -158,6 +192,7 @@ if __name__ == "__main__":
         _prepare(workspace, runner)
     elif sys.argv[1:] == ["verify"]:
         assert os.environ["STATUS"] == "0" and os.environ["AI_STATUS"] == "preview"
-        _verify(workspace, runner, Path(os.environ["REPORT"]))
+        assert os.environ["LOCKED_STATUS"] == "0"
+        _verify(workspace, runner, Path(os.environ["REPORT"]), Path(os.environ["LOCKED_REPORT"]))
     else:
         raise SystemExit(2)

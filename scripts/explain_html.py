@@ -5,6 +5,8 @@ import re
 from collections import Counter
 from html import escape
 
+from scripts import dependency_guidance
+
 
 _STYLE = """
 :root{color-scheme:light;--ink:#172e47;--muted:#52677b;--teal:#086f6e;--line:#d7e2e4;--tint:#e1f4ef}
@@ -72,6 +74,18 @@ _SCOPES = {
     "updates": ("Dependency updates", "Action", "action_index", "action number in the project’s plan.json"),
     "supply-chain": ("npm lockfile changes", "Event", "event_index", "event number in supply-chain.json"),
     "reachability": ("Reviewed reachability", "Finding", "finding_index", "finding number in the project’s findings.json"),
+    "dependencies": ("Dependency paths", "Finding", "finding_index", "finding number in the project’s findings.json"),
+}
+_DEPENDENCY_FACTS = {
+    "dependency_paths": ("e1", "Dependency paths", {
+        "instances": "Package instances", "direct": "Direct", "transitive": "Transitive",
+        "unknown": "Unknown", "max_depth": "Maximum path depth",
+    }, {"alternate_parents": "Other parents recorded"}),
+    "remediation_signals": ("e2", "Remediation signals", {"fix_hints": "Fix hints"},
+                            {"inventory_complete": "Inventory complete", "lookup_complete": "Lookup complete"}),
+    "dependency_limits": ("e3", "Dependency limits", {}, {
+        "runtime_verified": "Runtime verified", "fix_verified": "Fix verified",
+    }),
 }
 _REACH_FACTS = {
     "static_review": ("e1", "Static review"),
@@ -131,6 +145,16 @@ _REACH_STEPS = {
     "verify_package_sources": "Compare the installed package sources with the reviewed artifacts.",
     "add_targeted_tests": "Add tests for the affected behavior.",
 }
+_DEPENDENCY_STEPS = {
+    "review_direct_constraint": "Review the direct version constraint.",
+    "review_parent_dependency": "Review the direct package at the start of each affected path.",
+    "check_each_instance": "Check every copy of the affected dependency.",
+    "compare_parent_paths": "Compare the other parent paths.",
+    "collect_dependency_paths": "Collect the missing dependency paths.",
+    "retry_advisory_lookup": "Repeat the incomplete advisory lookups.",
+    "verify_registry_release": "Verify suggested releases against the registry.",
+    "monitor_fix_hints": "Monitor upstream guidance for a fixed version.",
+}
 _ERRORS = {
     "missing_credentials": "Missing credentials.", "provider_http_error": "The provider returned an HTTP error.",
     "provider_unavailable": "The provider was unavailable.", "provider_refusal": "The provider declined the request.",
@@ -162,9 +186,10 @@ def _value(value):
     return _number(value)
 
 
-def _reach_count(value):
-    # The anonymous packet caps instance and observation counts at 10,000.
-    return "10,000+" if type(value) is int and value == 10000 else _number(value)
+def _capped_count(value):
+    if type(value) is not int or value > 10000:
+        return "Unknown"
+    return "10,000+" if value == 10000 else _number(value)
 
 
 def _reach_details(kind, values, ecosystem):
@@ -174,14 +199,14 @@ def _reach_details(kind, values, ecosystem):
             ("Ecosystem", _LABELS.get(ecosystem, "Unknown")),
             ("Status", "Reviewed static path" if status == "reviewed_static_path" else "Unknown"),
             ("Static paths", _number(values.get("paths"))),
-            ("Package instances", _reach_count(values.get("instances"))),
+            ("Package instances", _capped_count(values.get("instances"))),
         ]
     if kind == "test_observation":
         unit, reported, label = {
             "pypi": ("Python body lines", "body_line_reported", "Body line reported"),
             "npm": ("V8 function calls", "function_count_reported", "Function count reported"),
         }.get(ecosystem, ("Observations", "", "Unknown"))
-        count = _reach_count(values.get("observations"))
+        count = _capped_count(values.get("observations"))
         if status == "not_observed" and count == "0":
             label = "Not observed"
         elif not reported or status != reported or count in ("0", "Unknown"):
@@ -195,11 +220,15 @@ def _reach_details(kind, values, ecosystem):
         ("Runtime reachability", "Unknown")]
 
 
-def _facts(entry, anchor, reach):
-    rows = entry["evidence"]
+def _facts(entry, anchor, scope):
+    rows = entry.get("evidence")
+    if type(rows) is not list:
+        return "", {}
+    rows = [f for f in rows if isinstance(f, dict) and isinstance(f.get("kind"), str)
+            and isinstance(f.get("value"), dict)]
     counts = Counter(f["id"] for f in rows if isinstance(f.get("id"), str))
     parts, links = [], {}
-    if reach:
+    if scope == "reachability":
         reviews = [f["value"] for f in rows if f["kind"] == "static_review" and f.get("id") == "e1"]
         ecosystem = reviews[0].get("ecosystem") if len(reviews) == 1 else None
         if ecosystem not in ("pypi", "npm"):
@@ -207,10 +236,17 @@ def _facts(entry, anchor, reach):
     for number, fact in enumerate(rows, 1):
         kind, values = fact["kind"], fact["value"]
         key = fact.get("id")
-        if reach and kind in _REACH_FACTS:
+        if scope == "dependencies" and kind in _DEPENDENCY_FACTS:
+            expected, title, numbers, flags = _DEPENDENCY_FACTS[kind]
+            details = [(label, _capped_count(values.get(k))) for k, label in numbers.items()]
+            for field, label in flags.items():
+                value = values.get(field)
+                valid = value is False or (value is True and kind != "dependency_limits")
+                details.append((label, _value(value) if valid else "Unknown"))
+        elif scope == "reachability" and kind in _REACH_FACTS:
             expected, title = _REACH_FACTS[kind]
             details = _reach_details(kind, values, ecosystem)
-        elif not reach and kind in _FACTS:
+        elif scope in ("updates", "supply-chain") and kind in _FACTS:
             expected = key
             title, fields = _FACTS[kind]
             if kind == "lock_change" and entry.get("manager") == "pnpm":
@@ -230,18 +266,34 @@ def _facts(entry, anchor, reach):
     return "".join(parts), links
 
 
-def _review(entry, links, reach):
+def _dependency_packet(entry):
+    return {"scope": "dependency_paths_only", "includes_code": False, "evidence": entry.get("evidence")}
+
+
+def _review(entry, links, scope):
     opinion = entry.get("opinion", {})
+    if not isinstance(opinion, dict):
+        return "", "invalid_explanation"
+    strict = scope in ("reachability", "dependencies")
     ids = opinion.get("evidence_ids", [])
     if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k in links for k in ids)
-            or len(ids) != len(set(ids)) or (reach and len(ids) != len(_REACH_FACTS))):
+            or len(ids) != len(set(ids)) or (strict and len(ids) != 3)):
         return "", "invalid_evidence_ids"
     steps = opinion.get("next_steps", [])
-    allowed = _REACH_STEPS if reach else _STEPS
-    if (not isinstance(steps, list) or len(steps) > (3 if reach else 5)
+    allowed = {"reachability": _REACH_STEPS, "dependencies": _DEPENDENCY_STEPS}.get(scope, _STEPS)
+    if (not isinstance(steps, list) or len(steps) > (3 if strict else 5)
             or not all(isinstance(s, str) and s in allowed for s in steps)
-            or (reach and (not steps or len(steps) != len(set(steps))))):
+            or (strict and (not steps or len(steps) != len(set(steps))))):
         return "", "invalid_next_steps"
+    if scope == "dependencies":
+        # Reconstruct the local text and context-dependent choices before display.
+        choice = {"focus": steps[0], "next_steps": steps[1:], "evidence_ids": ids}
+        try:
+            expected = dependency_guidance.assessment(choice, _dependency_packet(entry))
+        except ValueError as exc:
+            return "", str(exc)
+        if opinion != expected["opinion"]:
+            return "", "invalid_explanation"
     summary = opinion.get("summary")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 1600 or not summary.isprintable():
         return "", "invalid_explanation"
@@ -258,16 +310,20 @@ def _review(entry, links, reach):
 
 def _entry(entry, number, scope, preview):
     anchor = f"entry-{number}"
-    reach = scope == "reachability"
-    facts, links = _facts(entry, anchor, reach)
+    facts, links = _facts(entry, anchor, scope)
     _, label, field, _ = _SCOPES[scope]
     heading = f'Project {_number(entry["project_index"])} · {label} {_number(entry[field])}'
     review, reason = "", None
     status = entry["status"]
     if status == "completed" and not preview:
-        review, reason = _review(entry, links, reach)
+        review, reason = _review(entry, links, scope)
     elif status != "preview" or not preview:
         reason = entry.get("reason") or "invalid_explanation"
+    elif scope == "dependencies":
+        try:
+            dependency_guidance.task(_dependency_packet(entry))
+        except ValueError:
+            reason = "invalid_explanation"
     if reason:
         status = "error"
         message = _ERRORS.get(reason, "The explanation could not be verified.")
@@ -314,6 +370,10 @@ def render(report: dict) -> str:
         parts.append('<p id="reach-limits" class="notice"><strong>Limits of this review</strong><br>'
                      'Static paths and test observations do not prove that the advisory’s runtime conditions hold. '
                      'Missing observations do not imply safety. Scanner policy is unchanged.</p>')
+    if scope == "dependencies":
+        parts.append('<p id="dependency-limits" class="notice"><strong>Limits of this review</strong><br>'
+                     'Dependency paths do not prove runtime exposure. Fix hints require independent verification. '
+                     'Scanner policy is unchanged.</p>')
     if preview:
         parts.append('<p id="preview-note" class="notice">No requests were sent. '
                      'The JSON file contains the exact request bodies.</p>')

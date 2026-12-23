@@ -49,6 +49,50 @@ a failing scan. Use the scanner exit code for policy.
 Choose new, distinct output paths. DepReach reserves both files before
 making any provider request. A conflict at either path stops the command.
 
+## Review dependency paths
+
+Use this review to decide which dependency to examine first, including
+when the advisory has no suggested fix. Start with a trusted, read-only
+`depreach ci` report with inventory findings. Preview the exact request.
+
+```bash
+depreach explain reports/run-1 --scope dependencies \
+  --provider openai --model offline-preview --dry-run \
+  --output reports/dependencies.json --html reports/dependencies.html
+```
+
+The project and finding numbers identify the local rows in the CI report.
+The request contains three groups of facts.
+
+* **e1** counts affected package instances. Each instance has one selected
+  direct or transitive path, or an unknown path. The deepest known path
+  and a flag for additional parent edges give context. One package with
+  two parents still counts as one instance.
+* **e2** counts suggested versions and records whether the project inventory
+  and advisory lookups were complete. A hint can be missing or unsuitable.
+* **e3** keeps both runtime and fix verification unconfirmed.
+
+Counts are capped at 10,000. Package names, versions, paths and advisory
+IDs stay local. The reviewer can rank a relevant check and up to two
+more steps, with all three evidence IDs. For example, an indirect path
+can prompt a check of the direct parent's compatible releases. With an
+unknown path the reviewer can suggest collecting the matching build graph.
+DepReach writes the explanation from local phrases. Invalid replies have
+no effect on the scan.
+
+DepReach checks the saved SBOM, findings and open risks before making any
+request, including findings beyond the review limit. It reconstructs paths
+from the saved graph. In npm it checks package identities and installation
+locations. The SBOM cannot verify the original dependency specifications.
+Use original CI artifacts from a trusted source. Reports with applied
+updates, delivery, isolated verification or reused inventories are excluded.
+Use `--scope reachability` for reviewed calls and test observations.
+
+For the GitHub Action set `ai-mode: preview` and `ai-scope: dependencies`.
+The generator supports `depreach init . --autopilot --ai-preview --ai-scope dependencies`.
+Only read-only scan jobs use this scope. Draft jobs keep their update
+preview. The monitor needs no model or key.
+
 ## Review paths and test observations
 
 Start with a trusted CI artifact from a Python or npm scan with

@@ -50,11 +50,11 @@ def _image(value):
 
 def _validate(parser, args):
     if args.autopilot:
-        allowed = {"root", "action_sha", "source", "write", "autopilot", "ai_preview", "allow_go",
+        allowed = {"root", "action_sha", "source", "write", "autopilot", "ai_preview", "ai_scope", "allow_go",
                    "fail_on", "fail_on_supply_chain"}
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--autopilot selects GitHub checks, daily monitoring and eligible drafts. "
-                         "Only --action-sha, --source, --write, --ai-preview, --allow-go, --fail-on and "
+                         "Only --action-sha, --source, --write, --ai-preview, --ai-scope, --allow-go, --fail-on and "
                          "--fail-on-supply-chain can override this setup.")
         args.autofix = True
         args.new_only = True
@@ -110,6 +110,9 @@ def _validate(parser, args):
         parser.error("--daily and --autofix are for GitHub workflows.")
     if args.ai_preview and args.platform != "github":
         parser.error("--ai-preview requires a GitHub workflow.")
+    if args.ai_scope and (not args.ai_preview or args.draft_image or args.node_draft or args.python_draft
+                          or args.cargo_draft):
+        parser.error("--ai-scope dependencies requires --ai-preview and a read-only scan job.")
     settings = {"node-version": args.node_version, "target-os": args.target_os,
                 "target-cpu": args.target_cpu, "libc": args.libc}
     args.node_target = {key: value for key, value in settings.items() if value is not None}
@@ -165,6 +168,8 @@ def _github(args):
     policy = {"fail-on": args.fail_on, **args.node_target, **_scan_inputs(args)}
     if args.ai_preview:
         policy["ai-mode"] = "preview"
+        if args.ai_scope and not args.draft_image:
+            policy["ai-scope"] = args.ai_scope
     if args.python_version:
         policy["python-version"] = args.python_version
     if args.pypi_releases:
@@ -212,7 +217,7 @@ def _github(args):
             comparison["new-only"] = "true"
         if args.fail_on_supply_chain:
             comparison["fail-on-supply-chain"] = "true"
-            if args.ai_preview:
+            if args.ai_preview and not args.ai_scope:
                 comparison["ai-scope"] = "supply-chain"
         # checkout can clean an existing destination. Never let a PR choose
         # that destination via a tracked directory or a dangling symlink.
@@ -312,6 +317,8 @@ def _scan_job(args, directory, condition):
         inputs["python-version"] = args.python_version
     if args.ai_preview:
         inputs["ai-mode"] = "preview"
+        if args.ai_scope:
+            inputs["ai-scope"] = args.ai_scope
     return {
         "name": "Scan " + directory, "if": condition, "runs-on": "ubuntu-latest",
         "permissions": {"contents": "read"},
@@ -532,6 +539,8 @@ def main(argv=None):
                         help="With --watch, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",
                         help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
+    parser.add_argument("--ai-scope", choices=("dependencies",),
+                        help="With --ai-preview, explain dependency paths in read-only scans, including PRs.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
     mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "

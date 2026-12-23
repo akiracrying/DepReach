@@ -113,6 +113,9 @@ Draft PR delivery needs a separate trusted workflow.
 These commands require this source revision until a release includes them.
 See the [container instructions](docs/CONTAINER.md), [local npm package](docs/NPM_CLI.md)
 and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run).
+For reviewed Python or npm functions, [preview which checks to prioritize](docs/AI_REVIEW.md#review-paths-and-test-observations)
+using static paths and test observations. The model receives only categories
+and counts when live review is enabled.
 
 ## Features
 

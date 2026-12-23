@@ -255,6 +255,9 @@ def _packets(root, limit):
 
 
 def _task(packet):
+    if packet.get("scope") == "reviewed_reachability_only":
+        from scripts.reach_guidance import task
+        return task(packet)
     if packet.get("scope") == "npm_supply_chain_only":
         return SUPPLY_SYSTEM, SUPPLY_STEPS
     return SYSTEM, NEXT_STEPS
@@ -266,15 +269,17 @@ def _request(provider, model, packet, max_tokens):
     instructions, steps = _task(packet)
     if provider == "openai":
         body["instructions"] = instructions
+        reach = packet.get("scope") == "reviewed_reachability_only"
+        response_field = "focus" if reach else "summary"
         body["text"]["format"].update(name="depreach_explanation", schema={
             "type": "object", "additionalProperties": False,
             "properties": {
-                "summary": {"type": "string"},
+                response_field: {"type": "string", "enum": list(steps)} if reach else {"type": "string"},
                 "evidence_ids": {"type": "array", "items": {"type": "string", "enum": [
                     fact["id"] for fact in packet["evidence"]]}},
                 "next_steps": {"type": "array", "items": {"type": "string", "enum": list(steps)}},
             },
-            "required": ["summary", "evidence_ids", "next_steps"],
+            "required": [response_field, "evidence_ids", "next_steps"],
         })
     elif provider == "deepseek":
         body["messages"][0]["content"] = instructions
@@ -284,6 +289,9 @@ def _request(provider, model, packet, max_tokens):
 
 
 def _assessment(value, packet, key):
+    if packet.get("scope") == "reviewed_reachability_only":
+        from scripts.reach_guidance import assessment
+        return assessment(value, packet)
     if not isinstance(value, dict) or set(value) != {"summary", "evidence_ids", "next_steps"}:
         raise ValueError("invalid_explanation")
     ids, text, steps = value["evidence_ids"], value["summary"], value["next_steps"]
@@ -349,7 +357,7 @@ def _explain(args, exit_code, packets, omitted):
         # Reserve even failed attempts. No automatic retries or usage-based refunds.
         chars += size
         tokens += args.max_tokens
-        key = "event_index" if args.scope == "supply-chain" else "action_index"
+        key = {"supply-chain": "event_index", "updates": "action_index", "reachability": "finding_index"}[args.scope]
         item = {"project_index": project, key: index, "evidence": packet["evidence"]}
         if args.dry_run:
             item.update(status="preview", body=body)
@@ -401,8 +409,8 @@ def _outputs(*paths):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach explain", description=__doc__, allow_abbrev=False)
     parser.add_argument("run", type=Path, help="Saved depreach ci report directory")
-    parser.add_argument("--scope", choices=("updates", "supply-chain"), default="updates",
-                        help="Explain update candidates or npm lockfile changes from a base comparison")
+    parser.add_argument("--scope", choices=("updates", "supply-chain", "reachability"), default="updates",
+                        help="Explain update candidates, npm lock changes or reviewed paths and test observations")
     parser.add_argument("--provider", required=True, choices=ai_review.PROVIDERS)
     parser.add_argument("--model", required=True)
     parser.add_argument("--output", required=True, type=Path, help="New advisory JSON file")
@@ -423,6 +431,8 @@ def main(argv=None):
         load_packets = _packets
         if args.scope == "supply-chain":
             from scripts.supply_explain import packets as load_packets
+        elif args.scope == "reachability":
+            from scripts.reach_explain import packets as load_packets
         exit_code, packets, omitted = load_packets(args.run.absolute(), args.limit)
         files = [args.output.absolute()]
         if args.html:

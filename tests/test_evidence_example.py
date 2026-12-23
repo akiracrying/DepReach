@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from scripts import ci
+from scripts import action_explain, ci
 from tests import evidence_example as example
 from tests.test_ci import read
 
@@ -73,6 +73,14 @@ def test_bundle_round_trip_through_offline_ci(tmp_path, monkeypatch, layout):
     assert ci.main([str(root), "-o", str(out), "--offline", "--advisories", str(trusted / "advisories.json"),
                     "--reviewed-evidence", str(bundle)]) == 0
     example.main(["check", str(out)])
+    with monkeypatch.context() as preview:
+        preview.setattr(os, "environ", {
+            "DEPREACH_AI_PROVIDER": "openai", "DEPREACH_AI_SCOPE": "reachability",
+            "DEPREACH_AI_MODE": "preview", "DEPREACH_AI_MODEL": "",
+            "RUNNER_TEMP": str(tmp_path),
+        })
+        assert action_explain.main([str(out)]) == 0
+    example.main(["check", str(out), "--with-preview"])
     if layout == "checkout":
         assert (checkout / "package.json").read_bytes() == b"existing"
     finding, = read(out / "findings.json")

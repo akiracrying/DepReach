@@ -196,6 +196,24 @@ def fixture(root):
         other = {"supply": supply_scan(root / "supply-input"), "empty": _scan(root / "clean", empty=True)}
         for page in _PAGES:
             _page(root, other.get(page, run), page)
+        from scripts import explain_html, reach_guidance
+        from tests.test_explain_html_reach import _entry, _reach
+        observations = [
+            ("pypi", "body_line_reported", 3, "check_test_identity"),
+            ("npm", "function_count_reported", 2, "review_advisory_conditions"),
+            ("npm", "not_observed", 0, "add_targeted_tests"),
+            ("pypi", "unknown", None, "verify_package_sources"),
+        ]
+        entries = []
+        for i, (ecosystem, state, count, focus) in enumerate(observations, 1):
+            entry = _entry(ecosystem, state, count, project=i, finding=1)
+            entry.update(reach_guidance.assessment({
+                "focus": focus, "evidence_ids": ["e1", "e2", "e3"], "next_steps": [],
+            }, entry))
+            entries.append(entry)
+        reach = _reach(*entries)
+        write(root / "reach.json", reach)
+        (root / "reach.html").write_text(explain_html.render(reach), encoding="utf-8")
     return root / "demo.html"
 
 

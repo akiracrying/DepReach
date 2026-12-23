@@ -28,6 +28,7 @@ _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "build_paths", "build_diff",
     "mitigations", "release_check", "pnpm_lock", "watch_setup",
     "npm_bundle", "preview_bundle", "check_preview",
+    "reach_explain", "reach_guidance",
     "python_graph", "python_environment",
     "nuget_contract", "nuget_packages", "nuget_fix", "paired_update",
     "analysis_session", "bom", "cache", "composition_analysis", "dependency_sources", "detect_type", "reachability",

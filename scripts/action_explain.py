@@ -101,7 +101,7 @@ def _run(args, key, secrets):
              and not any(":" in part for part in root.parts[1:]))
     mode, scope, provider, model = (os.environ.pop("DEPREACH_AI_" + name, "")
                                     for name in ("MODE", "SCOPE", "PROVIDER", "MODEL"))
-    _require(mode in ("preview", "review") and scope in ("updates", "supply-chain")
+    _require(mode in ("preview", "review") and scope in ("updates", "supply-chain", "reachability")
              and provider in ("openai", "deepseek", "claude"))
     preview = mode == "preview"
     if preview:

@@ -68,6 +68,21 @@ def _versions(raw):
     return sorted(re.findall(r"(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+@[0-9][0-9a-zA-Z.+_-]*", text))
 
 
+# Bun 1.3.14 opens package.json read-write even for "pm ls".
+# https://github.com/oven-sh/bun/blob/bun-v1.3.14/src/install/PackageManager.zig#L610-L631
+# Only these two synthetic files enter the disposable tmpfs. The host mount stays read-only.
+_QUERY = """umask 077
+mkdir /tmp/example
+cd /tmp/example
+cp /work/package.json /work/bun.lock .
+before="$(sha256sum package.json bun.lock)"
+/usr/local/bin/bun pm ls "$@"
+after="$(sha256sum package.json bun.lock)"
+test "$before" = "$after"
+test ! -e node_modules
+"""
+
+
 def _listing(project, client, *, all_packages):
     docker = isolated_tests._docker(Path(__file__).resolve().parents[1])
     assert not any(c in str(project) for c in ',\r\n"')
@@ -80,8 +95,7 @@ def _listing(project, client, *, all_packages):
         "--mount", f"type=bind,source={project},target=/work,readonly", "--workdir", "/work",
         "--env", "HOME=/tmp", "--env", "BUN_INSTALL_CACHE_DIR=/tmp/cache",
         "--env", "NO_COLOR=1", "--env", "DO_NOT_TRACK=1",
-        # Bypass the image's shell entrypoint. No user-defined scripts or installs.
-        "--entrypoint", "/usr/local/bin/bun", _IMAGE, "pm", "ls",
+        "--entrypoint", "/bin/sh", _IMAGE, "-ec", _QUERY, "list",
     ]
     if all_packages:
         command.append("--all")
@@ -94,9 +108,9 @@ def _listing(project, client, *, all_packages):
         except subprocess.TimeoutExpired:
             isolated_tests._invoke([docker, "rm", "-f", name], client, 10)
             raise
-        assert proc.returncode == 0
         output.seek(0)
         result = output.read(65537)
+        assert proc.returncode == 0, repr(result[:2048])
         assert 0 < len(result) <= 65536
     return _versions(result)
 
@@ -121,7 +135,11 @@ def test_listing_uses_only_the_fixture_and_a_noninteractive_read_only_command(pr
         assert args.count("--mount") == 1
         assert args[args.index("--mount") + 1] == f"type=bind,source={project},target=/work,readonly"
         invocation = args[args.index("--entrypoint"):]
-        assert invocation == ["--entrypoint", "/usr/local/bin/bun", _IMAGE, "pm", "ls", "--all"]
+        assert invocation == ["--entrypoint", "/bin/sh", _IMAGE, "-ec", _QUERY, "list", "--all"]
+        assert args[args.index("--tmpfs") + 1].startswith("/tmp:rw,noexec,nosuid,nodev,")
+        assert "cd /tmp/example" in _QUERY and "cp /work/package.json /work/bun.lock ." in _QUERY
+        assert _QUERY.count("sha256sum package.json bun.lock") == 2
+        assert _QUERY.count("/usr/local/bin/bun ") == 1 and '/usr/local/bin/bun pm ls "$@"' in _QUERY
         assert opts["shell"] is False and opts["stdin"] == subprocess.DEVNULL
         assert opts["env"] == {"HOME": str(client), "DOCKER_CONFIG": str(client)} and opts["cwd"] == client
         opts["stdout"].write("/work node_modules (2)\n├── bridge@1.2.3\n└── leaf@1.2.3\n".encode())

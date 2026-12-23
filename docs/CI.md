@@ -197,6 +197,9 @@ preview explains lockfile changes. Other runs explain update plans.
 This option makes no model requests and adds no provider credentials.
 The [review step](AI_REVIEW.md#explanations-in-github-actions) reports
 its own `ai-status`. A provider failure cannot turn a failed policy green.
+Set `ai-scope: reachability` alongside `reviewed-evidence` and `ai-mode: preview`
+to [inspect the path and test observations](AI_REVIEW.md#review-paths-and-test-observations)
+without disclosing file or function names to a model.
 
 ### Independent services in one repository
 

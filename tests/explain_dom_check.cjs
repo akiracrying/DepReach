@@ -10,7 +10,7 @@ const {JSDOM} = require(path.resolve(process.argv[3] || 'reports/report-dom-tool
 const root = process.argv[2];
 const title = value => value[0].toUpperCase() + value.slice(1);
 const text = (node, selector) => node.querySelector(selector).textContent.trim();
-const pages = ['demo', 'preview', 'supply', 'partial', 'error', 'markup', 'empty', 'omitted'];
+const pages = ['demo', 'preview', 'supply', 'partial', 'error', 'markup', 'empty', 'omitted', 'reach'];
 let citations = 0;
 for (const name of pages) {
   const file = path.join(root, name + '.html');
@@ -32,7 +32,10 @@ for (const name of pages) {
   }
   const ids = [...d.querySelectorAll('[id]')].map(e => e.id);
   assert.equal(new Set(ids).size, ids.length);
-  assert.equal(text(d, 'h1'), report.scope === 'supply-chain' ? 'npm lockfile changes' : 'Dependency updates');
+  const reach = report.scope === 'reachability';
+  assert.equal(text(d, 'h1'), reach ? 'Reviewed reachability' :
+    report.scope === 'supply-chain' ? 'npm lockfile changes' : 'Dependency updates');
+  if (reach) assert.match(text(d, '#reach-limits'), /Missing observations do not imply safety/);
   assert.equal(text(d, '#mode'), report.dry_run ? 'Request preview' : 'AI review');
   assert.equal(text(d, '#status'), title(report.status));
   assert.equal(text(d, '#scan-exit'), String(report.scan_exit_code));
@@ -52,7 +55,8 @@ for (const name of pages) {
   for (const [index, entry] of report.entries.entries()) {
     const card = cards[index];
     const id = 'entry-' + (index + 1);
-    const kind = entry.event_index ? 'Event ' + entry.event_index : 'Action ' + entry.action_index;
+    const kind = reach ? 'Finding ' + entry.finding_index :
+      entry.event_index ? 'Event ' + entry.event_index : 'Action ' + entry.action_index;
     assert.equal(card.id, id);
     assert.equal(text(card, 'h2'), 'Project ' + entry.project_index + ' · ' + kind);
     assert.equal(text(card, '.entry-status'), title(entry.status));

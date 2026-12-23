@@ -49,6 +49,47 @@ a failing scan. Use the scanner exit code for policy.
 Choose new, distinct output paths. DepReach reserves both files before
 making any provider request. A conflict at either path stops the command.
 
+## Review paths and test observations
+
+Start with a trusted CI artifact from a Python or npm scan with
+[reviewed evidence](CI.md#attach-reviewed-evidence). Preview the exact
+request locally before enabling a model.
+
+```bash
+depreach explain reports/checked --scope reachability \
+  --provider openai --model offline-preview --dry-run \
+  --output reports/path-review.json --html reports/path-review.html
+```
+
+Use the finding number to look up the package in the original report.
+DepReach checks the saved summary, inventory, open risks, findings and
+per-installation evidence for consistency. Keep the originals in trusted
+storage. These checks cannot authenticate the producer.
+
+The three cited facts describe the static path, the observation in tests
+and the limits of the assessment. The model sees only categories and
+counts capped at 10,000. Package and function names, paths, source, hashes
+and raw coverage stay local. For Python a positive count describes reported
+function body lines. For npm it describes calls counted by V8. A zero applies
+only to the supplied test run. Missing and inconclusive observations remain
+separate states. Production execution, build identity and the conditions
+in the advisory remain unverified.
+
+The model can prioritize a check from a fixed list and suggest up to two
+more. Every response must cite all three facts. DepReach generates the
+displayed text locally and rejects free-form claims. The scan verdict and
+eligibility for an update remain unchanged.
+
+To preview the same request in a GitHub scan, add these inputs to the step
+after preparing the trusted bundle.
+
+```yaml
+with:
+  reviewed-evidence: ${{ runner.temp }}/review/bundle.json
+  ai-mode: preview
+  ai-scope: reachability
+```
+
 ## Explanations in GitHub Actions
 
 Start with `depreach init . --ai-preview` in a trusted, revision-pinned
@@ -74,7 +115,8 @@ GitHub requires [explicit secret inputs for composite actions](https://docs.gith
 
 Set `ai-provider` to `openai`, `deepseek` or `claude`. The default
 `ai-scope` is `updates`. Choose `supply-chain` when a comparison with
-`base-root` is available. The explanation runs after the scan in a
+`base-root` is available, or `reachability` for reviewed functions.
+The explanation runs after the scan in a
 separate process. The model receives structured evidence only. A model
 response cannot request another operation or change the scan result.
 

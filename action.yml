@@ -113,7 +113,7 @@ inputs:
     description: Optional explanation. Use off, preview (no model call), or review (manual or scheduled default branch only).
     default: 'off'
   ai-scope:
-    description: Explain updates or supply-chain events from a base comparison.
+    description: Choose updates, supply-chain for comparison events, or reachability for reviewed paths and test observations.
     default: 'updates'
   ai-provider:
     description: Provider for optional explanations. Choose openai, deepseek or claude.

@@ -505,14 +505,18 @@ jobs:
         with:
           reviewed-evidence: ${{ runner.temp }}/review/bundle.json
           advisories: ${{ runner.temp }}/review/advisories.json
+          ai-mode: preview
+          ai-scope: reachability
       - name: Check the recorded count, retained finding and report privacy
         working-directory: .cache/depreach
         env:
           REPORT: ${{ steps.reviewed.outputs.report-path }}
           STATUS: ${{ steps.reviewed.outputs.exit-code }}
+          AI: ${{ steps.reviewed.outputs.ai-status }}
         run: |
           test "$STATUS" = 0
-          python -m tests.evidence_example check "$REPORT"
+          test "$AI" = preview
+          python -m tests.evidence_example check "$REPORT" --with-preview
 
   watch_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

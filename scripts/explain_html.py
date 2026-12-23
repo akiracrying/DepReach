@@ -68,6 +68,16 @@ footer{margin:20px 0;color:var(--muted);font-size:14px}
 #omitted span{display:block;margin:4px 0 0}.entry{margin-top:16px}}
 """
 
+_SCOPES = {
+    "updates": ("Dependency updates", "Action", "action_index", "action number in the project’s plan.json"),
+    "supply-chain": ("npm lockfile changes", "Event", "event_index", "event number in supply-chain.json"),
+    "reachability": ("Reviewed reachability", "Finding", "finding_index", "finding number in the project’s findings.json"),
+}
+_REACH_FACTS = {
+    "static_review": ("e1", "Static review"),
+    "test_observation": ("e2", "Test observation"),
+    "assessment_limits": ("e3", "Assessment limits"),
+}
 _FACTS = {
     "candidate": ("Update candidate", "ecosystem installed_version candidate_version plan_status advisory_count"),
     "inventory": ("Inventory", "provider completeness lookup_gaps inventory_gaps plain_pin direct transitive unknown"),
@@ -110,6 +120,14 @@ _STEPS = {
     "inspect_install_scripts": "Inspect the install scripts before running them.",
     "review_source": "Review the package source.",
 }
+_REACH_STEPS = {
+    "review_advisory_conditions": "Check which runtime conditions the advisory requires.",
+    "check_test_identity": "Confirm which build the tests exercised.",
+    "collect_test_coverage": "Collect coverage from the relevant test run.",
+    "extend_path_analysis": "Trace additional entry points to the reviewed target.",
+    "verify_package_sources": "Compare the installed package sources with the reviewed artifacts.",
+    "add_targeted_tests": "Add tests for the affected behavior.",
+}
 _ERRORS = {
     "missing_credentials": "Missing credentials.", "provider_http_error": "The provider returned an HTTP error.",
     "provider_unavailable": "The provider was unavailable.", "provider_refusal": "The provider declined the request.",
@@ -119,7 +137,7 @@ _ERRORS = {
     "invalid_next_steps": "The suggested steps could not be verified.",
 }
 _OMITTED = {"limit": "Request limit", "input_budget": "Input budget", "output_budget": "Output budget",
-            "unscanned_project": "Unscanned projects"}
+            "unscanned_project": "Unscanned projects", "unreviewed_finding": "Unreviewed findings"}
 
 
 def _number(value):
@@ -141,37 +159,83 @@ def _value(value):
     return _number(value)
 
 
-def _facts(entry, anchor):
+def _reach_count(value):
+    # The anonymous packet caps instance and observation counts at 10,000.
+    return "10,000+" if type(value) is int and value == 10000 else _number(value)
+
+
+def _reach_details(kind, values, ecosystem):
+    status = values.get("status")
+    if kind == "static_review":
+        return [
+            ("Ecosystem", _LABELS.get(ecosystem, "Unknown")),
+            ("Status", "Reviewed static path" if status == "reviewed_static_path" else "Unknown"),
+            ("Static paths", _number(values.get("paths"))),
+            ("Package instances", _reach_count(values.get("instances"))),
+        ]
+    if kind == "test_observation":
+        unit, reported, label = {
+            "pypi": ("Python body lines", "body_line_reported", "Body line reported"),
+            "npm": ("V8 function calls", "function_count_reported", "Function count reported"),
+        }.get(ecosystem, ("Observations", "", "Unknown"))
+        count = _reach_count(values.get("observations"))
+        if status == "not_observed" and count == "0":
+            label = "Not observed"
+        elif not reported or status != reported or count in ("0", "Unknown"):
+            label = "Not provided" if status == "not_provided" else "Unknown"
+            count = "Unknown"
+        return [("Status", label), (unit, count)]
+    # A test observation cannot establish an advisory's runtime conditions.
+    limits = [("Runtime proven", "runtime_proven"), ("Conditions evaluated", "conditions_evaluated"),
+              ("Build identity verified", "build_identity_verified")]
+    return [(label, "No" if values.get(key) is False else "Unknown") for label, key in limits] + [
+        ("Runtime reachability", "Unknown")]
+
+
+def _facts(entry, anchor, reach):
     rows = entry["evidence"]
     counts = Counter(f["id"] for f in rows if isinstance(f.get("id"), str))
     parts, links = [], {}
+    if reach:
+        reviews = [f["value"] for f in rows if f["kind"] == "static_review" and f.get("id") == "e1"]
+        ecosystem = reviews[0].get("ecosystem") if len(reviews) == 1 else None
+        if ecosystem not in ("pypi", "npm"):
+            ecosystem = None
     for number, fact in enumerate(rows, 1):
         kind, values = fact["kind"], fact["value"]
-        if kind not in _FACTS:
-            continue
-        title, fields = _FACTS[kind]
         key = fact.get("id")
-        if isinstance(key, str) and re.fullmatch(r"e[1-9][0-9]?", key) and counts[key] == 1:
+        if reach and kind in _REACH_FACTS:
+            expected, title = _REACH_FACTS[kind]
+            details = _reach_details(kind, values, ecosystem)
+        elif not reach and kind in _FACTS:
+            expected = key
+            title, fields = _FACTS[kind]
+            details = [(_value(field), _value(values[field])) for field in fields.split() if field in values]
+        else:
+            continue
+        if isinstance(key, str) and key == expected and re.fullmatch(r"e[1-9][0-9]?", key) and counts[key] == 1:
             target = f"{anchor}-{key}"
             links[key] = f'<a href="#{target}">{key} · {title}</a>'
         else:
             target, key = f"{anchor}-fact-{number}", "Unverified ID"
         parts.append(f'<section class="fact" id="{target}" tabindex="-1"><h4><code>{key}</code> {title}</h4><dl>')
-        for field in fields.split():
-            if field in values:
-                parts.append(f'<dt>{_value(field)}</dt><dd>{_value(values[field])}</dd>')
+        for label, value in details:
+            parts.append(f'<dt>{label}</dt><dd>{value}</dd>')
         parts.append("</dl></section>")
     return "".join(parts), links
 
 
-def _review(entry, links):
+def _review(entry, links, reach):
     opinion = entry.get("opinion", {})
     ids = opinion.get("evidence_ids", [])
     if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k in links for k in ids)
-            or len(ids) != len(set(ids))):
+            or len(ids) != len(set(ids)) or (reach and len(ids) != len(_REACH_FACTS))):
         return "", "invalid_evidence_ids"
     steps = opinion.get("next_steps", [])
-    if not isinstance(steps, list) or len(steps) > 5 or not all(isinstance(s, str) and s in _STEPS for s in steps):
+    allowed = _REACH_STEPS if reach else _STEPS
+    if (not isinstance(steps, list) or len(steps) > (3 if reach else 5)
+            or not all(isinstance(s, str) and s in allowed for s in steps)
+            or (reach and (not steps or len(steps) != len(set(steps))))):
         return "", "invalid_next_steps"
     summary = opinion.get("summary")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 1600 or not summary.isprintable():
@@ -182,20 +246,21 @@ def _review(entry, links):
     review = (f'<h3>AI explanation</h3><p class="opinion">{escape(summary)}</p>'
               f'<nav class="citations" aria-label="Cited evidence">{references}</nav>')
     if steps:
-        items = "".join(f"<li>{_STEPS[s]}</li>" for s in dict.fromkeys(steps))
+        items = "".join(f"<li>{allowed[s]}</li>" for s in dict.fromkeys(steps))
         review += f'<h3>Recommended checks</h3><ul class="recommendations">{items}</ul>'
     return review, None
 
 
-def _entry(entry, number, supply, preview):
+def _entry(entry, number, scope, preview):
     anchor = f"entry-{number}"
-    facts, links = _facts(entry, anchor)
-    label, field = ("Event", "event_index") if supply else ("Action", "action_index")
+    reach = scope == "reachability"
+    facts, links = _facts(entry, anchor, reach)
+    _, label, field, _ = _SCOPES[scope]
     heading = f'Project {_number(entry["project_index"])} · {label} {_number(entry[field])}'
     review, reason = "", None
     status = entry["status"]
     if status == "completed" and not preview:
-        review, reason = _review(entry, links)
+        review, reason = _review(entry, links, reach)
     elif status != "preview" or not preview:
         reason = entry.get("reason") or "invalid_explanation"
     if reason:
@@ -213,11 +278,11 @@ def render(report: dict) -> str:
     """Keep the original exit code separate from the outcome of the optional review."""
     digest = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode("ascii")
     csp = f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
-    supply, preview = report["scope"] == "supply-chain", report["dry_run"]
-    title = "npm lockfile changes" if supply else "Dependency updates"
+    scope, preview = report["scope"], report["dry_run"]
+    title, _, _, source = _SCOPES[scope]
     mode = "Request preview" if preview else "AI review"
     provider = {"openai": "OpenAI", "claude": "Claude", "deepseek": "DeepSeek"}.get(report["provider"], "")
-    cards = [_entry(item, i, supply, preview) for i, item in enumerate(report["entries"], 1)]
+    cards = [_entry(item, i, scope, preview) for i, item in enumerate(report["entries"], 1)]
     errors = sum(error for _, error in cards)
     omitted = report["omitted"]
     partial = report["status"] == "partial" or errors or omitted
@@ -236,6 +301,10 @@ def render(report: dict) -> str:
              f'<div><dt>Input characters</dt><dd class="input-chars">{_number(report["input_chars"])}</dd></div>',
              '<div><dt>Reserved output tokens</dt>'
              f'<dd class="output-tokens">{_number(report["reserved_output_tokens"])}</dd></div></dl>']
+    if scope == "reachability":
+        parts.append('<p id="reach-limits" class="notice"><strong>Limits of this review</strong><br>'
+                     'Static paths and test observations do not prove that the advisory’s runtime conditions hold. '
+                     'Missing observations do not imply safety. Scanner policy is unchanged.</p>')
     if preview:
         parts.append('<p id="preview-note" class="notice">No requests were sent. '
                      'The JSON file contains the exact request bodies.</p>')
@@ -247,6 +316,5 @@ def render(report: dict) -> str:
     if not cards:
         parts.append('<p id="empty">No entries were included in this report.</p>')
     parts.extend(card for card, _ in cards)
-    source = "event number in supply-chain.json" if supply else "action number in the project’s plan.json"
     parts.append(f'<footer>Find the project number in summary.json and the {source}.</footer></main></body></html>')
     return "".join(parts)

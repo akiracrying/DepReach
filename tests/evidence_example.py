@@ -60,7 +60,7 @@ def _private_data(report):
                 raise AssertionError("Private fixture data in CI artifact")
 
 
-def check(report):
+def check(report, *, preview=False):
     _absolute(report)
     _private_data(report)
 
@@ -92,6 +92,19 @@ def check(report):
     result, = read("results.sarif")["runs"][0]["results"]
     assert result["properties"]["test_evidence"] == evidence
     assert "Node V8 function counts" in (report / "index.html").read_text(encoding="utf-8")
+    if preview:
+        explanation = read("ai-review.json")
+        assert explanation["scope"] == "reachability" and explanation["dry_run"] is True
+        entry, = explanation["entries"]
+        assert entry["status"] == "preview" and entry["finding_index"] == 1
+        static, test, limits = entry["evidence"]
+        assert static["value"]["status"] == "reviewed_static_path"
+        assert test["value"] == {"observations": 2, "status": "function_count_reported"}
+        assert limits["value"]["is_reachable"] is None
+        page = (report / "ai-review.html").read_text(encoding="utf-8")
+        assert "Reviewed reachability" in page
+        for marker in ("TEST-1", "inner", "index.js", "main.cjs", evidence["report_sha256"]):
+            assert marker not in json.dumps(entry) and marker not in page
 
 
 def main(argv=None):
@@ -100,12 +113,14 @@ def main(argv=None):
     setup = commands.add_parser("prepare")
     setup.add_argument("workspace", type=Path)
     setup.add_argument("trusted", type=Path)
-    commands.add_parser("check").add_argument("report", type=Path)
+    verify = commands.add_parser("check")
+    verify.add_argument("report", type=Path)
+    verify.add_argument("--with-preview", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "prepare":
         prepare(args.workspace, args.trusted)
     else:
-        check(args.report)
+        check(args.report, preview=args.with_preview)
 
 
 if __name__ == "__main__":

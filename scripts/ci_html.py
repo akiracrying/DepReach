@@ -594,7 +594,7 @@ def _section(parts, rows, budget, reference):
         parts.append(detail)
 
 
-def _watch_identity(item):
+def _finding_identity(item):
     advisory = f'<strong>{_text(item["cve"])}</strong>' if item.get("cve") else ""
     return (f'<div>{advisory}<code>{_text(item["purl"])}</code>'
             f'<small>{_text(item["manifest"])}</small></div>')
@@ -645,7 +645,7 @@ def _change(event, matched=()):
                 f'<div><strong>{title}</strong>{marker}<dl class="hint-versions">'
                 f'<dt>Previous</dt><dd>{_hint_versions(previous)}</dd>'
                 f'<dt>Current</dt><dd>{_hint_versions(current)}</dd></dl>'
-                f'<small>Fix hints are unverified. The risk remains open.</small></div>{_watch_identity(event)}</article>')
+                f'<small>Fix hints are unverified. The risk remains open.</small></div>{_finding_identity(event)}</article>')
     elif kind == "release_metadata_available":
         detail = f'<code>{_text(event["target_purl"])}</code>Test this version on a fresh checkout.'
     elif kind == "mitigation_expired":
@@ -657,13 +657,13 @@ def _change(event, matched=()):
     else:
         detail = "See watch.json for details."
     return (f'<article class="row watch-event" data-kind="{kind}"><div><strong>{label}</strong>{marker}'
-            f'<p>{detail}</p></div>{_watch_identity(event)}</article>')
+            f'<p>{detail}</p></div>{_finding_identity(event)}</article>')
 
 
 def _unconfirmed(row):
     return ('<article class="row unconfirmed-finding"><div>Open risk'
             f'<p>Last reported severity {_tag(row.get("severity", "unavailable"))}</p></div>'
-            f'{_watch_identity(row)}</article>')
+            f'{_finding_identity(row)}</article>')
 
 
 def _watch_overview(parts, summary, watch):
@@ -844,6 +844,34 @@ def _supply_overview(parts, supply):
     parts.append('</div></section>')
 
 
+def _comparison_gaps(parts, diff):
+    """Keep earlier risks visible even when the new scan has no matches."""
+    uncertain = diff.get("uncertain", [])
+    gaps = diff.get("coverage_regressions", [])
+    if not uncertain and not gaps and diff.get("same_source") is not False:
+        return
+    parts.append('<section id="comparison-gaps" class="section"><h2>Comparison needs review</h2>'
+                 '<div class="panel">')
+    if diff.get("same_source") is False:
+        parts.append('<p>Scan both revisions against the same advisory snapshot.</p>')
+    if gaps:
+        parts.append('<p>Restore the missing inputs or match the scan settings, then compare again. '
+                     'Use <code>--require-complete</code> to require full coverage of supported inputs.</p>')
+        _section(parts, (f'<p class="row"><code>{_text(item["manifest"] or "Whole scan")}</code>'
+                         f' · {_words(item["reason"])}</p>' for item in gaps), 100_000, "diff.json")
+    if uncertain:
+        parts.append('<p>Keep uncertain baseline findings open. Review current findings below '
+                     'before treating them as newly introduced.</p>')
+
+        def card(row):
+            side = "Baseline" if row["diff_side"] == "base" else "Current"
+            return (f'<article class="row unconfirmed-finding">{_finding_identity(row)}'
+                    f'<div>{_tag(side)} {_words(row["diff_reason"])}</div></article>')
+
+        _section(parts, map(card, uncertain), 400_000, "diff.json")
+    parts.append('<p class="sub">See diff.json for the complete comparison.</p></div></section>')
+
+
 def _context_changes(parts, diff):
     """Make the exact location behind an instance-only failure visible in CI."""
     added, removed = diff["added_instances"], diff["removed_instances"]
@@ -903,6 +931,7 @@ def write_report(output, summary, rows, *, watch=None, supply=None, diff=None):
     else:
         _ci_overview(parts, summary, applied)
         if diff:
+            _comparison_gaps(parts, diff)
             _context_changes(parts, diff)
         if supply:
             _supply_overview(parts, supply)
@@ -938,6 +967,9 @@ def write_report(output, summary, rows, *, watch=None, supply=None, diff=None):
                      '<p id="no-match" class="panel" hidden>No displayed findings match these filters.</p>')
     elif recheck and summary["unconfirmed"]:
         parts.append('<p class="panel">All earlier unconfirmed findings remain open. See the list above.</p>')
+    elif diff and (diff.get("uncertain") or not diff.get("comparable", True)):
+        parts.append('<p class="panel">Check scan errors and coverage. '
+                     '<a href="#comparison-gaps">Review the comparison</a> before closing earlier findings.</p>')
     elif summary["errors"] or not summary["versions_checked"] or (recheck and summary["status"] == "incomplete"):
         parts.append('<p class="panel">No results to display. Check scan errors and coverage.</p>')
     else:

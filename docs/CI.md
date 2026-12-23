@@ -986,6 +986,12 @@ stays in `uncertain` and `--new-only` returns 3. The project summary stores
 up to 2,048 distinct SHA-256 digests in `npm_gap_ids`. Older summaries and
 overflows require identical input hashes to compare partial inventories.
 
+Open **Comparison needs review** in `index.html` to see which inputs lost
+coverage and which advisory needs review. **Baseline** identifies a finding
+from the earlier scan. **Current** identifies a finding from the new scan
+whose history could not be established. Compare both revisions with the
+same advisory snapshot and settings after restoring missing inputs.
+
 | Code | Meaning |
 |---|---|
 | 0 | Scan finished within policy. Read coverage and finding counts |

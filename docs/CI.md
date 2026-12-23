@@ -945,6 +945,64 @@ does not establish that the current project can accept the candidate.
 Re-run `ci` on a fresh checkout before changing any files. No scheduled tasks
 or outgoing notifications are created by this command.
 
+### Watch in GitHub Actions
+
+The `watch` Action takes a complete, trusted `ci` or `watch` report. It does
+not need the application's source, an installation of its dependencies or a
+write token. Run it on a Linux runner. Only use reports from a trusted
+build and protect their storage and retention separately.
+
+The example below expects a previous report already extracted into
+`runner.temp/previous` by a trusted step. Replace the placeholder with a
+reviewed commit SHA. Here a new advisory or overdue mitigation stops the
+job. The VDB refresh is the default advisory source.
+
+```yaml
+- name: Check the recorded package versions
+  id: recheck
+  uses: akiracrying/DepReach/watch@REVIEWED_COMMIT_SHA
+  with:
+    previous: ${{ runner.temp }}/previous
+    fail-on-event: new_advisory,mitigation_expired
+```
+
+For a report uploaded **in this workflow run**, pass the producing job's
+`artifact-name` output to the following job. Put the download immediately
+before the recheck. Require a nonempty name so the download cannot expand
+to all artifacts. For a report retained outside Actions, restore only the
+approved report to the same location.
+
+```yaml
+- name: Require a named service report
+  env:
+    NAME: ${{ needs.inventory.outputs.artifact }}
+  run: test -n "$NAME"
+- uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+  with:
+    name: ${{ needs.inventory.outputs.artifact }}
+    path: ${{ runner.temp }}/previous
+```
+
+Supply absolute paths under `runner.temp`. Put additional trusted inputs
+outside the report. An `advisories` file selects local OSV data. With no
+explicit registry or feed downloads the recheck itself runs offline.
+Setting `source: osv` instead sends package names and versions to OSV.
+Pass `mitigations` when a policy was used. The optional `kev`, `epss`,
+`fetch-kev`, `fetch-epss` and `risk-max-age-days` inputs work like their
+CLI counterparts. Enable `allow-pypi`, `allow-npm` or `allow-cargo` to
+check candidate release metadata with the corresponding registry.
+
+`fail-on-event` accepts the [event names below](#stop-ci-on-a-change)
+separated by commas, or `any` alone. The empty default records changes.
+Set `require-complete: 'true'` to reject gaps and unconfirmed findings.
+The Action returns `exit-code` and, for completed checks, `report-path`,
+`artifact-name`, `events` and `unconfirmed`. The counts cover all events
+and pending findings. Codes 0, 1 and 3 upload the full report before the job
+returns its status. Codes 2 and 4 leave the report outputs empty. Only use
+the counts after checking the exit code. Use the new artifact as the previous
+report for the next recheck to avoid repeating the same alert. Replace it
+with a fresh inventory whenever the deployed package versions change.
+
 ### Recheck Go module availability
 
 Pass `--go-releases` a trusted

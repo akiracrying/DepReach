@@ -1,0 +1,174 @@
+name: DepReach watch
+description: Recheck a trusted saved inventory for new advisories, changed risks and fixes on Linux.
+inputs:
+  previous:
+    description: Absolute path to a complete, trusted DepReach CI or watch report directory under runner.temp.
+    required: true
+  source:
+    description: Advisory source. OSV sends package names and versions to api.osv.dev.
+    default: 'vdb'
+  advisories:
+    description: Absolute path to a local OSV snapshot under runner.temp. Disables advisory downloads.
+    default: ''
+  fail-on-event:
+    description: Comma-separated event names, any, or empty to record changes without failing.
+    default: ''
+  require-complete:
+    description: Fail on partial coverage and unconfirmed findings.
+    default: 'false'
+  mitigations:
+    description: Absolute path to a trusted mitigation policy under runner.temp.
+    default: ''
+  allow-pypi:
+    description: Check proposed Python versions on PyPI. Sends package names and versions.
+    default: 'false'
+  allow-npm:
+    description: Check proposed npm versions on registry.npmjs.org. Sends package names and versions.
+    default: 'false'
+  allow-cargo:
+    description: Check proposed crate versions on index.crates.io. Sends package names.
+    default: 'false'
+  kev:
+    description: Absolute path to a trusted CISA KEV snapshot under runner.temp.
+    default: ''
+  epss:
+    description: Absolute path to a trusted EPSS snapshot under runner.temp.
+    default: ''
+  fetch-kev:
+    description: Download the public CISA KEV feed.
+    default: 'false'
+  fetch-epss:
+    description: Download the public FIRST EPSS feed.
+    default: 'false'
+  risk-max-age-days:
+    description: Maximum age in days for the optional risk data. Defaults to 14.
+    default: ''
+outputs:
+  exit-code:
+    description: DepReach watch exit code.
+    value: ${{ steps.watch.outputs.status }}
+  report-path:
+    description: Directory for a completed recheck including policy and coverage failures.
+    value: ${{ steps.watch.outputs.report }}
+  artifact-name:
+    description: Artifact name for a completed recheck.
+    value: ${{ steps.watch.outputs.artifact }}
+  events:
+    description: Total number of changes in a completed recheck.
+    value: ${{ steps.watch.outputs.events }}
+  unconfirmed:
+    description: Number of earlier findings that remain unconfirmed in a completed recheck.
+    value: ${{ steps.watch.outputs.unconfirmed }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: '3.11'
+        token: ''
+    - name: Recheck the saved inventory
+      id: watch
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        WATCH_PREVIOUS: ${{ inputs.previous }}
+        WATCH_SOURCE: ${{ inputs.source }}
+        WATCH_ADVISORIES: ${{ inputs.advisories }}
+        WATCH_FAIL_ON_EVENT: ${{ inputs.fail-on-event }}
+        WATCH_REQUIRE_COMPLETE: ${{ inputs.require-complete }}
+        WATCH_MITIGATIONS: ${{ inputs.mitigations }}
+        WATCH_ALLOW_PYPI: ${{ inputs.allow-pypi }}
+        WATCH_ALLOW_NPM: ${{ inputs.allow-npm }}
+        WATCH_ALLOW_CARGO: ${{ inputs.allow-cargo }}
+        WATCH_KEV: ${{ inputs.kev }}
+        WATCH_EPSS: ${{ inputs.epss }}
+        WATCH_FETCH_KEV: ${{ inputs.fetch-kev }}
+        WATCH_FETCH_EPSS: ${{ inputs.fetch-epss }}
+        WATCH_RISK_MAX_AGE_DAYS: ${{ inputs.risk-max-age-days }}
+      run: |
+        import json
+        import os
+        import stat
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        config = os.environ
+        temp = Path(config["RUNNER_TEMP"])
+        action = Path(config["GITHUB_ACTION_PATH"])
+        if (config["RUNNER_OS"] != "Linux" or not temp.is_absolute() or ".." in temp.parts
+                or not str(temp).isprintable() or any(c in str(temp) for c in "*?[]")
+                or not action.is_absolute() or action.name != "watch" or action.is_relative_to(temp)
+                or ".." in action.parts or not str(action).isprintable()):
+            raise SystemExit("Expected the pinned watch action and a Linux temporary directory.")
+        try:
+            for path in (*reversed(temp.parents), temp):
+                if not stat.S_ISDIR(path.lstat().st_mode):
+                    raise ValueError
+        except (OSError, ValueError):
+            raise SystemExit("Invalid temporary directory.") from None
+
+        # Do not forward arbitrary environment variables to the installer or scanner.
+        inputs = (
+            "previous", "source", "advisories", "fail-on-event", "require-complete", "mitigations",
+            "allow-pypi", "allow-npm", "allow-cargo", "kev", "epss", "fetch-kev", "fetch-epss", "risk-max-age-days",
+        )
+        data = {key: config["WATCH_" + key.upper().replace("-", "_")] for key in inputs}
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        work = Path(tempfile.mkdtemp(prefix="depreach-watch-", dir=temp))
+        home, venv, report = work / "home", work / "venv", work / "report"
+        home.mkdir()
+        python = venv / "bin" / "python"
+        clean = {
+            "HOME": str(home), "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull,
+            "PATH": os.pathsep.join([str(python.parent), str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
+            "LD_LIBRARY_PATH": str(Path(sys.base_prefix) / "lib"),
+        }
+        subprocess.run([sys.executable, "-I", "-m", "venv", venv], cwd=work, env=clean, check=True)
+        build = {**clean, "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH": "0.0.0"}
+        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", action.parent],
+                       cwd=work, env=build, check=True)
+        status, events, unconfirmed = 4, 0, 0
+        directory = artifact = ""
+        message = "## DepReach watch\n\nRecheck failed. Check the trusted report and data sources."
+        try:
+            result = subprocess.run([python, "-I", "-m", "scripts.action_watch", temp, report],
+                                    input=payload, cwd=work, env=clean, timeout=1800,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            reply = json.loads(result.stdout)
+            if (not isinstance(reply, dict) or set(reply) != {"status", "events", "unconfirmed"}
+                    or not all(type(v) is int and v >= 0 for v in reply.values())
+                    or reply["status"] != result.returncode or result.returncode not in (0, 1, 2, 3, 4)):
+                raise ValueError
+            if result.returncode in (0, 1, 3):
+                message = (report / "summary.md").read_text(encoding="utf-8")
+                directory, artifact = str(report), work.name
+                status, events, unconfirmed = result.returncode, reply["events"], reply["unconfirmed"]
+            elif result.returncode == 2:
+                status = 2
+                message = "## DepReach watch\n\nCheck input paths, data sources and event names."
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+            pass
+        with open(config["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print(message, file=summary)
+        with open(config["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"status={status}", f"events={events}", f"unconfirmed={unconfirmed}",
+                  f"report={directory}", f"artifact={artifact}", sep="\n", file=output)
+    - name: Save the rechecked inventory and report
+      if: always() && steps.watch.outputs.report != ''
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      with:
+        name: ${{ steps.watch.outputs.artifact }}
+        path: ${{ steps.watch.outputs.report }}
+        if-no-files-found: error
+    - name: Return watch status
+      if: always() && steps.watch.outputs.status != ''
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        WATCH_STATUS: ${{ steps.watch.outputs.status }}
+      run: |
+        import os
+        raise SystemExit(int(os.environ["WATCH_STATUS"]))

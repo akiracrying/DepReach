@@ -31,6 +31,46 @@ separate trusted channel. Distribute the whole `portable` directory without
 adding files or changing line endings. Only redistribute third-party wheels
 under their respective licenses.
 
+## Transfer one ZIP
+
+For a single file, use `--archive` in place of `--output` on the builder.
+The same approved wheel bytes and platform produce identical ZIP bytes.
+An existing archive is never overwritten.
+
+```bash
+python -I -m scripts.offline_bundle --node --wheelhouse wheels \
+  --archive depreach.zip > archive.json
+```
+
+Transfer `depreach.zip` to the runner. Obtain `archive_sha256` from the
+trusted builder independently of the ZIP. Keep a trusted copy of
+[offline_install.py](../scripts/offline_install.py) from the reviewed
+checkout. It uses only Python's standard library. Run the following from
+that checkout with the trusted digest in `DEPREACH_ARCHIVE_SHA256`.
+
+```bash
+python -I -S scripts/offline_install.py --archive /data/depreach.zip \
+  --sha256 "$DEPREACH_ARCHIVE_SHA256" --venv "$HOME/depreach-env"
+"$HOME/depreach-env/bin/depreach" demo --extended --ai-preview -o .depreach-ci/demo
+```
+
+For PowerShell, use the matching Python interpreter and a new destination.
+
+```powershell
+$target = Join-Path $HOME 'depreach-env'
+python -I -S .\scripts\offline_install.py --archive C:\data\depreach.zip --sha256 $env:DEPREACH_ARCHIVE_SHA256 --venv $target
+if ($LASTEXITCODE) { throw 'Offline install failed' }
+& "$target\Scripts\depreach.exe" demo --extended --ai-preview -o .depreach-ci\demo
+```
+
+Replace `--venv` and its path with `--check` to verify the transfer and
+interpreter without creating an environment. The installer hashes a
+private snapshot before parsing the ZIP, accepts only the builder's
+uncompressed layout, verifies the manifest and all wheels and never
+executes the enclosed `install.py`. Allow temporary disk space for the
+snapshot, staged files and installation. Repacking the archive changes
+its digest and can change the layout.
+
 ## Verify and install without network access
 
 Use the trusted receipt to check `install.py` **before executing it**.

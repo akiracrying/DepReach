@@ -339,6 +339,7 @@ jobs:
           wheel="$(realpath dist/*.whl)"
           python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node]"
           python -I -m scripts.offline_bundle --node --wheelhouse wheels --output portable > receipt.json
+          python -I -m scripts.offline_bundle --node --wheelhouse wheels --archive portable.zip > archive.json
           python -I -m scripts.npm_bundle --wheel "$wheel" --output npm-preview
       - name: Check the offline installer and a local npm consumer without uv
         working-directory: ${{ runner.temp }}
@@ -349,10 +350,15 @@ jobs:
           from pathlib import Path
           receipt = json.loads(Path("receipt.json").read_text())
           assert hashlib.sha256(Path("portable/install.py").read_bytes()).hexdigest() == receipt["installer_sha256"]
+          package = json.loads(Path("archive.json").read_text())
+          assert package.pop("archive_sha256") == hashlib.sha256(Path("portable.zip").read_bytes()).hexdigest()
+          assert package == receipt
           PY
           manifest="$(python -I -c 'import json; print(json.load(open("receipt.json"))["manifest_sha256"])')"
           python -I portable/install.py --sha256 "$manifest" --check
-          python -I portable/install.py --sha256 "$manifest" --venv "$RUNNER_TEMP/clean install"
+          archive="$(python -I -c 'import json; print(json.load(open("archive.json"))["archive_sha256"])')"
+          python -I -S "$GITHUB_WORKSPACE/scripts/offline_install.py" --archive portable.zip \
+            --sha256 "$archive" --venv "$RUNNER_TEMP/clean install"
           export DEPREACH_PYTHON="$RUNNER_TEMP/clean install/bin/python"
           "$DEPREACH_PYTHON" -I -m pip --disable-pip-version-check check
           "$DEPREACH_PYTHON" -I -c 'import tree_sitter_javascript, tree_sitter_typescript'

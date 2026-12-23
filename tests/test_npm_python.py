@@ -159,6 +159,7 @@ def test_stale_bytecode_and_shadow_package_cannot_replace_the_checked_modules(in
 
 @pytest.mark.parametrize("name", [
     "depreach.py", "scripts/__init__.py", "scripts/ci.py", "scripts/ai_review.py",
+    "scripts/checked_go.py", "scripts/check_go.go",
     "scripts/vulnerability_models.json", "scripts/check_node.cjs", "scripts/npm_cli.cjs", artifacts.INFO + "METADATA",
 ])
 def test_installed_bytes_match_even_for_unimported_runtime_files(installed, name):
@@ -172,8 +173,9 @@ def test_installed_bytes_match_even_for_unimported_runtime_files(installed, name
     assert json.loads(installed.calls.read_text(encoding="utf-8")) == str(installed.python)
 
 
-def test_missing_installed_resource_fails_before_main(installed):
-    (installed.site / "scripts/check_node.cjs").rename(installed.prefix / "removed")
+@pytest.mark.parametrize("filename", ["check_node.cjs", "check_go.go"])
+def test_missing_installed_resource_fails_before_main(installed, filename):
+    (installed.site / "scripts" / filename).rename(installed.prefix / "removed")
     result = installed.run("demo")
     assert result.returncode == 4 and not result.stdout and "exact wheel" in result.stderr
 

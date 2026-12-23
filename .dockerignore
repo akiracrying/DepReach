@@ -11,4 +11,5 @@ scripts/**
 !scripts/npm_cli.cjs
 !scripts/check_node.cjs
 !scripts/check_pnpm.cjs
+!scripts/check_go.go
 !scripts/vulnerability_models.json

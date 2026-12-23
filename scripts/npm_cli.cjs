@@ -38,7 +38,7 @@ def verify(wheel, digest, version):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         for member in archive.infolist():
             name = member.filename
-            if name not in required and not re.fullmatch(r'scripts/[A-Za-z0-9._-]+\.(?:py|json|cjs)', name):
+            if name not in required and not re.fullmatch(r'scripts/[A-Za-z0-9._-]+\.(?:py|json|cjs|go)', name):
                 continue
             path = site / name
             if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size != member.file_size:

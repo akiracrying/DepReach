@@ -1,10 +1,12 @@
 """Verify exact local GOPROXY files against trusted Go download receipts.
 
 The sums describe file names and contents, not ZIP encoding or authenticity.
-No archive entry is extracted. Only verified .mod bytes are retained.
+No archive entry is extracted. An isolated checker can opt in to retaining
+the exact bounded ZIP bytes whose contents passed verification.
 """
 import base64
 import hashlib
+import io
 import os
 import re
 import stat
@@ -197,7 +199,7 @@ def _zip_sum(stream, length, prefix, mod, reserve):
 class Artifacts:
     """One bounded run. Reuse an immutable capture for each exact release."""
 
-    def __init__(self, proxy: Path, releases: GoReleases, *, outside: tuple[Path, ...]):
+    def __init__(self, proxy: Path, releases: GoReleases, *, outside: tuple[Path, ...], capture=False):
         try:
             self._root = Path(proxy).absolute()
             self._outside = tuple(Path(root).absolute() for root in outside)
@@ -207,11 +209,23 @@ class Artifacts:
             raise Blocked("go_artifact_unsafe_path") from None
         self._releases = releases
         self._cache = {}
+        self._archives = {} if capture else None
         self._attempts = self._disk = self._expanded = 0
 
     @property
     def checked(self) -> int:
         return len(self._cache)
+
+    def captured(self, name, version) -> tuple[bytes, bytes]:
+        """Return verified .mod and ZIP bytes without reopening a proxy file."""
+        key = name, version
+        _check(self._archives is not None and key in self._archives, "go_artifact_missing")
+        payload, mod, archive, initial = self._archives[key]
+        try:
+            _check(self._snapshot(mod, archive) == initial, "go_artifact_changed")
+        except OSError:
+            raise Blocked("go_artifact_changed") from None
+        return self._cache[key][0], payload
 
     def _reserve(self, size):
         _check(size <= _MAX_EXPANDED and self._expanded + size <= _MAX_TOTAL, "go_artifact_limit")
@@ -256,6 +270,10 @@ class Artifacts:
                    "go_artifact_mod_sum_mismatch")
             _check(self._snapshot(mod, archive) == initial, "go_artifact_changed")
             with _open(archive, second) as stream:
+                if self._archives is not None:
+                    payload = stream.read(length + 1)
+                    _check(len(payload) == length, "go_artifact_changed")
+                    stream = io.BytesIO(payload)
                 digest = _zip_sum(stream, length, f"{name}@{version}/", raw, self._reserve)
             _check(self._snapshot(mod, archive) == initial, "go_artifact_changed")
             _check(digest == row["Sum"], "go_artifact_zip_sum_mismatch")
@@ -266,4 +284,6 @@ class Artifacts:
         except (OSError, ValueError, OverflowError, RuntimeError):
             raise Blocked("go_artifact_unsafe_path") from None
         self._cache[key] = raw, row
+        if self._archives is not None:
+            self._archives[key] = payload, mod, archive, initial
         return raw, row.copy()

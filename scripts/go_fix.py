@@ -40,9 +40,9 @@ def validate(parser, args):
             or args.uv_binary or args.uv_cache or args.python_migration or args.mitigation_rule
             or args.releases or args.allow_pypi or args.npm_releases or args.allow_npm
             or args.cargo_releases or args.allow_cargo):
-        parser.error("Use a dedicated full project scan and custom checker for a Go update")
+        parser.error("Use a dedicated full project scan for a Go update")
     if args.apply and not args.verify_image:
-        parser.error("Applying a Go update requires --verify-image")
+        parser.error("Applying a Go update requires --verify-image or --verify-go")
     try:
         for path in (args.go_proxy, args.go_releases):
             if (not path.is_absolute() or ".." in path.parts or str(path).startswith(("\\", "//"))

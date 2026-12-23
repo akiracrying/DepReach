@@ -27,7 +27,7 @@ METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "build_paths", "build_diff",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
-    "npm_bundle", "preview_bundle", "check_preview",
+    "npm_bundle", "preview_bundle", "check_preview", "checked_go",
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",
     "nuget_contract", "nuget_packages", "nuget_fix", "paired_update",
@@ -44,6 +44,7 @@ FILES = {
     "depreach.py": b"raise AssertionError('must never import this')\n", "scripts/__init__.py": b"",
     "scripts/vulnerability_models.json": b"[]",
     "scripts/check_node.cjs": b"// synthetic", "scripts/check_pnpm.cjs": b"// synthetic",
+    "scripts/check_go.go": b"package main\n",
     "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
 }
 ARGS = ["--tag", TAG, "--sha", SHA, "--main-sha", SHA]
@@ -205,9 +206,9 @@ def test_required_runtime_covers_unconditional_local_imports():
     assert not local - required
 
 
-@pytest.mark.parametrize("module", _REQUIRED_MODULES)
-def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, module):
-    monkeypatch.delitem(FILES, f"scripts/{module}.py")
+@pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES] + ["check_go.go"])
+def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, filename):
+    monkeypatch.delitem(FILES, f"scripts/{filename}")
     wheel(tmp_path)
     sdist(tmp_path)
     with pytest.raises(ValueError, match="missing runtime"):
@@ -283,6 +284,9 @@ def test_records_and_runtime_sources_are_cross_checked(dist):
     with pytest.raises(ValueError, match="RECORD"):
         release_check.check_release(TAG, SHA, SHA, dist)
     wheel(dist, extra={"scripts/new.py": b"pass"})
+    with pytest.raises(ValueError, match="Runtime files differ"):
+        release_check.check_release(TAG, SHA, SHA, dist)
+    wheel(dist, extra={"scripts/check_go.go": b"package main\n// different checker\n"})
     with pytest.raises(ValueError, match="Runtime files differ"):
         release_check.check_release(TAG, SHA, SHA, dist)
 

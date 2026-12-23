@@ -85,10 +85,34 @@ def _pom(name, version, dependency=None):
             f"{dependencies}</project>")
 
 
+def _plugin_repository(seed, local):
+    """Keep authored packages out of the reusable plugin cache, including on a warm run."""
+    assert seed.is_absolute() and seed.is_dir() and not seed.is_symlink()
+    # Early test-branch caches also contain our synthetic depreach.fixture group.
+    # Copy the dependency plugin, never the group under test.
+    return shutil.copytree(seed, local, ignore=lambda path, _: {"depreach"} if Path(path) == seed else set())
+
+
+def test_repeat_runs_do_not_share_or_reuse_synthetic_maven_packages(tmp_path):
+    seed = tmp_path / "cache"
+    plugin = Path("org/apache/maven/plugin.jar")
+    jar = Path("depreach/fixture/leaf/example.jar")
+    for path in (plugin, jar):
+        (seed / path).parent.mkdir(parents=True)
+        (seed / path).write_bytes(b"old")
+    for index in range(2):
+        local = _plugin_repository(seed, tmp_path / f"repository-{index}")
+        assert (local / plugin).read_bytes() == b"old"
+        assert not (local / "depreach").exists()
+        (local / jar).parent.mkdir(parents=True)
+        (local / jar).write_bytes(b"new")
+        (local / plugin).write_bytes(b"changed")
+        assert (seed / jar).read_bytes() == (seed / plugin).read_bytes() == b"old"
+
+
 def test_maven_tree_from_an_offline_local_repository(tmp_path, monkeypatch, capsys):
     root, invoke = _tools(tmp_path, "MAVEN")
-    local = Path(os.environ["DEPREACH_MAVEN_SMOKE_CACHE"])
-    assert local.is_absolute() and local.is_dir()
+    local = _plugin_repository(Path(os.environ["DEPREACH_MAVEN_SMOKE_CACHE"]), tmp_path / "repository")
     fixtures = local / "depreach/fixture"
     fixtures.mkdir(parents=True, exist_ok=False)
     for artifact, version, dep in (("leaf", "1.2.3", None), ("bridge", "2.0.0", ("leaf", "1.2.3"))):

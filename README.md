@@ -12,7 +12,8 @@ A reachable **patch-associated function** is evidence for triage, not proof of e
 Install this trusted checkout in a separate environment with `python -m pip install .`.
 You can also [install the tested wheel or npm preview](docs/PREVIEW.md)
 from a successful GitHub Actions run for a reviewed commit.
-For disconnected runners, prepare an [offline installation](docs/OFFLINE.md).
+For disconnected runners, prepare an [offline installation](docs/OFFLINE.md)
+or [transfer one verified ZIP](docs/OFFLINE.md#transfer-one-zip).
 The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
 Try the complete offline example first, or scan a checkout directly.
 

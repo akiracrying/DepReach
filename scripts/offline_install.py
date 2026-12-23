@@ -11,11 +11,14 @@ import os
 import platform
 import re
 import stat
+import struct
 import subprocess
 import sys
 import sysconfig
 import tempfile
 import time
+import zipfile
+from contextlib import contextmanager
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
@@ -24,6 +27,8 @@ _MIB = 1024 * 1024
 _MAX_WHEELS = 256
 _MAX_WHEEL = 64 * _MIB
 _MAX_TOTAL = 512 * _MIB
+_MAX_ARCHIVE = _MAX_TOTAL + 3 * _MIB
+_LOCAL_HEADER = struct.Struct("<4s5H3I2H")
 _SHA = re.compile(r"[a-f0-9]{64}")
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _VERSION = re.compile(r"(?:[0-9]+!)?[0-9][A-Za-z0-9_.+]*")
@@ -98,10 +103,12 @@ def _exact(folder, names):
     _require(not expected, "bundle_contents")
 
 
-def _verified(path, digest, *, size=None, output=None):
+def _verified(path, digest, *, size=None, output=None, limit=None):
     """Hash a bounded regular file, optionally staging those very bytes for pip."""
     before = _ordinary(path)
-    _require(0 < before.st_size <= (_MIB if size is None else _MAX_WHEEL)
+    if limit is None:
+        limit = _MIB if size is None else _MAX_WHEEL
+    _require(0 < before.st_size <= limit
              and (size is None or before.st_size == size), "size_mismatch")
     result = bytearray()
     sha = hashlib.sha256()
@@ -176,6 +183,92 @@ def _verify(root, digest):
     for row in rows:
         _verified(folder / row["filename"], row["sha256"], size=row["size"])
     return rows
+
+
+def _archive_directory(stream):
+    """Bound the central directory before zipfile materializes entries. No ZIP64 or comments."""
+    code = "invalid_archive"
+    end = struct.Struct("<4s4H2LH")
+    length = stream.seek(0, os.SEEK_END)
+    _require(length > end.size + 20, code)
+    stream.seek(-end.size, os.SEEK_END)
+    signature, disk, first, count, total, size, offset, comment = end.unpack(stream.read(end.size))
+    _require(signature == b"PK\x05\x06" and not disk and not first and not comment
+             and 3 <= count == total <= _MAX_WHEELS + 2 and 0 < size <= _MIB
+             and offset + size + end.size == length, code)
+    stream.seek(-end.size - 20, os.SEEK_END)
+    _require(stream.read(4) != b"PK\x06\x07", code)
+    return count, offset
+
+
+def _stage_archive(stream, root):
+    """Copy only bounded regular files to fixed destinations. Archive code is never imported."""
+    count, end = _archive_directory(stream)
+    code = "invalid_archive"
+    names = set()
+    offset = 0
+    manifest_sha = None
+    with zipfile.ZipFile(stream, "r", allowZip64=False) as archive:
+        files = archive.infolist()
+        _require(len(files) == count and not archive.comment, code)
+        (root / "wheels").mkdir(mode=0o700)
+        for info in sorted(files, key=lambda entry: entry.header_offset):
+            name = info.orig_filename
+            mode = info.external_attr >> 16
+            _require(name == info.filename and name.isascii() and name.lower() not in names
+                     and not info.flag_bits and not info.extra and not info.comment and not info.volume
+                     and not info.external_attr & 0x410 and stat.S_IFMT(mode) in (0, stat.S_IFREG)
+                     and info.compress_type == zipfile.ZIP_STORED and info.file_size == info.compress_size
+                     and info.header_offset == offset, code)
+            names.add(name.lower())
+            if name in ("depreach/manifest.json", "depreach/install.py"):
+                destination = root / name.split("/")[1]
+                _require(0 < info.file_size <= _MIB, code)
+            else:
+                match = re.fullmatch(r"depreach/wheels/([a-zA-Z0-9][a-zA-Z0-9_.!+-]{0,250}\.whl)", name)
+                _require(match and 0 < info.file_size <= _MAX_WHEEL, code)
+                destination = root / "wheels" / match[1]
+                _safe_path(destination)
+            # Only the builder's contiguous, uncompressed layout is supported.
+            stream.seek(offset)
+            local = _LOCAL_HEADER.unpack(stream.read(_LOCAL_HEADER.size))
+            _require(local[:4] == (b"PK\x03\x04", info.extract_version, 0, zipfile.ZIP_STORED)
+                     and local[6:] == (info.CRC, info.compress_size, info.file_size, len(name), 0)
+                     and stream.read(len(name)) == name.encode("ascii"), code)
+            offset += _LOCAL_HEADER.size + len(name) + info.file_size
+            _require(offset <= end, code)
+            manifest = hashlib.sha256() if name == "depreach/manifest.json" else None
+            with archive.open(info) as source, destination.open("xb") as target:
+                size = 0
+                while block := source.read(_MIB):
+                    size += len(block)
+                    _require(size <= info.file_size, code)
+                    if manifest is not None:
+                        manifest.update(block)
+                    target.write(block)
+                _require(size == info.file_size, code)
+            if manifest is not None:
+                manifest_sha = manifest.hexdigest()
+        _require(offset == end, code)
+    _require(manifest_sha and "depreach/install.py" in names, code)
+    return manifest_sha
+
+
+@contextmanager
+def _archive(path, digest):
+    """Authenticate one private snapshot before parsing any ZIP structure."""
+    _require(".." not in path.parts, "unsafe_path")
+    with tempfile.TemporaryDirectory(prefix="depreach-zip-") as directory:
+        root = Path(directory).absolute()
+        _ordinary(root, directory=True)
+        with tempfile.TemporaryFile(dir=root) as snapshot:
+            _verified(path.absolute(), digest, output=snapshot, limit=_MAX_ARCHIVE)
+            try:
+                manifest_sha = _stage_archive(snapshot, root)
+            except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, RuntimeError,
+                    NotImplementedError, ValueError, struct.error):
+                raise _Rejected("invalid_archive") from None
+        yield root, _verify(root, manifest_sha)
 
 
 def _environment(work):
@@ -261,19 +354,27 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None) -> int:
     parser = _Parser(prog="install.py", allow_abbrev=False)
-    parser.add_argument("--sha256", required=True, action="append", help="trusted SHA-256 of manifest.json")
+    parser.add_argument("--archive", type=Path, action="append", help="Portable ZIP from the offline builder")
+    parser.add_argument("--sha256", required=True, action="append",
+                        help="Trusted SHA-256 of the entire ZIP or, for a directory, of manifest.json")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="count")
     mode.add_argument("--venv", action="append", metavar="ABSOLUTE_NEW_DIRECTORY")
     try:
         args = parser.parse_args(argv)
         _require(len(args.sha256) == 1 and _SHA.fullmatch(args.sha256[0])
+                 and (not args.archive or len(args.archive) == 1)
                  and (args.check == 1 or (args.venv and len(args.venv) == 1)), "invalid_arguments")
-        script = Path(__file__)
-        _require(script.name == "install.py", "unexpected_installer")
-        rows = _verify(script.parent, args.sha256[0])
-        if args.venv:
-            _install(script.parent, rows, Path(args.venv[0]))
+        if args.archive:
+            with _archive(args.archive[0], args.sha256[0]) as (root, rows):
+                if args.venv:
+                    _install(root, rows, Path(args.venv[0]))
+        else:
+            script = Path(__file__)
+            _require(script.name == "install.py", "unexpected_installer")
+            rows = _verify(script.parent, args.sha256[0])
+            if args.venv:
+                _install(script.parent, rows, Path(args.venv[0]))
         print("verified" if args.check else "installed")
         return 0
     except _Rejected as error:

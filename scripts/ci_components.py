@@ -5,8 +5,7 @@ import stat
 from pathlib import Path
 
 from scripts import ci_profile
-from scripts.discovery import (EXCLUDED, MANIFESTS, MAX_DEPTH, check_path, discover, load_inventory,
-                               redirected, tool_configuration_only)
+from scripts.discovery import EXCLUDED, discover, load_inventory, redirected
 from scripts.isolated_tests import excluded_name
 
 
@@ -14,8 +13,7 @@ _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 _DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _MAX_COMPONENTS = 8
 _MAX_ENTRIES = 25_000
-_COMPANIONS = {"requirements.txt": {"requirements.in", "pyproject.toml"},
-               "package-lock.json": {"package.json"}, "pnpm-lock.yaml": {"package.json"},
+_COMPANIONS = {**ci_profile.COMPANIONS,
                "go.mod": {"go.sum"}, "pom.xml": set(), "maven-deps.json": set(), "go-deps.json": set()}
 _PROFILES = {"requirements.txt": {("unittest", "python_unittest_import"), ("pytest", "python_pytest_pin")},
              "package-lock.json": {("node:test", "npm_node_test_import")},
@@ -29,17 +27,6 @@ _SCANS = {
     "maven-deps.json": ("maven-tree", {"maven_tree_coverage_not_verified"}),
     "go-deps.json": ("go-list", set()),
 }
-# Some workspace and package-manager inputs are not themselves inventories.
-# Inspect names only, never load a manager's configuration or run a build.
-_MARKERS = ({name.casefold() for name in MANIFESTS} | set(_COMPANIONS) | ci_profile._CONFIG | {
-    "go.work", "go.work.sum", "lerna.json", "nx.json", "rush.json", "workspace.json", "turbo.json",
-    ".yarnrc", ".yarnrc.yml",
-    "npm-shrinkwrap.json", "bunfig.toml", "deno.json", "deno.jsonc",
-    "setup.py", "setup.cfg", "uv.toml", "tox.ini", "pixi.toml", "environment.yml", "environment.yaml",
-    "packages.lock.json", "packages.config", "settings.gradle", "settings.gradle.kts",
-})
-_REQUIREMENTS = re.compile(r"(?:requirements|constraints)(?:[-_.].+)?\.(?:txt|in|pip)")
-_PYLOCK = re.compile(r"pylock(?:\..+)?\.toml")
 
 
 def valid_path(value) -> bool:
@@ -82,49 +69,7 @@ def _audit(root, skip, projects, prefixes):
     accepted = {"pyproject.toml"}
     for component, lock in projects.items():
         accepted.update(component + "/" + filename for filename in _COMPANIONS[lock] | {lock})
-    markers = _MARKERS
-    if any(name in _SCANS for name in projects.values()):
-        markers = markers | {".mvn", ".mvnrc", "settings.xml", "maven.config"}
-    pending = [root]
-    github = root / ".github"
-    visited = 0
-    while pending:
-        folder = pending.pop()
-        check_path(folder)
-        if len(folder.relative_to(root).parts) > MAX_DEPTH:
-            return "component_limit"
-        with os.scandir(folder) as listing:
-            for entry in listing:
-                path = folder / entry.name
-                if path in skip:
-                    continue
-                # Creating .github/workflows must not change this budget.
-                if path != github:
-                    visited += 1
-                if visited > _MAX_ENTRIES:
-                    return "component_limit"
-                if entry.name in EXCLUDED:
-                    continue
-                relative = path.relative_to(root).as_posix()
-                if prefixes.get(relative.casefold(), relative) != relative:
-                    return "ambiguous_component_path"
-                info = entry.stat(follow_symlinks=False)
-                if redirected(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                    return "unsafe_project"
-                key = entry.name.casefold()
-                if (key in markers or ci_profile.pnpm_setting(key)
-                        or _REQUIREMENTS.fullmatch(key) or _PYLOCK.fullmatch(key)
-                        or key.endswith((".lock", ".lockb", ".lockfile", ".csproj", ".fsproj", ".vbproj"))):
-                    # Windows DirEntry.stat can omit the link count.
-                    current = path.lstat()
-                    if (relative not in accepted or redirected(current) or not stat.S_ISREG(current.st_mode)
-                            or current.st_nlink != 1):
-                        return "unsupported_project"
-                    if relative == "pyproject.toml" and not tool_configuration_only(path):
-                        return "unsupported_project"
-                if stat.S_ISDIR(info.st_mode):
-                    pending.append(path)
-    return None
+    return ci_profile.audit_layout(root, skip, accepted, prefixes, max_entries=_MAX_ENTRIES)
 
 
 def _scan_input(path):

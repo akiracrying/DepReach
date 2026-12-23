@@ -78,7 +78,14 @@ for up to eight Python, npm or pnpm projects. For a single-project
 [pnpm v9 lock](docs/AUTOFIX.md#frozen-pnpm-installs-in-the-node-checker), the job also downloads
 the pinned pnpm CLI from the npm registry and tests both frozen installs.
 With multiple services, open the `depreach-fleet-…` artifact to see findings,
-test outcomes and missing reports together. Ambiguous layouts get a read-only workflow.
+test outcomes and missing reports together. The same dashboard can include
+independent read-only Maven and Go services. Ambiguous layouts get a read-only workflow.
+
+Already have a trusted scheduled job for a single Python or Node project?
+Use [the Action's `autofix` input](docs/CI.md#choose-a-checker-at-run-time)
+to detect its package manager and tests on each run. With an explicit
+GitHub token the job can open a draft after isolated checks. Pull requests
+stay read-only. For C# projects see [offline NuGet patch updates](docs/AUTOFIX.md#nuget-patch-updates-for-net-8).
 
 Add `--ai-preview` to include an [offline explanation preview](docs/AI_REVIEW.md#explanations-in-github-actions)
 in the job artifact. Open `ai-review.html` to see the evidence, then

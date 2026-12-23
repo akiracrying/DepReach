@@ -255,6 +255,33 @@ Use a fresh output directory and add `--apply` when ready to write.
 With `--verify-go` the default checker image is fixed. Omit that flag
 to use an operator-provided `--verify-image` instead.
 
+For a project with **only public dependencies**, you can replace the
+local proxy and receipt paths with an explicit download permission.
+Use the same pinned image, a Linux amd64 worker and a local Docker daemon.
+
+```sh
+depreach ci /work/app --allow-go --verify-go \
+  --advisories /trusted/osv.json -o /reports/checked
+```
+
+This sends the selected module names and versions, including indirect
+dependencies and one candidate, to the [public Go proxy and checksum
+service](https://go.dev/ref/mod#authenticating). Do not use this flag for
+private modules. The downloader ignores local proxy and privacy settings.
+Advisory lookup is configured separately. `--offline` and `--allow-go`
+are mutually exclusive.
+
+With one eligible candidate, a separate container runs
+[`go mod download -json`](https://go.dev/ref/mod#go-mod-download) on
+exact coordinates only. The container has network access, no mounted
+checkout, no host cache and no registry credentials. Neither the root
+module nor historical checksums alone add download requests. All original
+modules need both checksums in `go.sum`. The CLI checks the returned
+release set and bytes, stores only a count and a digest of the filtered
+receipts in the summary, and removes its temporary files after the run.
+Failure to fetch or verify a release blocks the change. There is no
+fallback to version control or a direct download from the module host.
+
 For each project snapshot DepReach creates a separate
 [file proxy](https://go.dev/ref/mod#file-proxy) from the verified bytes.
 The read-only mount contains just the selected versions, generated

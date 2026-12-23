@@ -517,7 +517,7 @@ def _run(args, root, output):
             if inputs != [root / "pom.xml"] or report["skipped"]:
                 raise ValueError("A Maven update requires a single root project")
             args.paired_update = Update(args, root, output)
-        if args.go_proxy:
+        if args.go_proxy or args.allow_go:
             from scripts.go_fix import Update
             stage = "go_inputs"
             if inputs != [root / "go.mod"] or report["skipped"]:
@@ -925,6 +925,9 @@ def main(argv=None):
     parser.add_argument("--uv-binary", type=Path, help="Absolute path to a trusted uv executable for offline resolution")
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
+    parser.add_argument("--allow-go", action="store_true",
+                        help="With --verify-go, send selected Go module names and versions to the public Go proxy "
+                             "and checksum service in a separate container. Use only for public dependencies.")
     parser.add_argument("--go-releases", type=Path, help="Absolute path to trusted go mod download -json receipts")
     parser.add_argument("--nuget-feed", type=Path, help="Absolute path to a separate local NuGet archive directory")
     parser.add_argument("--nuget-releases", type=Path, help="Absolute path to trusted NuGet SHA-512 release records")
@@ -949,7 +952,7 @@ def main(argv=None):
     profiles.add_argument("--verify-node", action="store_true",
                           help="Run node:test in a local Node 24 Docker image for a root npm v3 or pnpm v9 lock")
     profiles.add_argument("--verify-go", action="store_true",
-                          help="Run go test in a pinned offline Docker image with --go-proxy and --go-releases")
+                          help="Run go test in a pinned offline Docker image with local inputs or --allow-go")
     parser.add_argument("--download-npm-archives", action="store_true",
                         help="Allow verified downloads from registry.npmjs.org including the CLI for pnpm checks")
     wheels = parser.add_mutually_exclusive_group()
@@ -992,8 +995,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.verify_go:
         from scripts.isolated_tests import GO_IMAGE
-        if not (args.go_proxy and args.go_releases):
-            parser.error("--verify-go needs both --go-proxy and --go-releases")
+        if not (args.go_proxy and args.go_releases) and not args.allow_go:
+            parser.error("--verify-go needs --go-proxy and --go-releases, or --allow-go")
         if args.verify_image is not None and args.verify_image != GO_IMAGE:
             parser.error("--verify-go requires the exact built-in Go image")
         args.verify_image = GO_IMAGE
@@ -1011,7 +1014,7 @@ def main(argv=None):
         nuget_fix.validate(parser, args)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
-    if args.go_proxy or args.go_releases:
+    if args.go_proxy or args.go_releases or args.allow_go:
         from scripts import go_fix
         if args.output is None:
             args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
@@ -1110,7 +1113,8 @@ def main(argv=None):
     elif args.scan_directory is not None:
         args.project_directory = args.scan_directory
         _scope_root(parser, args)
-    if (args.apply or args.verify_image) and not (args.go_proxy or args.nuget_feed or args.maven_repo or args.mitigation_rule
+    if (args.apply or args.verify_image) and not (args.go_proxy or args.allow_go or args.nuget_feed or args.maven_repo
+                                                 or args.mitigation_rule
                                                  or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")
@@ -1131,6 +1135,15 @@ def main(argv=None):
         output = (args.output or (Path.cwd() / ".depreach-ci" / uuid.uuid4().hex)).absolute()
         check_path(output, allow_missing=True)
         output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        if args.allow_go:
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory(prefix="depreach-modules-") as directory:
+                work = Path(directory).absolute()
+                check_path(work)
+                if any(work.resolve().is_relative_to(p.resolve()) for p in (root, output)):
+                    raise ValueError("Go downloads require an external temporary directory")
+                args.download_directory = work
+                return _run(args, root, output)
         return _run(args, root, output)
     except (ValueError, OSError) as exc:
         print(f"DepReach could not write a new CI artifact directory ({type(exc).__name__})", file=sys.stderr)

@@ -98,7 +98,7 @@ _RUNTIME_FILES = {
     "scripts/nuget_contract.py", "scripts/nuget_packages.py", "scripts/nuget_fix.py", "scripts/paired_update.py",
     "scripts/fleet.py", "scripts/fleet_sources.py", "scripts/fleet_html.py",
     "scripts/pnpm_fix.py", "scripts/pnpm_changes.py", "scripts/pnpm_ci.py", "scripts/pnpm_lock.py",
-    "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",
+    "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/watch_setup.py", "scripts/export_inventory.py",
     "scripts/action_pin.py", "scripts/ci_components.py", "scripts/action_explain.py", "scripts/explain_html.py",
     "scripts/action_autofix.py", "scripts/evidence_bundle.py", "scripts/action_watch.py",
     "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",

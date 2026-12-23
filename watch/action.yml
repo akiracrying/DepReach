@@ -53,6 +53,9 @@ outputs:
   artifact-name:
     description: Artifact name for a completed recheck.
     value: ${{ steps.watch.outputs.artifact }}
+  artifact-id:
+    description: Numeric ID returned by a successful upload. Empty if no report was stored.
+    value: ${{ steps.upload.outputs.artifact-id }}
   events:
     description: Total number of changes in a completed recheck.
     value: ${{ steps.watch.outputs.events }}
@@ -157,6 +160,7 @@ runs:
             print(f"status={status}", f"events={events}", f"unconfirmed={unconfirmed}",
                   f"report={directory}", f"artifact={artifact}", sep="\n", file=output)
     - name: Save the rechecked inventory and report
+      id: upload
       if: always() && steps.watch.outputs.report != ''
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       with:

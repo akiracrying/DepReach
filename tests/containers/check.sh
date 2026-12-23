@@ -4,6 +4,29 @@ test -w .
 test ! -e .env
 test ! -e stamp
 touch stamp
+if test -f Sample.csproj || test -f nuget-contract.txt; then
+    test ! -w /input
+    test ! -e /input/.env
+    for file in Sample.csproj packages.lock.json nuget-contract.txt; do
+        test -f "/input/$file"
+        test ! -w "/input/$file"
+        cmp "$file" "/input/$file"
+    done
+    read -r old_project old_lock new_project new_lock mode < nuget-contract.txt
+    project="$(sha256sum Sample.csproj)"
+    lock="$(sha256sum packages.lock.json)"
+    # Accept only one of the two complete pairs, never a partial edit.
+    case "${project%% *}/${lock%% *}" in
+        "$old_project/$old_lock") exit 0 ;;
+        "$new_project/$new_lock")
+            if test "$mode" = reject; then
+                exit 45
+            fi
+            test "$mode" = accept
+            exit 0 ;;
+        *) exit 1 ;;
+    esac
+fi
 if test -f go.mod || test -f go-contract.txt; then
     test -f /input/go.mod
     test ! -w /input/go.mod

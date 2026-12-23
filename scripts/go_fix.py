@@ -6,6 +6,7 @@ from packageurl import PackageURL
 from scripts import go_artifacts, go_contract
 from scripts.discovery import check_path, declaration_bytes
 from scripts.go_releases import GoReleases
+from scripts.paired_update import PairedUpdate
 from scripts.scan_summary import write_json
 
 
@@ -57,8 +58,11 @@ def validate(parser, args):
         parser.error("Use absolute paths to a separate Go proxy and download receipts outside the project")
 
 
-class Update:
+class Update(PairedUpdate):
     """Hold the exact two-file edit through verification, independent of report files."""
+
+    ecosystem = "golang"
+    prefix = "go"
 
     def __init__(self, args, root, output):
         self.args = args
@@ -140,23 +144,3 @@ class Update:
                     and self._compute(fresh) == (self.proposals, self.proof))
         except (ValueError, OSError, RuntimeError, KeyError):
             return False
-
-    def block(self, reason):
-        self.evidence.update(status="blocked", reason=reason, apply_eligible=False)
-        for item in self.evidence["actions"]:
-            item.update(status="blocked", reasons=[reason])
-
-    def record(self, report, proposals):
-        status = report["verification"]
-        self.evidence["project_tests"] = status
-        if status != "passed":
-            self.block("go_project_tests_" + status)
-        elif not self.confirm(report, proposals):
-            self.block("go_inputs_changed")
-        else:
-            self.evidence["apply_eligible"] = True
-        self.save(report)
-
-    def save(self, report):
-        report["projects"][0]["update"] = self.evidence["status"]
-        write_json(self.file, self.evidence)

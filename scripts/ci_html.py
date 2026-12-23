@@ -234,6 +234,17 @@ def _proposal(evidence, eligible):
                          'pnpm 11.25.0 in isolated Node containers.</p>')
         else:
             parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
+    elif evidence.get("verification") == "verified_nuget_archives":
+        pin = ("Promote a transitive package to an exact direct reference"
+               if evidence.get("strategy") == "nuget_transitive_pin" else "Update an exact direct reference")
+        parts.append(f'<p>NuGet · {pin} in <code>{_text(evidence.get("project"))}</code> and refresh '
+                     '<code>packages.lock.json</code>.</p>'
+                     f'<p>Verified SHA-512 archives for {_text(evidence.get("packages_checked"))} installed '
+                     f'packages and the candidate. Parent constraints checked · {_text(evidence.get("incoming_requirements"))}. '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if not eligible:
+            parts.append('<p>Check locked restores and tests in a trusted <code>--verify-image</code> '
+                         'before applying both files.</p>')
     elif evidence.get("verification") == "verified_go_artifacts":
         checks = evidence.get("module_checks", {})
         parts.append(f'<p>Verified Go archives and module files · {_text(evidence.get("archives_checked"))} releases. '
@@ -266,7 +277,7 @@ def _proposal(evidence, eligible):
         elif action.get("status") == "proposed" and (
                 evidence.get("transitive_resolution") in ("uv_offline", "closed_go_requirements")
                 or evidence.get("status") == "requires_wheel_validation"
-                or evidence.get("strategy") == "pnpm_frozen_graph"):
+                or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin")):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

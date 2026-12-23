@@ -32,6 +32,69 @@ modifies project files nor proves compatibility. Review the direct
 dependency, resolve in a trusted build, run tests, refresh the export
 and rescan. The risk remains open until reassessed.
 
+## NuGet patch updates for .NET 8
+
+The explicit NuGet updater handles one C# project with a single
+`packages.lock.json`. Start with a clean copy of the project. Keep the
+trusted release manifest, archive directory and advisory snapshot separate
+from it. Use absolute paths to the manifest and archive directory.
+
+```sh
+depreach ci ./app --offline --advisories "$OSV" \
+  --nuget-feed "$APPROVED_FEED" --nuget-releases "$APPROVED_MANIFEST" \
+  -o reports/nuget-preview
+```
+
+The UTF-8 release manifest has `schema_version` 1 and a `packages` array.
+Include a record for each installed archive and the candidate. A record
+contains only `id`, `version`, `listed` set to `true` and `sha512`,
+the canonical base64 SHA-512 digest of the original `.nupkg` bytes.
+Use digests from an independent release approval process. Hashes computed
+from an untrusted feed alone cannot establish publisher identity.
+The directory must contain exactly the listed archives named like
+`sample.codec.1.2.4.nupkg` with lowercase package IDs.
+
+The supported layout has a single root `Microsoft.NET.Sdk` project,
+one property group targeting `net8.0` and a single item group of simple
+`PackageReference` entries. The v1 lock must contain one connected graph
+of up to 63 direct and transitive packages. Shared MSBuild configuration,
+project references, other build targets, multiple projects, central
+version management and extra inventories such as a prior restore export
+are outside this update mode. Use a separate input for export analysis.
+
+Only a patch increase within the same major and minor is supported.
+DepReach checks the lock against the manifest and package metadata.
+The candidate must keep the same child dependencies and satisfy every
+parent range. A direct reference becomes an
+[exact pin](https://learn.microsoft.com/en-us/nuget/concepts/package-versioning#version-ranges)
+such as `[1.2.4]`. For a transitive package DepReach adds that reference
+and promotes the corresponding lock entry to `Direct`. This can change
+[future resolution](https://learn.microsoft.com/en-us/nuget/concepts/dependency-resolution#direct-dependency-wins).
+Review the pin when updating its parents.
+
+The feed reader accepts a limited unsigned package layout with metadata,
+one dependency group for `net8.0` or no dependencies, and files under
+`lib/net8.0` limited to DLLs or an empty `_._` placeholder. Assemblies
+are treated as bytes. Custom targets, scripts, analyzers and native code
+layouts are unsupported. Limits include 64 records, a 256 KiB manifest,
+16 MiB per archive, 32 MiB expanded per archive, 128 files per package
+and 128 MiB total in each form.
+
+Review `project-0001/proposal.json` and `proposed-sbom.json`.
+The preview reparses both proposed files and rescans the complete
+set of locked packages. A successful rescan does not prove that the SDK
+can restore the pair. Coverage still describes the original inventory.
+To allow writes, repeat the command with a fresh output directory,
+`--verify-image "$CHECKER" --apply` and a disposable checkout.
+Provide a trusted, digest-pinned checker with both approved package sets
+already available. It must run [a locked restore](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-restore)
+and your project tests on both snapshots. The custom checker has no
+network or host feed mount. DepReach checks its outcome and input hashes.
+It cannot establish which tests a custom checker ran. A changed input,
+failed check or write error blocks the update or triggers rollback.
+Run a fresh scan after applying. GitHub draft delivery is unavailable
+in this mode.
+
 ## Go module update plans
 
 For `go.mod` and a [captured package list](CI.md#go-package-imports),

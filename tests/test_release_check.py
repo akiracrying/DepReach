@@ -27,6 +27,7 @@ METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
     "action_pin", "build_paths", "build_diff", "mitigations", "release_check", "pnpm_lock",
     "python_graph", "python_environment",
+    "nuget_contract", "nuget_packages", "nuget_fix", "paired_update",
     "analysis_session", "bom", "cache", "composition_analysis", "dependency_sources", "detect_type", "reachability",
     "ci_data", "ci_diff", "ci_html", "scan_summary", "html_report", "sarif_report", "reachability_result",
     "discovery", "inventory", "polyglot", "python_locks", "remediation", "package_metadata", "update_db",

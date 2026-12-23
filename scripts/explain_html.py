@@ -82,6 +82,8 @@ _FACTS = {
     "unchanged_requirements": ("Unchanged npm requirements", "child_count installation_count"),
     "pnpm_graph": ("Verified pnpm graph", "incoming_requirements unchanged_children archives_verified frozen_install_verified"),
     "wheel_hashes": ("Declared wheel hashes", "update_includes_hash hashes_verified"),
+    "nuget_pin": ("NuGet package pin", "promoted_to_direct explicit_pin incoming_requirements "
+                  "packages_checked archives_verified"),
     "lock_change": ("npm lock change", "kind version_relation"),
     "comparison": ("Comparison", "coverage project_gap_count compared added removed"),
     "supply_policy": ("Supply chain policy", "enabled triggered"),

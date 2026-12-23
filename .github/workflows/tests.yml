@@ -27,6 +27,13 @@ jobs:
         with:
           node-version: '22'
       - run: pip install -e '.[dev,node]'
+      - name: Compare Bun dependency paths in an offline read-only checkout
+        if: matrix.python == '3.11'
+        env:
+          DEPREACH_BUN_IMAGE: docker.io/oven/bun@sha256:50317d83cd5a5ae1d8b35b3379c69f57ce1a0dbf4def91f0965653d767851834
+        run: |
+          docker pull "$DEPREACH_BUN_IMAGE"
+          python -m pytest tests/test_bun_image.py -q -rs
       - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
@@ -153,13 +160,6 @@ jobs:
           export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$NODE_IMAGE")"
           test -n "$DEPREACH_NODE_SMOKE_IMAGE"
           python -m pytest tests/test_node_checker_smoke.py tests/test_npm_stable_smoke.py -q -rs
-      - name: Compare Bun dependency paths in an offline read-only checkout
-        if: matrix.python == '3.11'
-        env:
-          DEPREACH_BUN_IMAGE: docker.io/oven/bun@sha256:50317d83cd5a5ae1d8b35b3379c69f57ce1a0dbf4def91f0965653d767851834
-        run: |
-          docker pull "$DEPREACH_BUN_IMAGE"
-          python -m pytest tests/test_bun_image.py -q -rs
       - name: Check the CLI image with a read-only offline checkout
         if: matrix.python == '3.11'
         run: |

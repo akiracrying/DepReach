@@ -109,6 +109,9 @@ def _preflight(args):
         if "gomod" in providers:
             hints.append("Go module requirements are lower bounds. For import paths, scan a separate "
                          "go-deps.json from go list -deps -json in your trusted build.")
+        if "bun" in providers:
+            hints.append("Keep bun.lock and package.json together. The lock describes registry versions. "
+                         "The installed Bun tree and platform selection remain unverified.")
         if any("composer_root_requirements_unknown" in p.get("reasons", []) for p in projects):
             hints.append("Keep composer.json with its matching composer.lock. Check content-hash and "
                          "the supported version constraints before relying on dependency paths.")

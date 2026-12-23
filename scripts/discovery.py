@@ -17,13 +17,13 @@ EXCLUDED = frozenset({".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox", "_
                       "node_modules", "vendor", "target", "dist", "build", ".depreach-ci"})
 PYTHON = {"uv.lock", "poetry.lock", "Pipfile.lock"}
 NPM = {"npm-shrinkwrap.json", "package-lock.json"}
-MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
+MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock", "bun.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
              "requirements.in": {"requirements.txt"},
              "Cargo.toml": {"Cargo.lock"}, "Pipfile": {"Pipfile.lock"},
              "composer.json": {"composer.lock"}, "Gemfile": {"Gemfile.lock"},
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
              "go.sum": {"go.mod"},
-             "bun.lock": set(), "bun.lockb": set(),
+             "bun.lockb": set(),
              "mix.lock": set(), "pubspec.yaml": {"pubspec.lock"}, "Package.swift": {"Package.resolved"}}
 MAX_FILES = 250000
 MAX_INPUTS = 500
@@ -45,6 +45,15 @@ def check_path(path, *, allow_missing=False):
             break
 
 
+def _entry_present(path):
+    """A dangling declaration still makes ownership of the manifest ambiguous."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _reader(name):
     if name == "pip-inspect.json":
         return "environment"
@@ -54,6 +63,8 @@ def _reader(name):
         return "pnpm"
     if name == "yarn.lock":
         return "yarn"
+    if name == "bun.lock":
+        return "bun"
     if name in NPM:
         return "npm"
     if name in PYTHON or re.fullmatch(r"requirements(?:-.+)?\.txt", name):
@@ -250,6 +261,8 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
             if file.exists() and (not file.is_file() or file.stat().st_size > 32 * 1024 * 1024):
                 raise ValueError("Invalid npm input")
         inv = read_npm_inventory(path.parent, omit_dev=not include_dev, target_os=target_os, target_cpu=target_cpu)
+        if any(_entry_present(path.parent / lock) for lock in ("bun.lock", "bun.lockb")):
+            inv["issues"].append({"reason": "bun_lock_conflict"})
         inv["issues"].extend(validate_lock(inv, node_version=node_version, libc=libc))
         inv["tree_complete"] = not inv["issues"]
         inv["version_range_validation"] = "checked_supported_ranges"
@@ -311,6 +324,9 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
     elif reader == "yarn":
         from scripts.yarn_lock import read_yarn_lock
         bom = read_yarn_lock(path, include_dev=include_dev)
+    elif reader == "bun":
+        from scripts.bun_lock import read_bun_lock
+        bom = read_bun_lock(path, include_dev=include_dev)
     elif reader == "xml":
         from scripts.xml_inventory import read_xml_inventory
         bom = read_xml_inventory(path, include_dev=include_dev)

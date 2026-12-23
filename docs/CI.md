@@ -263,6 +263,13 @@ Add `--ai-preview` when generating GitHub workflows. DepReach includes
 exit code 0, 1 or 3. If you also use `--fail-on-supply-chain`, the PR
 preview explains lockfile changes. Other runs explain update plans.
 This option makes no model requests and adds no provider credentials.
+
+For projects with indirect dependencies, try
+`--ai-preview --ai-scope dependencies`. This selects the
+[dependency path review](AI_REVIEW.md#review-dependency-paths) in read-only
+scan jobs, including PRs with a supply chain gate. It distinguishes several
+affected copies from alternative parents of one copy. When a route is
+unknown the preview keeps it unknown. The gate remains unchanged.
 The [review step](AI_REVIEW.md#explanations-in-github-actions) reports
 its own `ai-status`. A provider failure cannot turn a failed policy green.
 Set `ai-scope: reachability` alongside `reviewed-evidence` and `ai-mode: preview`

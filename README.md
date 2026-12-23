@@ -103,6 +103,9 @@ independent read-only Maven, Go, Rust, PHP, Ruby and .NET services.
 With two to eight of these services alone, `--autopilot` generates a
 read-only overview. Its daily monitor also flags new, changed and withdrawn
 fix hints so you can revisit a risk even when the checkout has not changed.
+Add [`--ai-preview --ai-scope dependencies`](docs/AI_REVIEW.md#review-dependency-paths)
+to preview a review of direct, transitive and unknown paths without sending
+anything to a model.
 Ambiguous layouts keep only
 the read-only workflows. The command does not activate a schedule or open a PR.
 

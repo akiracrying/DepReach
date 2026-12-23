@@ -1,0 +1,115 @@
+"""Expand one trusted, external review descriptor into the existing CI options."""
+import os
+from pathlib import Path
+import re
+import stat
+
+from scripts.discovery import check_path, redirected
+from scripts.review_catalog import read_catalog
+
+
+_LIMIT = 64 * 1024
+_FIELDS = {"schema_version", "ecosystem", "targets", "archives", "entrypoints"}
+_SEGMENT = re.compile(r"[A-Za-z0-9._-]{1,120}")
+_DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", re.I)
+_ERROR = "Invalid reviewed evidence bundle"
+
+
+def _require(condition):
+    if not condition:
+        raise ValueError(_ERROR)
+
+
+def _segment(name):
+    return (_SEGMENT.fullmatch(name) and not name.endswith(".")
+            and not _DEVICE.fullmatch(name.split(".", 1)[0]))
+
+
+def _absolute(path):
+    path = Path(path).absolute()
+    _require(str(path).isprintable() and not str(path).startswith(("\\\\", "//"))
+             and all(part != ".." and ":" not in part and "\\" not in part
+                     and not part.endswith((".", " ")) and not _DEVICE.fullmatch(part.split(".", 1)[0])
+                     for part in path.parts[1:]))
+    return path
+
+
+def _external(path, excluded):
+    _require(all(not path.is_relative_to(scope) and not scope.is_relative_to(path) for scope in excluded))
+
+
+def _checked(path, excluded, *, directory=False):
+    """Reject links and overlaps before opening anything under a supplied name."""
+    _external(path, excluded)
+    check_path(path)
+    info = path.lstat()
+    _require(not redirected(info))
+    if directory:
+        _require(stat.S_ISDIR(info.st_mode))
+    else:
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+    real = path.resolve(strict=True)
+    _external(real, excluded)
+    return real
+
+
+def _load(path, root, output):
+    _require(path.is_absolute() and path.suffix == ".json" and _segment(path.name))
+    root, output = _absolute(root), _absolute(output)
+    check_path(root)
+    check_path(output, allow_missing=True)
+    _require(root.is_dir())
+    excluded = (root.resolve(strict=True), output.resolve(strict=False))
+    config = _checked(_absolute(path), excluded)
+    before = config.lstat()
+    data, raw = read_catalog(config, max_bytes=_LIMIT)
+    after = config.lstat()
+    _require(os.path.samestat(before, after) and len(raw) == before.st_size == after.st_size
+             and before.st_mtime_ns == after.st_mtime_ns and after.st_nlink == 1)
+    _require(type(data) is dict and data.keys() in (_FIELDS, _FIELDS | {"coverage"})
+             and type(data["schema_version"]) is int and data["schema_version"] == 1
+             and data["ecosystem"] in ("npm", "pypi")
+             and type(data["entrypoints"]) is list and data["entrypoints"])
+
+    # A common parent may also hold the checkout or a future output directory.
+    # Constrain every resource separately, including the directory itself for
+    # caches and installations. Their contents belong to the existing readers.
+    base = config.parent
+    seen = {config.name.lower()}
+
+    def resource(name, *, directory=False):
+        _require(type(name) is str and 0 < len(name) <= 512 and name.lower() not in seen)
+        parts = name.split("/")
+        _require(len(parts) <= 16 and all(_segment(part) for part in parts))
+        target = _checked(base.joinpath(*parts), excluded, directory=directory)
+        _require(target.relative_to(base).parts == tuple(parts))
+        seen.add(name.lower())
+        return target
+
+    if data["ecosystem"] == "pypi":
+        from scripts.python_reviewed import validate_entries
+        prefix, archives, entries = "python", "python_wheel_cache", "python_entrypoint"
+    else:
+        from scripts.node_entrypoints import validate_entry_files as validate_entries
+        prefix, archives, entries = "npm", "npm_archive_cache", "npm_entry_file"
+    normalized = validate_entries(data["entrypoints"])
+    _require(len(normalized) == len(data["entrypoints"]))
+    result = {
+        prefix + "_reviewed_targets": resource(data["targets"]),
+        archives: resource(data["archives"], directory=True),
+        entries: normalized,
+    }
+    if "coverage" in data:
+        coverage = data["coverage"]
+        _require(type(coverage) is dict and coverage.keys() == {"report", "root"})
+        result[prefix + "_coverage"] = resource(coverage["report"])
+        result[prefix + "_coverage_root"] = resource(coverage["root"], directory=True)
+    return result
+
+
+def load(path: Path, root: Path, output: Path) -> dict:
+    """Resolve paths without reading archives, coverage labels or project entrypoints."""
+    try:
+        return _load(Path(path), root, output)
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError, ImportError):
+        raise ValueError(_ERROR) from None

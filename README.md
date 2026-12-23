@@ -110,6 +110,7 @@ and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run
 
 - **SBOM** — CycloneDX via cyclonedx-py for Python; an additional npm lockfile command preserves installation instances
 - **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`. The [source audit](docs/NPM.md) verifies package bytes, parses JS/TS, resolves supported imports and identifies function targets. `--entry-file main.cjs` traces static call candidates. JS/TS advisory reachability remains unsupported
+- **Evidence in Actions** — Use [one external JSON file](docs/CI.md#attach-reviewed-evidence) to attach a catalog, local archives, entry points and optional test coverage to a read-only scan.
 - **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
 - **Reviewed Python targets** — Trace direct calls through [hash-verified wheels](docs/PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci) from an explicit entry point. Optionally compare [function body lines recorded by tests](docs/PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage). The scan never installs those wheels.
 - **Mobile projects** — Discover Dart, Flutter and Swift locks automatically. The [CI guide](docs/CI.md) covers supported sources and disclosure of repository names when OSV is selected.

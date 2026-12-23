@@ -100,7 +100,7 @@ _RUNTIME_FILES = {
     "scripts/pnpm_fix.py", "scripts/pnpm_changes.py", "scripts/pnpm_ci.py", "scripts/pnpm_lock.py",
     "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/export_inventory.py",
     "scripts/action_pin.py", "scripts/ci_components.py", "scripts/action_explain.py", "scripts/explain_html.py",
-    "scripts/action_autofix.py",
+    "scripts/action_autofix.py", "scripts/evidence_bundle.py",
     "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
     "scripts/hashed_pins.py", "scripts/hashed_fix.py", "scripts/python_fix.py",
     "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",

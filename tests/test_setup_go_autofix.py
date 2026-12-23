@@ -59,7 +59,7 @@ def test_go_downloads_are_limited_to_the_scheduled_or_manual_update_workflow(pro
             assert comparison["with"].get("ai-mode") == ("preview" if ai else None)
         recheck, = [s for s in monitor["jobs"]["monitor"]["steps"] if s.get("uses") == _WATCH]
         assert recheck["with"]["source"] == "osv" and "ai-mode" not in recheck["with"]
-        assert recheck["with"]["fail-on-event"] == "new_advisory,severity_changed,go_import_match"
+        assert recheck["with"]["fail-on-event"] == "new_advisory,severity_changed,fix_hints_changed,go_import_match"
     else:
         _review(scan, "high", ai=ai)
         _monitor(monitor, "high")

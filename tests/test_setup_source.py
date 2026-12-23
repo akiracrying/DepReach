@@ -49,7 +49,7 @@ def test_source_reaches_only_scan_and_recheck_steps(repo, capsys, flags, expecte
                 assert inputs.pop("source") == "osv"
                 scans += 1
                 if step["uses"] == _WATCH and "--autopilot" in flags:
-                    events = "new_advisory,severity_changed"
+                    events = "new_advisory,severity_changed,fix_hints_changed"
                     assert inputs["fail-on-event"] == events + ",go_import_match"
                     inputs["fail-on-event"] = events
     assert scans == expected

@@ -224,7 +224,7 @@ def apply_updates(proposals):
 def _confirm_component(args):
     if getattr(args, "scan_directory", None):
         from scripts.ci_components import select_components
-        _, scans, _ = select_components(args.workspace)
+        _, scans, _ = select_components(args.workspace, include_read_only=True)
         name = scans.get(args.scan_directory)
         if not name or name != getattr(args, "scan_manifest", name):
             raise ValueError("Selected read-only service changed")
@@ -928,7 +928,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
-    parser.add_argument("--scan-directory", help="Read-only Maven or Go service in a mixed workspace")
+    parser.add_argument("--scan-directory", help="Read-only service in a detected multi-project workspace")
     parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm", "go"),
                         help="Require a matching root checker profile for an automatic GitHub draft")
     parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")

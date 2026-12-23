@@ -199,14 +199,16 @@ them, changes repository settings or starts a schedule during generation.
 | Generated file | When it runs | What to expect |
 |---|---|---|
 | `depreach.yml` | Pull requests and manual dispatch | Read-only. PRs check new findings and additional affected instances against the base checkout. Manual runs check the full inventory. The default threshold is high. |
-| `depreach-watch.yml` | Daily at 05:37 UTC or manually on the default branch | Read-only. A new commit needs a fresh inventory. The initial scan uses the same severity threshold. Later [rechecks](#generate-a-monitor) flag new advisories or changed severity at any level. |
+| `depreach-watch.yml` | Daily at 05:37 UTC or manually on the default branch | Read-only. A new commit needs a fresh inventory. The initial scan uses the same severity threshold. Later [rechecks](#generate-a-monitor) flag new advisories, changed severity and changes to suggested fixes at any level. |
 | `depreach-updates.yml` | Daily at 05:17 UTC or manually on the default branch | Only generated for supported test profiles. Selected jobs can download packages, run isolated tests and propose drafts. Write access is confined to these jobs. No automatic merge. |
+| `depreach-services.yml` | Daily at 05:17 UTC or manually on the default branch | For two to eight [independent read-only services](#independent-services-in-one-repository) with no draft jobs. Creates a report per service and an overview. All jobs use read permissions. |
 
 With `--autopilot --source osv`, every scan and recheck uses OSV and the
 monitor also flags `go_import_match` on a saved [Go build](#go-package-imports).
 
-If no checker applies, the first two workflows still work. Existing files
-with any of the three names block `--write` before the first write, including
+The two daily workflows at 05:17 UTC are mutually exclusive. If neither
+applies, the first two workflows still work. Existing files with any of
+the four names block `--write` before the first write, including
 a previous draft workflow that may still have write access. Files created
 concurrently are never overwritten. An interrupted write can leave a
 partial set. Review any existing automations separately.
@@ -312,6 +314,11 @@ The individual verification jobs retain their own status.
 
 Independent services can join the overview alongside one or more
 Python or Node.js services with supported test profiles.
+When the checkout contains only two to eight eligible read-only services,
+`--autopilot` adds the same overview in `depreach-services.yml`. No job in
+that workflow receives a draft token, checker image or package download
+permissions. PRs still use one repository scan. The separate `--autofix`
+command keeps its original whole-repository scan in this case.
 For example, consider this checkout.
 
 ```text
@@ -1276,7 +1283,7 @@ Repeat `--fail-on-event` to select any combination or use `any` for all events.
 | `advisory_unconfirmed` | Check why the provider lost a previous match |
 | `severity_changed` | Reassess priority after an increase or decrease |
 | `go_import_match` | Review an imported package newly listed by a known Go advisory |
-| `fix_hints_changed` | Review the new set of suggested versions |
+| `fix_hints_changed` | Compare previous and current suggestions. Check for the first candidate, a changed version or a withdrawal. The risk remains open until verified. |
 | `release_metadata_available` | Start a fresh checkout scan and test the proposed version |
 | `mitigation_expired` | Have the owner review the overdue measure |
 

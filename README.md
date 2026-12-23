@@ -100,6 +100,9 @@ the pinned pnpm CLI from the npm registry and tests both frozen installs.
 With multiple services, open the `depreach-fleet-…` artifact to see findings,
 test outcomes and missing reports together. The same dashboard can include
 independent read-only Maven, Go, Rust, PHP, Ruby and .NET services.
+With two to eight of these services alone, `--autopilot` generates a
+read-only overview. Its daily monitor also flags new, changed and withdrawn
+fix hints so you can revisit a risk even when the checkout has not changed.
 Ambiguous layouts keep only
 the read-only workflows. The command does not activate a schedule or open a PR.
 

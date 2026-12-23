@@ -69,6 +69,8 @@ input{flex:1;min-width:180px}input:focus,select:focus,summary:focus-visible{outl
 .watch-event,.unconfirmed-finding{display:grid;grid-template-columns:1fr 1.4fr;gap:12px}
 .watch-event code,.unconfirmed-finding code{display:block}
 .watch-event strong{color:var(--teal)}.watch-event[data-kind="mitigation_expired"] strong{color:#925315}
+.hint-versions{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:6px 0}
+.hint-versions dt{font-size:13px;color:var(--muted)}.hint-versions dd{min-width:0;margin:0}
 #watch-scope{max-width:84ch;margin-top:8px}#watch-unconfirmed .panel{border-left:4px solid #d3923e}
 footer{padding:25px 0;font-size:13px;color:var(--muted)}[hidden]{display:none}
 @media(max-width:640px){.stats{grid-template-columns:1fr 1fr}.stats div{padding:12px}
@@ -598,15 +600,46 @@ def _watch_hints(values):
     return ", ".join(_text(value, 80) for value in values[:5]) + ("…" if len(values) > 5 else "")
 
 
+def _hint_versions(values):
+    """Keep versions whole. A clipped suffix could identify a different release."""
+    if not values:
+        return "<small>None listed</small>"
+    entries = []
+    budget = 64 * 1024
+    for version in islice(values, 128):
+        if len(version) > 8192:
+            break
+        entry = f"<code>{html.escape(version)}</code>"
+        budget -= len(entry.encode("utf-8"))
+        if budget < 0:
+            break
+        entries.append(entry)
+    if len(entries) < len(values):
+        entries.append(f"<small>Showing {len(entries)} of {len(values)} hints. See watch.json.</small>")
+    return "".join(entries)
+
+
 def _change(event, matched=()):
     kind = event["kind"] if event["kind"] in WATCH_LABELS else "other"
     label = WATCH_LABELS.get(kind, "Other change")
+    marker = '<small class="tag">Policy match</small>' if kind in matched else ""
     if kind == "severity_changed":
         detail = f'{_tag(event["previous_severity"])} → {_tag(event["severity"])}'
     elif kind == "go_import_match":
         detail = f'Matching packages · {_text(event["previous_import_count"])} → {_text(event["import_count"])}'
     elif kind == "fix_hints_changed":
-        detail = f'{_watch_hints(event["previous_fix_hints"])} → {_watch_hints(event["fix_hints"])}'
+        previous, current = event["previous_fix_hints"], event["fix_hints"]
+        if not previous:
+            title = "First fix hint reported" if len(current) == 1 else "First fix hints reported"
+        elif not current:
+            title = "Fix hints no longer listed"
+        else:
+            title = "Suggested fix versions changed"
+        return (f'<article class="row watch-event" data-kind="{kind}" aria-label="{label}">'
+                f'<div><strong>{title}</strong>{marker}<dl class="hint-versions">'
+                f'<dt>Previous</dt><dd>{_hint_versions(previous)}</dd>'
+                f'<dt>Current</dt><dd>{_hint_versions(current)}</dd></dl>'
+                f'<small>Fix hints are unverified. The risk remains open.</small></div>{_watch_identity(event)}</article>')
     elif kind == "release_metadata_available":
         detail = f'<code>{_text(event["target_purl"])}</code>Test this version on a fresh checkout.'
     elif kind == "mitigation_expired":
@@ -617,7 +650,6 @@ def _change(event, matched=()):
         detail = "Advisory hint · " + _watch_hints(event["fix_hints"])
     else:
         detail = "See watch.json for details."
-    marker = '<small class="tag">Policy match</small>' if kind in matched else ""
     return (f'<article class="row watch-event" data-kind="{kind}"><div><strong>{label}</strong>{marker}'
             f'<p>{detail}</p></div>{_watch_identity(event)}</article>')
 

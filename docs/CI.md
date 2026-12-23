@@ -850,7 +850,18 @@ An editable or URL-based distribution is not assigned a PyPI identity.
 The inventory includes all recorded distributions even with `--omit-dev`.
 The scanner cannot establish the exact build scope, registry origin or
 requested extras. Review those gaps before using the results. A separate
-`--pip-inspect FILE` option accepts a saved report for sanitized export.
+`--pip-inspect FILE` option accepts a saved pip inspect v1 report with any
+`.json` filename. Automatic discovery still requires `pip-inspect.json`.
+
+```bash
+depreach inventory --pip-inspect /trusted/build/runtime.json -o evidence/runtime.cdx.json
+```
+
+The CLI counts all components and separately reports how many have a
+package URL (PURL). A local wheel can have a recorded name and version
+without a confirmed PyPI identity. Such components remain in the SBOM.
+An export with no PURLs returns 3. Exit 0 means at least one component
+has a PURL. Check coverage before relying on advisory results.
 
 ## Data providers
 

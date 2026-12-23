@@ -1,10 +1,12 @@
 """Check installed metadata and Yarn through discovery, findings, export and recheck."""
+import hashlib
 import json
 import sys
 
 import pytest
 
 from scripts import ci, export_inventory, watch
+from scripts.python_environment import read_environment
 from tests.test_ci import advisory, read, write
 from tests.test_python_environment import inspect_report, distribution, package, SECRET, URL, TARGET
 
@@ -67,6 +69,73 @@ def test_inventory_does_not_write_to_imported_environment(tmp_path):
     with pytest.raises(SystemExit) as exc:
         export_inventory.main(["--site-packages", str(tmp_path), "-o", str(tmp_path / "unsafe.cdx.json")])
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("filename", ["installed.json", "My project snapshot.v1.json"])
+def test_arbitrary_inspect_filename_requires_explicit_export(tmp_path, filename, capsys):
+    root = tmp_path / "source"
+    root.mkdir()
+    app = package("root", requires=["demo>=1"], requested=True)
+    app["direct_url"] = {"url": URL, "dir_info": {"editable": True}}
+    source = inspect_report(root, app, package("demo", "1.0")).rename(root / filename)
+    before = source.read_bytes()
+    with pytest.raises(ValueError):
+        read_environment(source, python_version=TARGET)
+    target = tmp_path / "export" / "installed.cdx.json"
+    assert export_inventory.main(["--pip-inspect", str(source), "--python-version", TARGET,
+                                  "-o", str(target)]) == 0
+    assert capsys.readouterr() == ("DepReach inventory | 2 components | 1 with PURL | 1 without PURL | partial\n", "")
+    assert source.read_bytes() == before
+    assert SECRET.encode() not in target.read_bytes() and filename.encode() not in target.read_bytes()
+    bom = read(target)
+    assert {c["name"]: c.get("purl") for c in bom["components"]} == {"root": None, "demo": "pkg:pypi/demo@1.0"}
+    metadata = {p["name"]: p["value"] for p in bom["metadata"]["properties"]}
+    assert metadata["depreach:provider"] == "pip-inspect"
+    assert metadata["depreach:input_sha256"] == hashlib.sha256(before).hexdigest()
+
+    # This same snapshot contains an advisory match. Ordinary discovery must ignore it.
+    (root / "requirements.txt").write_bytes(b"other==1.0\n")
+    _, summary, rows = _scan(root, write(tmp_path / "advisories.json", [advisory()]), "report")
+    assert [p["manifest"] for p in summary["projects"]] == ["requirements.txt"]
+    assert not rows and not summary["skipped"]
+
+
+def test_explicit_report_with_only_direct_url_is_exported_without_purl(tmp_path, capsys):
+    app = package("demo", "1.0", requested=True)
+    app["direct_url"] = {"url": URL, "archive_info": {}}
+    source = inspect_report(tmp_path, app).rename(tmp_path / "direct source.json")
+    target = tmp_path / "direct.cdx.json"
+    assert export_inventory.main(["--pip-inspect", str(source), "-o", str(target)]) == 3
+    out, err = capsys.readouterr()
+    assert not err and "0 with PURL | 1 without PURL | partial" in out
+    component, = read(target)["components"]
+    assert component["name"] == "demo" and not component.get("purl")
+    assert SECRET not in out and SECRET.encode() not in target.read_bytes()
+
+
+@pytest.mark.parametrize("data", [b"{", b'{"version":"2","installed":[]}', b'{"version":"1","installed":{}}'])
+def test_explicit_report_rejects_bad_data_without_creating_export(tmp_path, data, capsys):
+    source = tmp_path / f"{SECRET}.json"
+    source.write_bytes(data)
+    target = tmp_path / "invalid.cdx.json"
+    assert export_inventory.main(["--pip-inspect", str(source), "-o", str(target)]) == 4
+    out, err = capsys.readouterr()
+    assert not out and err and SECRET not in err and str(tmp_path) not in err
+    assert not target.exists() and source.read_bytes() == data
+
+
+@pytest.mark.parametrize("kind", ["wrong_suffix", "directory"])
+def test_explicit_report_requires_a_json_file(tmp_path, kind):
+    if kind == "directory":
+        source = tmp_path / "directory.json"
+        source.mkdir()
+        inspect_report(source, package("demo"))
+    else:
+        source = inspect_report(tmp_path, package("demo")).rename(tmp_path / "snapshot.json.txt")
+    target = tmp_path / "invalid.cdx.json"
+    with pytest.raises(SystemExit) as exc:
+        export_inventory.main(["--pip-inspect", str(source), "-o", str(target)])
+    assert exc.value.code == 2 and not target.exists()
 
 
 def test_python_epoch_survives_export_and_watch(tmp_path):

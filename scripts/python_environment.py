@@ -127,8 +127,6 @@ def _invalid_constant(_):
 
 
 def _inspect(path, inv):
-    if path.name != "pip-inspect.json":
-        raise ValueError("Expected pip-inspect.json")
     data = _read(path, _MAX_BYTES)
     report = _mapping(json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_object,
                                  parse_constant=_invalid_constant))
@@ -314,7 +312,7 @@ def _connect(inv, rows):
                 pending.append((ref, ""))
 
 
-def read_environment(path: Path, *, python_version: str):
+def read_environment(path: Path, *, python_version: str, explicit_inspect=False):
     """Return a CycloneDX 1.5 document and separate DepReach coverage record."""
     try:
         path = Path(path).absolute()
@@ -323,6 +321,11 @@ def read_environment(path: Path, *, python_version: str):
         for parent in reversed(path.parents):
             _stat(parent)
         directory = stat.S_ISDIR(_stat(path).st_mode)
+        if explicit_inspect:
+            if directory or path.suffix.lower() != ".json":
+                raise ValueError("Expected a JSON report")
+        elif not directory and path.name != "pip-inspect.json":
+            raise ValueError("Expected pip-inspect.json")
         provider = "dist-info" if directory else "pip-inspect"
         inv = _Inventory(provider, target_environment({"python_full_version": python_version}), None)
         inv.issue("environment_scope_unverified")

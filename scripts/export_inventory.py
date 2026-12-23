@@ -34,7 +34,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach inventory", description=__doc__, allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--site-packages", type=Path, help="Directory holding *.dist-info metadata")
-    source.add_argument("--pip-inspect", type=Path, help="Saved pip inspect v1 JSON report")
+    source.add_argument("--pip-inspect", type=Path, help="Saved pip inspect v1 report (*.json)")
     parser.add_argument("--python-version", default=platform.python_version())
     parser.add_argument("-o", "--output", required=True, type=Path, help="New CycloneDX *.cdx.json file")
     args = parser.parse_args(argv)
@@ -49,9 +49,9 @@ def main(argv=None):
         if args.site_packages:
             if not source.is_dir() or target.resolve().is_relative_to(source.resolve()):
                 parser.error("Choose a site-packages directory and an output outside it")
-        elif not source.is_file():
-            parser.error("Expected a pip inspect file")
-        bom = read_environment(source, python_version=args.python_version)
+        elif source.suffix.lower() != ".json" or not source.is_file():
+            parser.error("Expected a pip inspect report (*.json)")
+        bom = read_environment(source, python_version=args.python_version, explicit_inspect=bool(args.pip_inspect))
         meta = bom.pop("depreach")
         bom["metadata"]["properties"] = [
             {"name": "depreach:" + name, "value": value}
@@ -62,9 +62,12 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"DepReach inventory error ({type(exc).__name__})", file=sys.stderr)
         return 4
-    versioned = sum(bool(c.get("purl")) for c in bom["components"])
-    print(f"DepReach inventory | {versioned} versioned packages | {meta['completeness']}")
-    return 0 if versioned else 3
+    total = len(bom["components"])
+    identified = sum(bool(c.get("purl")) for c in bom["components"])
+    label = "component" if total == 1 else "components"
+    print(f"DepReach inventory | {total} {label} | {identified} with PURL | "
+          f"{total - identified} without PURL | {meta['completeness']}")
+    return 0 if identified else 3
 
 
 if __name__ == "__main__":

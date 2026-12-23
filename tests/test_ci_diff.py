@@ -194,6 +194,31 @@ def test_new_instance_preserves_path_without_duplicate_advisory(manifest):
     assert compare_runs(head, _npm(["left", "right"], manifest))["added_instances"] == []
 
 
+@pytest.mark.parametrize("legacy", [{}, {"npm_gap_ids": None}, {"npm_gap_ids": ["invalid"]}])
+def test_legacy_or_bounded_npm_gaps_require_identical_inputs(legacy):
+    base, head = _npm(["left"]), _npm(["right"])
+    for run in (base, head):
+        run["summary"]["projects"][0].update(
+            completeness="partial", inventory_reasons=["dependency_instance_unresolved"],
+            input_sha256="a" * 64, **legacy,
+        )
+    assert compare_runs(base, head)["comparable"]
+    head["summary"]["projects"][0]["input_sha256"] = "b" * 64
+    result = compare_runs(base, head)
+    assert not result["comparable"] and not result["removed_instances"]
+    assert "additional_inventory_gaps" in json.dumps(result["coverage_regressions"])
+
+
+def test_npm_gap_identity_is_order_independent_and_bounded():
+    from scripts.ci_diff import _MAX_NPM_GAPS, npm_gap_ids
+
+    issue = {"parent": "left", "spec": "file:private-location"}
+    ids = npm_gap_ids([issue, dict(reversed(list(issue.items())))])
+    assert len(ids) == 1 and len(ids[0]) == 64 and "private-location" not in ids[0]
+    assert npm_gap_ids([issue]) == ids != npm_gap_ids([dict(issue, parent="right")])
+    assert npm_gap_ids({"parent": i} for i in range(_MAX_NPM_GAPS + 1)) is None
+
+
 def test_instance_movement_requires_known_baseline_and_cannot_prove_removal_across_gaps():
     base, head = _npm(["left"]), _npm(["right"])
     result = compare_runs(base, head)

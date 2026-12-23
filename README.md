@@ -9,6 +9,8 @@ A reachable **patch-associated function** is evidence for triage, not proof of e
 
 ## CI and verified updates in this development checkout
 
+[Быстрый старт на русском](docs/START.ru.md) · [План продукта](docs/ROADMAP.ru.md)
+
 Install this trusted checkout in a separate environment with `python -m pip install .`.
 You can also [install the tested wheel or npm preview](docs/PREVIEW.md)
 from a successful GitHub Actions run for a reviewed commit.

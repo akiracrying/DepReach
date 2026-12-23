@@ -41,7 +41,9 @@ network connection. For Python, pair `requirements.in` with exact pins and
 [PyPI release metadata](docs/AUTOFIX.md#trace-python-pins) to identify
 the direct dependency behind a vulnerable package.
 For Go, scan [the package list from a build](docs/CI.md#go-package-imports)
-to see which imports lead to an affected module version. With a trusted
+to see which imports lead to an affected module version. If OSV names
+specific packages, the report highlights matching import paths and
+keeps unverified call and platform conditions visible. With a trusted
 local module proxy and download receipts, [prepare and test a Go update](docs/AUTOFIX.md#update-one-go-requirement)
 to a direct or indirect requirement. The built-in
 [`--verify-go` profile](docs/AUTOFIX.md#built-in-go-checks) checks module

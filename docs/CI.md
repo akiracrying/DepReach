@@ -658,6 +658,27 @@ package. Standard library entries are outside this module check.
 scan, the two inventories are reported separately. Use the export alone
 to assess a particular build configuration.
 
+When [Go advisory metadata](https://go.dev/doc/security/vuln/database)
+includes `affected[].ecosystem_specific.imports`, open the finding in
+`index.html` or inspect `go_package_evidence` in JSON and SARIF.
+
+| Status | What the export establishes |
+|---|---|
+| `imported` | At least one path from an application root ends at a package named for the affected module version. Check `imported_refs` and the corresponding dependency paths. |
+| `not_in_export` | With a complete inventory and package list, the imported packages from this module differ from those named for this version. Other builds can select different packages. |
+| `unknown` | Missing, conflicting or incomplete evidence prevents a comparison and no positive matching path is available. |
+
+`complete` covers package selection and the scope of the export. An
+exact path can be retained when other paths are incomplete. Symbol and
+platform fields only indicate that the advisory contains those conditions.
+Neither is evaluated. The scan does not infer a function call, production
+execution or safety. The finding, policy and open risk stay at module
+level. Without import metadata there is no package comparison. A
+`go.mod` declaration alone cannot provide this evidence.
+
+On a recheck, `watch` reconstructs the paths from the saved SBOM and uses
+the current bulletin. Refresh the original export when the build changes.
+
 Errors, replacements, conflicting identities, unconnected packages and
 unresolved imports limit coverage. A reported import path cannot establish
 which functions ran, which exported symbols were used or whether the

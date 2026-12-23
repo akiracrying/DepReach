@@ -24,7 +24,7 @@ from scripts.sarif_report import vulns_to_sarif
 from scripts.scan_summary import atomic_output, write_json
 
 
-def _matches(bom, paths, provider, manifest, *, inventory_paths=False):
+def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory_complete=False):
     refs = defaultdict(list)
     issues, rows = set(), []
     for component in bom["components"]:
@@ -46,6 +46,12 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False):
             field = "installation_paths" if not inventory_paths and purl.startswith("pkg:npm/") and manifest.endswith(
                 ("package-lock.json", "npm-shrinkwrap.json")) else "dependency_paths"
             row[field] = paths.for_finding(row)
+            # The cached lookup may be shared by go.mod and several builds.
+            # Bind a fresh assessment only to paths derived from a Go export.
+            scope = row.pop("go_import_scope", None)
+            if scope is not None and paths.provider == "go-list" and purl.startswith("pkg:golang/"):
+                from scripts.go_scope import compare
+                row["go_package_evidence"] = compare(row, scope, inventory_complete=inventory_complete)
             row["fingerprint"] = fingerprint(row)
             rows.append(row)
     if not refs:
@@ -94,7 +100,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                                                 workspace_paths=workspace_paths, **options)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
-    rows, checked, gaps = _matches(bom, paths, provider, manifest)
+    rows, checked, gaps = _matches(bom, paths, provider, manifest,
+                                   inventory_complete=inventory["completeness"] == "complete")
     if args.signals is not None:
         args.signals.enrich(rows)
     review = None
@@ -175,7 +182,7 @@ def _sarif(rows, *, directory=None):
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
-        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence"):
+        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif

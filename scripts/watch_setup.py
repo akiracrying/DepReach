@@ -32,11 +32,42 @@ if not ((mode == "scan" and valid_id(scan) and not watch)
         or (mode == "watch" and valid_id(watch) and not scan)):
     raise SystemExit("DepReach could not confirm the report upload.")
 """
+_MITIGATIONS = """import json
+import os
+from pathlib import Path
+
+def unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError
+    return value
+
+def reject_constant(_):
+    raise ValueError
+
+try:
+    text = os.environ.pop("POLICY")
+    raw = text.encode("utf-8")
+    if len(raw) > 32 * 1024:
+        raise ValueError
+    policy = json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
+    if not isinstance(policy, dict) or not policy:
+        raise ValueError
+    folder = Path(os.environ["RUNNER_TEMP"])
+    if not folder.is_absolute() or folder.resolve(strict=True) != folder:
+        raise ValueError
+    path = folder / "depreach-mitigations.json"
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as target:
+        target.write(raw)
+except Exception:
+    raise SystemExit("Cannot prepare the mitigation policy.") from None
+"""
 
 
-def _guard(name, env, script):
+def _python(name, script, **env):
     return {"name": name, "shell": "python3 -I -S {0}", "working-directory": "${{ runner.temp }}",
-            "env": {"MODE": _MODE, **env}, "run": script}
+            "env": env, "run": script}
 
 
 def github(args):
@@ -52,20 +83,27 @@ def github(args):
         triggers["schedule"] = [{"cron": "37 5 * * *"}]
         event = f"({_MANUAL} || github.event_name == 'schedule')"
     policy = {"require-complete": "true"} if args.require_complete else {}
+    registries = {"allow-" + name: "true" for name in args.watch_registry}
     steps = [
         {"id": "history", "uses": repo + "/history" + ref,
          "with": {"github-token": _TOKEN, "fresh": "${{ inputs.fresh && 'true' || 'false' }}"}},
-        _guard("Validate history selection", {"RUN_ID": _RUN_ID, "ARTIFACT_ID": _ARTIFACT_ID}, _HISTORY),
+        _python("Validate history selection", _HISTORY, MODE=_MODE, RUN_ID=_RUN_ID, ARTIFACT_ID=_ARTIFACT_ID),
+    ]
+    if args.watch_mitigations:
+        policy["mitigations"] = "${{ runner.temp }}/depreach-mitigations.json"
+        steps.append({"id": "mitigations", **_python("Prepare mitigation policy", _MITIGATIONS,
+                                                   POLICY="${{ vars.DEPREACH_MITIGATIONS }}")})
+    steps.extend([
         {"if": _WATCH, "uses": _DOWNLOAD,
          "with": {"github-token": _TOKEN, "run-id": _RUN_ID, "artifact-ids": _ARTIFACT_ID,
                   "merge-multiple": "true", "path": _PREVIOUS}},
         {"id": "watch", "if": _WATCH, "uses": repo + "/watch" + ref,
-         "with": {"previous": _PREVIOUS, "fail-on-event": ",".join(args.watch), **policy}},
+         "with": {"previous": _PREVIOUS, "fail-on-event": ",".join(args.watch), **policy, **registries}},
         {"if": _SCAN, "uses": _CHECKOUT, "with": {"persist-credentials": False, "ref": "${{ github.sha }}"}},
         {"id": "scan", "if": _SCAN, "uses": repo + ref, "with": {"fail-on": args.fail_on, **policy}},
-        _guard("Confirm report upload", {"SCAN_ID": "${{ steps.scan.outputs.artifact-id }}",
-                                         "WATCH_ID": "${{ steps.watch.outputs.artifact-id }}"}, _UPLOAD),
-    ]
+        _python("Confirm report upload", _UPLOAD, MODE=_MODE, SCAN_ID="${{ steps.scan.outputs.artifact-id }}",
+                WATCH_ID="${{ steps.watch.outputs.artifact-id }}"),
+    ])
     return {
         "name": "DepReach watch",
         "on": triggers,

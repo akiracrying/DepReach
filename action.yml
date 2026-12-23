@@ -37,6 +37,9 @@ inputs:
   reviewed-evidence:
     description: Absolute path to external JSON referencing reviewed targets, archives and optional coverage for a single Python or npm project. Read-only.
     default: ''
+  mitigations:
+    description: Absolute path under runner.temp to a trusted JSON mitigation policy for a manual or scheduled read-only default-branch scan.
+    default: ''
   base-root:
     description: Absolute path to a separate checkout to compare against the workspace.
     default: ''
@@ -165,6 +168,7 @@ runs:
         SOURCE: ${{ inputs.source }}
         ADVISORIES: ${{ inputs.advisories }}
         REVIEWED_EVIDENCE: ${{ inputs.reviewed-evidence }}
+        MITIGATIONS: ${{ inputs.mitigations }}
         BASE_ROOT: ${{ inputs.base-root }}
         NEW_ONLY: ${{ inputs.new-only }}
         FAIL_ON_SUPPLY_CHAIN: ${{ inputs.fail-on-supply-chain }}
@@ -292,11 +296,35 @@ runs:
             except (OSError, ValueError, RuntimeError):
                 block("Invalid reviewed-evidence path.")
             args += ["--reviewed-evidence", evidence]
-        trusted_auto = (automatic and event in ("schedule", "workflow_dispatch")
-                        and config.get("GITHUB_ACTIONS") == "true"
-                        and config.get("GITHUB_SERVER_URL") == "https://github.com"
-                        and config.get("GITHUB_REF_TYPE") == "branch" and bool(config["DEFAULT_BRANCH"])
-                        and config.get("GITHUB_REF_NAME") == config["DEFAULT_BRANCH"])
+        trusted_run = (event in ("schedule", "workflow_dispatch")
+                       and config.get("GITHUB_ACTIONS") == "true"
+                       and config.get("GITHUB_SERVER_URL") == "https://github.com"
+                       and config.get("GITHUB_REF_TYPE") == "branch" and bool(config["DEFAULT_BRANCH"])
+                       and config.get("GITHUB_REF_NAME") == config["DEFAULT_BRANCH"])
+        trusted_auto = automatic and trusted_run
+        if policy := config.get("MITIGATIONS"):
+            if (not trusted_run or automatic or evidence or registry or image or releases
+                    or config["VERIFY_PYTHON"] or config["PROJECT_DIRECTORY"] or config.get("SCAN_DIRECTORY")
+                    or config["REQUEST_DRAFT"] == "true" or config["OMIT_DEV"] == "true" or config["BASE_ROOT"]):
+                block("Use mitigations only on a trusted read-only default-branch scan.")
+            path = Path(policy)
+            temp = Path(config["RUNNER_TEMP"])
+            try:
+                if (not path.is_absolute() or path.suffix != ".json" or ".." in path.parts
+                        or not policy.isprintable() or policy.startswith(("//", "\\\\"))
+                        or not path.is_relative_to(temp) or path == temp):
+                    raise ValueError
+                for entry in (*reversed(path.parents), path):
+                    info = entry.lstat()
+                    if (stat.S_ISLNK(info.st_mode)
+                            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        raise ValueError
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 1 <= info.st_size <= 32768
+                        or path.resolve(strict=True).is_relative_to(Path(config["GITHUB_WORKSPACE"]).resolve())):
+                    raise ValueError
+            except (OSError, ValueError, RuntimeError):
+                block("Expected one unlinked mitigations JSON file under runner.temp, up to 32 KiB.")
+            args += ["--mitigations", policy]
         if automatic and (registry or image or releases or config["VERIFY_PYTHON"] or config["PROJECT_DIRECTORY"]
                           or config.get("SCAN_DIRECTORY") or config["REQUEST_DRAFT"] == "true"
                           or config["OMIT_DEV"] == "true" or config["PYTHON_VERSION"]
@@ -446,7 +474,8 @@ runs:
       env:
         SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
         DRAFT_TOKEN: >-
-          ${{ inputs.scan-directory == '' && inputs.reviewed-evidence == '' && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
+          ${{ inputs.scan-directory == '' && inputs.reviewed-evidence == '' && inputs.mitigations == ''
+          && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
           && github.server_url == 'https://github.com' && inputs.github-token || '' }}

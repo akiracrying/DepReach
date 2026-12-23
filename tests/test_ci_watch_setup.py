@@ -11,8 +11,11 @@ from tests.test_component_setup import SCAN, UPDATE, _snapshot, repo
 
 
 _MONITOR = ".github/workflows/depreach-watch.yml"
-_EVENTS = ["--watch", "new_advisory", "--watch", "mitigation_expired"]
+_EVENTS = ["--watch", "new_advisory", "--watch", "mitigation_expired", "--watch-mitigations"]
 _PRIVATE = "private-workflow-data"
+_POLICY = "$" + "{{ runner.temp }}/depreach-mitigations.json"
+_PREVIOUS = "$" + "{{ runner.temp }}/previous"
+_REQUIRED = {"mitigation_expired": ["--watch-mitigations"], "release_metadata_available": ["--watch-registry", "npm"]}
 
 
 def _init(monkeypatch, *flags):
@@ -48,9 +51,9 @@ def test_watch_daily_preview_and_write_preserve_scans_drafts_and_project(repo, m
     assert set(triggers) == {"workflow_dispatch", "schedule"}
     assert triggers["schedule"] == [{"cron": "37 5 * * *"}]
     assert triggers["workflow_dispatch"]["inputs"]["fresh"]["default"] is False
-    assert stages["scan"]["with"] == {"fail-on": "high", "require-complete": "true"}
+    assert stages["scan"]["with"] == {"fail-on": "high", "require-complete": "true", "mitigations": _POLICY}
     assert stages["watch"]["with"] == {
-        "previous": "$" + "{{ runner.temp }}/previous",
+        "previous": _PREVIOUS, "mitigations": _POLICY,
         "fail-on-event": "new_advisory,mitigation_expired", "require-complete": "true",
     }
 
@@ -70,11 +73,39 @@ def test_watch_daily_preview_and_write_preserve_scans_drafts_and_project(repo, m
 @pytest.mark.parametrize("event", ["any", *WATCH_LABELS])
 def test_watch_manual_event_does_not_change_fresh_scan_threshold(repo, monkeypatch, capsys, event):
     _, triggers, stages = _preview(repo, monkeypatch, capsys, "--platform", "github", "--action-sha",
-                                   COMMIT.upper(), "--watch", event)
+                                   COMMIT.upper(), "--watch", event, *_REQUIRED.get(event, []))
     assert set(triggers) == {"workflow_dispatch"}
-    assert stages["scan"]["with"] == {"fail-on": "never"}
-    assert stages["watch"]["with"]["fail-on-event"] == event
-    assert "require-complete" not in stages["watch"]["with"]
+    policy = {"mitigations": _POLICY} if event == "mitigation_expired" else {}
+    registry = {"allow-npm": "true"} if event == "release_metadata_available" else {}
+    assert stages["scan"]["with"] == {"fail-on": "never", **policy}
+    assert stages["watch"]["with"] == {"previous": _PREVIOUS, "fail-on-event": event, **policy, **registry}
+    assert ("mitigations" in stages) == bool(policy)
+
+
+@pytest.mark.parametrize("event,sources,policy", [
+    ("release_metadata_available", ["pypi"], False),
+    ("release_metadata_available", ["cargo"], False),
+    ("release_metadata_available", ["npm", "cargo", "pypi"], True),
+    ("new_advisory", ["pypi", "npm"], True),
+    ("severity_changed", [], True),
+    ("any", [], False),
+    ("any", ["cargo", "npm"], True),
+])
+def test_watch_enables_only_requested_sources(repo, monkeypatch, capsys, event, sources, policy):
+    flags = [*GH, "--watch", event]
+    for source in sources:
+        flags.extend(["--watch-registry", source])
+    if policy:
+        flags.append("--watch-mitigations")
+    monkeypatch.setenv("DEPREACH_MITIGATIONS", _PRIVATE)
+    text, _, stages = _preview(repo, monkeypatch, capsys, *flags)
+    shared = {"mitigations": _POLICY} if policy else {}
+    grants = {"allow-" + source: "true" for source in sources}
+    assert stages["scan"]["with"] == {"fail-on": "never", **shared}
+    assert stages["watch"]["with"] == {"previous": _PREVIOUS, "fail-on-event": event, **shared, **grants}
+    assert ("vars.DEPREACH_MITIGATIONS" in text) == policy
+    assert _init(monkeypatch, *flags, "--write") == 0
+    assert _snapshot(repo) == {_MONITOR: text.encode("utf-8")}
 
 
 @pytest.mark.parametrize("flags", [
@@ -86,6 +117,17 @@ def test_watch_manual_event_does_not_change_fresh_scan_threshold(repo, monkeypat
     ["--watch", "new_advisory\njobs: {}"],
     ["--watch", ""],
     ["--require-complete"],
+    ["--watch-mitigations"],
+    ["--watch-registry", "pypi"],
+    ["--watch", "mitigation_expired"],
+    ["--watch", "release_metadata_available"],
+    ["--watch", "mitigation_expired", "--watch-registry", "cargo"],
+    ["--watch", "release_metadata_available", "--watch-mitigations"],
+    ["--watch", "new_advisory", "--watch", "mitigation_expired"],
+    ["--watch", "any", "--watch-registry", "npm", "--watch-registry", "npm"],
+    ["--watch", "new_advisory", "--watch-registry", "pypi", "--watch-registry", "npm", "--watch-registry", "pypi"],
+    ["--watch", "any", "--watch-registry", "cargo,npm"],
+    ["--watch", "any", "--watch-registry", "https://private.invalid"],
 ])
 def test_invalid_event_selection_never_creates_workflows(repo, monkeypatch, capsys, flags):
     with pytest.raises(SystemExit) as exc:

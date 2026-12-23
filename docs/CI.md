@@ -976,11 +976,34 @@ the event policy on subsequent runs. For example, a new low-severity advisory
 can trigger `new_advisory` even with `--fail-on high`. Use the other workflow
 modes separately for PR comparison, draft changes and AI previews.
 
-The generated monitor starts without registry lookups or a mitigation policy.
-`release_metadata_available` needs a registry and `mitigation_expired` needs
-an active measure. Selecting these event names alone does not connect their
-sources. The [watch Action](#watch-in-github-actions) accepts these inputs
-explicitly.
+#### Follow up when there is no verified update
+
+Start with an approved [mitigation policy](AUTOFIX.md#when-there-is-no-verified-update).
+Store its JSON in a GitHub Actions repository variable named
+`DEPREACH_MITIGATIONS`. Use only non-secret information suitable for the
+job log and anyone with report access. Keep the UTF-8 JSON within 32 KiB.
+The workflow writes the policy to a new private file under `runner.temp`
+on each run. Both the first scan and subsequent checks use the current
+policy. A missing variable, invalid JSON or a pre-existing file stops the job.
+
+```bash
+depreach init . --watch mitigation_expired --watch-mitigations \
+  --watch release_metadata_available --watch-registry pypi --watch-registry npm --daily
+```
+
+* `--watch mitigation_expired` requires `--watch-mitigations`. The event
+  records a transition from active to expired. The owner and review date
+  do not suppress a finding.
+* `--watch release_metadata_available` requires at least one
+  `--watch-registry`. Choose `pypi`, `npm` or `cargo`. Only the recheck can
+  send candidate package details to the selected public registries.
+  Published metadata is a signal to test an update. The risk remains open.
+* `--watch any` only covers configured sources. By default the monitor
+  does not send registry requests or read a mitigation policy.
+
+After an event, use the saved report for the next check. Keep using the
+current policy even if a measure was removed. Run AutoFix separately against
+an up-to-date checkout to verify any candidate.
 
 The selector checks the [current GitHub Actions context](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
 and the [workflow run history](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
@@ -1042,6 +1065,12 @@ Pass `mitigations` when a policy was used. The optional `kev`, `epss`,
 `fetch-kev`, `fetch-epss` and `risk-max-age-days` inputs work like their
 CLI counterparts. Enable `allow-pypi`, `allow-npm` or `allow-cargo` to
 check candidate release metadata with the corresponding registry.
+
+To record measures on the first scan, the root Action also accepts a
+`mitigations` JSON file under `runner.temp`. Use a manual or scheduled
+read-only job on the GitHub.com default branch. Keep the file outside
+the application checkout, unlinked and within 32 KiB. Supply it separately
+from comparisons, registry lookups, reviewed evidence and draft jobs.
 
 `fail-on-event` accepts the [event names below](#stop-ci-on-a-change)
 separated by commas, or `any` alone. The empty default records changes.

@@ -53,6 +53,11 @@ BLOCKERS = {
     "unsupported_dependency_graph", "dependency_range_mismatch",
     "declared_hash_mismatch", "pin_identity_mismatch", "unchanged_archive_integrity", "ambiguous_wheel",
     "invalid_wheel_hash", "release_limit", "no_compatible_wheel",
+    "nuget_incomplete_inputs", "nuget_requires_one_candidate", "nuget_package_missing",
+    "nuget_package_hash_mismatch", "nuget_content_hash_mismatch", "nuget_release_invalid",
+    "nuget_dependency_mismatch", "nuget_dependency_conflict", "nuget_project_layout",
+    "nuget_project_invalid", "nuget_graph_incomplete", "nuget_lock_invalid", "nuget_inputs_changed",
+    "nuget_not_patch_upgrade", "nuget_project_tests_blocked", "nuget_project_tests_failed",
 }
 
 
@@ -138,6 +143,15 @@ def _packet(project, action, proposal, item, risks, checks):
     add("run_batch_checks", status=_choice(checks.get("status", "not_run"), states),
         before=_choice(checks.get("before", {}).get("status", "not_run"), states),
         after=_choice(checks.get("after", {}).get("status", "not_run"), states))
+    if (pkg.type == "nuget" and project.get("provider") == "nuget"
+            and proposal.get("strategy") in ("nuget_direct_pin", "nuget_transitive_pin")
+            and item.get("status") == proposal.get("status") == "proposed"
+            and proposal.get("verification") == "verified_nuget_archives"
+            and proposal.get("archive_verified") is True and rescan.get("status") == "passed"):
+        parents, packages = proposal.get("incoming_requirements"), proposal.get("packages_checked")
+        if type(parents) is int and type(packages) is int and 0 <= parents < packages <= 63:
+            add("nuget_pin", promoted_to_direct=proposal["strategy"] == "nuget_transitive_pin",
+                explicit_pin=True, incoming_requirements=parents, packages_checked=packages, archives_verified=True)
     if proposal.get("strategy") == "hashed_python_pins" and pkg.type == "pypi":
         add("wheel_hashes", update_includes_hash=item.get("changes_sha256") is True,
             hashes_verified=proposal.get("declared_hashes_verified") is True

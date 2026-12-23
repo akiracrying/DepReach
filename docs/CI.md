@@ -343,7 +343,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Transitive parents remain unknown |
 | `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps |
-| `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded |
+| `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded. A single NuGet v1 lock can opt into [offline patch updates](AUTOFIX.md#nuget-patch-updates-for-net-8) |
 | `maven-deps.json` | [Maven dependency tree](#maven-and-nuget-build-exports) with one path per recorded occurrence |
 | `project.assets.json` | [NuGet restore graph](#maven-and-nuget-build-exports) with separate targets for each framework and runtime |
 | `pom.xml` | Maven declarations including simple local properties and managed versions. Parent inheritance, mediation and imported BOMs can change the resolved set |
@@ -449,7 +449,9 @@ Each export is an independent input alongside any discovered declarations
 and locks. A stale export cannot suppress their findings. A version
 recorded in more than one input can produce more than one finding.
 The scanner does not select a winning build, infer runtime calls or
-automatically change these projects.
+automatically change projects from these exports. A separate [NuGet
+update mode](AUTOFIX.md#nuget-patch-updates-for-net-8) checks a C# project
+and lock against trusted local packages.
 
 ### Go package imports
 

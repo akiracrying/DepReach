@@ -61,7 +61,8 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
 
 
 def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
-            pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None, pnpm_manifest=None):
+            pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None, pnpm_manifest=None,
+            nuget_project=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -77,6 +78,13 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
         if pnpm_manifest is not None:
             target.with_name("package.json").write_bytes(pnpm_manifest)
         after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+        if nuget_project is not None:
+            from scripts.nuget_fix import confirm_graph
+            from scripts.xml_inventory import read_xml_inventory
+            project = target.with_name("Review.csproj")
+            project.write_bytes(nuget_project)
+            declarations = read_xml_inventory(project, include_dev=True)
+            confirm_graph(before, after, coverage, declarations, evidence)
     if pnpm_manifest is not None:
         from scripts.pnpm_ci import confirm_graph
         confirm_graph(pnpm_manifest, before, after, coverage, evidence)
@@ -99,6 +107,8 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
     allowed = {"cargo": {"cargo_features_and_target_unknown"},
                "gomod": {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}}.get(
                    coverage["provider"], {"transitive_closure_not_established"})
+    if nuget_project is not None:
+        allowed = {"version_ranges_not_validated"}
     if (not changes or proposed != expected or set(changes) & set(proposed)
             or set(coverage["reasons"]) - allowed):
         raise ValueError("Unexpected update scope")

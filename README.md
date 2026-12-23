@@ -50,6 +50,8 @@ When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-ther
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).
 The finding stays open for rechecks. Configure a [watch policy](docs/CI.md#stop-ci-on-a-change)
 to stop CI on a newly available candidate or an overdue mitigation.
+The [watch Action](docs/CI.md#watch-in-github-actions) rechecks a saved report
+without a project checkout. It uploads the next snapshot even when an event stops the job.
 
 With a base checkout, review [npm supply chain changes](docs/CI.md#review-npm-lock-changes-before-a-cve)
 even when no advisory matches. A new install script, a changed source or

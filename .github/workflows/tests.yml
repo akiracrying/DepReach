@@ -426,6 +426,70 @@ jobs:
           test "$STATUS" = 0
           python -m tests.evidence_example check "$REPORT"
 
+  watch_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: distribution
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require an exact artifact name and prepare the changed local snapshot
+        env:
+          SAMPLE: ${{ needs.distribution.outputs.watch-name }}
+        run: |
+          test -n "$SAMPLE"
+          python3 -I tests/watch_example.py prepare "$RUNNER_TEMP"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.distribution.outputs.watch-name }}
+          path: ${{ runner.temp }}/previous
+      - name: Gate a new advisory and save the updated inventory
+        id: changed
+        uses: ./watch
+        continue-on-error: true
+        with:
+          previous: ${{ runner.temp }}/previous
+          advisories: ${{ runner.temp }}/new.json
+          fail-on-event: new_advisory
+      - name: Verify the expected failure and retained report
+        env:
+          OUTCOME: ${{ steps.changed.outcome }}
+          STATUS: ${{ steps.changed.outputs.exit-code }}
+          REPORT: ${{ steps.changed.outputs.report-path }}
+          EVENTS: ${{ steps.changed.outputs.events }}
+          ARTIFACT: ${{ steps.changed.outputs.artifact-name }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$STATUS" = 1
+          test "$EVENTS" = 1
+          test -n "$ARTIFACT"
+          python3 -I tests/watch_example.py check "$REPORT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ steps.changed.outputs.artifact-name }}
+          path: ${{ runner.temp }}/after-change
+      - name: Repeat from the uploaded report
+        id: repeated
+        uses: ./watch
+        with:
+          previous: ${{ runner.temp }}/after-change
+          advisories: ${{ runner.temp }}/new.json
+          fail-on-event: new_advisory
+      - name: Verify no duplicate alert and one open risk
+        env:
+          STATUS: ${{ steps.repeated.outputs.exit-code }}
+          REPORT: ${{ steps.repeated.outputs.report-path }}
+          EVENTS: ${{ steps.repeated.outputs.events }}
+          UNCONFIRMED: ${{ steps.repeated.outputs.unconfirmed }}
+        run: |
+          test "$STATUS" = 0
+          test "$EVENTS" = 0
+          test "$UNCONFIRMED" = 0
+          python3 -I tests/watch_example.py repeat "$REPORT"
+
   fleet_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
     needs: [action_smoke, distribution]

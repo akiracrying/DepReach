@@ -1,5 +1,8 @@
 # Local npm CLI package
 
+To try a checked package from CI without building it, follow the
+[preview installation guide](PREVIEW.md#npm).
+
 Build a private npm archive from the same checked universal wheel used by
 Python consumers. The archive has no lifecycle scripts. It includes a Node
 launcher and the DepReach wheel. It has no public registry name.

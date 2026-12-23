@@ -1,4 +1,5 @@
 """Fresh, offline CI comparisons of an npm update under two independent parents."""
+import html
 import json
 import re
 import shutil
@@ -57,6 +58,8 @@ def _compare(tmp_path, base, head, advisory, *, expected):
     assert summary["comparison"]["resolved"] == len(diff["resolved"])
     assert f"{len(diff['resolved'])} resolved" in (out / "summary.md").read_text(encoding="utf-8")
     assert summary["exit_code"] == code == expected
+    if not diff["uncertain"]:
+        assert 'id="comparison-gaps"' not in (out / "index.html").read_text(encoding="utf-8")
     return diff, out
 
 
@@ -108,6 +111,15 @@ def test_lost_coverage_is_not_a_verified_removal(tmp_path, missing, code):
     issue, = diff["uncertain"]
     assert issue["diff_side"] == "base" and issue["diff_reason"] == "coverage_incomplete"
     assert issue["purl"] == _LEAF and issue["cve"] == "EXAMPLE-JS"
+    assert _read(out / "findings.json") == []
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert "No matches for the versions checked" not in page
+    section = re.search(r'<section\b[^>]*\bid="comparison-gaps"[^>]*>(.*?)</section>', page, re.S)
+    assert section
+    text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", section[1])).split())
+    for label in ("EXAMPLE-JS", _LEAF, "Baseline", _LOCK):
+        assert label in text
+    assert "coverage incomplete" in text.lower()
     if existing_gap:
         # Identical reason sets do not prove that the *same* edges are missing.
         gaps = []

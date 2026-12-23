@@ -1,5 +1,5 @@
 """Surface the locations behind a failing new-only gate in the offline view."""
-from scripts.ci_html import _context_changes
+from scripts.ci_html import _comparison_gaps, _context_changes
 from tests.test_ci_build_diff import _add_path, _compare, _project
 
 
@@ -29,3 +29,24 @@ def test_npm_instance_details_are_escaped_and_bounded():
     assert "npm installation · node_modules/&lt;/script&gt;" in html
     assert "<unsafe>" not in html and "<secret>" not in html and "</script>" not in html
     assert "Display limit reached" in html and len(html) < 501_000
+
+
+def test_comparison_gaps_keep_the_side_and_limit_escaped_rows():
+    parts = []
+    row = {"diff_side": "head", "diff_reason": "ambiguous_version_transition", "cve": "<unsafe>",
+           "manifest": "<secret>.json", "purl": "pkg:npm/sample@1.2.3"}
+    gap = {"manifest": None, "reason": "scan_scope_changed"}
+    _comparison_gaps(parts, {"same_source": False, "uncertain": [row] * 5000,
+                             "coverage_regressions": [gap] * 5000})
+    page = "".join(parts)
+    assert "same advisory snapshot" in page and "Whole scan" in page and "scan scope changed" in page
+    assert ">Current<" in page and "ambiguous version transition" in page
+    assert "<unsafe>" not in page and "&lt;unsafe&gt;" in page and "<secret>" not in page
+    assert page.count("Display limit reached") == 2 and len(page.encode()) < 502_000
+    assert page.count("<article") == page.count("</article>")
+
+
+def test_a_source_change_alone_needs_an_explanation():
+    parts = []
+    _comparison_gaps(parts, {"same_source": False, "uncertain": [], "coverage_regressions": []})
+    assert "same advisory snapshot" in "".join(parts)

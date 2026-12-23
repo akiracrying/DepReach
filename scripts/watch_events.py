@@ -96,6 +96,46 @@ def _mitigation_change(row, ids, previous, current):
     return None
 
 
+def _go_change(before, after):
+    """Only a confirmed absence in this same saved build can become a first match."""
+    if len(before) != 1 or len(after) != 1:
+        return None
+    old, row = before[0], after[0]
+    prior = old.get("go_import_count")
+    if (type(prior) is not int or prior != 0 or old.get("pending") or row.get("pending")
+            or not row["purl"].startswith("pkg:golang/")
+            or row["manifest"].rsplit("/", 1)[-1] != "go-deps.json"):
+        return None
+    # _pairs has already joined aliases by exact PURL and manifest. Check
+    # the current observation against the same set of inventory references.
+    evidence = row.get("go_package_evidence")
+    if (type(evidence) is not dict or evidence.get("status") != "imported"
+            or evidence.get("complete") is not True or evidence.get("reasons") != []
+            or evidence.get("is_reachable", False) is not None
+            or any(evidence.get(k) is not False for k in ("calls_evaluated", "platform_evaluated", "runtime_proven"))
+            or any(type(evidence.get(k)) is not bool for k in ("platform_restricted", "symbols_declared"))):
+        return None
+    from scripts import go_list
+    package = ci_diff._package(row["purl"])
+    owner = f"{package.namespace}/{package.name}"
+    paths = evidence.get("affected_packages")
+    if (package.qualifiers or package.subpath or type(paths) is not list or not 0 < len(paths) <= 128
+            or any(not go_list._path(path) or not (path == owner or path.startswith(owner + "/")) for path in paths)
+            or paths != sorted(set(paths))):
+        return None
+    original, current = old.get("component_refs"), row.get("component_refs")
+    if not all(type(refs) is list and refs and all(type(ref) is str for ref in refs)
+               for refs in (original, current)):
+        return None
+    refs = set(current)
+    if len(original) != len(current) or len(refs) != len(current) or refs != set(original):
+        return None
+    matches = sorted(refs.intersection("go-import:" + path for path in paths))
+    if matches and matches == evidence.get("imported_refs"):
+        return _event(row, "go_import_match", 0, len(matches), "import_count")
+    return None
+
+
 def _pairs(old, rows, pending):
     # Watch inventories never change version. An alias on one installed
     # version must not merge two separate advisories on another version.
@@ -120,7 +160,8 @@ def compare_project(old, rows, pending, plan, *, previous, policy, today, old_co
             continue
         # A changed database cannot prove that the installed risk is gone.
         for row in before:
-            item = {k: v for k, v in row.items() if k != "pending"}
+            item = {k: v for k, v in row.items()
+                    if k not in ("pending", "go_import_count", "go_import_scope", "go_package_evidence")}
             if not old_complete and not row.get("pending"):
                 item.pop("severity", None)
             unconfirmed.append(item)
@@ -143,6 +184,10 @@ def compare_project(old, rows, pending, plan, *, previous, policy, today, old_co
             prior, level = _level(before), _level(after)
             if prior and level and prior != level:
                 events.append(_event(row, "severity_changed", prior, level, "severity"))
+        if old_complete is True and complete is True:
+            change = _go_change(before, after)
+            if change:
+                events.append(change)
         if before and previous:
             ids = {key for finding in before + after for key in ci_diff._ids(finding)}
             change = _mitigation_change(row, ids, previous, current)

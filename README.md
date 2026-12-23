@@ -97,6 +97,11 @@ test outcomes and missing reports together. The same dashboard can include
 independent read-only Maven and Go services. Ambiguous layouts keep only
 the read-only workflows. The command does not activate a schedule or open a PR.
 
+The default advisory source uses a local VDB database. Add `--source osv`
+to send package names, ecosystems and versions to OSV during scans and
+rechecks, including PRs. With this choice the monitor also flags a known
+advisory that now names an [import in a saved Go build](docs/CI.md#go-package-imports).
+
 Already have a trusted scheduled job for a single Python or Node project?
 Use [the Action's `autofix` input](docs/CI.md#choose-a-checker-at-run-time)
 to detect its package manager and tests on each run. With an explicit

@@ -3,17 +3,18 @@
 Only import paths are compared. No symbol, platform or runtime assessment
 is implied, and module-level findings remain open independently of this data.
 """
+import json
+
 from packageurl import PackageURL
 
-from scripts import go_list
-from scripts.go_osv import REASONS
+from scripts.go_osv import REASONS, _MAX_BYTES, _MAX_ITEMS, valid_import
 
 
 def _scope(scope, owner):
     if (type(scope) is not dict or type(scope.get("paths")) is not list
-            or len(scope["paths"]) > 128
-            or any(not go_list._path(path) or not (path == owner or path.startswith(owner + "/"))
-                   for path in scope["paths"])
+            or len(scope["paths"]) > _MAX_ITEMS
+            or any(not valid_import(path, owner) for path in scope["paths"])
+            or sum(map(len, scope["paths"])) > _MAX_BYTES
             or scope["paths"] != sorted(set(scope["paths"]))
             or type(scope.get("reasons")) is not list
             or not all(type(reason) is str and reason in REASONS for reason in scope["reasons"])
@@ -50,3 +51,24 @@ def compare(row, scope, *, inventory_complete):
             "affected_packages": scope["paths"], "imported_refs": imported,
             "platform_restricted": scope["platform_restricted"], "symbols_declared": scope["symbols_declared"],
             "calls_evaluated": False, "platform_evaluated": False, "runtime_proven": False, "is_reachable": None}
+
+
+def previous_count(row, paths, *, inventory_complete):
+    """Rebuild the previous intersection from trusted scope and checked SBOM edges."""
+    data = row["go_package_evidence"]
+    if (row.get("source") != "osv" or not row["purl"].startswith("pkg:golang/")
+            or type(data) is not dict or type(data.get("reasons")) is not list
+            or not all(type(reason) is str for reason in data["reasons"])):
+        raise ValueError("Invalid Go package evidence")
+    issues = [reason for reason in data["reasons"] if reason in REASONS]
+    scope = {"paths": data["affected_packages"], "complete": bool(data["affected_packages"]) and not issues,
+             "platform_restricted": data["platform_restricted"], "symbols_declared": data["symbols_declared"],
+             "reasons": issues}
+    package = PackageURL.from_string(row["purl"])
+    if _scope(scope, f"{package.namespace}/{package.name}") != scope:
+        raise ValueError("Invalid saved Go advisory scope")
+    expected = compare({**row, "dependency_paths": paths.for_finding(row)}, scope,
+                       inventory_complete=inventory_complete)
+    if json.dumps(data, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True):
+        raise ValueError("Inconsistent Go package evidence")
+    return len(expected["imported_refs"]) if expected["complete"] else None

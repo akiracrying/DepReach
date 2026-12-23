@@ -18,6 +18,7 @@ WATCH_LABELS = {
     "new_advisory": "New advisory",
     "advisory_unconfirmed": "Advisory no longer confirmed",
     "severity_changed": "Severity changed",
+    "go_import_match": "New Go import match",
     "fix_hints_changed": "Suggested fixes changed",
     "mitigation_expired": "Mitigation review overdue",
     "release_metadata_available": "Release metadata available",
@@ -585,6 +586,8 @@ def _change(event, matched=()):
     label = WATCH_LABELS.get(kind, "Other change")
     if kind == "severity_changed":
         detail = f'{_tag(event["previous_severity"])} → {_tag(event["severity"])}'
+    elif kind == "go_import_match":
+        detail = f'Matching packages · {_text(event["previous_import_count"])} → {_text(event["import_count"])}'
     elif kind == "fix_hints_changed":
         detail = f'{_watch_hints(event["previous_fix_hints"])} → {_watch_hints(event["fix_hints"])}'
     elif kind == "release_metadata_available":

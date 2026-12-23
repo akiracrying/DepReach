@@ -15,7 +15,8 @@ _EVENTS = ["--watch", "new_advisory", "--watch", "mitigation_expired", "--watch-
 _PRIVATE = "private-workflow-data"
 _POLICY = "$" + "{{ runner.temp }}/depreach-mitigations.json"
 _PREVIOUS = "$" + "{{ runner.temp }}/previous"
-_REQUIRED = {"mitigation_expired": ["--watch-mitigations"], "release_metadata_available": ["--watch-registry", "npm"]}
+_REQUIRED = {"mitigation_expired": ["--watch-mitigations"], "release_metadata_available": ["--watch-registry", "npm"],
+             "go_import_match": ["--source", "osv"]}
 
 
 def _init(monkeypatch, *flags):
@@ -76,9 +77,10 @@ def test_watch_manual_event_does_not_change_fresh_scan_threshold(repo, monkeypat
                                    COMMIT.upper(), "--watch", event, *_REQUIRED.get(event, []))
     assert set(triggers) == {"workflow_dispatch"}
     policy = {"mitigations": _POLICY} if event == "mitigation_expired" else {}
+    source = {"source": "osv"} if event == "go_import_match" else {}
     registry = {"allow-npm": "true"} if event == "release_metadata_available" else {}
-    assert stages["scan"]["with"] == {"fail-on": "never", **policy}
-    assert stages["watch"]["with"] == {"previous": _PREVIOUS, "fail-on-event": event, **policy, **registry}
+    assert stages["scan"]["with"] == {"fail-on": "never", **policy, **source}
+    assert stages["watch"]["with"] == {"previous": _PREVIOUS, "fail-on-event": event, **policy, **source, **registry}
     assert ("mitigations" in stages) == bool(policy)
 
 

@@ -69,7 +69,13 @@ def test_documented_action_examples_use_declared_inputs_and_separate_write_permi
                         continue
                     inputs = step.get("with", {})
                     assert inputs.keys() <= SPEC["inputs"].keys()
-                    if inputs.get("github-draft") == "true":
+                    if inputs.get("autofix") == "true":
+                        assert set(workflow["on"]) <= {"workflow_dispatch", "schedule"}
+                        assert "github.event.repository.default_branch" in job["if"]
+                        assert workflow["permissions"] == {"contents": "read"}
+                        assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
+                        assert set(inputs) == {"autofix", "github-token"}
+                    elif inputs.get("github-draft") == "true":
                         assert set(workflow["on"]) <= {"workflow_dispatch", "schedule"}
                         assert "github.event.repository.default_branch" in job["if"]
                         assert workflow["permissions"] == {"contents": "write", "pull-requests": "write"}

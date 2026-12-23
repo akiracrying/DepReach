@@ -101,7 +101,7 @@ jobs:
         env:
           PYTHON_IMAGE: docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
         run: |
-          docker pull "$PYTHON_IMAGE"
+          python -I tests/autofix_image.py unittest "$PYTHON_IMAGE"
           export DEPREACH_PYTHON_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$PYTHON_IMAGE")"
           test -n "$DEPREACH_PYTHON_SMOKE_IMAGE"
           export DEPREACH_PYTEST_SMOKE_WHEELS="$RUNNER_TEMP/pytest-wheels"
@@ -113,7 +113,7 @@ jobs:
         env:
           NODE_IMAGE: docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
         run: |
-          docker pull "$NODE_IMAGE"
+          python -I tests/autofix_image.py npm "$NODE_IMAGE"
           export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$NODE_IMAGE")"
           test -n "$DEPREACH_NODE_SMOKE_IMAGE"
           python -m pytest tests/test_node_checker_smoke.py tests/test_npm_stable_smoke.py -q -rs

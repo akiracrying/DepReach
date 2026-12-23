@@ -20,6 +20,70 @@ For projects managed by uv, an explicit [offline resolver](AUTOFIX.md#offline-uv
 can prepare an update to a direct or transitive dependency. Normal scans
 read `uv.lock` without running uv.
 
+## Choose a checker at run time
+
+For a single Python, npm or pnpm project at the repository root, an
+existing trusted GitHub job can opt into `autofix`. Replace
+`REVIEWED_COMMIT_SHA` with the full 40-digit SHA of a reviewed DepReach
+commit that supports this input. The workflow below only runs when
+dispatched on the default branch. Keep PR checks in a separate read-only
+job or use [the generator](#generate-a-pipeline) to create both workflows.
+
+```yaml
+name: DepReach updates
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: depreach-verified-updates
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: akiracrying/DepReach@REVIEWED_COMMIT_SHA
+        with:
+          autofix: 'true'
+          github-token: ${{ github.token }}
+```
+
+Enabling this mode permits public registry lookups, downloads and a
+draft PR for the supported root profile. Use it only for reviewed projects
+whose dependency names can be sent to the public registry. A future change
+from Python to npm changes the selected registry. For a fixed registry,
+use a generated, profile-specific workflow. Keep credentials out of the
+checkout. Configure the repository to allow draft creation.
+
+On GitHub.com, a scheduled or manually dispatched default-branch run
+selects one of `unittest`, `pytest`, `npm` or `pnpm`. It pulls a pinned
+checker image without the draft token, checks release metadata and
+archives, and can search for compatible alternatives. The CLI rechecks
+the selection before scanning, verification and draft delivery.
+Python uses PyPI. The Node profiles use the npm registry, including a
+pinned pnpm CLI for pnpm. With `autofix` enabled a local advisory snapshot
+does not disable approved registry access. Keep it outside the checkout.
+The application tests run with networking disabled. A draft requires a
+passing baseline and updated suite. DepReach never merges the draft.
+
+Check the Action's `autofix-profile` output. `read_only_event` means
+the event, host or branch could not authorize updates.
+`unsupported_project` means no eligible root profile was found. Both
+cases run the inventory scan without project registry access, a checker
+or a draft token. A missing token for a selected profile or an image pull
+failure stops the job. Do not mix this input with manual checker,
+registry, draft, service or runtime parameters. The default severity
+threshold `never` lets existing findings reach the update step. A stricter
+gate can halt delivery. An explicit [advisory source](#data-providers)
+or risk feed can still require network access during a read-only scan.
+
 ## Check local readiness
 
 ```bash

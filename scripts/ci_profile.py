@@ -8,8 +8,8 @@ import re
 import stat
 from pathlib import Path
 
-from scripts import checked_modules, checked_wheels, isolated_tests
-from scripts.discovery import check_path, discover, redirected
+from scripts import checked_modules, checked_wheels, isolated_tests, polyglot
+from scripts.discovery import EXCLUDED, MANIFESTS, MAX_DEPTH, check_path, discover, redirected, tool_configuration_only
 from scripts.pnpm_ci import pnpm_setting
 from scripts.python_pin_graph import roots_compatible
 
@@ -36,6 +36,20 @@ _NODE_IGNORED = re.compile(
 _OTHER_RUNNERS = {"jest", "@jest/globals", "mocha", "vitest", "ava", "jasmine", "tap", "tape",
                   "@playwright/test", "cypress", "qunit", "uvu", "nodeunit"}
 _CONFIG = {".npmrc", ".pypirc", "pip.ini", "pip.conf"}
+_MAX_ENTRIES = 25_000
+COMPANIONS = {"requirements.txt": {"requirements.in", "pyproject.toml"},
+              "package-lock.json": {"package.json"}, "pnpm-lock.yaml": {"package.json"}}
+# Some workspace and package-manager inputs are not themselves inventories.
+# Inspect names only, never load a manager's configuration or run a build.
+_MARKERS = ({name.casefold() for name in (*MANIFESTS, *polyglot.PROVIDERS)} | set(COMPANIONS) | _CONFIG | {
+    "go.work", "go.work.sum", "lerna.json", "nx.json", "rush.json", "workspace.json", "turbo.json",
+    ".yarnrc", ".yarnrc.yml", "npm-shrinkwrap.json", "bunfig.toml", "deno.json", "deno.jsonc",
+    "setup.py", "setup.cfg", "uv.toml", "tox.ini", "pixi.toml", "environment.yml", "environment.yaml",
+    "pip-inspect.json", "packages.config", "settings.gradle", "settings.gradle.kts", "pom.xml",
+    ".mvn", ".mvnrc", "settings.xml", "maven.config",
+})
+_REQUIREMENTS = re.compile(r"(?:requirements|constraints)(?:[-_.].+)?\.(?:txt|in|pip)")
+_PYLOCK = re.compile(r"pylock(?:\..+)?\.toml")
 # Keep unknown patch, CPU and kernel details out of automatic decisions.
 _CHECKER_ENV = {"python_version": "3.11", "implementation_name": "cpython",
                 "platform_python_implementation": "CPython", "sys_platform": "linux",
@@ -144,6 +158,56 @@ def _candidate(path, root, profile, start):
     return path.parent == start and path.name.startswith("test")
 
 
+def audit_layout(root, skip, accepted, prefixes, *, max_entries, visit=None):
+    """Audit the whole discovery scope. Collect tests only in worker-visible directories."""
+    pending = [(root, True)]
+    github = root / ".github"
+    visited = 0
+    while pending:
+        folder, visible = pending.pop()
+        check_path(folder)
+        if len(folder.relative_to(root).parts) > MAX_DEPTH:
+            return "component_limit"
+        with os.scandir(folder) as listing:
+            for entry in listing:
+                path = folder / entry.name
+                if path in skip:
+                    continue
+                # Creating .github/workflows must not change this budget.
+                if path != github:
+                    visited += 1
+                if visited > max_entries:
+                    return "component_limit"
+                if entry.name in EXCLUDED:
+                    if visit and visible and redirected(path.lstat()):
+                        return "unsafe_project"
+                    continue
+                relative = path.relative_to(root).as_posix()
+                if prefixes.get(relative.casefold(), relative) != relative:
+                    return "ambiguous_component_path"
+                # Windows DirEntry.stat can report a zero link count.
+                info = path.lstat()
+                if redirected(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    return "unsafe_project"
+                if visit and visible:
+                    visit(path, info)
+                key = entry.name.casefold().rstrip(". ")
+                if (key in _MARKERS or pnpm_setting(key) or polyglot.supports_lock(key)
+                        or _REQUIREMENTS.fullmatch(key) or _PYLOCK.fullmatch(key)
+                        or key.endswith((".lock", ".lockb", ".lockfile", ".csproj", ".fsproj", ".vbproj"))):
+                    if relative not in accepted or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        return "unsupported_project"
+                    if key == "pyproject.toml" and not tool_configuration_only(path):
+                        return "unsupported_project"
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append((path, visible and not isolated_tests.excluded_name(entry.name)))
+    return None
+
+
+class _Workspace(ValueError):
+    """A conflicting input or manager setting precludes a single-project profile."""
+
+
 def _test_files(root, profile, *, pnpm=False):
     # Match the worker's file exclusions and preference for a tests/ directory.
     start = root / "tests"
@@ -151,37 +215,38 @@ def _test_files(root, profile, *, pnpm=False):
     if not start.is_dir():
         start = root
     files = []
-    pending = [root]
-    visited = 0
-    while pending:
-        folder = pending.pop()
-        check_path(folder)
-        if len(folder.relative_to(root).parts) > 48:
+    lock = "pnpm-lock.yaml" if pnpm else "package-lock.json" if profile == "node:test" else "requirements.txt"
+    required = {lock, "package.json"} if profile == "node:test" else {lock}
+    accepted = {lock, "pyproject.toml", *COMPANIONS[lock]}
+    if lock == "requirements.txt":
+        # A standalone Python project can contain this opaque source file.
+        # It never supplies dependency data or qualifies as a service companion.
+        accepted.add("setup.py")
+
+    def collect(path, info):
+        if path.name.casefold() in _CONFIG:
             raise ValueError
-        with os.scandir(folder) as listing:
-            for entry in listing:
-                visited += 1
-                if visited > 25000 or entry.name.lower() in _CONFIG:
-                    raise ValueError
-                if pnpm and (pnpm_setting(entry.name) or entry.name.casefold().startswith(
-                        ("jest.config.", "vitest.config.", ".mocharc", "ava.config.", "playwright.config.",
-                         "cypress.config.", ".yarnrc"))):
-                    raise ValueError
-                path = folder / entry.name
-                # Windows DirEntry.stat can report a zero link count.
-                info = path.lstat()
-                if redirected(info):
-                    raise ValueError
-                if isolated_tests.excluded_name(entry.name):
-                    continue
-                if stat.S_ISDIR(info.st_mode):
-                    pending.append(path)
-                elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    raise ValueError
-                elif _candidate(path, root, profile, start):
-                    if len(files) >= 512:
-                        raise ValueError
-                    files.append(path)
+        if pnpm and (pnpm_setting(path.name) or path.name.casefold().startswith(
+                ("jest.config.", "vitest.config.", ".mocharc", "ava.config.", "playwright.config.",
+                 "cypress.config.", ".yarnrc"))):
+            raise ValueError
+        if isolated_tests.excluded_name(path.name) or stat.S_ISDIR(info.st_mode):
+            return
+        if info.st_nlink != 1:
+            raise ValueError
+        if path.parent == root:
+            required.discard(path.name)
+        if _candidate(path, root, profile, start):
+            if len(files) >= 512:
+                raise ValueError
+            files.append(path)
+
+    issue = audit_layout(root, {root / ".github" / "workflows"}, accepted, {},
+                         max_entries=_MAX_ENTRIES, visit=collect)
+    if issue == "unsupported_project" or (not issue and required):
+        raise _Workspace
+    if issue:
+        raise ValueError
     return sorted(files)
 
 
@@ -236,5 +301,7 @@ def detect_profile(root: Path) -> tuple[str | None, str]:
             if not _signals(raw.decode("utf-8-sig").replace("\r\n", "\n"), profile):
                 return None, "unsupported_test_runner"
         return profile, reason
+    except _Workspace:
+        return None, "unsupported_workspace"
     except (OSError, ValueError, TypeError, RecursionError, OverflowError, isolated_tests._Blocked):
         return None, "unsafe_project"

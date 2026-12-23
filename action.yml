@@ -91,6 +91,9 @@ inputs:
   github-draft:
     description: Submit verified updates in a scheduled or manually dispatched default-branch job.
     default: 'false'
+  autofix:
+    description: Choose the root Python or Node checker, allow its public registry and prepare verified drafts only on a trusted manual or scheduled run. Other events scan read-only.
+    default: 'false'
   project-directory:
     description: Run a verified draft job for a single detected Python, npm or pnpm service under the workspace.
     default: ''
@@ -128,6 +131,9 @@ outputs:
   ai-status:
     description: Explanation status if requested. Independent of the scanner exit code.
     value: ${{ steps.explain.outputs.status }}
+  autofix-profile:
+    description: Selected unittest, pytest, npm or pnpm profile, or the reason for a read-only scan when autofix was requested.
+    value: ${{ steps.prepare.outputs.autofix-profile }}
 runs:
   using: composite
   steps:
@@ -171,6 +177,7 @@ runs:
         VERIFY_NODE: ${{ inputs.verify-node }}
         DOWNLOAD_NPM_ARCHIVES: ${{ inputs.download-npm-archives }}
         REQUEST_DRAFT: ${{ inputs.github-draft }}
+        AUTOFIX: ${{ inputs.autofix }}
         PROJECT_DIRECTORY: ${{ inputs.project-directory }}
         SCAN_DIRECTORY: ${{ inputs.scan-directory }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -260,6 +267,27 @@ runs:
             registry = True
         event = config.get("GITHUB_EVENT_NAME", "")
         image = config["VERIFY_IMAGE"]
+        if config.get("AUTOFIX", "false") not in ("true", "false"):
+            block("Expected a boolean autofix input.")
+        automatic = config.get("AUTOFIX") == "true"
+        trusted_auto = (automatic and event in ("schedule", "workflow_dispatch")
+                        and config.get("GITHUB_ACTIONS") == "true"
+                        and config.get("GITHUB_SERVER_URL") == "https://github.com"
+                        and config.get("GITHUB_REF_TYPE") == "branch" and bool(config["DEFAULT_BRANCH"])
+                        and config.get("GITHUB_REF_NAME") == config["DEFAULT_BRANCH"])
+        if automatic and (registry or image or releases or config["VERIFY_PYTHON"] or config["PROJECT_DIRECTORY"]
+                          or config.get("SCAN_DIRECTORY") or config["REQUEST_DRAFT"] == "true"
+                          or config["OMIT_DEV"] == "true" or config["PYTHON_VERSION"]
+                          or any(config[key] for key in ("NODE_VERSION", "TARGET_OS", "TARGET_CPU", "LIBC"))):
+            block("Use autofix without manual registry, checker, runtime, draft or service settings.")
+        if trusted_auto and config["BASE_ROOT"]:
+            block("Use autofix without a comparison checkout on trusted draft runs.")
+        if trusted_auto and config["ADVISORIES"]:
+            try:
+                if Path(config["ADVISORIES"]).resolve().is_relative_to(Path(config["GITHUB_WORKSPACE"]).resolve()):
+                    block("Keep trusted AutoFix advisory snapshots outside the checkout.")
+            except (OSError, ValueError, RuntimeError):
+                block("Invalid trusted advisory snapshot path.")
         for key in ("NODE_VERSION", "TARGET_OS", "TARGET_CPU", "LIBC"):
             if not config[key]:
                 continue
@@ -296,7 +324,7 @@ runs:
             if len(image) > 320 or not re.fullmatch(rf"(?:{prefix})?sha256:[0-9a-f]{{64}}", image) or not registry:
                 block("Checks require a local Docker image pinned by digest and an enabled registry.")
             args += ["--verify-image", image]
-        if config["REQUEST_DRAFT"] == "true":
+        if config["REQUEST_DRAFT"] == "true" or trusted_auto:
             if (event not in ("schedule", "workflow_dispatch") or config.get("GITHUB_ACTIONS") != "true"
                     or config.get("GITHUB_SERVER_URL") != "https://github.com"
                     or config.get("GITHUB_REF_TYPE") != "branch" or not config["DEFAULT_BRANCH"]
@@ -309,9 +337,10 @@ runs:
                     or not re.fullmatch(r"[a-f0-9]{40}", config.get("GITHUB_SHA", ""))
                     or not config.get("GITHUB_RUN_ID", "").isdigit()):
                 block("Draft delivery requires a valid GitHub workspace and run identity.")
-            if not image or config["OMIT_DEV"] == "true" or config["BASE_ROOT"]:
+            if not trusted_auto and (not image or config["OMIT_DEV"] == "true" or config["BASE_ROOT"]):
                 block("Draft delivery requires a full scan, an enabled registry and a verification image.")
-            args.append("--github-draft")
+            if not trusted_auto:
+                args.append("--github-draft")
         if directory := config.get("SCAN_DIRECTORY"):
             parts = directory.split("/")
             if (registry or image or releases or config["REQUEST_DRAFT"] == "true"
@@ -354,8 +383,39 @@ runs:
         build = {**clean, "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH": "0.0.0"}
         subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", config["GITHUB_ACTION_PATH"]],
                        cwd=work, env=build, check=True)
+        profile = "read_only_event"
+        if trusted_auto:
+            try:
+                reply = subprocess.run([python, "-I", "-m", "scripts.action_autofix", config["GITHUB_WORKSPACE"], "--pull"],
+                                       cwd=work, env=clean, timeout=210, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+                selected = json.loads(reply.stdout)
+                if selected["profile"] is None and selected["args"] == [] and selected["image"] is None:
+                    profile = "unsupported_project"
+                elif (selected["profile"] in ("unittest", "pytest", "npm", "pnpm")
+                      and isinstance(selected["args"], list) and "--github-draft" in selected["args"]
+                      and selected["args"][:2] == ["--autofix-profile", selected["profile"]]):
+                    profile = selected["profile"]
+                    if "--offline" in args:
+                        args.remove("--offline")
+                    args += selected["args"]
+                else:
+                    block("Invalid automatic checker selection.")
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                block("Automatic checker selection or image preparation failed.")
         with open(config["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             print("options=" + json.dumps({"work": str(work), "env": clean, "args": args}), file=stream)
+            if automatic:
+                print("autofix-profile=" + profile, file=stream)
+                if trusted_auto and "--github-draft" in args:
+                    print("autofix-ready=true", file=stream)
+        if automatic and "--github-draft" not in args:
+            with open(config["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                if trusted_auto:
+                    print("AutoFix · Read-only scan. No supported root profile. Run depreach doctor to review the layout.\n",
+                          file=summary)
+                else:
+                    print("AutoFix · Read-only scan for this event or branch.\n", file=summary)
     - name: Scan and optionally verify dependency proposals
       id: scan
       working-directory: ${{ runner.temp }}
@@ -363,7 +423,8 @@ runs:
       env:
         SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
         DRAFT_TOKEN: >-
-          ${{ inputs.scan-directory == '' && inputs.github-draft == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          ${{ inputs.scan-directory == '' && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
           && github.server_url == 'https://github.com' && inputs.github-token || '' }}
       run: |

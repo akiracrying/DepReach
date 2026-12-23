@@ -189,10 +189,21 @@ def _confirm_component(args):
         raise ValueError("Selected project or test profile changed")
 
 
+def _confirm_profile(root, args, inputs, skipped):
+    """Re-establish the profile and exact inventory before each privileged step."""
+    from scripts.action_autofix import select
+    expected = {"unittest": "requirements.txt", "pytest": "requirements.txt",
+                "npm": "package-lock.json", "pnpm": "pnpm-lock.yaml"}[args.autofix_profile]
+    if skipped or inputs != [root / expected] or select(root)["profile"] != args.autofix_profile:
+        raise ValueError("Selected automatic profile changed")
+
+
 def _check_inputs(root, skip, report, args):
     if args.project_directory:
         _confirm_component(args)
     inputs, skipped = discover(root, skip=skip)
+    if getattr(args, "autofix_profile", None):
+        _confirm_profile(root, args, inputs, skipped)
     if skipped != report["skipped"] or len(inputs) != len(report["projects"]):
         raise ValueError("Discovery scope changed")
     for path, project in zip(inputs, report["projects"]):
@@ -273,6 +284,8 @@ def _markdown(report):
              "", "View summary.json for paths, gaps and project artifacts."]
     if report.get("project_directory"):
         lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]
+    if report.get("autofix_profile"):
+        lines += ["", f"Automatic checker profile · {report['autofix_profile']}"]
     if supply := report.get("supply_chain"):
         state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
         lines += ["", f"Supply chain changes · {supply['events']} · npm · {supply['coverage'].replace('_', ' ')}",
@@ -410,6 +423,11 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        if args.autofix_profile:
+            stage = "autofix_profile"
+            _confirm_profile(root, args, inputs, report["skipped"])
+            report["autofix_profile"] = args.autofix_profile
+            stage = "discovery"
         if args.scan_directory and (inputs != [root / args.scan_manifest] or report["skipped"]):
             raise ValueError("Unexpected inventory in selected read-only service")
         if args.npm_coverage:
@@ -746,6 +764,33 @@ def _scope_root(parser, args):
     args.root = args.workspace / args.project_directory
 
 
+def _validate_autofix_profile(parser, args):
+    from scripts.isolated_tests import NODE_IMAGE, PYTHON_IMAGE
+    allowed = {
+        "root", "output", "source", "advisories", "fail_on", "require_complete", "kev", "epss",
+        "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", "autofix_profile",
+        "verify_image", "verify_timeout", "github_draft", "search_alternatives",
+    }
+    if args.autofix_profile in ("unittest", "pytest"):
+        allowed.update(("verify_python", "allow_pypi", "download_wheels"))
+        matched = (args.verify_python == args.autofix_profile and args.allow_pypi and args.download_wheels
+                   and args.verify_image in (None, PYTHON_IMAGE))
+    else:
+        allowed.update(("verify_node", "allow_npm", "download_npm_archives"))
+        matched = (args.verify_node and args.allow_npm and args.download_npm_archives
+                   and args.verify_image in (None, NODE_IMAGE))
+    if (not args.github_draft or not args.search_alternatives or not matched
+            or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
+        parser.error("--autofix-profile requires a dedicated GitHub draft and the selected built-in checker")
+    if args.advisories:
+        try:
+            check_path(args.advisories.absolute())
+            if args.advisories.resolve(strict=True).is_relative_to(args.root.resolve(strict=True)):
+                raise ValueError
+        except (OSError, ValueError, RuntimeError):
+            parser.error("Keep trusted AutoFix advisory snapshots outside the checkout on an unlinked path")
+
+
 def _validate_scan_directory(parser, args):
     from scripts.ci_components import valid_path
     # Check parsed options before constructing any resolver, GitHub client or
@@ -766,6 +811,8 @@ def main(argv=None):
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
     parser.add_argument("--scan-directory", help="Read-only Maven or Go service in a mixed workspace")
+    parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm"),
+                        help="Require a matching root checker profile for an automatic GitHub draft")
     parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--source", choices=("vdb", "osv"), default="vdb",
@@ -837,6 +884,8 @@ def main(argv=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm integrity, source or installation script changes. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.autofix_profile:
+        _validate_autofix_profile(parser, args)
     if args.scan_directory is not None:
         _validate_scan_directory(parser, args)
     if args.nuget_feed or args.nuget_releases:

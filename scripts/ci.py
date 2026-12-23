@@ -239,9 +239,12 @@ def _confirm_component(args):
 def _confirm_profile(root, args, inputs, skipped):
     """Re-establish the profile and exact inventory before each privileged step."""
     from scripts.action_autofix import select
-    expected = {"unittest": "requirements.txt", "pytest": "requirements.txt",
+    expected = {"unittest": "requirements.txt", "pytest": "requirements.txt", "go": "go.mod",
                 "npm": "package-lock.json", "pnpm": "pnpm-lock.yaml"}[args.autofix_profile]
-    if skipped or inputs != [root / expected] or select(root)["profile"] != args.autofix_profile:
+    if skipped or inputs != [root / expected]:
+        raise ValueError("Selected automatic profile changed")
+    selected = select(root, go=True) if args.autofix_profile == "go" else select(root)
+    if selected["profile"] != args.autofix_profile:
         raise ValueError("Selected automatic profile changed")
 
 
@@ -746,18 +749,29 @@ def _run(args, root, output):
         if args.github_draft and proposals and report["exit_code"] == 0:
             stage = "delivery"
             from scripts.github_pr import submit
-            if pnpm:
+            if args.paired_update:
+                pair = args.paired_update
+                if (args.autofix_profile != "go" or not args.verify_go or not args.allow_go
+                        or report.get("verification") != "passed" or not pair.evidence["apply_eligible"]
+                        or not pair.confirm(report, proposals)
+                        or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                    raise ValueError("Unverified Go delivery")
+                report["delivery"] = submit(root, proposals, report, go_proof=(tests, checks))
+            elif pnpm:
                 report["delivery"] = submit(root, proposals, report, pnpm_proof=(tests, checks))
             else:
                 report["delivery"] = submit(root, proposals, report)
             write_json(output / "delivery.json", report["delivery"])
             if report["delivery"]["status"] == "blocked":
                 report["errors"].append({"stage": stage, "kind": report["delivery"]["reason"]})
+                if args.paired_update:
+                    args.paired_update.block("go_delivery_blocked")
+                    args.paired_update.save(report)
     except Exception as exc:
         report["errors"].append({"stage": stage, "kind": type(exc).__name__})
         if control and stage in {"verification", "apply"}:
             control.evidence.update(status="blocked", reason="control_" + stage + "_failed")
-        if stage in {"verification", "apply"} and args.paired_update:
+        if stage in {"verification", "apply", "delivery"} and args.paired_update:
             args.paired_update.block(args.paired_update.prefix + "_" + stage + "_failed")
             try:
                 args.paired_update.save(report)
@@ -865,13 +879,17 @@ def _configure_evidence(parser, args):
 
 
 def _validate_autofix_profile(parser, args):
-    from scripts.isolated_tests import NODE_IMAGE, PYTHON_IMAGE
+    from scripts.isolated_tests import GO_IMAGE, NODE_IMAGE, PYTHON_IMAGE
     allowed = {
         "root", "output", "source", "advisories", "fail_on", "require_complete", "kev", "epss",
         "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", "autofix_profile",
         "verify_image", "verify_timeout", "github_draft", "search_alternatives",
     }
-    if args.autofix_profile in ("unittest", "pytest"):
+    if args.autofix_profile == "go":
+        allowed.update(("allow_go", "verify_go"))
+        matched = (args.verify_go and args.allow_go and not args.search_alternatives
+                   and not args.kev and not args.epss and args.verify_image == GO_IMAGE)
+    elif args.autofix_profile in ("unittest", "pytest"):
         allowed.update(("verify_python", "allow_pypi", "download_wheels"))
         matched = (args.verify_python == args.autofix_profile and args.allow_pypi and args.download_wheels
                    and args.verify_image in (None, PYTHON_IMAGE))
@@ -879,7 +897,7 @@ def _validate_autofix_profile(parser, args):
         allowed.update(("verify_node", "allow_npm", "download_npm_archives"))
         matched = (args.verify_node and args.allow_npm and args.download_npm_archives
                    and args.verify_image in (None, NODE_IMAGE))
-    if (not args.github_draft or not args.search_alternatives or not matched
+    if (not args.github_draft or (not args.search_alternatives and args.autofix_profile != "go") or not matched
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
         parser.error("--autofix-profile requires a dedicated GitHub draft and the selected built-in checker")
     if args.advisories:
@@ -911,7 +929,7 @@ def main(argv=None):
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
     parser.add_argument("--scan-directory", help="Read-only Maven or Go service in a mixed workspace")
-    parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm"),
+    parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm", "go"),
                         help="Require a matching root checker profile for an automatic GitHub draft")
     parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")
     source = parser.add_mutually_exclusive_group()

@@ -39,7 +39,8 @@ def validate(parser, args):
         return
     if not public and not (args.go_proxy and args.go_releases):
         parser.error("Provide both --go-releases and --go-proxy to prepare a Go module update")
-    if (args.github_draft or args.base_root or args.omit_dev or args.verify_node or args.verify_python
+    if ((args.github_draft and not (public and args.autofix_profile == "go"))
+            or args.base_root or args.omit_dev or args.verify_node or args.verify_python
             or args.uv_binary or args.uv_cache or args.python_migration or args.mitigation_rule
             or args.releases or args.allow_pypi or args.npm_releases or args.allow_npm
             or args.cargo_releases or args.allow_cargo):

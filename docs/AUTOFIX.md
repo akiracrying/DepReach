@@ -234,7 +234,11 @@ and 16 MiB per archive (compressed and expanded), and 64 MiB total in
 each direction. Only simple stored or deflated ZIPs with portable ASCII
 names are accepted. A failed check blocks writing. The original findings
 and partial coverage remain visible even after success. `--require-complete`
-stops on this limitation. The Go updater does not open a GitHub draft.
+stops on this limitation. The offline snapshot mode supports local updates.
+For a standalone public-dependency project, `depreach init . --autopilot --allow-go`
+previews a [GitHub draft workflow](CI.md#go-update-drafts). Delivery requires the
+built-in checker and a match between the verified files and the GitHub tree.
+An existing draft or a repository change can block delivery. No automatic merge.
 
 ### Built-in Go checks
 

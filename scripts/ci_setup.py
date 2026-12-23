@@ -49,15 +49,17 @@ def _image(value):
 
 def _validate(parser, args):
     if args.autopilot:
-        allowed = {"root", "action_sha", "source", "write", "autopilot", "ai_preview",
+        allowed = {"root", "action_sha", "source", "write", "autopilot", "ai_preview", "allow_go",
                    "fail_on", "fail_on_supply_chain"}
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--autopilot selects GitHub checks, daily monitoring and eligible drafts. "
-                         "Only --action-sha, --source, --write, --ai-preview, --fail-on and "
+                         "Only --action-sha, --source, --write, --ai-preview, --allow-go, --fail-on and "
                          "--fail-on-supply-chain can override this setup.")
         args.autofix = True
         args.new_only = True
         args.daily = True
+    if args.allow_go and (not args.autofix or args.python_version):
+        parser.error("--allow-go requires --autopilot or --autofix without a Python target")
     if args.fail_on is None:
         args.fail_on = "high" if args.autopilot else "never"
     if args.watch:
@@ -343,7 +345,48 @@ def _workflows(args, root, included):
     return _automatic(args, root)
 
 
+def _go_workflows(args, root):
+    """Keep public module downloads separate from PR scans and watch rechecks."""
+    from scripts.action_autofix import select
+
+    scan = argparse.Namespace(**vars(args))
+    eligible = select(root, go=True)["profile"] == "go"
+    if eligible or args.autopilot:
+        scan.daily = False
+    files = {_GITHUB: _github(scan)}
+    if not eligible:
+        print("Read-only workflow only. No supported standalone Go test project was found.", file=sys.stderr)
+        return files
+    print("Trusted Go updates send dependency names and versions to proxy.golang.org and sum.golang.org. "
+          "Only use public modules. The update job can run isolated tests and open a draft.", file=sys.stderr)
+    triggers, event = {"workflow_dispatch": {}}, _MANUAL
+    if args.daily:
+        triggers["schedule"] = [{"cron": "17 5 * * *"}]
+        event = f"({_MANUAL} || github.event_name == 'schedule')"
+    inputs = {"autofix": "true", "allow-go": "true", "github-token": "${{ github.token }}",
+              "fail-on": "never", **_scan_inputs(args, gates=False)}
+    if args.ai_preview:
+        inputs["ai-mode"] = "preview"
+    files[_DRAFT] = {
+        "name": "Verified Go dependency fixes", "on": triggers,
+        "permissions": {"contents": "read"},
+        "concurrency": {"group": "depreach-verified-updates", "cancel-in-progress": False},
+        "jobs": {"propose": {
+            "if": (event + " && github.server_url == 'https://github.com' && github.ref_type == 'branch' && "
+                   "github.ref_name == github.event.repository.default_branch && github.event.repository.fork == false"),
+            "runs-on": "ubuntu-latest", "permissions": {"contents": "write", "pull-requests": "write"},
+            "steps": [
+                {"uses": _CHECKOUT, "with": {"persist-credentials": False}},
+                {"uses": _ACTION + args.action_sha.lower(), "with": inputs},
+            ],
+        }},
+    }
+    return files
+
+
 def _automatic(args, root):
+    if args.allow_go:
+        return _go_workflows(args, root)
     from scripts.ci_profile import detect_profile
     profile, reason = detect_profile(root)
     profiles = {"": profile} if profile in ("unittest", "pytest", "node:test") else {}
@@ -427,6 +470,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
+    parser.add_argument("--allow-go", action="store_true",
+                        help="Use only the public Go update profile with --autopilot or --autofix. "
+                             "Trusted jobs may send module names and versions to proxy.golang.org and sum.golang.org.")
     parser.add_argument("--source", choices=("vdb", "osv"), default="vdb",
                         help="Advisory source for generated jobs. Defaults to vdb. "
                              "Selecting osv sends package names and versions to api.osv.dev during CI.")

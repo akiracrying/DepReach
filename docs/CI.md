@@ -84,6 +84,29 @@ threshold `never` lets existing findings reach the update step. A stricter
 gate can halt delivery. An explicit [advisory source](#data-providers)
 or risk feed can still require network access during a read-only scan.
 
+### Go update drafts
+
+Use the Go profile only when **every dependency is public**. For a single
+module at the checkout root, preview the complete setup with
+`depreach init . --autopilot --allow-go`. Add `--write` after review.
+To configure the Action by hand, add `allow-go: 'true'` alongside
+`autofix: 'true'` in the trusted update job above. This selects **only Go**.
+The Go profile requires a non-fork GitHub.com repository, a scheduled or
+manual run on its default branch and permission to create pull requests.
+
+The selector looks for a simple `go.mod`, both checksums per requirement
+in `go.sum` and a Go test declaration for Linux amd64. Other project inputs,
+workspaces and vendored modules prevent selection. A selection authorizes
+the [isolated downloader](AUTOFIX.md#built-in-go-checks) to send module
+names and versions to the public proxy and checksum service. The actual
+baseline and candidate must pass the same nonempty test suite offline.
+Only `go.mod` and, when needed, `go.sum` can appear in the draft.
+
+Omit `--allow-go` to keep Go read-only. For private modules use a local
+[proxy snapshot with trusted checksums](AUTOFIX.md#update-one-go-requirement)
+and local advisory data. Choosing `--source osv` separately authorizes public
+advisory queries, including during read-only scans.
+
 ## Check local readiness
 
 ```bash

@@ -83,6 +83,11 @@ daily monitoring and, for supported projects, verified update drafts.
 depreach init . --autopilot
 ```
 
+For one Go module with tests and **only public dependencies**, use
+`depreach init . --autopilot --allow-go` to include [Go update drafts](docs/CI.md#go-update-drafts).
+This allows the update job to send module names and versions to the public
+Go proxy and checksum service. Omit the flag for a read-only Go scan.
+
 For a source checkout or an unstamped package, add
 `--action-sha "$DEPREACH_ACTION_SHA"` with the full SHA of a reviewed
 DepReach commit available on GitHub. Review the YAML before adding

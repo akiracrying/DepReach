@@ -49,11 +49,11 @@ def _image(value):
 
 def _validate(parser, args):
     if args.autopilot:
-        allowed = {"root", "action_sha", "write", "autopilot", "ai_preview",
+        allowed = {"root", "action_sha", "source", "write", "autopilot", "ai_preview",
                    "fail_on", "fail_on_supply_chain"}
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--autopilot selects GitHub checks, daily monitoring and eligible drafts. "
-                         "Only --action-sha, --write, --ai-preview, --fail-on and "
+                         "Only --action-sha, --source, --write, --ai-preview, --fail-on and "
                          "--fail-on-supply-chain can override this setup.")
         args.autofix = True
         args.new_only = True
@@ -62,13 +62,15 @@ def _validate(parser, args):
         args.fail_on = "high" if args.autopilot else "never"
     if args.watch:
         from scripts.ci_html import WATCH_LABELS
-        allowed = {"root", "action_sha", "write", "watch", "watch_registry", "watch_mitigations",
+        allowed = {"root", "action_sha", "source", "write", "watch", "watch_registry", "watch_mitigations",
                    "daily", "fail_on", "require_complete"}
         if (len(set(args.watch)) != len(args.watch)
                 or args.watch != ["any"] and not set(args.watch) <= WATCH_LABELS.keys()):
             parser.error("--watch requires distinct event names or any by itself")
         if len(set(args.watch_registry)) != len(args.watch_registry):
             parser.error("Choose each --watch-registry only once")
+        if "go_import_match" in args.watch and args.source != "osv":
+            parser.error("--watch go_import_match requires --source osv")
         if "release_metadata_available" in args.watch and not args.watch_registry:
             parser.error("Use --watch-registry to check release metadata with an approved registry")
         if "mitigation_expired" in args.watch and not args.watch_mitigations:
@@ -140,8 +142,10 @@ def _validate(parser, args):
             parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>.")
 
 
-def _risk_inputs(args, *, gates=True):
+def _scan_inputs(args, *, gates=True):
     values = {}
+    if args.source == "osv":
+        values["source"] = "osv"
     if args.fetch_kev:
         values["fetch-kev"] = "true"
     if args.fetch_epss:
@@ -155,7 +159,7 @@ def _risk_inputs(args, *, gates=True):
 
 def _github(args):
     action = _ACTION + args.action_sha.lower()
-    policy = {"fail-on": args.fail_on, **args.node_target, **_risk_inputs(args)}
+    policy = {"fail-on": args.fail_on, **args.node_target, **_scan_inputs(args)}
     if args.ai_preview:
         policy["ai-mode"] = "preview"
     if args.python_version:
@@ -245,7 +249,7 @@ def _gitlab(args, included):
     # A standalone pipeline must have at least one regular stage. In an
     # include, use the built-in .pre stage regardless of custom stage names.
     signals = "".join(f" --{key}" + ("" if value == "true" else f" {value}")
-                      for key, value in _risk_inputs(args).items())
+                      for key, value in _scan_inputs(args).items())
     if args.python_version:
         signals += " --python-version " + args.python_version
     return {"depreach-review": {
@@ -300,7 +304,7 @@ def _service_key(directory):
 def _scan_job(args, directory, condition):
     # Construct the read-only inputs independently of draft settings. In
     # particular there is no registry, checker, base checkout or write token.
-    inputs = {"scan-directory": directory, "fail-on": "never", **_risk_inputs(args, gates=False)}
+    inputs = {"scan-directory": directory, "fail-on": "never", **_scan_inputs(args, gates=False)}
     if args.python_version:
         inputs["python-version"] = args.python_version
     if args.ai_preview:
@@ -320,6 +324,8 @@ def _workflows(args, root, included):
         from scripts.watch_setup import github
         monitor = argparse.Namespace(**vars(args))
         monitor.watch = ["new_advisory", "severity_changed"]
+        if args.source == "osv":
+            monitor.watch.append("go_import_match")
         planned = _automatic(args, root)
         result = {_GITHUB: planned[_GITHUB], _WATCH: github(monitor)}
         if _DRAFT in planned:
@@ -421,6 +427,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
+    parser.add_argument("--source", choices=("vdb", "osv"), default="vdb",
+                        help="Advisory source for generated jobs. Defaults to vdb. "
+                             "Selecting osv sends package names and versions to api.osv.dev during CI.")
     parser.add_argument("--action-sha", help="Reviewed full GitHub commit SHA of akiracrying/DepReach. "
                         "Defaults to the exact commit bundled in an official build.")
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
@@ -472,6 +481,9 @@ def main(argv=None):
     parser.add_argument("--write", action="store_true", help="Create a new workflow file instead of printing YAML")
     args = parser.parse_args(argv)
     _validate(parser, args)
+    if args.source == "osv":
+        print("Generated jobs send package names and versions to the OSV API at api.osv.dev.",
+              file=sys.stderr)
     try:
         root = args.root.absolute()
         check_path(root)

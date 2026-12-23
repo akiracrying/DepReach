@@ -200,7 +200,7 @@ def _by_project(findings):
     return result
 
 
-def _load(previous, *, read=None):
+def _load(previous, *, read=None, include_imports=False):
     """Validate all report files before contacting a data provider.
 
     A summary hash binds SBOM bytes to this run. This checks consistency, not
@@ -278,6 +278,21 @@ def _load(previous, *, read=None):
     _require(summary.get("findings_sha256", checksum) == checksum)
     _require(isinstance(rows, list) and len(rows) == summary["findings"])
     findings = [_finding(row, packages) for row in rows]
+    projects = {p["manifest"]: p for p in summary["projects"]}
+    go_paths = {}
+    for row, item in zip(rows, findings):
+        if "go_package_evidence" not in row:
+            continue
+        from scripts.go_scope import previous_count
+        name = item["manifest"]
+        project = projects[name]
+        _require(project["provider"] == "go-list" and summary["advisories"]["source"] == "osv"
+                 and summary.get("findings_sha256") == checksum)
+        if name not in go_paths:
+            go_paths[name] = DependencyPaths(boms[name], provider="go-list")
+        count = previous_count(row, go_paths[name], inventory_complete=project["completeness"] == "complete")
+        if include_imports and count is not None:
+            item["go_import_count"] = count
     by_project = _by_project(findings)
     pending = _by_project(_finding(row, packages) for row in summary.get("unconfirmed", []))
     mitigations = {}
@@ -492,7 +507,7 @@ def _run(args, output):
     watch = {"format": "depreach.watch", "schema_version": 1, "events": []}
     stage = "previous_report"
     try:
-        before, boms, pending, digest, reported, mitigations = _load(args.previous.absolute())
+        before, boms, pending, digest, reported, mitigations = _load(args.previous.absolute(), include_imports=True)
         watch["previous_summary_sha256"] = digest
         stage = "mitigations"
         policy = None
@@ -518,6 +533,8 @@ def _run(args, output):
         after, checks, events = _recheck(output, before, boms, provider, registries, pending=pending,
                                          mitigations=mitigations, policy=policy, signals=signals)
         stage = "comparison"
+        for item in before["findings"]:
+            item.pop("go_import_count", None)
         diff = ci_diff.compare_runs(before, after)
         _require(not diff["resolved"])
         events.extend(_release_events(checks, reported))

@@ -70,8 +70,9 @@ def test_recheck_delivers_all_changes_and_current_sarif_only(tmp_path):
     summary = (out / "summary.md").read_text(encoding="utf-8")
     assert "| 1 | 3 | 2 | 6 | 1 |" in summary and "Unconfirmed findings remain open" in summary
     assert not any(raw in summary for raw in ("TEST-", "private-", "<img", "requirements.txt", "client", ":", ";"))
-    assert set(ci_html.WATCH_LABELS) == {e["kind"] for e in _read(out / "watch.json")["events"]}
-    for kind, label in ci_html.WATCH_LABELS.items():
+    catalog = {kind: label for kind, label in ci_html.WATCH_LABELS.items() if kind != "go_import_match"}
+    assert set(catalog) == {e["kind"] for e in _read(out / "watch.json")["events"]}
+    for kind, label in catalog.items():
         assert html.count(f'class="row watch-event" data-kind="{kind}"') == 1
         assert label in html and label + " · 1" in summary
     run, = _read(out / "results.sarif")["runs"]

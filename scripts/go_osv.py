@@ -30,6 +30,16 @@ def _has_imports(row):
     return type(meta) is dict and "imports" in meta
 
 
+def valid_import(path, module):
+    if not go_list._path(path):
+        return False
+    if path == module:
+        return True
+    leaf = path.rsplit("/", 1)[-1].lower()
+    return (path.startswith(module + "/") and not leaf.endswith(".go")
+            and leaf not in {"go.mod", "go.sum", "go.work", "go.work.sum"})
+
+
 class ImportScopes:
     """Share a bounded amount of extra work between findings in one lookup."""
 
@@ -100,13 +110,8 @@ class _Group:
         if type(item) is not dict or not item.keys() <= {"path", "symbols", "goos", "goarch"}:
             return None
         path, module = item.get("path"), self.reader.module
-        if (not self._text(path) or not go_list._path(path)
-                or not (path == module or path.startswith(module + "/"))):
+        if not self._text(path) or not valid_import(path, module):
             return None
-        if path != module:
-            leaf = path.rsplit("/", 1)[-1].lower()
-            if leaf.endswith(".go") or leaf in {"go.mod", "go.sum", "go.work", "go.work.sum"}:
-                return None
         systems = self._conditions(item, "goos")
         arches = self._conditions(item, "goarch")
         symbols = self._conditions(item, "symbols")

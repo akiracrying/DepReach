@@ -142,6 +142,13 @@ depreach init /path/to/checkout --action-sha "$DEPREACH_ACTION_SHA" --new-only -
 depreach init /path/to/checkout --platform gitlab --image "$DEPREACH_IMAGE"
 ```
 
+The default `--source vdb` checks packages locally and can refresh the
+database over the network. To use the [OSV API](#data-providers), pass
+`--source osv` during generation. GitHub and GitLab jobs will send
+package ecosystems, names and versions to OSV, including those from PRs,
+base checkouts and individual services. The generator itself makes no
+queries. Consider private package names before choosing a source.
+
 Set `--python-version 3.12.1` for target Python markers on GitHub or GitLab.
 A read-only GitHub workflow can use `--pypi-releases .github/depreach/pypi.json`
 to pass local PyPI metadata to the Action. Its inputs are `python-version`
@@ -171,6 +178,9 @@ them, changes repository settings or starts a schedule during generation.
 | `depreach.yml` | Pull requests and manual dispatch | Read-only. PRs check new findings and additional affected instances against the base checkout. Manual runs check the full inventory. The default threshold is high. |
 | `depreach-watch.yml` | Daily at 05:37 UTC or manually on the default branch | Read-only. A new commit needs a fresh inventory. The initial scan uses the same severity threshold. Later [rechecks](#generate-a-monitor) flag new advisories or changed severity at any level. |
 | `depreach-updates.yml` | Daily at 05:17 UTC or manually on the default branch | Only generated for supported test profiles. Selected jobs can download packages, run isolated tests and propose drafts. Write access is confined to these jobs. No automatic merge. |
+
+With `--autopilot --source osv`, every scan and recheck uses OSV and the
+monitor also flags `go_import_match` on a saved [Go build](#go-package-imports).
 
 If no checker applies, the first two workflows still work. Existing files
 with any of the three names block `--write` before the first write, including
@@ -1068,6 +1078,10 @@ the event policy on subsequent runs. For example, a new low-severity advisory
 can trigger `new_advisory` even with `--fail-on high`. Use the other workflow
 modes separately for PR comparison, draft changes and AI previews.
 
+Use `depreach init . --source osv --watch go_import_match --daily` to
+monitor changes in the affected package list without enabling the other
+event types. The initial scan needs a `go-deps.json` export for this signal.
+
 #### Follow up when there is no verified update
 
 Start with an approved [mitigation policy](AUTOFIX.md#when-there-is-no-verified-update).
@@ -1210,16 +1224,25 @@ depreach watch retained/scan -o retained/next --offline \
   --fail-on-event release_metadata_available --fail-on-event mitigation_expired
 ```
 
-Repeat `--fail-on-event` to select any combination or use `any` for all six.
+Repeat `--fail-on-event` to select any combination or use `any` for all events.
 
 | Event | Decision for the operator |
 |---|---|
 | `new_advisory` | Triage a new match on a previously recorded version |
 | `advisory_unconfirmed` | Check why the provider lost a previous match |
 | `severity_changed` | Reassess priority after an increase or decrease |
+| `go_import_match` | Review an imported package newly listed by a known Go advisory |
 | `fix_hints_changed` | Review the new set of suggested versions |
 | `release_metadata_available` | Start a fresh checkout scan and test the proposed version |
 | `mitigation_expired` | Have the owner review the overdue measure |
+
+For `go_import_match` the same module version, advisory and build must
+move from zero matched imports to at least one, with complete import
+evidence on both sides. A newly published advisory has its own event.
+Unconfirmed, ambiguous and missing scope data cannot establish the change.
+The event records counts only. Consult the report for paths. An import
+does not establish that the affected function ran or that platform
+conditions apply. The original finding stays open.
 
 `event_policy.matched` in `watch.json` and `summary.json` counts each
 selected change once. HTML marks the matching rows. Exit 1 refers to

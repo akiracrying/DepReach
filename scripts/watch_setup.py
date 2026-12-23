@@ -83,6 +83,8 @@ def github(args):
         triggers["schedule"] = [{"cron": "37 5 * * *"}]
         event = f"({_MANUAL} || github.event_name == 'schedule')"
     policy = {"require-complete": "true"} if args.require_complete else {}
+    if getattr(args, "source", "vdb") == "osv":
+        policy["source"] = "osv"
     registries = {"allow-" + name: "true" for name in args.watch_registry}
     steps = [
         {"id": "history", "uses": repo + "/history" + ref,

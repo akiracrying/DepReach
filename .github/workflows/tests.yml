@@ -30,6 +30,12 @@ jobs:
       - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
+      - name: Confirm preview archive compatibility with npm pack
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_PREVIEW_NPM="$(command -v npm)"
+          test -x "$DEPREACH_PREVIEW_NPM"
+          python -m pytest -q -rs tests/test_preview_roundtrip.py::test_real_npm_offline_pack_has_the_same_preview_contract
       - name: Compare a function call with an import using a real coverage.py report
         if: matrix.python == '3.11'
         run: |
@@ -129,6 +135,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       watch-name: depreach-watch-sample-${{ github.run_attempt }}
+      preview-id: ${{ steps.save-preview.outputs.artifact-id }}
+      preview-checksums: ${{ steps.package-preview.outputs.sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -316,6 +324,81 @@ jobs:
           uv-dist/bin/python -I -c 'from pathlib import Path; from scripts import action_pin as p; assert Path(p.__file__).with_name("action_commit.json").stat().st_nlink > 1'
           uv-dist/bin/depreach init sample --daily > uv-pinned.yml
           cmp consumer/generated.yml uv-pinned.yml
+      - name: Verify the two installation formats from this build
+        id: package-preview
+        if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          wheel-test/bin/python -I -m scripts.preview_bundle \
+            --wheel "$RUNNER_TEMP"/dist/*.whl --npm "$RUNNER_TEMP"/npm-preview/*.tgz \
+            --sha "$GITHUB_SHA" --output "$RUNNER_TEMP/preview" > assembled.json
+          checksum="$(sha256sum preview/SHA256SUMS | cut -d' ' -f1)"
+          python -I -S "$GITHUB_WORKSPACE/scripts/check_preview.py" "$RUNNER_TEMP/preview" \
+            --commit "$GITHUB_SHA" --sha256 "$checksum" > verified.json
+          python -I -S - <<'PY'
+          import json
+          from pathlib import Path
+          assert json.loads(Path("assembled.json").read_bytes()) == json.loads(Path("verified.json").read_bytes())
+          PY
+          (cd preview && sha256sum --strict -c SHA256SUMS)
+          echo "sha256=$checksum" >> "$GITHUB_OUTPUT"
+          {
+            echo '## DepReach development preview'
+            echo
+            echo "Commit $GITHUB_SHA"
+            echo
+            echo "SHA256SUMS digest $checksum"
+            echo
+            echo 'Confirm the Windows installation job also passed before use.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the checked wheel and private npm archive for seven days
+        id: save-preview
+        if: steps.package-preview.outputs.sha256 != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-preview-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview
+          if-no-files-found: error
+          retention-days: 7
+
+  windows_preview:
+    if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: distribution
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Require one preview and its independent checksum
+        shell: pwsh
+        env:
+          PREVIEW_ID: ${{ needs.distribution.outputs.preview-id }}
+          CHECKSUM: ${{ needs.distribution.outputs.preview-checksums }}
+        run: |
+          if ($env:PREVIEW_ID -cnotmatch '^[1-9][0-9]{0,15}$' -or
+              $env:CHECKSUM -cnotmatch '^[a-f0-9]{64}$') { throw 'Preview receipt unavailable' }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.distribution.outputs.preview-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/preview
+      - name: Verify the Linux archives before installation and exercise Python and npm
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          CHECKSUM: ${{ needs.distribution.outputs.preview-checksums }}
+        run: |
+          & "$env:GITHUB_WORKSPACE/tests/windows_preview.ps1" -Bundle "$env:RUNNER_TEMP/preview" -Commit $env:GITHUB_SHA -Checksum $env:CHECKSUM
 
   action_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

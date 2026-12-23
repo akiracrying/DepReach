@@ -116,6 +116,7 @@ _RUNTIME_FILES = {
     "scripts/doctor_sources.py", "scripts/doctor.py",
     "scripts/uv_contract.py", "scripts/uv_fix.py", "scripts/uv_resolver.py",
     "scripts/offline_install.py", "scripts/offline_bundle.py", "scripts/wheelhouse.py", "scripts/release_check.py",
+    "scripts/npm_bundle.py", "scripts/preview_bundle.py", "scripts/check_preview.py",
     "scripts/flag_control.py", "scripts/flag_rule.py", "scripts/flag_edit.py", "scripts/mitigations.py",
     "scripts/ci_supply.py", "scripts/supply_diff.py", "scripts/npm_supply.py", "scripts/supply_explain.py",
     "scripts/go_list.py", "scripts/go_graph.py", "scripts/go_releases.py",

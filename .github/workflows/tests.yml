@@ -523,7 +523,7 @@ jobs:
         with:
           path: .cache/depreach
           persist-credentials: false
-      - name: Prepare independent Python, Maven and .NET services and a local OSV snapshot
+      - name: Prepare independent Python, Maven, .NET and Bun services and a local OSV snapshot
         run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py prepare
       - id: scoped
         uses: ./.cache/depreach
@@ -536,8 +536,18 @@ jobs:
         with:
           scan-directory: service/orders
           advisories: ${{ runner.temp }}/mixed-osv.json
-      - name: Check scoped Maven and NuGet reports, anonymized preview and untouched services
+      - id: frontend
+        uses: ./.cache/depreach
+        with:
+          scan-directory: service/frontend
+          advisories: ${{ runner.temp }}/mixed-osv.json
+          ai-mode: preview
+          ai-scope: dependencies
+      - name: Check three scoped reports, anonymized previews and untouched services
         env:
+          BUN_REPORT: ${{ steps.frontend.outputs.report-path }}
+          BUN_STATUS: ${{ steps.frontend.outputs.exit-code }}
+          BUN_PREVIEW: ${{ steps.frontend.outputs.ai-status }}
           REPORT: ${{ steps.scoped.outputs.report-path }}
           STATUS: ${{ steps.scoped.outputs.exit-code }}
           AI_STATUS: ${{ steps.scoped.outputs.ai-status }}

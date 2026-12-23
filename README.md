@@ -17,20 +17,21 @@ The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
 Try the complete offline example first, or scan a checkout directly.
 
 ```bash
-depreach demo --extended --output reports/demo
-depreach fleet reports/demo/services --output reports/fleet
-depreach ci /path/to/checkout --output reports/run-1
-depreach watch reports/run-1 --output reports/recheck-1
+depreach demo --extended --output .depreach-ci/demo
+depreach ci /path/to/checkout --output .depreach-ci/run-1
+depreach watch .depreach-ci/run-1 --output .depreach-ci/recheck-1
 ```
 
-Open `reports/demo/index.html` for a walkthrough. Compare the synthetic
+Use a new folder for each run. DepReach excludes `.depreach-ci` from
+discovery so that the demo lockfiles and SBOMs stay out of subsequent scans.
+Open `.depreach-ci/demo/index.html` for a walkthrough. Compare the synthetic
 Python, npm and Go projects before and after the updates. Recheck a saved
 SBOM, inspect a [Rust lock update](docs/AUTOFIX.md#cargo-lock-updates) and
 preview a [Python API change](docs/AUTOFIX.md#python-api-migrations).
 The fourth scenario proposes disabling document previews while the
 application waits for an upstream fix.
 The [fleet overview](docs/CI.md#compare-saved-reports-across-services) combines
-four service reports. Open `reports/fleet/index.html` to see where each
+four service reports. Open `.depreach-ci/demo/fleet/index.html` to see where each
 affected version occurs and which inventories need a fresh scan.
 The demo runs offline without application execution or model credentials.
 Ordinary `depreach demo` keeps the original three-project example.
@@ -99,7 +100,8 @@ for up to eight Python, npm or pnpm projects. For a single-project
 the pinned pnpm CLI from the npm registry and tests both frozen installs.
 With multiple services, open the `depreach-fleet-…` artifact to see findings,
 test outcomes and missing reports together. The same dashboard can include
-independent read-only Maven, Go, Rust, PHP, Ruby and .NET services.
+independent read-only Maven, Go, Rust, PHP, Ruby, .NET and
+[Bun](docs/CI.md#bun-dependency-paths) services.
 With two to eight of these services alone, `--autopilot` generates a
 read-only overview. Its daily monitor also flags new, changed and withdrawn
 fix hints so you can revisit a risk even when the checkout has not changed.

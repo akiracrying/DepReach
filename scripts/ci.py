@@ -105,6 +105,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         from scripts.ci_components import _SCANS
         if not bom["components"] or set(inventory["reasons"]) - _SCANS["composer.lock"][1]:
             raise ValueError("No consistent Composer inventory after filtering development packages")
+    if args.scan_directory and inventory["provider"] == "bun":
+        from scripts.ci_components import _SCANS
+        if (not bom["components"] or set(inventory["reasons"]) != _SCANS["bun.lock"][1]
+                or not all(row["bom-ref"] in paths.previous for row in bom["components"])):
+            raise ValueError("No consistent Bun inventory for the selected scope")
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest,

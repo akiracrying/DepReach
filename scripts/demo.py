@@ -58,12 +58,28 @@ def _fixture(root):
     return project, data
 
 
+def _review_before_updates(root, options):
+    """Keep the original inventory separate from the run that applies updates."""
+    from scripts import ci_explain
+    original = root / "original"
+    if status := ci.main([*options, "-o", str(original)]):
+        return status
+    return ci_explain.main([str(original), "--scope", "dependencies", "--dry-run",
+                            "--provider", "openai", "--model", "offline-preview",
+                            "--output", str(root / "dependency-review.json"),
+                            "--html", str(root / "dependency-review.html")])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach demo", description=__doc__, allow_abbrev=False)
     parser.add_argument("--extended", action="store_true",
                         help="Include Cargo, Python API migration, a temporary control and a four-service fleet view")
+    parser.add_argument("--ai-preview", action="store_true",
+                        help="With --extended, preview anonymized dependency paths offline. No key or model call.")
     parser.add_argument("--output", "-o", type=Path, required=True, help="A new directory for the example and reports")
     args = parser.parse_args(argv)
+    if args.ai_preview and not args.extended:
+        parser.error("--ai-preview requires --extended")
     root = args.output.absolute()
     check_path(root, allow_missing=True)
     try:
@@ -73,6 +89,9 @@ def main(argv=None):
     print("DepReach demo uses synthetic inputs and offline snapshots. No packages will be installed.")
     project, data = _fixture(root)
     options = [str(project), "--offline", "--advisories", str(data / "advisories.json")]
+    if args.ai_preview:
+        if status := _review_before_updates(root, options):
+            return status
     first = ci.main([*options, "--releases", str(data / "pypi.json"), "--npm-releases", str(data / "npm.json"),
                      "--apply", "-o", str(root / "before")])
     if first:
@@ -100,9 +119,9 @@ def main(argv=None):
         try:
             if status := run_fleet(root):
                 return status
-            write_overview(root)
+            write_overview(root, ai_preview=args.ai_preview)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-            print("Extended demo could not create or validate the fleet overview.")
+            print("Extended demo could not create or validate the fleet overview or supporting reports.")
             return 4
         print("Open " + ascii(str(root / "index.html")))
     return 0

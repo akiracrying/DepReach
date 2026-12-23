@@ -53,7 +53,7 @@ def test_readme_demo_does_not_change_project_detection_or_generated_workflows(tm
     before, _ = _preview(tmp_path, capsys, args)
     assert len(before) == 3
     root = tmp_path / ".depreach-ci/demo"
-    assert demo.main(["--extended", "-o", str(root)]) == 0
+    assert demo.main(["--extended", "--ai-preview", "-o", str(root)]) == 0
     capsys.readouterr()
     assert (root / "fleet/index.html").is_file()
     assert discover(tmp_path) == ([tmp_path / "requirements.txt"], [])

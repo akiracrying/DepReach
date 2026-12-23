@@ -17,7 +17,7 @@ The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
 Try the complete offline example first, or scan a checkout directly.
 
 ```bash
-depreach demo --extended --output .depreach-ci/demo
+depreach demo --extended --ai-preview --output .depreach-ci/demo
 depreach ci /path/to/checkout --output .depreach-ci/run-1
 depreach watch .depreach-ci/run-1 --output .depreach-ci/recheck-1
 ```
@@ -33,7 +33,11 @@ application waits for an upstream fix.
 The [fleet overview](docs/CI.md#compare-saved-reports-across-services) combines
 four service reports. Open `.depreach-ci/demo/fleet/index.html` to see where each
 affected version occurs and which inventories need a fresh scan.
-The demo runs offline without application execution or model credentials.
+Open `dependency-review.html` inside the demo folder to see the evidence
+behind two transitive npm copies, one direct Go dependency and one Python
+pin of unknown origin. `--ai-preview` adds these example requests from
+the original scan. The demo runs offline without application execution,
+model credentials or any requests to a model.
 Ordinary `depreach demo` keeps the original three-project example.
 
 Use [`depreach doctor .`](docs/CI.md#check-local-readiness) to check a local

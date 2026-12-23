@@ -129,7 +129,7 @@ class _Inventory:
         }
 
 
-def read_lock(path: Path, *, include_dev=True):
+def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
     """Return a CycloneDX projection and separate DepReach coverage metadata."""
     path = Path(path)
     provider = _provider(path)
@@ -173,6 +173,15 @@ def read_lock(path: Path, *, include_dev=True):
             result["depreach"].update(evidence="go_package_imports", go_imports=metrics)
             return result
         _READERS[provider](inventory, data)
+        if provider == "composer" and composer_manifest is not None:
+            from scripts import composer_projection
+            composer_projection.attach(inventory, data, composer_manifest, _ROOT)
+            result = inventory.export(raw)
+            coverage = result["depreach"]
+            coverage["manifest_sha256"] = hashlib.sha256(composer_manifest).hexdigest()
+            if _ROOT in inventory.edges:
+                coverage["composer_graph"] = composer_projection.describe(result, coverage, include_dev=include_dev)
+            return result
     except RecursionError as exc:
         raise ValueError("Dependency inventory nesting limit exceeded") from exc
     return inventory.export(raw)

@@ -19,7 +19,7 @@ def _inventory(path, version, lookup):
         result = {"provider": coverage["provider"], "versions": len(packages),
                   "status": "ready" if packages else "empty", "completeness": coverage["completeness"],
                   "reasons": sorted(set(coverage["reasons"]))}
-        for key in ("pin_graph", "go_imports", "resolution_graph"):
+        for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph"):
             if key in coverage:
                 result[key] = coverage[key]
         return result
@@ -109,6 +109,9 @@ def _preflight(args):
         if "gomod" in providers:
             hints.append("Go module requirements are lower bounds. For import paths, scan a separate "
                          "go-deps.json from go list -deps -json in your trusted build.")
+        if any("composer_root_requirements_unknown" in p.get("reasons", []) for p in projects):
+            hints.append("Keep composer.json with its matching composer.lock. Check content-hash and "
+                         "the supported version constraints before relying on dependency paths.")
         if any("go_imports" in p and p["completeness"] != "complete" for p in projects):
             hints.append("Check Go export errors, missing imports and replacements in the build environment.")
         graph_states = {p["pin_graph"]["status"] for p in projects if "pin_graph" in p}
@@ -167,6 +170,9 @@ def _display(report):
         if imports := item.get("go_imports"):
             print(f"       Go imports · {imports['connected_packages']} of {imports['external_packages']} "
                   f"packages linked · {imports['missing_imports']} missing imports")
+        if graph := item.get("composer_graph"):
+            print(f"       Composer requirements · {graph['direct']} direct · {graph['transitive']} transitive · "
+                  f"{graph['development']} development packages")
         if graph := item.get("resolution_graph"):
             print(f"       Build export · {graph['direct']} direct · {graph['transitive']} transitive · "
                   f"{graph['disconnected']} unlinked")

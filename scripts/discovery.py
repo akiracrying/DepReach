@@ -190,6 +190,24 @@ def declaration_bytes(path, limit=16 * 1024 * 1024):
     return raw
 
 
+def _composer_manifest(path):
+    """Keep the lock inventory available when the companion cannot be bound."""
+    try:
+        before = path.lstat()
+        if redirected(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError
+        data = declaration_bytes(path, 1024 * 1024)
+        after = path.lstat()
+        if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_size != after.st_size or after.st_nlink != 1):
+            raise ValueError
+        return data, None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError):
+        return None, "composer_manifest_invalid"
+
+
 def _pin_graph(bom, meta, raw, roots, pin_lookup):
     from scripts.hashed_pins import parse_hashed
     from scripts.remediation import _pins
@@ -296,6 +314,12 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
     elif reader == "xml":
         from scripts.xml_inventory import read_xml_inventory
         bom = read_xml_inventory(path, include_dev=include_dev)
+    elif path.name == "composer.lock":
+        project, issue = _composer_manifest(path.with_name("composer.json"))
+        bom = polyglot.read_lock(path, include_dev=include_dev, composer_manifest=project)
+        if issue:
+            reasons = bom["depreach"]["reasons"]
+            bom["depreach"]["reasons"] = sorted(set(reasons) | {issue})
     else:
         bom = polyglot.read_lock(path, include_dev=include_dev)
         if path.name == "Cargo.lock":

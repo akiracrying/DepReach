@@ -348,9 +348,10 @@ the production build or that an affected function ran.
 | Ruby | `Gemfile.lock` with a single RubyGems source | `Gemfile` |
 | .NET | `packages.lock.json` | One `.csproj`, `.fsproj` or `.vbproj` |
 
-For these jobs DepReach only checks declared package identities. It
-does not execute Gemfiles, parse companion .NET project files or infer
-direct dependencies from `composer.json`. Missing edges, conflicting
+DepReach uses declared package identities and recorded edges. It
+does not execute Gemfiles or parse companion .NET project files.
+For PHP it can also match [Composer root requirements](#composer-dependency-paths).
+Missing edges, conflicting
 project files and shared workspace configuration can prevent the entire
 set of draft jobs from being generated. The default scans development
 dependencies too. With `--omit-dev`, Cargo, Bundler and NuGet report
@@ -498,7 +499,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `npm-shrinkwrap.json` or `package-lock.json` v2/v3 with `package.json` | Installation locations, declared and alternate parents, supported semver ranges, peer and platform constraints. Shrinkwrap takes precedence |
 | `pnpm-lock.yaml` v9 | Importers, versioned snapshots, peer contexts and recorded edges. [Update one shared version](AUTOFIX.md#update-one-shared-pnpm-version) in a supported single-project lock |
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
-| `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates) |
+| `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates). An eligible `composer.json` can establish [PHP dependency paths](#composer-dependency-paths) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Transitive parents remain unknown |
@@ -633,6 +634,37 @@ extra projects or skipped inputs stop the scan with code 4. A changed module
 can leave the observation `unknown`. A reported line, a V8 count or lack of a
 test observation never closes the risk, establishes exploitability or
 changes the severity gate. Check `findings.json`, the HTML report and SARIF.
+
+### Composer dependency paths
+
+Keep `composer.json` and `composer.lock` together. Run `depreach doctor .`
+to check the inputs and `depreach ci .` to include paths in the report.
+For example, if the application requires `example/bridge` and its locked
+version requires `example/leaf`, a finding on the leaf can show both packages.
+`--omit-dev` excludes development packages. DepReach checks consistency
+across both groups before selecting the runtime graph.
+
+The scanner compares the [Composer content hash](https://github.com/composer/composer/blob/main/src/Composer/Package/Locker.php)
+on supported fields and checks the requested versions against the lock.
+The hash checks whether the files agree. It cannot authenticate either file.
+Both inputs get separate SHA-256 digests. The saved `composer_graph` summary
+includes direct, transitive and development counts. Development is a subset
+of the first two counts. `watch` checks that the saved components, scopes,
+edges, counts and input digests agree before reconstructing paths.
+
+The first profile accepts up to 4,096 stable library versions, 32,768
+requirements and a 1 MiB manifest. It handles exact three-part versions,
+`*` and numeric [caret, tilde and wildcard ranges](https://getcomposer.org/doc/articles/versions.md).
+Only ordinary `require` edges and [root development requirements](https://getcomposer.org/doc/04-schema.md#require-dev)
+can establish a path. Packages may omit source details or specify matching
+GitHub Git and ZIP references. Custom repositories, virtual providers,
+replacements, plugins, aliases, cycles and complex constraints are outside
+the profile. Stale or unsupported inputs keep the locked versions and a
+visible gap. The read-only service selector rejects conflicting inputs.
+A lock without a hash can still provide inventory alone.
+
+Coverage remains partial. PHP, extensions, installed files and runtime
+calls are unverified. Scanning never runs Composer or application scripts.
 
 ### Maven and NuGet build exports
 

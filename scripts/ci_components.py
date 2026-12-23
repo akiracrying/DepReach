@@ -32,6 +32,7 @@ _SCANS = {
     "go-deps.json": ("go-list", set()),
     "Cargo.lock": ("cargo", {"cargo_features_and_target_unknown"}),
     "composer.lock": ("composer", {"composer_root_requirements_unknown", "version_ranges_not_validated",
+                                   "composer_platform_not_verified", "composer_content_hash_missing",
                                    "composer_platform_requirement_unmodeled"}),
     "Gemfile.lock": ("bundler", {"bundler_platform_selection_unknown", "version_ranges_not_validated"}),
     "packages.lock.json": ("nuget", {"version_ranges_not_validated"}),

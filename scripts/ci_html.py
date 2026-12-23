@@ -68,6 +68,7 @@ input{flex:1;min-width:180px}input:focus,select:focus,summary:focus-visible{outl
 .finding[data-kev="listed"] .kev{background:#ffe5e3;color:#9e2829}
 .watch-event,.unconfirmed-finding{display:grid;grid-template-columns:1fr 1.4fr;gap:12px}
 .watch-event code,.unconfirmed-finding code{display:block}
+.watch-event strong+.tag{margin-inline-start:.5rem}
 .watch-event strong{color:var(--teal)}.watch-event[data-kind="mitigation_expired"] strong{color:#925315}
 .hint-versions{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:6px 0}
 .hint-versions dt{font-size:13px;color:var(--muted)}.hint-versions dd{min-width:0;margin:0}
@@ -328,6 +329,11 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
              f'<p class="sub">{_reasons(reasons)}</p></div>'
              f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
+        if graph := project.get("composer_graph"):
+            parts.append(f'<p>Composer requirements · {_text(graph["direct"])} direct · '
+                         f'{_text(graph["transitive"])} transitive · '
+                         f'{_text(graph["development"])} development packages. '
+                         'The PHP environment and installed packages were not checked.</p>')
         if resolved := project.get("resolution_graph"):
             source = {"maven-tree": "Maven dependency tree", "maven-repository": "Local Maven repository",
                       "nuget-assets": "NuGet restore"}.get(project["provider"], "Dependency tree")

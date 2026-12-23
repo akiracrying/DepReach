@@ -90,6 +90,13 @@ jobs:
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py -q -rs
+      - name: Compare root declarations and constraints with Composer libraries offline
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_COMPOSER_BINARY="$(command -v composer)"
+          test -x "$DEPREACH_COMPOSER_BINARY"
+          test -x /usr/bin/php
+          python -m pytest tests/test_composer_native.py -q -rs
       - name: Compare Go package imports with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |

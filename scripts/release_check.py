@@ -127,6 +127,7 @@ _RUNTIME_FILES = {
     "scripts/go_scope.py", "scripts/go_osv.py",
     "scripts/go_download.py", "scripts/go_downloads.py", "scripts/go_profile.py",
     "scripts/github_go.py", "scripts/github_pr.py",
+    "scripts/composer_graph.py", "scripts/composer_projection.py",
     "scripts/go_fix.py", "scripts/go_artifacts.py", "scripts/go_contract.py",
     "scripts/migration.py", "scripts/python_migrate.py",
     "scripts/demo_extended.py", "scripts/demo_report.py",

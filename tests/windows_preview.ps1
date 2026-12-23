@@ -62,11 +62,10 @@ try {
     }
     if ((Get-FileHash -LiteralPath 'python report/findings.json').Hash -cne
         (Get-FileHash -LiteralPath 'node report/findings.json').Hash) { throw 'Python and npm disagree' }
-    $workflow = & $launcher init sample --daily
-    if ($LASTEXITCODE -ne 0 -or -not ($workflow -match "akiracrying/DepReach@$Commit")) {
-        throw 'The preview must pin the exact checked commit'
-    }
-    Write-Output 'Verified matching Python and npm results and the pinned Action on Windows.'
+    $autopilot = Join-Path $PSScriptRoot 'test_preview_autopilot.py'
+    & $interpreter -I $autopilot $Commit
+    if ($LASTEXITCODE -ne 0) { throw 'Autopilot previews must match and pin the verified commit' }
+    Write-Output 'Verified matching Python and npm reports and pinned Autopilot previews on Windows.'
 } finally {
     $env:DEPREACH_PYTHON = $priorPython
     Pop-Location

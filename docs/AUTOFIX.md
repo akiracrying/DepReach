@@ -32,6 +32,70 @@ modifies project files nor proves compatibility. Review the direct
 dependency, resolve in a trusted build, run tests, refresh the export
 and rescan. The risk remains open until reassessed.
 
+## Maven patch updates from a local repository
+
+Use a checkout with one root `pom.xml`. Keep any `maven-deps.json`
+export outside it for this operation. Prepare a dedicated repository
+and a separate trusted release manifest outside the checkout and report.
+
+```sh
+depreach ci /work/app --offline --advisories /trusted/osv.json \
+  --maven-repo /trusted/m2 --maven-releases /trusted/releases.json \
+  --require-complete -o /reports/preview
+```
+
+The manifest is a UTF-8 JSON array with one record per exact release.
+Include all selected dependencies and the candidate. Replace the illustrative
+digests below with independently approved lowercase SHA-256 values.
+
+```json
+[
+  {
+    "groupId": "org.example.demo",
+    "artifactId": "leaf",
+    "version": "1.0.1",
+    "pom_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "jar_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+  }
+]
+```
+
+Use the [Maven repository layout](https://maven.apache.org/repositories/layout.html).
+For this record the repository must contain
+`org/example/demo/leaf/1.0.1/leaf-1.0.1.pom` and the sibling
+`leaf-1.0.1.jar`. Each pair is bound to the manifest. DepReach reads
+the POM as data and checks the JAR bytes without unpacking or running them.
+Generate the manifest from a source you already trust. Matching a locally
+computed checksum alone cannot establish provenance.
+
+The `maven-repository` provider models a narrow subset of Maven.
+
+* Each POM declares model version 4.0.0, group, artifact and version.
+  Packaging is `jar`. Dependencies are ordinary non-optional compile JARs.
+  Use literal lower-case ASCII identifiers and numeric `X.Y.Z` versions.
+  No inherited POMs, modules, properties, plugins, profiles, ranges, shared
+  nodes or configuration in `.mvn` are supported. Other project metadata
+  can also exclude a POM from this profile.
+* The tree has at most 63 dependencies and 24 levels. Limits include
+  256 KiB per POM, 32 MiB per JAR, 128 MiB of selected repository files
+  and a manifest of at most 1 MiB and 1,024 records.
+* One affected coordinate can advance within its existing major and minor
+  version. A direct edit replaces its version. A transitive edit inserts
+  or updates a single root [dependencyManagement entry](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html#dependency-management).
+  Every other selected version and every edge must remain identical.
+  DepReach checks all resulting versions against the same advisory source.
+
+Inspect `project-0001/proposal.json` and `proposed-sbom.json`.
+The inventory describes the supported POM model. A full export from the
+real build can cover additional scopes. A failed resolution keeps any
+available direct findings and blocks editing. To apply, repeat the command
+with a new report directory and `--verify-image "$CHECKER" --apply`.
+The trusted digest-pinned image must supply its own matching offline
+repository, build tools and project tests. It must check both builds.
+The host repository is never mounted into a custom checker. DepReach
+revalidates the inputs before writing. Run a fresh scan after application.
+This profile does not use a public registry or submit drafts.
+
 ## NuGet patch updates for .NET 8
 
 The explicit NuGet updater handles one C# project with a single

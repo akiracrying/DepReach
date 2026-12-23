@@ -65,6 +65,10 @@ BLOCKERS = {
     "nuget_dependency_mismatch", "nuget_dependency_conflict", "nuget_project_layout",
     "nuget_project_invalid", "nuget_graph_incomplete", "nuget_lock_invalid", "nuget_inputs_changed",
     "nuget_not_patch_upgrade", "nuget_project_tests_blocked", "nuget_project_tests_failed",
+    "maven_incomplete_inputs", "maven_requires_one_candidate", "maven_package_missing",
+    "maven_project_layout", "maven_invalid_pom", "maven_pom_hash_mismatch", "maven_jar_hash_mismatch",
+    "maven_graph_incomplete", "maven_graph_changed", "maven_requirements_changed", "maven_not_patch_upgrade",
+    "maven_inputs_changed", "maven_project_tests_blocked", "maven_project_tests_failed",
 }
 
 
@@ -124,7 +128,7 @@ def _packet(project, action, proposal, item, risks, checks):
                         for row in action.get("instances", []))
     add("inventory", provider=_choice(project.get("provider"), (
             "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod",
-            "maven-tree", "nuget-assets", "maven", "nuget-xml", "nuget", "gradle")),
+            "maven-tree", "maven-repository", "nuget-assets", "maven", "nuget-xml", "nuget", "gradle")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
         plain_pin=pkg.type == "pypi" and isinstance(action.get("pin_preview"), dict),
@@ -150,6 +154,15 @@ def _packet(project, action, proposal, item, risks, checks):
     add("run_batch_checks", status=_choice(checks.get("status", "not_run"), states),
         before=_choice(checks.get("before", {}).get("status", "not_run"), states),
         after=_choice(checks.get("after", {}).get("status", "not_run"), states))
+    if (pkg.type == "maven" and project.get("provider") == "maven-repository"
+            and proposal.get("strategy") in ("maven_direct_pin", "maven_transitive_management")
+            and item.get("status") == proposal.get("status") == "proposed"
+            and proposal.get("verification") == "verified_maven_archives"
+            and proposal.get("archive_verified") is True and rescan.get("status") == "passed"):
+        pairs = proposal.get("packages_checked")
+        if type(pairs) is int and 2 <= pairs <= 64:
+            add("maven_pin", managed_version=proposal["strategy"] == "maven_transitive_management",
+                release_pairs=pairs, archives_verified=True)
     if (pkg.type == "nuget" and project.get("provider") == "nuget"
             and proposal.get("strategy") in ("nuget_direct_pin", "nuget_transitive_pin")
             and item.get("status") == proposal.get("status") == "proposed"

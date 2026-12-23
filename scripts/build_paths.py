@@ -94,7 +94,8 @@ def _routes(row, refs, manifest, purl):
             or _relative(manifest) != manifest or len(refs) != len(row["component_refs"])
             or not isinstance(paths, list) or len(paths) > 20_000):
         return {}
-    field = _EXPORTS.get(manifest.rsplit("/", 1)[-1])
+    repository = manifest == "pom.xml"
+    field = "scope" if repository else _EXPORTS.get(manifest.rsplit("/", 1)[-1])
     if not field:
         return {}
     if "installed_version" in row and row["installed_version"] != PackageURL.from_string(purl).version:
@@ -110,6 +111,10 @@ def _routes(row, refs, manifest, purl):
             routes[ref] = None
             continue
         try:
+            if repository:
+                _require(path.get("projection") == "local_repository"
+                         and all(s["scope"] == "compile" and s["optional"] == "false" for s in path["steps"]))
+                path = {k: v for k, v in path.items() if k != "projection"}
             routes[ref] = path, _context(path, purl, field)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             routes[ref] = None

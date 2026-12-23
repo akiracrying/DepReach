@@ -638,7 +638,8 @@ recorded in more than one input can produce more than one finding.
 The scanner does not select a winning build, infer runtime calls or
 automatically change projects from these exports. A separate [NuGet
 update mode](AUTOFIX.md#nuget-patch-updates-for-net-8) checks a C# project
-and lock against trusted local packages.
+and lock against trusted local packages. To check a single root POM
+against trusted POM and JAR files, use the [local Maven update mode](AUTOFIX.md#maven-patch-updates-from-a-local-repository).
 
 ### Go package imports
 

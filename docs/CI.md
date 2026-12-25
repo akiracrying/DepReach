@@ -586,6 +586,85 @@ For npm, [compare a reviewed function with a Node coverage file](NPM.md#compare-
 using `--npm-coverage` and `--npm-coverage-root`. The results are specific
 to one test process and one installed copy. Use a separate read-only run.
 
+### Discover a call entry point
+
+Use this development feature with **one root project** and an approved
+review directory outside the checkout and report output. Install the trusted
+DepReach wheel with the `node` extra for npm. The Action includes that extra.
+The scanner reads code as data. It does not import the application, run its
+scripts, download package sources or generate a target catalog.
+
+```
+reviewed.json   reviewed advisory targets for the package versions
+archives/       matching Python wheels or npm tarballs
+coverage.json   optional coverage.py JSON or raw V8 JSON from one test run
+installed/      required with coverage.json, omitted without it
+```
+
+Put these items directly at the artifact root. The [catalogs and source
+archives](#attach-reviewed-evidence) follow the same rules as explicit
+review. The following scan also uses a local advisory snapshot.
+
+```bash
+depreach ci . --offline --advisories /trusted/advisories.json \
+  --reachability-dir /trusted/review --output .depreach-ci/paths-1
+```
+
+| Root input | Selected candidate | Examples needing an explicit choice |
+| --- | --- | --- |
+| Pinned `requirements.txt` | One `[project.scripts]` entry such as `launch = "app:main"` in a script-only `pyproject.toml` with optional project name and version. Otherwise use a synchronous `main` callable without required arguments in exactly one `app.py` or `main.py` in the root or `src/`. | Several scripts, ambiguous module names, unsupported script guards or a callable requiring arguments. |
+| `package-lock.json` or `npm-shrinkwrap.json` with `package.json` | A single local JS, CJS or MJS entry from `main` or `bin`. Without those declarations, exactly one of `index.js`, `main.js`, `main.cjs` and `main.mjs`. | Conditional exports, `module`, a start script or competing entry points. |
+
+Use [explicit entries](#attach-reviewed-evidence) for other supported layouts.
+An extra service, an unsupported package manifest or a missing catalog can
+block the review. Run inventory separately for a multi-project checkout.
+The CLI returns 2 for invalid configuration or ambiguous discovery and 4
+for failed scans such as a malformed catalog. Inspect the error stage in
+`summary.json` when present. A valid review can still have unknown results.
+
+#### Generate a read-only GitHub job
+
+```bash
+depreach init . --reachability --ai-preview --ai-scope reachability
+```
+
+Preview first. With a source installation include `--action-sha` and the
+reviewed 40-character revision containing this feature. Add `--write` to
+create `.github/workflows/depreach-reachability.yml`. The standalone job
+defaults to manual runs and `--fail-on never`. Add `--daily` to request
+05:47 UTC. With `--autopilot --reachability` the separate review is daily,
+uses the chosen severity threshold (default `high`) for the full scan and
+never receives draft permissions. No review runs on PRs or forks. Both
+manual and scheduled review jobs require the default branch.
+
+1. Select an artifact from a **trusted build in the same repository**.
+   Verify its workflow, commit, dependency versions, target platform and
+   reviewed inputs before approval. Anyone with access to that artifact
+   may see its sources and test data. Never use a PR-provided artifact.
+2. Set repository variables `DEPREACH_EVIDENCE_RUN_ID` and
+   `DEPREACH_EVIDENCE_ARTIFACT_ID` to the approved numeric IDs. Refresh
+   both after rebuilding or expiration. IDs select an upload. They cannot
+   prove that the build matches the current revision. Setup does not
+   generate an upload, change repository settings or choose a latest run.
+3. Use relative coverage.py paths. For V8 collect the test under
+   `$RUNNER_TEMP/depreach-reviewed/installed` on a runner with the **same
+   absolute path** as the consumer. GitHub restores the artifact to
+   `$RUNNER_TEMP/depreach-reviewed`. A changed file URL cannot match by
+   suffix. Omit both optional items for a static-only review.
+4. Inspect the job summary, `index.html`, `findings.json` and
+   `results.sarif`. Look for `entrypoint_discovery` in `summary.json`.
+   Separate `reviewed_static_evidence` and `test_evidence` describe the
+   supported calls and test observations per finding. Check each copy of
+   a package. A call to one copy leaves other copies unconfirmed.
+   `complete_for_inputs` describes the inventory. Test evidence can still
+   be incomplete and runtime conditions remain unverified.
+
+The generated job checks report upload independently of scan policy.
+`--ai-preview` adds an [offline request preview](AI_REVIEW.md#review-paths-and-test-observations).
+With autopilot, `--ai-scope reachability` restricts previews to this job.
+`--ai-scope dependencies` selects dependency previews in the ordinary checks
+and leaves this job's AI off. No generated job needs a model credential.
+
 ### Attach reviewed evidence
 
 Use `reviewed-evidence` to connect a trusted test run to one root project in a

@@ -156,7 +156,7 @@ def run_step(monkeypatch, *, real_scan=False, token=""):
     exec(compile(SCAN["run"], "action.yml:scan", "exec"), {})
     outputs = dict(line.split("=", 1) for line in Path(os.environ["GITHUB_OUTPUT"]).read_text().splitlines())
     assert len(calls) == 3 and calls[0][3] == "venv"
-    extra = "[node]" if os.environ.get("REVIEWED_EVIDENCE") else ""
+    extra = "[node]" if os.environ.get("REVIEWED_EVIDENCE") or os.environ.get("REACHABILITY_DIR") else ""
     assert calls[1][3:] == ["pip", "--isolated", "install", str(ACTION.parent) + extra]
     assert calls[2][0] == calls[1][0]
     assert outputs["artifact"] == Path(outputs["report"]).parent.name

@@ -20,6 +20,7 @@ _GITHUB = ".github/workflows/depreach.yml"
 _WATCH = ".github/workflows/depreach-watch.yml"
 _DRAFT = ".github/workflows/depreach-updates.yml"
 _SERVICES = ".github/workflows/depreach-services.yml"
+_REACH = ".github/workflows/depreach-reachability.yml"
 _GITLAB = ".gitlab-ci.yml"
 _INCLUDE = "depreach.gitlab-ci.yml"
 _PR = "github.event_name == 'pull_request'"
@@ -49,12 +50,20 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.reachability and not args.autopilot:
+        allowed = {"root", "action_sha", "source", "write", "reachability", "ai_preview",
+                   "fail_on", "daily", "ai_scope"}
+        if (args.ai_scope == "dependencies"
+                or any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed)):
+            parser.error("--reachability generates a dedicated read-only GitHub workflow.")
+    if args.ai_scope == "reachability" and not (args.reachability and args.ai_preview):
+        parser.error("--ai-scope reachability requires --reachability and --ai-preview.")
     if args.autopilot:
         allowed = {"root", "action_sha", "source", "write", "autopilot", "ai_preview", "ai_scope", "allow_go",
-                   "fail_on", "fail_on_supply_chain"}
+                   "fail_on", "fail_on_supply_chain", "reachability"}
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--autopilot selects GitHub checks, daily monitoring and eligible drafts. "
-                         "Only --action-sha, --source, --write, --ai-preview, --ai-scope, --allow-go, --fail-on and "
+                         "Only --action-sha, --source, --write, --reachability, --ai-preview, --ai-scope, --allow-go, --fail-on and "
                          "--fail-on-supply-chain can override this setup.")
         args.autofix = True
         args.new_only = True
@@ -344,7 +353,54 @@ def _service_overview(args, directories):
     }
 
 
+def _reachability_workflow(args):
+    """Consume only a deliberately selected build artifact from the same repository."""
+    events = {"workflow_dispatch": {}}
+    if args.daily:
+        events["schedule"] = [{"cron": "47 5 * * *"}]
+    directory = "${{ runner.temp }}/depreach-reviewed"
+    inputs = {"reachability-dir": directory, "fail-on": args.fail_on, **_scan_inputs(args)}
+    if args.ai_preview and args.ai_scope != "dependencies":
+        inputs.update({"ai-mode": "preview", "ai-scope": "reachability"})
+    run_id = "${{ vars.DEPREACH_EVIDENCE_RUN_ID }}"
+    artifact_id = "${{ vars.DEPREACH_EVIDENCE_ARTIFACT_ID }}"
+    steps = [
+        {"name": "Require an approved evidence run and artifact",
+         "shell": "bash", "env": {"BUILD_RUN": run_id, "BUILD_ARTIFACT": artifact_id},
+         "run": '[[ "$BUILD_RUN" =~ ^[1-9][0-9]{0,15}$ && "$BUILD_ARTIFACT" =~ ^[1-9][0-9]{0,15}$ ]] || {\n'
+                '  echo "Set DEPREACH_EVIDENCE_RUN_ID and DEPREACH_EVIDENCE_ARTIFACT_ID to approved IDs." >&2\n'
+                '  exit 1\n}\n'
+                'test ! -e "$RUNNER_TEMP/depreach-reviewed"\ntest ! -L "$RUNNER_TEMP/depreach-reviewed"\n'},
+        {"uses": _CHECKOUT, "with": {"persist-credentials": False}},
+        {"uses": _DOWNLOAD, "with": {"run-id": run_id, "artifact-ids": artifact_id, "merge-multiple": "true",
+                                     "github-token": "${{ github.token }}", "path": directory}},
+        {"id": "scan", "uses": _ACTION + args.action_sha.lower(), "with": inputs},
+        {"name": "Confirm report upload", "shell": "bash",
+         "env": {"REPORT_ID": "${{ steps.scan.outputs.artifact-id }}"},
+         "run": '[[ "$REPORT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || { echo "Missing review report artifact" >&2; exit 1; }\n'},
+    ]
+    job = {"runs-on": "ubuntu-latest",
+           "if": "(github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') "
+                 "&& github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch "
+                 "&& github.event.repository.fork == false",
+           "steps": steps}
+    return {"name": "Reviewed call paths", "on": events, "permissions": {"contents": "read", "actions": "read"},
+            "jobs": {"reachability": job}}
+
+
 def _workflows(args, root, included):
+    if args.reachability:
+        print("Reachability requires a single supported root project and an approved GitHub artifact. "
+              "Configure DEPREACH_EVIDENCE_RUN_ID and DEPREACH_EVIDENCE_ARTIFACT_ID before running.",
+              file=sys.stderr)
+        review = _reachability_workflow(args)
+        if not args.autopilot:
+            return {_REACH: review}
+        # Scope the reachability request to this job. Other jobs cannot access the review inputs.
+        args = argparse.Namespace(**vars(args))
+        if args.ai_scope == "reachability":
+            args.ai_scope = None
+            args.ai_preview = False
     if args.autopilot:
         from scripts.watch_setup import github
         monitor = argparse.Namespace(**vars(args))
@@ -352,7 +408,10 @@ def _workflows(args, root, included):
         if args.source == "osv":
             monitor.watch.append("go_import_match")
         planned = _automatic(args, root)
-        result = {_GITHUB: planned.pop(_GITHUB), _WATCH: github(monitor), **planned}
+        result = {_GITHUB: planned.pop(_GITHUB), _WATCH: github(monitor)}
+        if args.reachability:
+            result[_REACH] = review
+        result.update(planned)
         print("Autopilot compares pull requests with their base and monitors the default branch daily. "
               "Review the generated files before enabling workflows.", file=sys.stderr)
         return result
@@ -539,8 +598,10 @@ def main(argv=None):
                         help="With --watch, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",
                         help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
-    parser.add_argument("--ai-scope", choices=("dependencies",),
-                        help="With --ai-preview, explain dependency paths in read-only scans, including PRs.")
+    parser.add_argument("--reachability", action="store_true",
+                        help="Generate an isolated read-only GitHub job for a trusted evidence artifact.")
+    parser.add_argument("--ai-scope", choices=("dependencies", "reachability"),
+                        help="With --ai-preview, explain dependency paths or preview only the reachability job.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
     mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "
@@ -567,7 +628,9 @@ def main(argv=None):
         workflows = _workflows(args, root, included)
         # A stale draft workflow may still have write permissions even
         # after a repository loses its eligible checker profile.
-        targets = (_GITHUB, _WATCH, _DRAFT, _SERVICES) if args.autopilot else workflows
+        targets = set(workflows)
+        if args.autopilot:
+            targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES))
         for filename in targets:
             if _existing(root / filename) and args.write:
                 raise FileExistsError

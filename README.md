@@ -2,18 +2,32 @@
 
 **DepReach** is a Software Composition Analysis (SCA) tool. It scans dependency versions and records how packages enter a project. Its Python analyzer also maps fix patches to functions and supported literal data in versioned sources and reports possible static call paths from your application.
 
-A reachable **patch-associated function** is evidence for triage, not proof of exploitability. Missing source, unmatched patches, and unsupported dynamic behavior remain **unknown**, rather than being labeled safe. See [analysis contract and limitations](docs/PYTHON_REACHABILITY.md).
+A path to a **patch-associated function** helps prioritize review. Exploitability still depends on runtime conditions. Missing source, unmatched patches and unresolved dynamic calls can leave the result **unknown**. See the [analysis contract and limitations](docs/PYTHON_REACHABILITY.md).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://pypi.org/project/depreach/)
 
 ## CI and verified updates in this development checkout
 
-[Быстрый старт на русском](docs/START.ru.md) · [План продукта](docs/ROADMAP.ru.md)
+[Linux quick start](docs/START.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
 
-Install this trusted checkout in a separate environment with `python -m pip install .`.
-You can also [install the tested wheel or npm preview](docs/PREVIEW.md)
-from a successful GitHub Actions run for a reviewed commit.
+Generated GitHub Actions workflows run on Ubuntu. Start with the
+[tested wheel or private npm preview](docs/PREVIEW.md) from a successful
+run for a reviewed commit. In a trusted application checkout, preview a
+read-only PR check with `depreach init . --new-only --fail-on high`.
+Manual runs check the entire inventory. To add monitoring and eligible
+update drafts, preview [autopilot](docs/START.md#choose-a-github-workflow)
+instead. Review the YAML before adding `--write`.
+
+For a single pinned Python or npm project with reviewed source archives,
+preview [automatic entry point discovery](docs/CI.md#discover-a-call-entry-point)
+with `depreach init . --reachability --ai-preview --ai-scope reachability`.
+The read-only job reports static paths and optional test observations. The
+preview uses no model or key.
+
+For development, install this trusted checkout in a separate environment
+with `python -m pip install .`. Source installs require a reviewed
+`--action-sha` for GitHub workflow generation.
 For disconnected runners, prepare an [offline installation](docs/OFFLINE.md)
 or [transfer one verified ZIP](docs/OFFLINE.md#transfer-one-zip).
 The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
@@ -271,8 +285,8 @@ mapping evidence levels, unsupported change kinds and explicit source blockers.
 See [the labeled evaluation corpus](docs/EVALUATION.md) for measured coverage
 and known abstentions; these measurements do not establish ecosystem accuracy.
 
-See the [product roadmap (RU)](docs/ROADMAP.ru.md), [prioritized backlog (RU)](docs/BACKLOG.md)
-and [development and release process (RU)](docs/DELIVERY.md). The [engineering checklist](docs/NEXT_STEPS.md)
+See the [product roadmap](docs/ROADMAP.md), [prioritized backlog](docs/BACKLOG.md)
+and [development and release process](docs/DELIVERY.md). The [engineering checklist](docs/NEXT_STEPS.md)
 tracks the underlying analysis requirements.
 
 ## Optional AI second opinion

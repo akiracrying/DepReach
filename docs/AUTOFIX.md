@@ -483,7 +483,7 @@ The command rejects mismatched hashes.
 python -m scripts.html_report --input reports/my-app/report.json --sbom reports/my-app/my-app_sbom.json --summary reports/my-app/scan-summary.json --output refreshed.html
 ```
 
-The [roadmap](ROADMAP.ru.md) covers release verification, isolated updates,
+The [roadmap](ROADMAP.md) covers release verification, isolated updates,
 before/after tests, rescan, PR automation and monitoring for fixes.
 
 

@@ -1,12 +1,16 @@
 """Guard the installation checks and separate preview artifacts from tagged releases."""
 from pathlib import Path
+import subprocess
+import sys
 
+import pytest
 import yaml
 
 
 _ROOT = Path(__file__).resolve().parents[1]
 _JOBS = yaml.safe_load((_ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"))["jobs"]
 _PREVIEW = _JOBS["windows_preview"]
+_LINUX = _JOBS["linux_preview"]
 _DIST = _JOBS["distribution"]
 
 
@@ -56,3 +60,63 @@ def test_windows_requires_the_exact_download_and_verifies_it_before_installation
     consumer, = [step["run"] for step in _DIST["steps"] if check in step.get("run", "")]
     assert consumer.index("npm install --offline --ignore-scripts") < consumer.index(check)
     assert "depreach-preview-" not in (_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+
+
+def test_linux_archive_is_separate_and_only_the_checked_zip_can_reach_a_clean_runner():
+    check, = [s for s in _DIST["steps"] if s.get("id") == "offline-check"]
+    upload, = [s for s in _DIST["steps"] if s.get("id") == "save-linux"]
+    assert _DIST["steps"].index(check) < _DIST["steps"].index(upload)
+    assert check["working-directory"] == "${{ runner.temp }}"
+    export = check["run"].index('echo "sha256=$archive" >> "$GITHUB_OUTPUT"')
+    assert check["run"].index("--archive portable.zip") < export
+    assert check["run"].index("pip --disable-pip-version-check check") < export
+    assert 'print("python=" + platform.python_version())' in check["run"]
+    assert upload["if"] == _LINUX["if"] == _PREVIEW["if"]
+    assert upload["uses"] == _DIST["steps"][-1]["uses"]
+    assert upload["with"] == {
+        "name": "depreach-offline-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/portable.zip", "if-no-files-found": "error", "retention-days": 7,
+    }
+    assert _DIST["outputs"]["linux-id"] == "${{ steps.save-linux.outputs.artifact-id }}"
+    assert _DIST["outputs"]["linux-sha256"] == "${{ steps.offline-check.outputs.sha256 }}"
+    assert _DIST["outputs"]["linux-python"] == "${{ steps.offline-check.outputs.python }}"
+    assert _LINUX["needs"] == "distribution" and _LINUX["runs-on"] == "ubuntu-latest"
+    assert _LINUX["permissions"] == {"contents": "read"}
+    guard, checkout, python, download, verify = _LINUX["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert "secrets." not in str(_LINUX) and all("continue-on-error" not in s for s in _LINUX["steps"])
+    assert _LINUX["env"] == {
+        "KIT_ID": "${{ needs.distribution.outputs.linux-id }}",
+        "KIT_SHA256": "${{ needs.distribution.outputs.linux-sha256 }}",
+        "KIT_PYTHON": "${{ needs.distribution.outputs.linux-python }}",
+    }
+    assert python["with"]["python-version"] == _LINUX["env"]["KIT_PYTHON"]
+    assert download["uses"] == _PREVIEW["steps"][4]["uses"]
+    assert download["with"] == {
+        "artifact-ids": _LINUX["env"]["KIT_ID"], "merge-multiple": "true", "path": "${{ runner.temp }}/offline-kit",
+    }
+    assert verify["working-directory"] == download["with"]["path"]
+    code = verify["run"]
+    assert all(f"${key}" in guard["run"] for key in _LINUX["env"])
+    assert 'installer="$GITHUB_WORKSPACE/scripts/offline_install.py"' in code
+    install = code.index('--archive portable.zip --sha256 "$KIT_SHA256"')
+    assert code.index('--archive altered.zip --sha256 "$KIT_SHA256"') < code.index("grep -Fx hash_mismatch") < install
+    assert code.index('test ! -e "$RUNNER_TEMP/rejected"') < install < code.index("depreach demo") < code.index(
+        'grep -F "akiracrying/DepReach@$GITHUB_SHA"') < code.index("GITHUB_STEP_SUMMARY")
+    summary = code.split("<<'PY'", 1)[1].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    compile(summary, "linux-preview-summary", "exec")
+    for key in ("GITHUB_SHA", "KIT_ID", "KIT_SHA256", "python", "runtime", "abi", "machine", "platform"):
+        assert f'["{key}"]' in summary
+    assert "depreach-offline-linux-" not in (_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Replay the exact Bash step on Linux")
+@pytest.mark.parametrize("override", [
+    {}, {"KIT_ID": ""}, {"KIT_ID": "0"}, {"KIT_ID": "12,34"}, {"KIT_SHA256": "a" * 63},
+    {"KIT_SHA256": "0" * 64 + "\n"}, {"KIT_PYTHON": "3.11"}, {"KIT_PYTHON": "3.11.x"},
+])
+def test_linux_preview_input_guard_stops_before_download(tmp_path, override):
+    env = {"KIT_ID": "123", "KIT_SHA256": "e" * 64, "KIT_PYTHON": "3.11.18", **override}
+    result = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-e", "-c", _LINUX["steps"][0]["run"]],
+                            cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    assert (result.returncode == 0) == (not override)

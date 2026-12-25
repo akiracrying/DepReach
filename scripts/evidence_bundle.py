@@ -53,13 +53,17 @@ def _checked(path, excluded, *, directory=False):
     return real
 
 
-def _load(path, root, output):
-    _require(path.is_absolute() and path.suffix == ".json" and _segment(path.name))
+def _excluded(root, output):
     root, output = _absolute(root), _absolute(output)
     check_path(root)
     check_path(output, allow_missing=True)
     _require(root.is_dir())
-    excluded = (root.resolve(strict=True), output.resolve(strict=False))
+    return root.resolve(strict=True), output.resolve(strict=False)
+
+
+def _load(path, root, output):
+    _require(path.is_absolute() and path.suffix == ".json" and _segment(path.name))
+    excluded = _excluded(root, output)
     config = _checked(_absolute(path), excluded)
     before = config.lstat()
     data, raw = read_catalog(config, max_bytes=_LIMIT)
@@ -71,12 +75,13 @@ def _load(path, root, output):
              and data["ecosystem"] in ("npm", "pypi")
              and type(data["entrypoints"]) is list and data["entrypoints"])
 
+    return _expand(data, config.parent, excluded, {config.name.lower()})
+
+
+def _expand(data, base, excluded, seen):
     # A common parent may also hold the checkout or a future output directory.
     # Constrain every resource separately, including the directory itself for
     # caches and installations. Their contents belong to the existing readers.
-    base = config.parent
-    seen = {config.name.lower()}
-
     def resource(name, *, directory=False):
         _require(type(name) is str and 0 < len(name) <= 512 and name.lower() not in seen)
         parts = name.split("/")
@@ -105,6 +110,44 @@ def _load(path, root, output):
         result[prefix + "_coverage"] = resource(coverage["report"])
         result[prefix + "_coverage_root"] = resource(coverage["root"], directory=True)
     return result
+
+
+def _present(path):
+    # Broken links must reach the validation step, never silently disable coverage.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def load_directory(path: Path, root: Path, output: Path) -> dict:
+    """Derive a single review request without trusting paths from the checkout."""
+    from scripts.discovery import NPM
+    from scripts.reach_entrypoints import discover
+
+    try:
+        _require(path.is_absolute())
+        excluded = _excluded(root, output)
+        base = _checked(_absolute(path), excluded, directory=True)
+        python = _present(root / "requirements.txt")
+        node = any(_present(root / lock) for lock in NPM)
+        if python == node:
+            raise ValueError("ambiguous_root_project")
+        ecosystem = "pypi" if python else "npm"
+        data = {"ecosystem": ecosystem, "targets": "reviewed.json", "archives": "archives",
+                "entrypoints": discover(root, ecosystem)}
+        if _present(base / "coverage.json") or _present(base / "installed"):
+            data["coverage"] = {"report": "coverage.json", "root": "installed"}
+        return _expand(data, base, excluded, set())
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError, ImportError) as exc:
+        # Show only fixed diagnostic codes. Never echo file contents, paths or package names.
+        if isinstance(exc, ValueError) and str(exc) in {
+            "ambiguous_root_project", "entrypoint_missing", "entrypoint_ambiguous", "entrypoint_invalid",
+            "entrypoint_unsafe", "entrypoint_limit", "entrypoint_unsupported",
+        }:
+            raise ValueError(str(exc)) from None
+        raise ValueError("invalid_external_review_directory") from None
 
 
 def load(path: Path, root: Path, output: Path) -> dict:

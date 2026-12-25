@@ -1,10 +1,53 @@
 # Try a development build
 
-The [Tests workflow](../.github/workflows/tests.yml) prepares one wheel and
-one private npm archive for a push to the default branch or a
-`codex/ci-` branch of `akiracrying/DepReach`. They contain the same Python
-package. They are development artifacts. A preview does not create a tag,
-a GitHub Release or a package registry entry.
+The [Tests workflow](../.github/workflows/tests.yml) prepares two separate
+downloads for a push to the default branch or a `codex/ci-` branch of
+`akiracrying/DepReach`. The Linux kit contains the scanner and its Python
+dependencies, including the Node parsers. The smaller [wheel and npm
+preview](#choose-a-build) suits other platforms. Both use the same DepReach
+wheel. The workflow requests seven days of retention. A preview does not
+create a tag, a GitHub Release or a package registry entry.
+
+## Linux x86-64 offline installation
+
+1. Choose a successful [Tests run](https://github.com/akiracrying/DepReach/actions/workflows/tests.yml)
+   for a trusted commit. Confirm that `distribution` and `linux_preview`
+   passed. The second job downloads the exact upload by ID, checks that
+   a changed ZIP fails before creating a virtual environment and installs
+   the original archive on a fresh Ubuntu runner.
+2. Read **Verified Linux offline kit** in the run summary. Record the full
+   commit, artifact ID, SHA-256 of `portable.zip`, exact CPython patch
+   version, ABI, platform and glibc version. Use a matching Linux x86-64
+   machine with `venv` and `ensurepip`. The installer checks all these
+   platform fields, including the exact glibc version.
+3. Download `depreach-offline-linux-x86_64-COMMIT-ATTEMPT` with that ID.
+   Extract the outer Actions download into an empty private folder. Keep
+   the inner `portable.zip` intact. Its digest comes from the trusted run
+   summary. The digest of the outer download is different.
+
+Use the reviewed, clean checkout of DepReach at that commit for the
+installer. Set `COMMIT`, `DEPREACH_ARCHIVE_SHA256` and `ARCHIVE` to the
+recorded commit, inner ZIP digest and absolute path of `portable.zip`.
+Start with unused destinations outside the application checkout.
+
+```bash
+set -eu
+test "$(git rev-parse HEAD)" = "$COMMIT"
+target="$HOME/depreach-offline"
+python3.11 -I -S scripts/offline_install.py --archive "$ARCHIVE" \
+  --sha256 "$DEPREACH_ARCHIVE_SHA256" --check
+python3.11 -I -S scripts/offline_install.py --archive "$ARCHIVE" \
+  --sha256 "$DEPREACH_ARCHIVE_SHA256" --venv "$target"
+"$target/bin/python" -I -m pip --disable-pip-version-check check
+"$target/bin/depreach" demo --extended --ai-preview -o "$HOME/depreach-demo"
+```
+
+Open `$HOME/depreach-demo/index.html`. The demo uses local fixtures and
+previews model inputs without contacting a provider. For application scans
+provision a trusted [advisory source](CI.md#data-providers) separately.
+The kit excludes application dependencies and Docker checker images.
+If the runtime differs, prepare a [matching bundle](OFFLINE.md) on a
+trusted machine. Repacking or modifying the ZIP invalidates the digest.
 
 ## Choose a build
 
@@ -12,8 +55,8 @@ Open a successful [Tests run](https://github.com/akiracrying/DepReach/actions/wo
 for a commit you trust. Confirm that `distribution` and `windows_preview`
 both passed. In the distribution job summary copy the full commit SHA and
 the **SHA256SUMS digest**. Download the matching
-`depreach-preview-COMMIT-ATTEMPT` artifact while it is retained. The workflow
-requests seven days of retention. Extract it into an empty private folder
+`depreach-preview-COMMIT-ATTEMPT` artifact while it is retained.
+Extract it into an empty private folder
 outside the application checkout.
 
 The folder holds exactly a universal wheel, a `.tgz` file and `SHA256SUMS`.

@@ -25,7 +25,7 @@ WHEEL, SDIST = BASE + "-py3-none-any.whl", BASE + ".tar.gz"
 INFO = BASE + ".dist-info/"
 METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
-    "action_pin", "action_autofix", "action_watch", "evidence_bundle", "build_paths", "build_diff",
+    "action_pin", "action_autofix", "action_watch", "evidence_bundle", "reach_entrypoints", "build_paths", "build_diff",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
     "go_scope", "go_osv",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",

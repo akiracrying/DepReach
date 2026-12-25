@@ -329,6 +329,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
              f'<p class="sub">{_reasons(reasons)}</p></div>'
              f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
     if project.get("status") == "scanned":
+        if project.get("entrypoint_discovery", {}).get("mode") == "automatic":
+            parts.append('<p>Automatic entry point discovery · Static evidence is scoped to the selected entry. '
+                         'Runtime conditions remain unverified.</p>')
         if graph := project.get("composer_graph"):
             parts.append(f'<p>Composer requirements · {_text(graph["direct"])} direct · '
                          f'{_text(graph["transitive"])} transitive · '

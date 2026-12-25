@@ -162,6 +162,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
     if inventory["provider"] == "npm" and inventory["reasons"]:
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
+    if args.reachability_dir:
+        summary["entrypoint_discovery"] = {"mode": "automatic", "count": len(
+            args.python_entrypoint or args.npm_entry_file)}
     if inventory["provider"] == "bun":
         from scripts.bun_lock import graph_digest
         summary["installed_tree_verified"] = inventory["installed_tree_verified"]
@@ -349,6 +352,13 @@ def _markdown(report):
              "The scan covers versioned inputs. Runtime reachability was not assessed.",
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
+    for project in report.get("projects", []):
+        if project.get("entrypoint_discovery"):
+            lines += ["", "Automatic entry point discovery · 1 candidate"]
+        for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence")):
+            if evidence := project.get(field):
+                status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
+                lines += ["", f"{label} · **{status}**"]
     if report.get("project_directory"):
         lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]
     if report.get("autofix_profile"):
@@ -500,10 +510,15 @@ def _run(args, root, output):
             stage = "discovery"
         if args.scan_directory and (inputs != [root / args.scan_manifest] or report["skipped"]):
             raise ValueError("Unexpected inventory in selected read-only service")
-        if args.reviewed_evidence:
+        if args.reviewed_evidence or args.reachability_dir:
             stage = "reviewed_evidence"
             from scripts.discovery import NPM
             expected = NPM if args.npm_reviewed_targets else {"requirements.txt"}
+            if (args.reachability_dir and args.python_reviewed_targets
+                    and report["skipped"] == [{"path": "pyproject.toml", "reason": "unsupported_or_missing_lock"}]):
+                from scripts.reach_entrypoints import script_only_project
+                if script_only_project(root):
+                    report["skipped"] = []
             if (len(inputs) != 1 or inputs[0].name not in expected or inputs[0].parent != root
                     or report["skipped"]):
                 raise ValueError("Reviewed evidence requires a single matching root project")
@@ -868,22 +883,31 @@ def _scope_root(parser, args):
 
 
 def _configure_evidence(parser, args):
-    from scripts.evidence_bundle import load
+    from scripts.evidence_bundle import load, load_directory
 
     allowed = {
         "root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
         "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
-        "python_version", "target_os", "target_cpu", "node_version", "libc", "reviewed_evidence",
+        "python_version", "target_os", "target_cpu", "node_version", "libc", "reviewed_evidence", "reachability_dir",
     }
-    if (len(args.reviewed_evidence) != 1
+    if (len(args.reviewed_evidence or []) + len(args.reachability_dir or []) != 1
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
-        parser.error("--reviewed-evidence requires one file and a dedicated read-only scan of one revision")
-    args.reviewed_evidence = args.reviewed_evidence[0]
+        parser.error("Choose one --reviewed-evidence or --reachability-dir in a dedicated read-only scan of one revision")
     if args.output is None:
         args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
     try:
-        fields = load(args.reviewed_evidence, args.root.absolute(), args.output.absolute())
-    except (OSError, ValueError, RuntimeError):
+        if args.reachability_dir:
+            args.reachability_dir = args.reachability_dir[0]
+            fields = load_directory(args.reachability_dir, args.root.absolute(), args.output.absolute())
+        else:
+            args.reviewed_evidence = args.reviewed_evidence[0]
+            fields = load(args.reviewed_evidence, args.root.absolute(), args.output.absolute())
+    except ValueError as exc:
+        if args.reachability_dir:
+            parser.error(f"Cannot prepare automatic reachability ({exc}). Check the trusted directory or supply "
+                         "--reviewed-evidence with explicit entry points.")
+        parser.error("Invalid external reviewed evidence configuration")
+    except (OSError, RuntimeError):
         parser.error("Invalid external reviewed evidence configuration")
     for name, value in fields.items():
         setattr(args, name, value)
@@ -1001,6 +1025,8 @@ def main(argv=None):
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
     parser.add_argument("--reviewed-evidence", type=Path, action="append",
                         help="External absolute JSON file with reviewed targets, archives and optional test evidence")
+    parser.add_argument("--reachability-dir", type=Path, action="append",
+                        help="Infer entry points using an external directory with reviewed.json and archives/")
     parser.add_argument("--python-coverage", type=Path, help="External coverage.py JSON report from a trusted test run")
     parser.add_argument("--python-coverage-root", type=Path, help="External installed package tree for the same run")
     parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
@@ -1029,7 +1055,7 @@ def main(argv=None):
         if args.verify_image is not None and args.verify_image != GO_IMAGE:
             parser.error("--verify-go requires the exact built-in Go image")
         args.verify_image = GO_IMAGE
-    if args.reviewed_evidence:
+    if args.reviewed_evidence or args.reachability_dir:
         _configure_evidence(parser, args)
     if args.autofix_profile:
         _validate_autofix_profile(parser, args)

@@ -1,10 +1,18 @@
 # Optional API review
 
-DepReach's scan and static verdicts work without AI. The optional second step
-reviews an existing JSON report through OpenAI, DeepSeek or Claude. It appends
-`ai_reviews` beside each selected finding; it never changes reachability,
-severity, call paths or scan exit codes. AI opinions are triage suggestions,
-not proof of exploitability or a reason to suppress an incomplete finding.
+DepReach builds dependency and static call paths locally. Optional AI review
+can suggest follow-up checks through OpenAI, DeepSeek or Claude. Model
+responses cannot change severity, call paths, reachability or exit codes.
+The CI command `depreach explain` writes separate files. The legacy
+`depreach-review` interface appends `ai_reviews` to its output and has a
+different disclosure policy.
+
+For a single Python or npm project, preview the
+[generated review workflow](CI.md#generate-a-read-only-github-job) with
+`depreach init . --reachability --ai-preview --ai-scope reachability`.
+The scanner selects the entry point deterministically. The optional
+preview shows the evidence a model could receive. It never calls a model
+or asks one to find a function. Candidate ranking is [planned](ROADMAP.md).
 
 ## Explain an update from a CI run
 

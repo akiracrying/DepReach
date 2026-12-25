@@ -197,6 +197,9 @@ jobs:
       watch-name: depreach-watch-sample-${{ github.run_attempt }}
       preview-id: ${{ steps.save-preview.outputs.artifact-id }}
       preview-checksums: ${{ steps.package-preview.outputs.sha256 }}
+      linux-id: ${{ steps.save-linux.outputs.artifact-id }}
+      linux-sha256: ${{ steps.offline-check.outputs.sha256 }}
+      linux-python: ${{ steps.offline-check.outputs.python }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -342,6 +345,7 @@ jobs:
           python -I -m scripts.offline_bundle --node --wheelhouse wheels --archive portable.zip > archive.json
           python -I -m scripts.npm_bundle --wheel "$wheel" --output npm-preview
       - name: Check the offline installer and a local npm consumer without uv
+        id: offline-check
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
@@ -382,6 +386,8 @@ jobs:
           status=0
           "$launcher" ci ../sample --offline --advisories match.json --fail-on any -o gated || status=$?
           test "$status" -eq 1
+          echo "sha256=$archive" >> "$GITHUB_OUTPUT"
+          python -I -S -c 'import platform; print("python=" + platform.python_version())' >> "$GITHUB_OUTPUT"
       - name: Check the pinned Action from an offline uv hardlink install
         if: github.repository == 'akiracrying/DepReach'
         working-directory: ${{ runner.temp }}
@@ -394,6 +400,15 @@ jobs:
           uv-dist/bin/python -I -c 'from pathlib import Path; from scripts import action_pin as p; assert Path(p.__file__).with_name("action_commit.json").stat().st_nlink > 1'
           uv-dist/bin/depreach init sample --daily > uv-pinned.yml
           cmp consumer/generated.yml uv-pinned.yml
+      - name: Save the checked Linux x86-64 offline kit for seven days
+        id: save-linux
+        if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-offline-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portable.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify the two installation formats from this build
         id: package-preview
         if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
@@ -431,6 +446,69 @@ jobs:
           path: ${{ runner.temp }}/preview
           if-no-files-found: error
           retention-days: 7
+
+  linux_preview:
+    if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: distribution
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KIT_ID: ${{ needs.distribution.outputs.linux-id }}
+      KIT_SHA256: ${{ needs.distribution.outputs.linux-sha256 }}
+      KIT_PYTHON: ${{ needs.distribution.outputs.linux-python }}
+    steps:
+      - name: Require an exact upload, digest and Python patch version
+        run: |
+          [[ "$KIT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          [[ "$KIT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$KIT_PYTHON" =~ ^3\.11\.[0-9]+$ ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ needs.distribution.outputs.linux-python }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.distribution.outputs.linux-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/offline-kit
+      - name: Reject a changed ZIP and install the exact offline kit
+        working-directory: ${{ runner.temp }}/offline-kit
+        run: |
+          set -euo pipefail
+          installer="$GITHUB_WORKSPACE/scripts/offline_install.py"
+          cp portable.zip altered.zip
+          printf x >> altered.zip
+          status=0
+          python -I -S "$installer" --archive altered.zip --sha256 "$KIT_SHA256" \
+            --venv "$RUNNER_TEMP/rejected" 2> rejection.log || status=$?
+          test "$status" -eq 1
+          grep -Fx hash_mismatch rejection.log
+          test ! -e "$RUNNER_TEMP/rejected"
+          python -I -S "$installer" --archive portable.zip --sha256 "$KIT_SHA256" \
+            --venv "$RUNNER_TEMP/scanner"
+          scanner="$RUNNER_TEMP/scanner/bin/python"
+          "$scanner" -I -m pip --disable-pip-version-check check
+          "$scanner" -I -m depreach demo --extended --ai-preview -o demo
+          test -s demo/index.html
+          mkdir sample
+          "$scanner" -I -m depreach init sample --autopilot > generated.yml
+          grep -F "akiracrying/DepReach@$GITHUB_SHA" generated.yml
+          "$scanner" -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          from scripts.offline_install import platform_id
+          target = platform_id()
+          assert target["platform"] == "linux-x86_64" and target["machine"] == "x86_64"
+          assert target["implementation"] == "cpython" and target["python"] == os.environ["KIT_PYTHON"]
+          print("## Verified Linux offline kit\n")
+          print("Commit", os.environ["GITHUB_SHA"], "\n")
+          print("Artifact ID", os.environ["KIT_ID"], "\n")
+          print("SHA-256 of `portable.zip`", os.environ["KIT_SHA256"], "\n")
+          print("Required platform", target["platform"], target["runtime"], "\n")
+          print("Required CPython", target["python"], "ABI", target["abi"])
+          PY
 
   windows_preview:
     if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
@@ -586,12 +664,12 @@ jobs:
         run: |
           python -m pip install '.[dev,node]'
           export DEPREACH_COVERAGE_NODE_BINARY="$(command -v node)"
-          python -m tests.evidence_example prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/review"
+          python -m tests.evidence_example prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/depreach-reviewed"
       - id: reviewed
         uses: ./.cache/depreach
         with:
-          reviewed-evidence: ${{ runner.temp }}/review/bundle.json
-          advisories: ${{ runner.temp }}/review/advisories.json
+          reviewed-evidence: ${{ runner.temp }}/depreach-reviewed/bundle.json
+          advisories: ${{ runner.temp }}/depreach-reviewed/advisories.json
           ai-mode: preview
           ai-scope: reachability
       - name: Check the recorded count, retained finding and report privacy
@@ -604,6 +682,50 @@ jobs:
           test "$STATUS" = 0
           test "$AI" = preview
           python -m tests.evidence_example check "$REPORT" --with-preview
+      - name: Prepare conventional inputs without a descriptor
+        run: |
+          python -I - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          review = Path(os.environ["RUNNER_TEMP"]) / "depreach-reviewed"
+          previous = json.loads((review / "bundle.json").read_bytes())
+          shutil.copyfile(review / previous["coverage"]["report"], review / "coverage.json")
+          review.rename(review.with_name("capture"))
+          PY
+      - id: save-capture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-evidence-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/capture/reviewed.json
+            ${{ runner.temp }}/capture/archives
+            ${{ runner.temp }}/capture/coverage.json
+            ${{ runner.temp }}/capture/installed
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ steps.save-capture.outputs.artifact-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/depreach-reviewed
+      - id: inferred
+        uses: ./.cache/depreach
+        with:
+          reachability-dir: ${{ runner.temp }}/depreach-reviewed
+          advisories: ${{ runner.temp }}/capture/advisories.json
+          ai-mode: preview
+          ai-scope: reachability
+      - name: Compare inferred and declared entry points against real V8 counts
+        working-directory: .cache/depreach
+        env:
+          REPORT: ${{ steps.inferred.outputs.report-path }}
+          BASELINE: ${{ steps.reviewed.outputs.report-path }}
+          AI: ${{ steps.inferred.outputs.ai-status }}
+        run: |
+          test "$AI" = preview
+          python -m tests.evidence_example check "$REPORT" --with-preview
+          cmp "$REPORT/findings.json" "$BASELINE/findings.json"
+          grep -q 'Automatic entry point discovery' "$REPORT/index.html"
 
   watch_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

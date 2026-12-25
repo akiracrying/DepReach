@@ -37,6 +37,9 @@ inputs:
   reviewed-evidence:
     description: Absolute path to external JSON referencing reviewed targets, archives and optional coverage for a single Python or npm project. Read-only.
     default: ''
+  reachability-dir:
+    description: Infer one root entry point using an external directory with reviewed.json and archives/. Read-only.
+    default: ''
   mitigations:
     description: Absolute path under runner.temp to a trusted JSON mitigation policy for a manual or scheduled read-only default-branch scan.
     default: ''
@@ -171,6 +174,7 @@ runs:
         SOURCE: ${{ inputs.source }}
         ADVISORIES: ${{ inputs.advisories }}
         REVIEWED_EVIDENCE: ${{ inputs.reviewed-evidence }}
+        REACHABILITY_DIR: ${{ inputs.reachability-dir }}
         MITIGATIONS: ${{ inputs.mitigations }}
         BASE_ROOT: ${{ inputs.base-root }}
         NEW_ONLY: ${{ inputs.new-only }}
@@ -290,20 +294,24 @@ runs:
         if config.get("ALLOW_GO", "false") not in ("true", "false") or go_only and not automatic:
             block("Use allow-go only with autofix for a public Go project.")
         evidence = config.get("REVIEWED_EVIDENCE", "")
+        directory = config.get("REACHABILITY_DIR", "")
+        if evidence and directory:
+            block("Choose reviewed-evidence or reachability-dir.")
+        evidence = evidence or directory
         if evidence:
             if (registry or image or releases or automatic or config["VERIFY_PYTHON"] or config["BASE_ROOT"]
                     or config["REQUEST_DRAFT"] == "true" or config["OMIT_DEV"] == "true"
                     or config["PROJECT_DIRECTORY"] or config.get("SCAN_DIRECTORY")):
-                block("Use reviewed-evidence in a dedicated read-only scan of one revision.")
+                block("Use reviewed-evidence or reachability-dir in a dedicated read-only scan of one revision.")
             path = Path(evidence)
             try:
-                if (not path.is_absolute() or ".." in path.parts or path.suffix != ".json"
+                if (not path.is_absolute() or ".." in path.parts or (not directory and path.suffix != ".json")
                         or any(ord(char) < 32 for char in evidence)
                         or path.resolve().is_relative_to(Path(config["GITHUB_WORKSPACE"]).resolve())):
-                    block("Expected an absolute reviewed-evidence JSON path outside the checkout.")
+                    block("Expected an absolute reviewed-evidence file or reachability-dir outside the checkout.")
             except (OSError, ValueError, RuntimeError):
                 block("Invalid reviewed-evidence path.")
-            args += ["--reviewed-evidence", evidence]
+            args += ["--reachability-dir" if directory else "--reviewed-evidence", evidence]
         trusted_run = (event in ("schedule", "workflow_dispatch")
                        and config.get("GITHUB_ACTIONS") == "true"
                        and config.get("GITHUB_SERVER_URL") == "https://github.com"
@@ -489,7 +497,7 @@ runs:
       env:
         SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
         DRAFT_TOKEN: >-
-          ${{ inputs.scan-directory == '' && inputs.reviewed-evidence == '' && inputs.mitigations == ''
+          ${{ inputs.scan-directory == '' && inputs.reviewed-evidence == '' && inputs.reachability-dir == '' && inputs.mitigations == ''
           && (inputs.github-draft == 'true' || (inputs.autofix == 'true' && steps.prepare.outputs.autofix-ready == 'true'))
           && (inputs.allow-go != 'true' || github.event.repository.fork == false)
           && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -527,6 +535,9 @@ runs:
                     status = result.returncode
             elif result.returncode == 2:
                 status = 2
+                if "--reachability-dir" in args:
+                    print("::error::Check the approved review directory and the single project entry point. "
+                          "For ambiguous entry points, use reviewed-evidence with explicit entries.")
         except (OSError, ValueError, AttributeError):
             print("::warning::DepReach did not produce a valid run summary")
         with open(config["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:

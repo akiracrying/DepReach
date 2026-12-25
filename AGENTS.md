@@ -1,6 +1,6 @@
 # DepReach engineering
 
-The parent session coordinates the work. For a roadmap iteration use `$depreach-sprint` or read [.agents/skills/depreach-sprint/SKILL.md](.agents/skills/depreach-sprint/SKILL.md) directly. [Backlog](docs/BACKLOG.md) tracks work in order, [product roadmap](docs/ROADMAP.ru.md) explains the outcomes, and [delivery](docs/DELIVERY.md) describes integration and publication. Historical paths and measurements in the implementation ledger refer to prior checkouts. Work in the current repository.
+The parent session coordinates the work. For a roadmap iteration use `$depreach-sprint` or read [.agents/skills/depreach-sprint/SKILL.md](.agents/skills/depreach-sprint/SKILL.md) directly. [Backlog](docs/BACKLOG.md) tracks work in order, [product roadmap](docs/ROADMAP.md) explains the outcomes, and [delivery](docs/DELIVERY.md) describes integration and publication. Historical paths and measurements in the implementation ledger refer to prior checkouts. Work in the current repository.
 
 ## Team
 
@@ -14,7 +14,7 @@ Delegate independent work when useful. Assign each file to one writer at a time.
 | `dep_qa` | Independent verification of acceptance cases, regressions and unsupported inputs |
 | `dep_release` | Packaging, CI, release notes and artifact checks without publication |
 
-If subagents are unavailable, cover the relevant roles in sequence and disclose the review scope. Use the user's language for discussion and match the surrounding code and documentation for edits.
+If subagents are unavailable, cover the relevant roles in sequence and disclose the review scope. Use the user's language for discussion. Write product messages, reports, documentation, comments, commits and PRs in English. Preserve original identifiers, source evidence and the Unicode behavior of test inputs.
 
 ## Analysis invariants
 
@@ -26,7 +26,7 @@ If subagents are unavailable, cover the relevant roles in sequence and disclose 
 
 ## Checks
 
-Use an isolated Python environment. Install with `python -m pip install -e ".[dev,node]"`. For Windows in this checkout, `.venv/Scripts/python.exe` also works once provisioned. Use Node 22 or 24 for the authored oracles.
+Target Ubuntu runners first and keep Windows compatibility checks. Use an isolated Python environment. Install with `python -m pip install -e ".[dev,node]"`. Use `.venv/bin/python` on Linux or `.venv/Scripts/python.exe` on Windows once provisioned. Use Node 22 or 24 for the authored oracles.
 
 1. Run focused tests for the changed behavior, including a counterexample. Then run `python -m pytest tests -q -rs` for changes to runtime code or the analysis contract.
 2. Run `python -m scripts.evaluate_corpus --offline --output reports/<new-run-id> --min-coverage 0.70` for analysis changes. The output directory must be new. Report incorrect conclusions, abstentions, denominator and skipped cases separately.

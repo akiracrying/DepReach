@@ -1,76 +1,161 @@
-# От задачи до проверенной установки
+# From a backlog ticket to a verified installation
 
-[План продукта](ROADMAP.ru.md) · [Очередь](BACKLOG.md) · [Текущий CI](../.github/workflows/tests.yml) · [Текущий выпуск](../.github/workflows/release.yml)
+[Quick start](START.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md) · [Tests](../.github/workflows/tests.yml) · [Release](../.github/workflows/release.yml)
 
-## Что уже настроено в рабочей ветке
+## Try a build before release
 
-Для [предварительной установки](PREVIEW.md) задание `distribution` собирает один комплект из wheel, приватного npm-архива и контрольных сумм. В сводке остаются коммит и хеш файла сумм. Задание `windows_preview` скачивает тот же комплект по ID, проверяет его до установки и сравнивает результаты CLI. Предварительные сборки не попадают в реестры. Для них выбран срок хранения семь дней.
+The primary runner is Ubuntu. In the [Tests workflow](../.github/workflows/tests.yml),
+`distribution` builds and checks the wheel, a private npm archive and their
+checksums. For eligible pushes it records the commit and the digest of
+`SHA256SUMS` in the job summary. The `windows_preview` job downloads the
+same preview by artifact ID, checks both payloads before installation and
+compares Python and npm results. Preview artifacts have a seven-day
+retention request. No package registry receives a preview.
 
-Координатором служит основная сессия Codex. Она читает `AGENTS.md`, ведёт очередь, согласует интерфейсы, распределяет файлы и принимает результат специалистов. Проектные профили лежат в `.codex/agents/`, навык итерации в `.agents/skills/depreach-sprint/`. Их можно использовать из локального клиента с поддержкой [подагентов Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) и [проектных навыков](https://developers.openai.com/codex/skills/). Если профиль не подхватился, координатор может передать его инструкции обычному агенту. Роли разделяют обязанности. Права по-прежнему определяют среда, доступы GitHub и реестров.
+The separate [Linux x86-64 kit](PREVIEW.md#linux-x86-64-offline-installation)
+includes the Node parsers and third-party wheels. The `linux_preview` job
+checks the exact artifact on a fresh Ubuntu runner and tests rejection of
+an altered ZIP. Use the [build guide](PREVIEW.md) for installation and the
+[offline guide](OFFLINE.md) for platform-specific wheel bundles. Match the
+interpreter, architecture and system libraries to the destination. Transfer
+checksums independently of the payload. Supply the advisory database,
+update caches and test images separately.
 
-Так можно запустить первую задачу в рабочей копии с этими файлами.
+## Who owns each decision
 
-> $depreach-sprint Возьми INV-01. Сначала покажи критерии, затем реализуй задачу, проверь контрпримеры и подготовь описание PR. Оставь изменения локально.
+The parent Codex session reads [AGENTS.md](../AGENTS.md), coordinates the
+interfaces, assigns one writer per file and updates the [backlog](BACKLOG.md).
+Project profiles live in `.codex/agents/`. The
+[sprint skill](../.agents/skills/depreach-sprint/SKILL.md) runs on demand.
+A client with [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+and [project skills](https://developers.openai.com/codex/skills/) can load
+them directly. If a profile is unavailable, the coordinator can give its
+instructions to an ordinary agent. GitHub and registry permissions remain
+under their respective owners' control.
 
-| Кто | Что получает | Что возвращает |
+For example, after selecting a ready ticket, use a request such as
+
+> $depreach-sprint Take the next ready ticket. Show the acceptance criteria,
+> implement it, test a counterexample and prepare a PR summary. Keep changes local.
+
+| Role | Inputs | Deliverable |
 |---|---|---|
-| Координатор | Цель, приоритеты, доступные слоты | Короткий план, границы файлов, интегрированный результат, доказательства в очереди |
-| dep_graph | Снимки манифеста, окружения, advisories | Компоненты, рёбра, источники данных, конфликты и тесты |
-| dep_reach | Язык, точки входа, версия, целевая функция | Путь, границы модели и примеры ложных совпадений |
-| dep_integrations | Схема находки, сценарий разработчика | CLI, отчёты, политика, интеграции и тесты совместимости |
-| dep_qa | Исходное задание, итоговый diff, контрольные примеры | Независимая проверка и воспроизводимые причины вернуть задачу автору |
-| dep_release | Ревизия, версия, матрица платформ | Подготовка сборки, список артефактов и оставшиеся условия выпуска |
+| Coordinator | User goal, priority and available agents | Plan, file ownership, integrated result and evidence in the queue |
+| `dep_graph` | Manifest, environment and advisory snapshots | Components, edges, source identity, conflicts and tests |
+| `dep_reach` | Language, entry points, version and target | Supported paths, analysis limits and counterexamples |
+| `dep_integrations` | Finding schema and developer workflow | CLI, reports, policy, integrations and compatibility tests |
+| `dep_qa` | Original task, integrated diff and reference cases | Independent review and reproducible failures |
+| `dep_release` | Revision, version and platform matrix | Checked builds, artifact list and outstanding release gates |
 
-Навык запускается по задаче. Постоянный процесс и расписание не включены. В дальнейшем имеет смысл автоматически собирать еженедельный отчёт о застрявших задачах и изменениях метрик. Для такой автоматизации достаточно чтения GitHub. Долгоживущие секреты публикации агентам не нужны.
+There is no background development schedule. A future weekly report on
+blocked tickets and changed metrics could use read-only GitHub access.
+Keep long-lived publishing credentials out of development sessions.
 
-## Разработка и интеграция
+## Integrate a change
 
-1. Координатор сверяет очередь и состояние ветки. Для новой задачи от актуального `main` создаёт короткую ветку, например `codex/inv-01-inventory-summary`. Интеграционную работу из нескольких зависимых PR ведёт последовательно или на общей временной ветке. У каждого файла в конкретный момент один автор.
-2. Исполнитель и проверяющий отдельно описывают ожидаемое поведение на удачном и неоднозначном входах. Исполнитель пишет код и тесты. Проверяющий получает исходную задачу и проверяет итоговую разницу. Для общей рабочей копии координатор следит за пересечениями файлов. Если нужны независимые сборки, используются отдельные worktree.
-3. [Шаблон PR](../.github/pull_request_template.md) фиксирует эффект, тесты, совместимость и риски. При согласованной работе на GitHub открывается черновик. Проверяются точный SHA, замечания и итоговый CI. Отдельно записываются пропуски и непроверенные ОС. Если ветка обновилась, повторяются затронутые проверки.
-4. Предлагаемые правила для `main` включают обязательные PR, проверки, запрет принудительной перезаписи и ограничение тегов. Для публикации, доверенных источников и изменений вердиктов нужен осознанный пересмотр владельцем. Ревью агента не заменяет требуемое GitHub одобрение. После разрешённого merge координатор сверяет SHA в `main`, состояние CI и закрывает карточку.
-5. Если изменение ломает совместимость, до слияния нужны схема миграции и способ отката. При регрессии в `main` используем отдельный revert PR.
+1. **Check the queue and working tree.** For new work branch from current
+   `main` using a short-lived name such as `codex/inv-01-inventory-summary`.
+   Sequence dependent PRs or use a temporary integration branch. Use separate
+   worktrees for independent builds when needed.
+2. **Agree on acceptance cases.** The developer and reviewer each describe
+   expected results for a supported input and an ambiguous input. The developer
+   implements the change and its tests. The reviewer checks the final diff
+   against the original task.
+3. **Record evidence.** Use the [PR template](../.github/pull_request_template.md)
+   to describe impact, tests, compatibility and risks. When authorized to
+   submit a PR, open a draft. Check the exact SHA, comments and final CI
+   results. Record skipped cases and untested platforms separately. Recheck
+   affected behavior after any branch update.
+4. **Review and merge.** Recommended protections for `main` include required
+   PRs and checks, blocked force pushes and restricted release tags. Ask the
+   owner to review changes to publication, trusted inputs or verdicts.
+   GitHub approvals still apply after agent review. Following an authorized
+   merge, verify the integrated SHA and CI outcome before marking the ticket
+   Done.
+5. **Plan recovery.** Include migration and rollback instructions for breaking
+   changes before merging. Use a separate revert PR for a regression in `main`.
 
-**Почему в плане короткие ветки.** На старте `origin/develop` отставала от `main` на 28 коммитов без собственных изменений. В базовом процессе разработка идёт в ветках задач. При необходимости отдельного стенда сначала синхронизируем `develop` с `main` после повторной сверки истории, затем используем цепочку `codex/* → develop → release PR → main`. Релизный тег остаётся привязан к принятому коммиту `main`. Постоянный второй маршрут сейчас не включён.
+At the initial audit `origin/develop` was 28 commits behind `main` with no
+unique commits. The default process uses ticket branches. If a separate
+staging environment is needed, recheck branch history before synchronizing
+`develop` and using `codex/* → develop → release PR → main`. A release tag
+always identifies the accepted commit on `main`.
 
-## Матрица проверок
+## Verification matrix
 
-| Когда | Проверка | Условие прохождения |
+| Scope | Checks | Pass criteria |
 |---|---|---|
-| Изменение движка | Фокусные тесты, полная матрица Python 3.10–3.12, офлайн-корпус | Нет ошибочных выводов, доля решений на определимых метках ≥ 0,70. Изменения неопределённости обоснованы по каждому затронутому случаю |
-| Изменение JS/TS | Node 22 и 24, специально написанные проверки разрешения модулей, областей видимости и значений | Оба варианта прошли, отчёты проверок сохранены. Сценарий с симлинком выполнен на Linux |
-| Изменение интерфейса | DOM-тест с D3 и без него, дополнительно визуальная проверка узкого и широкого экранов | Фильтры и раскрытие доказательств работают, HTML безопасно отображает входные данные. Визуальный шаг пока ручной |
-| Изменение AI | Моки и `--dry-run` | Нет исходящих запросов в обычных тестах и изменений статического вердикта. Реальные запросы проверяются отдельно с согласованным бюджетом |
-| Push или PR с новой задачей `distribution` | Сборка wheel из sdist, строгая проверка метаданных, установка без extras вне репозитория | `pip check`, обе CLI, `scripts.npm_inventory --help` и загрузка каталога моделей успешны. Конфигурация агентов исключена из архивов |
-| Кандидат в релиз, план REL-01 | Предыдущие проверки, установка с `[node]`, снимок базы и повторный запуск на фиксированных входах | Версия, SHA, результаты и артефакты соответствуют одному кандидату |
+| Analysis | Focused tests, Python 3.10–3.12 matrix and offline corpus | Zero incorrect conclusions and decision coverage of at least 0.70 on determinate labels. Explain changed abstentions per case. |
+| JS/TS | Node 22 and 24, authored module resolution, scope and value checks | Both versions pass and evidence is retained. Include the Linux symlink case. |
+| Reports | DOM tests with and without D3, manual narrow and wide views | Filters and evidence panels work. Untrusted input displays as text. |
+| AI | Mock transports and `--dry-run` | Ordinary tests send no provider requests. Model errors preserve the scanner verdict and exit code. Authorize and budget live checks separately. |
+| Distribution | Build a wheel from the sdist, check metadata strictly and install outside the repository without extras | `pip check`, both CLI help commands, `python -m scripts.npm_inventory --help` and model catalog loading succeed. Archives exclude development agent configuration. |
+| Release candidate | Repeat the checks, install with `[node]` and rescan fixed inputs using a recorded advisory snapshot | Version, commit, evidence and artifacts refer to the same candidate. |
 
-Локальные команды после установки зависимостей приведены в README. Для повторного запуска корпуса нужен новый каталог. Ошибку движка, отсутствие данных, сетевую недоступность и отсутствие прав фиксируем раздельно.
+See the [local checks](../README.md#verification) and
+[engineering instructions](../AGENTS.md#checks). Use a new directory for
+each corpus run. Distinguish an incorrect result from unavailable data,
+network failures and permission failures.
 
-## Публикация
+## Publication
 
-При сборке в официальном репозитории сценарий сверяет SHA задания с текущим коммитом и добавляет `scripts/action_commit.json`. Для выпуска контрольная сумма этого файла в обоих архивах должна совпасть с расчётом для проверенного коммита. После установки `depreach init` подставляет этот SHA в шаги GitHub Action. Для обычной установки из исходников требуется `--action-sha`. Проверка не создаёт тегов и не меняет настройки репозитория.
+**Pushing a `v*` tag starts the release workflow.** Never use a test tag to
+validate packaging. A release needs explicit authorization.
 
-**Push тега `v*` запускает публикацию.** В исходной ревизии процедура использует Twine и токен. В этой ветке [Release](../.github/workflows/release.yml) вызывает весь [Tests](../.github/workflows/tests.yml), проверяет тег, SHA ветки `main`, заметки и содержимое архивов. Публикация устанавливает один из двух способов авторизации. По умолчанию используется прежний секрет `PYPI_API_TOKEN`. Для перехода на OIDC владелец сначала настраивает доверие PyPI к `release.yml` и окружению `pypi`, затем задаёт переменной репозитория `DEPREACH_PYPI_TRUSTED_PUBLISHING` значение `true`. GitHub Release ожидает совпадения версии и SHA-256 обоих архивов на PyPI. Настройки реестра, секреты и окружения в ходе разработки не менялись.
+In the official repository the build checks the runner SHA against the
+checkout and adds `scripts/action_commit.json`. The identity file in both
+archives must match the reviewed commit. Installed builds use it to pin
+GitHub Action steps generated by `depreach init`. For ordinary source
+installations supply `--action-sha` yourself.
 
-### REL-01. Целевой порядок перед следующим выпуском
+[Release](../.github/workflows/release.yml) runs the full Tests workflow,
+checks the release tag against current `main`, verifies committed release
+notes and inspects both archives. It seals the notes and archive digests
+in a manifest and rechecks the approved inputs before upload.
 
-1. **Подготовка.** PR с заметками `docs/releases/vX.Y.Z.md`, изменениями CLI, JSON и кодов выхода, инструкцией миграции и реальными ограничениями анализа. Проверить доступность версии в реестре. `setuptools-scm` получает версию из тега. Номер версии анализатора живёт отдельно.
-2. **Проверка кандидата.** Выбрать принятый SHA в `main` с успешной матрицей. До создания тега проверить по этому SHA заметки, формат `vX.Y.Z`, версию и установку тестовой сборки без загрузки. Контрольные случаи включают неверный тег, чужую ветку, отсутствие заметок, неуспешный CI и уже существующую версию. Реализация должна останавливать публикацию в каждом случае.
-3. **Сборка по разрешённому тегу.** Повторно проверить связь с SHA, собрать релизные артефакты один раз, сверить версии метаданных с тегом, проверить состав архивов, установить wheel в чистую среду. Записать SHA256, SBOM и происхождение сборки. Передать эти же файлы следующим задачам.
-4. **Изолированная публикация.** Целевая схема разделяет задачи с `contents: read`, `id-token: write` для реестра и `contents: write` для GitHub Release. Подключить [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) для конкретных репозитория, workflow и окружения. Проверить доверие на тестовом канале перед отключением прежнего способа. Закрепить внешние Actions по [проверенным SHA](https://docs.github.com/en/actions/reference/security/secure-use).
-5. **Проверка опубликованной версии.** Проверить хеши через API реестра и установку с закреплённой версией вне checkout. Опубликовать GitHub Release с теми же файлами, заметками и ссылкой на PyPI. Отдельно записать онлайн-проверки каждого канала.
-6. **Частичный сбой.** Если PyPI уже принял файлы, сверить их хеши и завершить только недостающий шаг. При расхождении остановиться. Для исправления дефекта подготовить новую версию. Отзыв версии, изменение реестра и публикация требуют соответствующих полномочий. Приостановить дальнейшее продвижение по каналам до проверки.
+The default publishing job uses `PYPI_API_TOKEN`. To switch to OIDC, the
+owner first configures [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/)
+for the exact repository, `release.yml` and `pypi` environment, then sets
+the repository variable `DEPREACH_PYPI_TRUSTED_PUBLISHING` to `true`.
+Only the OIDC job requests `id-token: write`. The GitHub Release job
+alone requests `contents: write`. It checks both published SHA-256 values
+against the release artifacts before creating the release.
 
-### Простая установка
+### REL-01 release checklist
 
-| Этап | Что получает разработчик | Что проверяем |
+1. **Prepare the candidate.** Include `docs/releases/vX.Y.Z.md` in a reviewed
+   PR. Describe CLI, JSON and exit code changes, migration, rollback and
+   known limitations. Check version availability. `setuptools-scm` derives
+   the package version from the tag. The analyzer version is independent.
+2. **Validate before tagging.** Choose an accepted SHA on `main` with a green
+   matrix. Check notes, the `vX.Y.Z` format, version and clean installation
+   without uploading. Verify that a malformed tag, wrong branch, missing
+   notes, failed tests and an existing version all block publication.
+3. **Build once after tag authorization.** Recheck the SHA and archive metadata,
+   inspect contents and install the wheel in a clean environment. Record
+   hashes, an SBOM and build provenance. Pass the same files to every
+   subsequent job.
+4. **Limit publication permissions.** Keep build jobs read-only. Pin external
+   actions to [reviewed commit SHAs](https://docs.github.com/en/actions/reference/security/secure-use).
+   Verify any new publishing identity on a test channel before retiring the
+   previous credential.
+5. **Verify each channel.** Match registry hashes to the approved artifacts
+   and install the exact version outside the checkout. Use those files and
+   notes for the GitHub Release with a link to PyPI. Record each online check.
+6. **Recover from partial failure.** If PyPI already accepted the files,
+   verify their hashes and complete only the outstanding step. Stop on any
+   discrepancy. Prepare a new version for defective artifacts. Yanking a
+   release, changing registry settings and publishing each require authority.
+
+## Distribution channels
+
+| Channel | Developer experience | Remaining checks |
 |---|---|---|
-| Сейчас | `pip install depreach==0.2.0` или `pip install "depreach[node]==0.2.0"` в изолированном окружении | Для функций после этого тега нужна установка из исходников. Проверять [реестр](https://pypi.org/pypi/depreach/json) отдельно от Git |
-| Следующий PyPI | Установка CLI через pipx, запуск через uvx, extra для парсеров JS/TS | Чистые Linux, macOS и Windows, запуск за пределами проекта. Проверить ограничения нативных зависимостей и отличать отсутствие базы от ошибки установки |
-| OCI и GitHub Action | Образ в GHCR с закреплением по digest, подключение проверки в PR | Запуск без root, исходники только для чтения, раздельные тома базы и отчётов. Проверка автономного режима без внешних запросов |
-| npm | [Локальный прототип](NPM_CLI.md) содержит тот же wheel и запускает его через подготовленное окружение CPython 3.10–3.12 либо uv с Python 3.11. Пакет закрыт для публикации. Следующий шаг — самостоятельный CLI для каждой ОС | Проверить владельца имени, права и лицензионные условия. Без скрытого `pip install`, выполнения `postinstall` и загрузки произвольного бинарника. Проверить размер, подпись, код возврата и паритет JSON. Настроить [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) отдельно |
-| Затем | Архивы GitHub Releases, Homebrew и WinGet по спросу | Добавлять канал после появления поддерживаемого бинарника, чистых установок и понятного обновления |
+| Historical PyPI baseline | `pip install depreach==0.2.0` or `pip install "depreach[node]==0.2.0"` in an isolated environment | Check the [registry](https://pypi.org/pypi/depreach/json) separately from Git. Newer features require a matching build. |
+| Next PyPI release | Installation through pipx, execution via uvx and an optional JS/TS parser extra | Test clean Linux, macOS and Windows systems outside the repository. Check native dependencies and distinguish missing advisory data from installation failure. |
+| OCI and GitHub Actions | Target a GHCR image pinned by digest for a read-only PR check | Check non-root execution, a read-only checkout, separate database and report volumes, and offline behavior. |
+| npm | The [private prototype](NPM_CLI.md) bundles the wheel. Use `DEPREACH_PYTHON` with a matching installed wheel on CPython 3.10–3.12 or use uv with Python 3.11. | Before public distribution, verify name ownership, permissions, licensing, size, signatures, exit codes and JSON parity. Avoid implicit pip installation, postinstall scripts and arbitrary binary downloads. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) independently. |
+| Later channels | GitHub Releases archives, Homebrew and WinGet as demand warrants | Require a supported binary, verified clean installs and a documented update procedure. |
 
-Для закрытых сетей предусмотрен [комплект wheel-файлов](OFFLINE.md) под точную версию Python, архитектуру и системную библиотеку. Контрольные суммы передаются отдельно. Сборка не включает базу уязвимостей, кэш обновлений и образы тестирования.
-
-Публикация пакета в npm и анализ npm-проектов являются разными задачами. Для локального npm-пакета можно выбрать готовое окружение через `DEPREACH_PYTHON`. В этом режиме нужен тот же установленный wheel, доступа к uv не требуется.
+The scanner can already analyze npm projects. The local launcher remains
+private. A matching `DEPREACH_PYTHON` environment runs it without uv.

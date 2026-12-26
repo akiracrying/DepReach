@@ -180,7 +180,7 @@ def test_offline_forwarding_immutable_path_and_exit_code(launcher, bundle):
     assert args[args.index("--python") + 1] == "3.11"
 
 
-@pytest.mark.parametrize("language,extra", [("npm", "node"), ("rust", "rust"), ("php", "php")])
+@pytest.mark.parametrize("language,extra", [("npm", "node"), ("rust", "rust"), ("php", "php"), ("ruby", "ruby")])
 @pytest.mark.parametrize("joined", [False, True])
 def test_reviewed_targets_request_parsers_from_the_bundled_wheel(launcher, bundle, language, extra, joined):
     from urllib.parse import unquote, urlsplit

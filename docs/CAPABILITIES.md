@@ -32,7 +32,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
 | conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Unavailable | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Exact public Hex packages and required edges matched by application and package identity | Unavailable | Unavailable |
-| pub | [Dart and Flutter](PUB_BUILD.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Unavailable | Unavailable |
+| pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
 | swift | [Swift Package Manager](SWIFT_BUILD.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Unavailable | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
 | cyclonedx | [CycloneDX](CI.md) · `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Versioned package URLs and recorded dependency references | Unavailable | Unavailable |
@@ -206,9 +206,11 @@ No root paths without a selected build. Optional and private dependencies leave 
 
 ### pub
 
-Optional --pub-deps and --pub-build for one approved Dart export
+Approved pub export, Dart 3.14.5 analyzer capture and source snapshot
 
-A lock alone lacks transitive parents. Local, Git and SDK nodes are opaque.
+A lock alone lacks transitive parents. Dynamic dispatch and Flutter callbacks leave gaps.
+
+Review options · `--pub-deps` `--pub-build` `--dart-calls` `--dart-sources` `--dart-reviewed-targets`
 
 ### swift
 

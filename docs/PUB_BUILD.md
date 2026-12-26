@@ -44,7 +44,7 @@ A finding for a shared codec could have two shortest paths.
 
 Open `index.html` for the paths. The project in `summary.json` retains `pub_build` with SDK versions, digests, packages and edges. Findings and SARIF result properties carry `pub_build_evidence`. Each path starts at a direct dependency and ends at the affected component. Opaque references such as `path:1` apply only to this snapshot. Only public hosted packages have package URLs. Git, local path and Flutter SDK dependencies connect edges without disclosing their names, versions or locations.
 
-The SBOM, advisory queries, completeness gate and failure policy still cover the lock inventory. A development path never suppresses a finding. Lock-only parent gaps remain visible. Call analysis stays `unsupported` with `is_reachable: null`.
+The SBOM, advisory queries, completeness gate and failure policy still cover the lock inventory. A development path never suppresses a finding. Lock-only parent gaps remain visible. Without a separate [Dart call review](DART_CALLS.md), call analysis stays `unsupported` with `is_reachable: null`.
 
 ## Supported inputs and limits
 

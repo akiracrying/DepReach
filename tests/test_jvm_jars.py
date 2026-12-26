@@ -97,6 +97,19 @@ def test_manifest_cannot_extend_the_approved_classpath(field):
     _reject(_jar(_MAIN, (_MANIFEST, b"Manifest-Version: 1.0\r\n" + field + b"\r\n\r\n")))
 
 
+def test_java9_descriptor_does_not_override_classpath_code():
+    manifest = (_MANIFEST, b"Manifest-Version: 1.0\nMulti-Release: true\n\n")
+    descriptor = ("META-INF/versions/9/module-info.class", b"descriptor only")
+    entries = [_MAIN, manifest, descriptor]
+    assert set(jvm_jars.read(_jar(*entries), java=17)) == {"sample/Main"}
+    for name in ("9/sample/Main.class", "11/module-info.class", "9/config.properties", "9/Module-Info.class"):
+        _reject(_jar(*entries, ("META-INF/versions/" + name, b"override")))
+    _reject(_jar(_MAIN, descriptor))
+    for fields in (b"", b"Multi-Release: false", b"Multi-Release: true\nMulti-Release: true",
+                   b"\nName: X\nMulti-Release: true", b"Multi-Release: true\nClass-Path: foreign.jar"):
+        _reject(_jar(_MAIN, descriptor, (_MANIFEST, b"Manifest-Version: 1.0\n" + fields + b"\n\n")))
+
+
 @pytest.mark.parametrize("mode", [
     stat.S_IFLNK << 16, stat.S_IFDIR << 16, stat.S_IFIFO << 16, stat.FILE_ATTRIBUTE_REPARSE_POINT,
     stat.FILE_ATTRIBUTE_DIRECTORY, 8,

@@ -14,7 +14,7 @@ from urllib.parse import quote
 from scripts import risk
 from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
 from scripts.ci_diff import compare_runs, fingerprint, npm_gap_ids
-from scripts.ci_html import write_report
+from scripts.ci_html import jvm_method_summary, write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
 from scripts.osv import LEVELS
@@ -397,6 +397,10 @@ def _markdown(report):
             if evidence := project.get(field):
                 status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
                 lines += ["", f"{label} · **{status}**"]
+                if field == "jvm_calls" and (flags := jvm_method_summary(evidence)):
+                    lines += ["", f"Visited JVM methods · {flags}"]
+                    if "default_argument_helper" in evidence["method_flag_counts"]:
+                        lines += ["", "Calls inside default argument helpers can depend on unevaluated argument masks."]
     if report.get("project_directory"):
         lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]
     if report.get("evidence_provenance"):

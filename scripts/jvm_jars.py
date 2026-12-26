@@ -17,6 +17,8 @@ _MAX_ENTRIES = 8192
 _MAX_CLASSES = 4096
 _MAX_METHODS = 100_000
 _MAX_CALLS = 400_000
+_MODULE = "META-INF/versions/9/module-info.class"
+_MODULE_PATHS = {"META-INF/versions/", "META-INF/versions/9/", _MODULE}
 _END = struct.Struct("<4s4H2LH")
 _LOCAL = struct.Struct("<4s5H3L2H")
 
@@ -83,7 +85,9 @@ def _member(item, names, dirs):
             dirs[key] = None
         parent = current + "/"
     lower = name.casefold()
-    _check(not lower.startswith("meta-inf/versions/") and not lower.endswith((".jar", ".war", ".ear")))
+    if lower.startswith("meta-inf/versions/"):
+        _check(name in _MODULE_PATHS)
+    _check(not lower.endswith((".jar", ".war", ".ear")))
     if lower.startswith("meta-inf/"):
         _check(name.startswith("META-INF/"))
     _check(lower != "meta-inf/manifest.mf" or name == "META-INF/MANIFEST.MF")
@@ -113,18 +117,24 @@ def _body(stream, item):
     return raw
 
 
-def _manifest(raw):
+def _manifest(raw, *, module_only):
     _check(0 < len(raw) <= 256 * 1024 and b"\0" not in raw)
     text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     # Unfold continuation lines before interpreting case-insensitive keys.
+    multi_release = None
+    main_section = True
     for line in text.replace("\n ", "").split("\n"):
         if not line:
+            main_section = False
             continue
         key, sep, value = line.partition(": ")
         _check(sep and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,69}", key))
         key = key.lower()
-        _check(key not in {"class-path", "extension-list", "launcher-agent-class"}
-               and (key != "multi-release" or value.lower() == "false"))
+        _check(key not in {"class-path", "extension-list", "launcher-agent-class"})
+        if key == "multi-release":
+            _check(main_section and multi_release is None and value.lower() in ("true", "false"))
+            multi_release = value.lower() == "true"
+    _check(bool(multi_release) == module_only)
 
 
 def read(data: bytes, *, java: int) -> dict[str, jvm_class.ClassFile]:
@@ -135,6 +145,12 @@ def read(data: bytes, *, java: int) -> dict[str, jvm_class.ClassFile]:
         stream = io.BytesIO(data)
         with zipfile.ZipFile(stream) as jar:
             members = jar.infolist()
+            # Classpath analysis ignores the Java 9 module descriptor, as it
+            # does the root descriptor. No versioned code or resources.
+            entries = {m.filename for m in members}
+            module_only = _MODULE in entries
+            if entries & _MODULE_PATHS:
+                _check(module_only and "META-INF/MANIFEST.MF" in entries)
             _check(jar.start_dir == start and len(members) == count
                    and sum(m.file_size for m in members) <= _MAX_EXPANDED)
             names, dirs, classes = set(), {}, {}
@@ -145,7 +161,7 @@ def read(data: bytes, *, java: int) -> dict[str, jvm_class.ClassFile]:
                 raw = _body(stream, item)
                 name = item.filename
                 if name == "META-INF/MANIFEST.MF":
-                    _manifest(raw)
+                    _manifest(raw, module_only=module_only)
                 if item.is_dir() or name.startswith("META-INF/") or name == "module-info.class":
                     continue
                 if name.casefold().endswith(".class"):

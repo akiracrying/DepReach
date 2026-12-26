@@ -5,6 +5,7 @@ of a conditional. Exception dispatch and legacy subroutines leave gaps.
 Stack types, JVM linkage and runtime feasibility are outside this model.
 """
 from dataclasses import dataclass
+import re
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +47,32 @@ def valid_owner(owner):
             and all(_identifier(part) or part == "package-info" for part in owner.split("/")))
 
 
+# Kotlin value-class methods use an implementation suffix or a seven-character
+# URL-safe suffix. Keep the final character's padding bits and the observed
+# helper suffixes constrained. The full name remains part of method identity.
+_VALUE_METHOD = re.compile(r"(?:impl|[A-Za-z0-9_-]{6}[AEIMQUYcgkosw048])(?:\$(?:annotations|default|kotlin_stdlib))?")
+_UNSIGNED_EXTREMUM = re.compile(r"(?:max|min)(?:By|With)?OrThrow-U")
+_UNSIGNED_CAPTURE = re.compile(r"\$\$v\$c\$kotlin-U(?:Byte|Short|Int|Long)Array\$-\$this\$asList\$0")
+
+
+def _kotlin_method(name):
+    base, dash, suffix = name.partition("-")
+    if not dash or not _identifier(base):
+        return False
+    if name == "equals-impl0" or _VALUE_METHOD.fullmatch(suffix) or _UNSIGNED_EXTREMUM.fullmatch(name):
+        return True
+    # A generated accessor for a superclass member can include an integer suffix.
+    return (base.startswith("access$") and base.endswith("$s")
+            and re.fullmatch(r"[1-9][0-9]{0,9}", suffix) is not None)
+
+
+def _field_name(name):
+    return len(name) <= 256 and (_identifier(name) or _UNSIGNED_CAPTURE.fullmatch(name) is not None)
+
+
 def valid_name(name):
     return (type(name) is str and 0 < len(name) <= 256
-            and (name in ("<init>", "<clinit>") or _identifier(name)))
+            and (name in ("<init>", "<clinit>") or _identifier(name) or _kotlin_method(name)))
 
 
 def _field(text, pos):
@@ -161,7 +185,7 @@ class _Pool:
                 _check(name != "<init>" or desc.endswith(")V"))
                 slots = _slots(desc)
             else:
-                _check(len(name) <= 256 and _identifier(name))
+                _check(_field_name(name))
                 _check(len(desc) <= 2048 and _field(desc, 0)[0] == len(desc))
                 slots = None
             self.signatures[index] = name, desc, slots
@@ -365,7 +389,7 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
     for _ in range(reader.number()):
         reader.number()
         name, desc = pool.text(reader.number()), pool.text(reader.number())
-        _check(len(name) <= 256 and _identifier(name) and (name, desc) not in fields)
+        _check(_field_name(name) and (name, desc) not in fields)
         _check(len(desc) <= 2048 and _field(desc, 0)[0] == len(desc))
         fields.add((name, desc))
         for _ in pool.attributes(reader):
@@ -388,6 +412,10 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
             if attr == "Code":
                 _check(body is None and not flags & 0x0500)
                 body = _code(value, pool, desc)
+            elif attr == "Synthetic":
+                # JVMS 4.7.8 also permits this marker in place of ACC_SYNTHETIC.
+                _check(not value)
+                flags |= 0x1000
         _check(body is not None or flags & 0x0500)
         calls, gaps = body if body is not None else ((), ("missing_body",))
         remaining -= len(calls)

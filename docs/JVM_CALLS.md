@@ -1,7 +1,7 @@
 # Review JVM bytecode calls from a Maven build
 
 Use the development CLI to check whether a static call chain from a
-selected Java main reaches a reviewed overload in an affected JAR.
+selected JVM main reaches a reviewed overload in an affected JAR.
 The scanner reads class files in memory. It never loads a class, launches
 Java or resolves dependencies.
 
@@ -92,6 +92,49 @@ The Maven inventory remains partial because export filters are unverified.
 the inventory verdict, close an open risk or establish runtime conditions.
 `watch` checks saved versions. Run a fresh review for bytecode changes.
 
+## Kotlin and Scala
+
+Use the same CLI flags and approval format for Java, Kotlin and Scala.
+Select the actual public static `main([Ljava/lang/String;)V`. In the
+[compiled fixtures](../tests/test_jvm_languages_native.py), a top-level
+Kotlin `main()` in `Transit.kt` has an array entry on `sample/TransitKt`.
+A Scala object exposes a forwarder on `sample/Transit` that calls
+`sample/Transit$`. Copy the owner, method and full descriptor from the
+trusted build. Keep the dollar sign, any supported mangled suffix and
+the exact return type. Do not infer the JVM name from the source spelling.
+
+Look for `method_flags` on witness steps in JSON and SARIF. The project
+summary counts distinct visited methods under `jvm_calls.method_flag_counts`.
+One method can have several labels. Empty fields are omitted.
+
+| Label | Interpretation |
+|---|---|
+| `bridge` | The class file marks a bridge. A getter returning `Object` can call a separate getter returning `String`. The path preserves both descriptors. |
+| `synthetic` | The class file marks a generated method. A synthetic entry still needs the required signature. |
+| `default_argument_helper` | The method matches a helper pattern such as `forward$default`, `forward$default$1` or a synthetic constructor delegating to a shorter overload with the mask removed. |
+
+These labels describe bytecode shapes. They cannot authenticate the compiler
+or prove which arguments a caller supplied. A static path through a Kotlin
+default helper may visit a branch disabled by the caller's argument mask.
+The scanner does not evaluate those masks. Inlining can remove a call
+altogether. A negative result for a descriptor cannot rule out inlined code.
+
+Native tests use Kotlin 2.2.21 and Scala 2.13.17 targeting JVM 17.
+They cover complete standard-library JARs, interface dispatch, an unrelated
+overload, generated helpers and a bridge. Other compiler versions, Scala 3,
+Gradle build selection, arbitrary mangled names, coroutine scheduling and
+source-level inference are outside this test set. For a local reproduction
+on Ubuntu, use an isolated development environment and a trusted JDK 17 or 21.
+The first Python command downloads pinned compiler JARs from Maven Central.
+The tests compile only authored fixtures offline and never run those classes.
+
+```bash
+export DEPREACH_JAVAC_BINARY="$(realpath "$(command -v javac)")"
+export DEPREACH_JVM_TOOLCHAIN="$(mktemp -d)/jvm-tools"
+python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
+python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py -q -rs
+```
+
 ## Supported scope
 
 - Target Java 8–21. Start from a declared public static main. Bind each
@@ -111,8 +154,10 @@ the inventory verdict, close an open risk or establish runtime conditions.
   superclass initialization, general
   inheritance, framework entry points, module resolution, stack verification
   and custom class loading remain outside the model.
-- Use ordinary ZIP storage or DEFLATE. Nested JARs, ZIP64, multi-release
-  archives and manifest classpath overrides are unsupported. Each JAR is
+- Use ordinary ZIP storage or DEFLATE. A multi-release JAR is accepted
+  only when its sole versioned file is `META-INF/versions/9/module-info.class`.
+  Classpath analysis ignores the module descriptor. Versioned overrides,
+  nested JARs, ZIP64 and manifest classpath overrides are unsupported. Each JAR is
   limited to 16 MiB, 64 MiB expanded, 8,192 entries and 4,096 classes.
   A class is limited to 2 MiB. The selected set has a 64 MiB input cap,
   up to 128 dependencies, 8,192 classes, 100,000 methods and 400,000 calls.

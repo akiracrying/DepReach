@@ -39,7 +39,7 @@ CAPABILITIES = (
     _row("jvm", "JVM with Maven", ["maven-deps.json"],
          "Maven dependency tree with separate package occurrences",
          "Reflection and unresolved dispatch can leave gaps. A Gradle lock cannot select this classpath.",
-         calls="Selected Java main to reviewed JVM method descriptors",
+         calls="Selected Java, Kotlin or Scala main to reviewed JVM method descriptors",
          review_flags=("--jvm-jars", "--jvm-reviewed-targets"),
          runtime="Java 8 to 21 target and approved classpath JARs",
          guide="docs/JVM_CALLS.md"),

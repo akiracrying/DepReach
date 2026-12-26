@@ -29,16 +29,32 @@ _CALL = b"\xb8" + _u(13)
 _RETURN = b"\xb1"
 
 
-def _class(code=_RETURN, *, pool=_CP, major=61, flags=9, handlers=b"", class_attrs=()):
+def _class(code=_RETURN, *, pool=_CP, major=61, flags=9, handlers=b"", class_attrs=(), method_attrs=(), fields=()):
     body = _u(2) + _u(300) + _i(len(code)) + code + _u(len(handlers) // 8) + handlers + _u(0)
-    attr = _u(0) if not code else _u(1) + _u(7) + _i(len(body)) + body
+    attr = _u(len(method_attrs) + bool(code)) + b"".join(method_attrs)
+    if code:
+        attr += _u(7) + _i(len(body)) + body
     return (b"\xca\xfe\xba\xbe" + _u(0) + _u(major) + _u(len(pool) + 1) + b"".join(pool)
-            + _u(33) + _u(2) + _u(4) + _u(0) + _u(0) + _u(1) + _u(flags) + _u(5) + _u(6)
+            + _u(33) + _u(2) + _u(4) + _u(0) + _u(len(fields)) + b"".join(fields)
+            + _u(1) + _u(flags) + _u(5) + _u(6)
             + attr + _u(len(class_attrs)) + b"".join(class_attrs))
 
 
 def _method(code, **kwargs):
     return parse(_class(code, **kwargs), java=17).methods["start", "()V"]
+
+
+def test_synthetic_method_attribute_preserves_bridge_calls_and_scope():
+    pool = [*_CP, _utf(b"Synthetic")]
+    marker = _u(17) + _i(0)
+    code = b"\x03" + _CALL + _RETURN
+    flagged = _method(code, flags=0x1049)
+    assert flagged.access == 0x1049 and flagged.calls[0].name == "encode"
+    assert _method(code, flags=0x49, pool=pool, method_attrs=[marker]) == flagged
+    assert _method(code, flags=0x1049, pool=pool, method_attrs=[marker]) == flagged
+    assert _method(code, flags=0x49, pool=pool, class_attrs=[marker]).access == 0x49
+    with pytest.raises(ValueError):
+        _method(code, pool=pool, method_attrs=[_u(17) + _i(1) + b"x"])
 
 
 def test_constant_pool_and_invocation_operands_preserve_the_exact_overload():
@@ -67,6 +83,57 @@ def test_modified_utf8_including_surrogate_pairs_and_an_unrelated_embedded_nul()
 @pytest.mark.parametrize("value", ["", "a.b", "a//b", "/a", "../a", "foo/", "a;b", "a\\b", "a\nb", 7])
 def test_limited_internal_names(value):
     assert not valid_owner(value) and not valid_name(value)
+
+
+@pytest.mark.parametrize("name", [
+    "box-impl", "equals-impl0", "toString-impl$default", "add-7apg3OU", "any--ajY-9A",
+    "copyInto--B0-L2c$default", "getDays-UwyO8pc$annotations", "getNEG_INFINITE-UwyO8pc$kotlin_stdlib",
+    "access$getModCount$p$s-2084097795", "minWithOrThrow-U", "Écrire-xj2QHRw",
+])
+def test_kotlin_method_identity_keeps_the_exact_suffix_on_declarations_and_calls(name):
+    pool = list(_CP)
+    pool[4] = pool[9] = _utf(name.encode())
+    cls = parse(_class(b"\x03" + _CALL + _RETURN, pool=pool), java=17)
+    call, = cls.methods[name, "()V"].calls
+    assert call.name == name and call.descriptor == "(I)V"
+    assert not valid_owner("sample/" + name)
+
+
+@pytest.mark.parametrize("name", [
+    "-impl", "get-impl0", "get-impl$unknown", "bad-name", "foo-U", "get-Aa5vz7p", "a" * 252 + "-impl",
+    "../get-impl", "get/one-impl", "get-Aa5vz7o\n", "a-b-Aa5vz7o", "access$get$s-12345678901",
+    "notAccess$s-2084097795", "get-impl;other", "get\u202e-impl", "<init>-impl", "get-Aa5vz7o$default/../",
+])
+def test_kotlin_method_grammar_rejects_unsafe_and_unmodeled_names(name):
+    assert not valid_name(name)
+    pool = list(_CP)
+    pool[9] = _utf(name.encode())
+    with pytest.raises(ValueError):
+        parse(_class(pool=pool), java=17)
+
+
+@pytest.mark.parametrize("reference", [False, True])
+@pytest.mark.parametrize("name,allowed", [
+    ("$$v$c$kotlin-UIntArray$-$this$asList$0", True),
+    ("$$v$c$kotlin-ULongArray$-$this$asList$0", True),
+    ("$$v$c$kotlin-UIntArray$-$this$asList$0../", False),
+    ("$$v$c$kotlin-UIntArray$-$this$asList$0\n", False),
+    ("get-impl", False),
+])
+def test_unsigned_array_capture_does_not_relax_other_fields_or_owners(name, allowed, reference):
+    pool = [*_CP, _utf(name.encode()), _utf(b"[I")]
+    fields = []
+    if reference:
+        pool.extend([b"\x0c" + _u(17) + _u(18), b"\x09" + _u(2) + _u(19)])
+    else:
+        fields.append(_u(0x1010) + _u(17) + _u(18) + _u(0))
+    assert not valid_owner(name)
+    raw = _class(pool=pool, fields=fields)
+    if allowed:
+        assert parse(raw, java=17).owner == "sample/Main" and not valid_name(name)
+    else:
+        with pytest.raises(ValueError):
+            parse(raw, java=17)
 
 
 @pytest.mark.parametrize("value", [

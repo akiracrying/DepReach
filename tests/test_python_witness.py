@@ -108,6 +108,17 @@ def test_import_assignment_or_dead_helper_is_not_a_call(source):
     assert _scan(source) == ({}, [])
 
 
+@pytest.mark.parametrize("expression", ["1 < 0 < run(1)", "value is None == run(1)", "(1 < 2 < run(1),)"])
+def test_chained_comparisons_leave_conditional_operands_unresolved(expression):
+    source = f"from vision.core import run\ndef main(value=None): return {expression}"
+    assert _scan(source) == ({}, ["unsupported_expression"])
+
+
+def test_single_comparison_evaluates_its_right_operand():
+    found, gaps = _scan("from vision.core import run\ndef main(): return 0 < run(1)")
+    assert not gaps and set(found) == {_TARGET}
+
+
 @pytest.mark.parametrize("source", [
     "from vision.core import run\ndef main(run): return run(0)",
     "from vision.core import run\ndef main():\n    run = print\n    return run(0)",

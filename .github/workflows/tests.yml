@@ -110,6 +110,18 @@ jobs:
           test -x "$DEPREACH_CONAN_BINARY"
           "$DEPREACH_CONAN_BINARY" --version
           python -m pytest tests/test_conan_native.py -q -rs
+      - name: Compare vcpkg status with the native offline package inventory
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          export DEPREACH_VCPKG_BINARY="$RUNNER_TEMP/vcpkg"
+          export VCPKG_DISABLE_METRICS=1
+          curl --fail --location --retry 3 --proto '=https' --max-time 120 \
+            https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-glibc -o "$DEPREACH_VCPKG_BINARY"
+          echo "3a5511d35669995261b4e9befe2a947d0f30633b5cd7f316cdbe27d21aff7d81  $DEPREACH_VCPKG_BINARY" | sha256sum -c -
+          chmod +x "$DEPREACH_VCPKG_BINARY"
+          "$DEPREACH_VCPKG_BINARY" version
+          python -m pytest tests/test_vcpkg_native.py -q -rs
       - name: Compare Hex locks with native Erlang and Elixir serialization and version ordering
         if: matrix.python == '3.11'
         run: |
@@ -360,6 +372,7 @@ jobs:
           from scripts import dart_review, dart_tokens, dart_units
           from scripts import swift_review, swift_sil
           from scripts import rebar_build, rebar_lock
+          from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
               assert checker.read_bytes()

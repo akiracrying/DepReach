@@ -123,6 +123,7 @@ _RUNTIME_FILES = {
     "scripts/dart_review.py", "scripts/dart_units.py",
     "scripts/dart_tokens.py",
     "scripts/swift_build.py", "scripts/swift_graph.py",
+    "scripts/swift_review.py", "scripts/swift_sil.py",
     "scripts/hex_lock.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",
     "scripts/rust_calls.py", "scripts/rust_inputs.py", "scripts/rust_review.py",

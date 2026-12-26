@@ -68,17 +68,21 @@ def test_transfer_seals_only_the_review_directory_and_rejects_stale_revisions():
                               "if-no-files-found": "error", "retention-days": 1}
     assert _BUILD["outputs"] == {"capture": "${{ steps.save-capture.outputs.artifact-id }}",
                                  "digest": "${{ steps.seal.outputs.digest }}",
-                                 "findings": "${{ steps.seal.outputs.findings }}"}
+                                 "findings": "${{ steps.seal.outputs.findings }}",
+                                 "ts_capture": "${{ steps.save-typescript.outputs.artifact-id }}",
+                                 "ts_digest": "${{ steps.seal-typescript.outputs.digest }}",
+                                 "ts_findings": "${{ steps.seal-typescript.outputs.findings }}"}
     assert _RESTORE["env"] == {key.upper(): "${{ needs.evidence_smoke.outputs." + key + " }}"
                                for key in _BUILD["outputs"]}
     steps = _RESTORE["steps"]
-    download, = [s for s in steps if s.get("uses") == _DOWNLOAD]
+    download, = [s for s in steps if s.get("uses") == _DOWNLOAD and s["with"]["path"] == _ROOT]
     assert download["with"] == {"artifact-ids": _RESTORE["env"]["CAPTURE"], "merge-multiple": "true", "path": _ROOT}
-    stale, = [s for s in steps if "--evidence-revision" in s.get("run", "")]
+    stale, = [s for s in steps if '--evidence-revision "$stale"' in s.get("run", "")]
     assert steps.index(download) < steps.index(stale) < steps.index(_step(_RESTORE, "restored"))
     assert '--evidence-revision "$stale"' in stale["run"]
     assert 'test "$status" = 2' in stale["run"] and "evidence_identity_mismatch" in stale["run"]
-    check = steps[-1]["run"]
+    check = _step(_RESTORE, "verify-v8")["run"]
+    assert steps.index(_step(_RESTORE, "verify-v8")) > steps.index(_step(_RESTORE, "restored"))
     assert 'tests.evidence_example check "$REPORT" --with-preview' in check
     assert '$FINDINGS  $REPORT/findings.json' in check
     assert 'identity["manifest_sha256"] == os.environ["DIGEST"]' in check

@@ -116,16 +116,38 @@ def _check_archives(directory, ecosystem, files, instances, data):
     return len(catalog.targets)
 
 
+def _profile(directory, fields, files, sources, target):
+    """Bind the selected language profile to the same marker bytes as the file manifest."""
+    from scripts.evidence_bundle import read_typescript_marker
+    from scripts.node_reviewed import typescript_entry, typescript_version
+
+    entries = fields.get("npm_entry_file", [])
+    if "typescript.json" not in files:
+        _check("npm_typescript" not in fields and not any(typescript_entry(name) for name in entries),
+               "evidence_profile_mismatch")
+        return {"schema_version": 1}
+
+    marker = read_typescript_marker(directory)
+    _check(marker and _digest(marker[1]) == files["typescript.json"], "evidence_inputs_changed")
+    _check(fields.keys() == {"npm_entry_file", "npm_typescript", "npm_archive_cache", "npm_reviewed_targets"}
+           and fields["npm_typescript"] == marker[0] == "node24-strip", "evidence_profile_mismatch")
+    _check(typescript_version(target.get("node_version")), "invalid_evidence_target")
+    _check(isinstance(entries, list) and len(entries) == 1 and typescript_entry(entries[0])
+           and entries[0] in sources, "evidence_profile_mismatch")
+    return {"schema_version": 2, "typescript_profile": marker[0]}
+
+
 def _create(root, directory, fields, identity, target, exclude=None, local=None):
     ecosystem = "npm" if "npm_reviewed_targets" in fields else "pypi"
     target = _target(ecosystem, target)
     files = evidence_files(directory, ecosystem, local=local)
     sources = project_files(root, ecosystem, exclude=exclude, local=local)
+    profile = _profile(directory, fields, files, sources, target)
     instances, inventory, data = _inventory(root, ecosystem, target, exclude)
     targets = _check_archives(directory, ecosystem, files, instances, data)
     entries = fields.get("npm_entry_file") or fields.get("python_entrypoint")
     package_root = root.name if ecosystem == "pypi" and "__init__.py" in sources else None
-    return {"format": _FORMAT, "schema_version": 1, **identity, "ecosystem": ecosystem,
+    return {"format": _FORMAT, **profile, **identity, "ecosystem": ecosystem,
             "target": target, "environment_sha256": _digest(_encode(inventory.get("environment", target))),
             "entry_sha256": _digest(_encode(entries)), "inventory_sha256": inventory["input_sha256"],
             "instances": len(instances), "instances_sha256": _digest(_encode(instances)),
@@ -152,10 +174,10 @@ def _verify(root, directory, fields, identity, digest, exclude, local=None):
 
 
 def _summary(receipt, digest):
-    return {"status": "verified", "manifest_sha256": digest,
-            **{k: receipt[k] for k in ("revision", "run_id", "ecosystem", "target",
-                                        "instances", "targets", "sources", "files", "coverage")},
-            "runtime_proven": False}
+    keys = ("revision", "run_id", "ecosystem", "target", "instances", "targets", "sources", "files", "coverage")
+    if "typescript_profile" in receipt:
+        keys += ("typescript_profile",)
+    return {"status": "verified", "manifest_sha256": digest, **{k: receipt[k] for k in keys}, "runtime_proven": False}
 
 
 def configure(args, fields):
@@ -191,6 +213,11 @@ def confirm(args, root, output):
     directory = args.reachability_dir
     fields = load_directory(directory, root, output)
     current = _verify(root, directory, fields, identity, digest, output)
+    _check(args.npm_typescript == current.get("typescript_profile"), "evidence_profile_mismatch")
+    if args.npm_typescript:
+        _check(args.npm_entry_file == fields["npm_entry_file"]
+               and all(getattr(args, key) == value for key, value in current["target"].items()),
+               "evidence_inputs_changed")
     check_stable(args.review_input_identities)
     _check(current == receipt, "evidence_inputs_changed")
     return _summary(current, digest)

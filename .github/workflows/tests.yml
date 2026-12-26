@@ -819,6 +819,9 @@ jobs:
       capture: ${{ steps.save-capture.outputs.artifact-id }}
       digest: ${{ steps.seal.outputs.digest }}
       findings: ${{ steps.seal.outputs.findings }}
+      ts_capture: ${{ steps.save-typescript.outputs.artifact-id }}
+      ts_digest: ${{ steps.seal-typescript.outputs.digest }}
+      ts_findings: ${{ steps.seal-typescript.outputs.findings }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -908,6 +911,28 @@ jobs:
           path: ${{ runner.temp }}/depreach-reviewed
           if-no-files-found: error
           retention-days: 1
+      - name: Seal a static TypeScript review independently of the V8 artifact
+        id: seal-typescript
+        working-directory: .cache/venv/depreach
+        run: |
+          review="$RUNNER_TEMP/typed-review"
+          python -m tests.typescript_example prepare "$GITHUB_WORKSPACE" --trusted "$review"
+          python -I -m depreach ci "$GITHUB_WORKSPACE" --offline --advisories "$RUNNER_TEMP/capture/advisories.json" \
+            --npm-typescript node24-strip --npm-entry-file main.cts \
+            --npm-reviewed-targets "$review/reviewed.json" --npm-archive-cache "$review/archives" \
+            --target-os linux --target-cpu x64 --libc glibc --node-version 24.22.3 -o "$RUNNER_TEMP/typed-baseline"
+          python -I -m depreach evidence seal "$GITHUB_WORKSPACE" --reachability-dir "$review" \
+            --repository "$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --target-os linux --target-cpu x64 --libc glibc --node-version 24.22.3
+          echo "digest=$(sha256sum "$review/provenance.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "findings=$(sha256sum "$RUNNER_TEMP/typed-baseline/findings.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: save-typescript
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-typescript-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/typed-review
+          if-no-files-found: error
+          retention-days: 1
 
   evidence_restore:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
@@ -919,6 +944,9 @@ jobs:
       CAPTURE: ${{ needs.evidence_smoke.outputs.capture }}
       DIGEST: ${{ needs.evidence_smoke.outputs.digest }}
       FINDINGS: ${{ needs.evidence_smoke.outputs.findings }}
+      TS_CAPTURE: ${{ needs.evidence_smoke.outputs.ts_capture }}
+      TS_DIGEST: ${{ needs.evidence_smoke.outputs.ts_digest }}
+      TS_FINDINGS: ${{ needs.evidence_smoke.outputs.ts_findings }}
     steps:
       - name: Require an exact upload and independent digests
         run: |
@@ -975,6 +1003,7 @@ jobs:
           ai-mode: preview
           ai-scope: reachability
       - name: Verify the build identity and original V8 observations on a fresh runner
+        id: verify-v8
         working-directory: .cache/venv/depreach
         env:
           REPORT: ${{ steps.restored.outputs.report-path }}
@@ -1009,6 +1038,61 @@ jobs:
           assert "Review priority" in (base / "priority.html").read_text()
           PY
           python -m tests.evidence_example check "$REPORT" --with-preview
+      - name: Check the typed upload and reconstruct the application independently
+        id: prepare-typescript
+        working-directory: .cache/venv/depreach
+        run: |
+          [[ "$TS_CAPTURE" =~ ^[1-9][0-9]{0,15}$ && "$TS_CAPTURE" != "$CAPTURE" ]]
+          [[ "$TS_DIGEST" =~ ^[a-f0-9]{64}$ && "$TS_FINDINGS" =~ ^[a-f0-9]{64}$ ]]
+          test ! -e "$RUNNER_TEMP/typed-review"
+          test ! -L "$RUNNER_TEMP/typed-review"
+          python -m tests.typescript_example prepare "$GITHUB_WORKSPACE"
+      - id: download-typescript
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.evidence_smoke.outputs.ts_capture }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/typed-review
+      - name: Require the approved profile bytes even when the JSON has the same meaning
+        id: reject-changed-profile
+        run: |
+          test ! -e "$RUNNER_TEMP/changed-profile"
+          test ! -L "$RUNNER_TEMP/changed-profile"
+          cp -R "$RUNNER_TEMP/typed-review" "$RUNNER_TEMP/changed-profile"
+          test -f "$RUNNER_TEMP/changed-profile/typescript.json"
+          test ! -L "$RUNNER_TEMP/changed-profile/typescript.json"
+          printf '\n' >> "$RUNNER_TEMP/changed-profile/typescript.json"
+          status=0
+          python -I -m depreach ci "$GITHUB_WORKSPACE" --offline --advisories "$RUNNER_TEMP/fixture/advisories.json" \
+            --reachability-dir "$RUNNER_TEMP/changed-profile" --evidence-sha256 "$TS_DIGEST" \
+            --evidence-repository "$GITHUB_REPOSITORY" --evidence-revision "$GITHUB_SHA" --evidence-run-id "$GITHUB_RUN_ID" \
+            -o "$RUNNER_TEMP/typed-rejected" 2> "$RUNNER_TEMP/typed-rejection.log" || status=$?
+          test "$status" = 2
+          grep -Fq evidence_inputs_changed "$RUNNER_TEMP/typed-rejection.log"
+          test ! -e "$RUNNER_TEMP/typed-rejected"
+      - id: restored-typescript
+        uses: ./.cache/venv/depreach
+        with:
+          reachability-dir: ${{ runner.temp }}/typed-review
+          evidence-sha256: ${{ needs.evidence_smoke.outputs.ts_digest }}
+          evidence-run-id: ${{ github.run_id }}
+          advisories: ${{ runner.temp }}/fixture/advisories.json
+          ai-mode: preview
+          ai-scope: reachability
+      - name: Compare typed paths with the original scan and check anonymous ranking
+        id: verify-typescript
+        working-directory: .cache/venv/depreach
+        env:
+          REPORT: ${{ steps.restored-typescript.outputs.report-path }}
+          STATUS: ${{ steps.restored-typescript.outputs.exit-code }}
+          AI: ${{ steps.restored-typescript.outputs.ai-status }}
+        run: |
+          test "$STATUS" = 0
+          test "$AI" = preview
+          echo "$TS_FINDINGS  $REPORT/findings.json" | sha256sum --strict -c -
+          python -I -m depreach rank "$REPORT" --dry-run --catalog "$RUNNER_TEMP/typed-review/reviewed.json" \
+            --output "$RUNNER_TEMP/typed-priority.json"
+          python -m tests.typescript_example check "$REPORT" "$RUNNER_TEMP/typed-priority.json"
 
   watch_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

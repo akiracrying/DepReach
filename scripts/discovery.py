@@ -25,6 +25,7 @@ MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock", "bun.lock"}, 
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
              "go.sum": {"go.mod"},
              "bun.lockb": set(),
+             "rebar.config": {"rebar.lock"}, "rebar.config.script": {"rebar.lock"},
              "mix.exs": {"mix.lock"}, "pubspec.yaml": {"pubspec.lock"}, "Package.swift": {"Package.resolved"}}
 MAX_FILES = 250000
 MAX_INPUTS = 500
@@ -164,6 +165,10 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "rebar" and ref in self.components:
+            props = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
+            result.update(rebar_level=int(props["depreach:rebar_level"]),
+                          outer_sha256=props["depreach:outer_sha256"])
         if self.provider == "conan" and ref in self.components:
             result["conan"] = {p["name"].removeprefix("depreach:"): p["value"]
                                for p in self.components[ref]["properties"]}

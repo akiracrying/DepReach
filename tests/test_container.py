@@ -28,6 +28,7 @@ def test_container_source_is_allowlisted_and_runtime_is_unprivileged():
     assert ("COPY scripts/*.py scripts/npm_cli.cjs scripts/check_node.cjs scripts/check_pnpm.cjs "
             "scripts/check_go.go scripts/go_calls.go scripts/vulnerability_models.json ./scripts/") in text
     assert "pip check" in text
+    assert "'.[node,rust]'" in text
     assert "COPY scripts/il_capture.cs scripts/il_capture.csproj.in ./scripts/" in text
     assert "COPY . " not in text and "ADD " not in text
     runtime = text.split("FROM base AS runtime\n")[1]

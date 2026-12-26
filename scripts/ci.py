@@ -119,6 +119,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             raise ValueError("No consistent Bun inventory for the selected scope")
     if args.cargo_selection:
         args.cargo_selection.bind(bom, inventory)
+        if args.rust_reviewed_targets:
+            from scripts.rust_review import Review
+            rust = Review(args.cargo_selection, args.rust_reviewed_targets, args.rust_sources)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest,
@@ -129,6 +132,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         call_summary = args.build_review.attach(inventory, rows, paths)
     if args.cargo_selection:
         cargo_summary = args.cargo_selection.attach(rows)
+        if args.rust_reviewed_targets:
+            rust_summary = rust.attach(rows)
     review = None
     test_evidence = None
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
@@ -182,6 +187,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary[args.build_field] = call_summary
     if args.cargo_selection:
         summary["cargo_build"] = cargo_summary
+        if args.rust_reviewed_targets:
+            summary["rust_calls"] = rust_summary
     if args.reachability_dir:
         summary["entrypoint_discovery"] = {"mode": "automatic", "count": len(
             args.python_entrypoint or args.npm_entry_file)}
@@ -224,7 +231,8 @@ def _sarif(rows, *, directory=None):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
         for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                      "go_call_evidence", "jvm_call_evidence", "dotnet_call_evidence", "cargo_build_evidence"):
+                      "go_call_evidence", "jvm_call_evidence", "dotnet_call_evidence", "cargo_build_evidence",
+                      "rust_call_evidence"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -325,7 +333,8 @@ def _summarize(report, rows, args, *, diff=None):
     gaps = (bool(report["skipped"]) or not scanned or
             any(p["lookup_issues"] or p["completeness"] != "complete"
                 or any(p.get(field, {}).get("status") == "incomplete"
-                       for field in ("static_evidence", "go_calls", "jvm_calls", "dotnet_calls")) for p in scanned))
+                       for field in ("static_evidence", "go_calls", "jvm_calls", "dotnet_calls", "rust_calls"))
+                for p in scanned))
     chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
     risk_incomplete = kev_triggered = False
     if getattr(args, "signals", None) is not None:
@@ -381,6 +390,7 @@ def _markdown(report):
         if project.get("entrypoint_discovery"):
             lines += ["", "Automatic entry point discovery · 1 candidate"]
         for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence"),
+                             ("rust_calls", "Rust static call review"),
                              *((name + "_calls", label) for name, _, _, label in _BUILD_REVIEWS)):
             if evidence := project.get(field):
                 status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
@@ -1066,6 +1076,10 @@ def main(argv=None):
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
     parser.add_argument("--cargo-metadata", type=Path, action="append", help="External filtered Cargo metadata v1")
+    parser.add_argument("--rust-reviewed-targets", type=Path, action="append",
+                        help="External review binding Rust functions and compiler features to the Cargo selection")
+    parser.add_argument("--rust-sources", type=Path, action="append",
+                        help="External directory of approved Rust crate sources named by SHA-256")
     parser.add_argument("--cargo-build", type=Path, action="append",
                         help="External approval binding the Cargo.lock and metadata digests to one target")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
@@ -1149,7 +1163,14 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
-    if args.cargo_metadata or args.cargo_build:
+    if args.rust_reviewed_targets or args.rust_sources:
+        _build_review(parser, args, ("cargo_metadata", "cargo_build", "rust_reviewed_targets", "rust_sources"))
+        try:
+            import tree_sitter
+            import tree_sitter_rust
+        except ImportError:
+            parser.error("Rust source review requires the depreach[rust] extra")
+    elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
         catalog = name + "_reviewed_targets"

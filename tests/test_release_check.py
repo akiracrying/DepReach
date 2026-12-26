@@ -34,6 +34,7 @@ _REQUIRED_MODULES = (
     "jvm_review", "jvm_jars", "jvm_class",
     "dotnet_review", "dotnet_capture",
     "cargo_graph", "cargo_build",
+    "rust_calls", "rust_inputs", "rust_review",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",

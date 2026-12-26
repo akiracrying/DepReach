@@ -47,6 +47,7 @@ depreach-review = "scripts.ai_review:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+rust = ["tree-sitter>=0.25.2,<0.26", "tree-sitter-rust>=0.24.2,<0.25"]
 node = ["tree-sitter>=0.25.2,<0.26", "tree-sitter-javascript>=0.25,<0.26", "tree-sitter-typescript>=0.23,<0.24"]
 
 [tool.pytest.ini_options]

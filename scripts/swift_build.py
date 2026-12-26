@@ -22,6 +22,24 @@ def _parents(graph):
     return previous
 
 
+def evidence(build, rows):
+    """Derive the same bounded package paths for fresh scans and saved report checks."""
+    packages = {p["ref"]: p for p in build["packages"]}
+    previous = _parents(build)
+    require(packages.keys() == previous.keys())
+    remaining = 100_000
+    for row in rows:
+        ref, = row["component_refs"]
+        require(packages[ref]["purl"] == row["purl"])
+        steps, current = [], ref
+        while current != _ROOT:
+            require(len(steps) < 64 and remaining > 0)
+            remaining -= 1
+            steps.append(packages[current])
+            current = previous[current]
+        yield {"status": "selected", "component_ref": ref, "steps": steps[::-1]}
+
+
 class Selection:
     def __init__(self, path, deps, approval, output):
         self.inputs = Inputs(path.parent, output)
@@ -52,19 +70,7 @@ class Selection:
         self.confirm()
 
     def attach(self, rows):
-        packages = {p["ref"]: p for p in self.build["packages"]}
-        previous = _parents(self.build)
-        require(packages.keys() == previous.keys())
-        remaining = 100_000
-        for row in rows:
-            ref, = row["component_refs"]
-            require(packages[ref]["purl"] == row["purl"])
-            steps, current = [], ref
-            while current != _ROOT:
-                require(len(steps) < 64 and remaining > 0)
-                remaining -= 1
-                steps.append(packages[current])
-                current = previous[current]
-            row["swift_build_evidence"] = {"status": "selected", "component_ref": ref, "steps": steps[::-1]}
+        for row, proof in zip(rows, evidence(self.build, rows), strict=True):
+            row["swift_build_evidence"] = proof
         self.confirm()
         return self.build

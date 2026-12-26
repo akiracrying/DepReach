@@ -1,0 +1,67 @@
+"""Keep the development catalog aligned with CI discovery and review options."""
+from pathlib import Path
+import re
+
+import pytest
+
+from scripts import ci, discovery, polyglot
+from scripts.capability_data import CAPABILITIES
+
+
+_ROWS = {row["id"]: row for row in CAPABILITIES}
+_INPUTS = {name: row for row in CAPABILITIES for name in row["inputs"]}
+
+
+def test_catalog_is_complete_for_discoverable_inputs_and_local_guides():
+    assert len(_ROWS) == len(CAPABILITIES)
+    assert len(_INPUTS) == sum(len(row["inputs"]) for row in CAPABILITIES)
+    assert set(polyglot.PROVIDERS) | discovery.PYTHON | discovery.NPM <= _INPUTS.keys()
+    assert not ({"go.sum", "bun.lockb", "package.json", "Gemfile"} & _INPUTS.keys())
+    for pattern in _INPUTS:
+        assert discovery._reader(pattern.replace("*", "example")), pattern
+    root = Path(__file__).resolve().parents[1]
+    for row in CAPABILITIES:
+        assert re.fullmatch(r"[a-z0-9-]+", row["id"])
+        assert all(row[field] for field in ("ecosystem", "inputs", "paths", "limits", "runtime"))
+        assert row["guide"].startswith("docs/") and (root / row["guide"]).is_file()
+
+
+def test_review_flags_refer_to_live_ci_options(capsys):
+    with pytest.raises(SystemExit) as exc:
+        ci.main(["--help"])
+    assert exc.value.code == 0
+    flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
+    assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
+        "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby",
+    }
+    for key, row in _ROWS.items():
+        assert isinstance(row["review_flags"], list)
+        assert set(row["review_flags"]) <= flags
+        assert bool(row["review_flags"]) == bool(row["calls"])
+        if row["calls"]:
+            assert f"--{key}-reviewed-targets" in row["review_flags"]
+        else:
+            assert row["extra"] is None
+    assert set(_ROWS["rust"]["review_flags"]) == {
+        "--cargo-metadata", "--cargo-build", "--rust-reviewed-targets", "--rust-sources",
+    }
+
+
+@pytest.mark.parametrize("export,declaration", [
+    ("go-deps.json", "go.mod"),
+    ("maven-deps.json", "pom.xml"),
+    ("project.assets.json", "packages.lock.json"),
+])
+def test_build_export_is_not_an_editable_declaration(export, declaration):
+    assert _INPUTS[export]["calls"] and _INPUTS[export]["repair"] is None
+    assert _INPUTS[declaration]["repair"] and _INPUTS[declaration]["calls"] is None
+
+
+def test_related_locks_do_not_inherit_the_wrong_adapter():
+    for name in ("gradle.lockfile", "yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
+                 "pubspec.lock", "Package.resolved", "packages.config", "sbom.json"):
+        assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
+    for name in ("uv.lock", "pnpm-lock.yaml"):
+        assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None
+    assert _INPUTS["npm-shrinkwrap.json"] is _INPUTS["package-lock.json"]
+    assert "JavaScript" in _ROWS["npm"]["calls"] and "TypeScript" in _ROWS["npm"]["limits"]

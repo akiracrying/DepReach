@@ -137,6 +137,13 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
     bun = project["provider"] == "bun"
     conan = project["provider"] == "conan"
+    vcpkg = project["provider"] == "vcpkg"
+    _require(vcpkg == (project.get("manifest", "").rsplit("/", 1)[-1] == "vcpkg.json")
+             and vcpkg == ("vcpkg_build" in project))
+    if vcpkg:
+        from scripts import vcpkg_build
+        _require(include_dev)
+        vcpkg_build.validate_saved(project, bom)
     rebar = project["provider"] == "rebar"
     _require(rebar == (project.get("manifest", "").rsplit("/", 1)[-1] == "rebar.lock")
              and rebar == ("rebar_counts" in project)
@@ -198,7 +205,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _require(bun == ref.startswith("depreach:bun:"))
         refs.add(ref)
         if "purl" not in component:
-            _require(not (node or assets or go_build or service_lock or bun or mix or conan or rebar)
+            _require(not (node or assets or go_build or service_lock or bun or mix or conan or rebar or vcpkg)
                      and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
@@ -206,6 +213,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _text(component["version"])
         if conan:
             pkg = conan_build.package(component)
+        elif vcpkg:
+            pkg = vcpkg_build.package(component)
         else:
             pkg = _bun_package(component) if bun else _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
@@ -235,7 +244,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
-        if conan or gradle or rebar:
+        if conan or gradle or rebar or vcpkg:
             kept["properties"] = component["properties"]
         if assets:
             targets[ref], kept["properties"] = _nuget_target(component, pkg)
@@ -398,18 +407,22 @@ def _load(previous, *, read=None, include_imports=False):
         _require(project["sbom_sha256"] == checksum)
         boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary,
                                                   include_dev=summary["include_dev"])
-        if project["provider"] in ("hex", "conan", "rebar"):
+        if project["provider"] in ("hex", "conan", "rebar", "vcpkg"):
             _require(summary["coverage"] == "partial")
-        if project["provider"] == "rebar":
+        if project["provider"] in ("rebar", "vcpkg"):
             _require("findings_sha256" in summary and type(summary["versions_checked"]) is int
+                     and type(summary["projects_scanned"]) is int and type(summary["findings"]) is int
+                     and type(project["findings"]) is int
                      and type(project["versions_checked"]) is int
                      and (project["lookup_issues"] or project["versions_checked"] == len(project["packages"])))
+        if project["provider"] == "vcpkg" and summary["advisories"]["source"] != "osv":
+            _require(project["versions_checked"] == 0 and "vdb_unsupported_package" in project["lookup_issues"])
         if "rebar_build" in project:
             _require(project["manifest"] == "rebar.lock" and project["update"] == "not_requested"
                      and len(summary["projects"]) == 1 and not summary["skipped"] and not summary["applied"]
                      and not summary.get("inventory_precedes_update")
                      and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
-        if project["provider"] == "conan":
+        if project["provider"] in ("conan", "vcpkg"):
             _require(len(summary["projects"]) == 1 and not summary["skipped"] and not summary["applied"]
                      and not summary.get("inventory_precedes_update")
                      and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
@@ -436,11 +449,18 @@ def _load(previous, *, read=None, include_imports=False):
     for row, item in zip(rows, findings):
         name = item["manifest"]
         project = projects[name]
-        if project["provider"] == "rebar":
+        if project["provider"] in ("rebar", "vcpkg"):
             evidence = row["reachability"]
             _require(evidence["status"] == "unsupported" and evidence["is_reachable"] is None
                      and evidence["reasons"] == ["inventory_only"] and evidence["paths"] == [])
-        if project["provider"] in ("hex", "conan", "rebar"):
+            if project["provider"] == "vcpkg":
+                pkg = PackageURL.from_string(item["purl"])
+                records = row["source_records"]
+                _require(row["package"] == pkg.name and row["installed_version"] == pkg.version
+                         and row["source"] == summary["advisories"]["source"] == "osv"
+                         and type(records) is list and all(type(r["matched"]) is bool for r in records)
+                         and any(r["matched"] for r in records))
+        if project["provider"] in ("hex", "conan", "rebar", "vcpkg"):
             if name not in inventory_paths:
                 inventory_paths[name] = DependencyPaths(boms[name], provider=project["provider"])
             expected = inventory_paths[name].for_finding(item)
@@ -461,7 +481,7 @@ def _load(previous, *, read=None, include_imports=False):
     for project in summary["projects"]:
         path = project["manifest"]
         _require(len(by_project[path]) == project["findings"])
-        if project["provider"] == "rebar":
+        if project["provider"] in ("rebar", "vcpkg"):
             _require(len({item["purl"] for item in by_project[path]}) <= project["versions_checked"])
         risks, checksum = read(previous / project["artifacts"] / "open-risks.json")
         _require(project.get("open_risks_sha256", checksum) == checksum)
@@ -599,7 +619,7 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
                                            "status", "completeness", "inventory_reasons", "instances", "packages")}
         if "composer_graph" in project:
             summary["composer_graph"] = project["composer_graph"]
-        for field in ("conan_build", "rebar_build", "rebar_counts"):
+        for field in ("conan_build", "rebar_build", "rebar_counts", "vcpkg_build"):
             if field in project:
                 summary[field] = project[field]
         if project["provider"] == "bun":

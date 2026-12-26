@@ -360,6 +360,11 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             else:
                 parts.append('<p>The lock omits registry identity. Supply an external '
                              '<code>--rebar-build</code> approval to check public Hex packages.</p>')
+        if build := project.get("vcpkg_build"):
+            parts.append(f'<p>vcpkg · {_text(build["selected"])} of {_text(build["installed"])} installations '
+                         f'approved · {_text(build["direct"])} direct · {_text(build["missing_edges"])} missing links</p>'
+                         '<p>Only approved Microsoft registry ports are checked. Installed features affect the '
+                         'dependency graph. Their runtime use remains unknown.</p>')
         if build := project.get("conan_build"):
             parts.append(f'<p>Conan selection · {build["host"]} host packages · {build["build"]} build packages</p>'
                          '<p>Both contexts count toward policy. The graph identifies selected binaries. '
@@ -831,6 +836,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             label = "Direct" if level == 0 else "Transitive"
             context = (f'<strong>{label} · Rebar3 level {_text(level)}</strong><br>'
                        f'Outer SHA-256 <code>{_text(path["outer_sha256"])}</code><br>')
+        if port := path.get("vcpkg"):
+            features = ", ".join(port["features"]) or "none"
+            context = (f'<strong>vcpkg · {_text(port["triplet"])}</strong> · Port version {_text(port["port_version"])}'
+                       f'<br>Installed features · {_text(features, 500)}<br>'
+                       f'ABI <code>{_text(port["abi"] or "unavailable")}</code><br>')
         if conan := path.get("conan"):
             label = "Build dependency" if conan["context"] == "build" else "Host dependency"
             context = (f'<strong>{label}</strong> · Package ID <code>{_text(conan["package_id"])}</code><br>'

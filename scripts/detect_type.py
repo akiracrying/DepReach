@@ -136,9 +136,7 @@ def detect_project_type(src_dir):
         src_dir, "project.clj", quick=True
     ):
         project_types.append("clojure")
-    if find_files(src_dir, "conan.lock", quick=True) or find_files(
-        src_dir, "conanfile.txt", quick=True
-    ):
+    if any(find_files(src_dir, name, quick=True) for name in ("conan.lock", "conanfile.txt", "vcpkg.json")):
         project_types.append("cpp")
     if find_files(src_dir, "pubspec.lock", quick=True) or find_files(
         src_dir, "pubspec.yaml", quick=True

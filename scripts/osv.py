@@ -12,6 +12,7 @@ from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
+              "vcpkg": "vcpkg",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
@@ -66,6 +67,9 @@ def public_hex_purl(pkg, purl, *, component_version=False):
 
 def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "vcpkg":
+        from scripts.vcpkg_osv import coordinate
+        return coordinate(pkg, purl)
     if pkg.type == "conan":
         return public_conan_purl(pkg, purl)
     if pkg.type == "hex":
@@ -307,13 +311,18 @@ class OsvIndex:
             imports = ImportScopes(package, package_key(package)[1], _match, server_matched=server_matched)
         if server_matched and not records:
             issues.add("osv_package_mismatch")
+        if package.type == "vcpkg":
+            from scripts.vcpkg_osv import scoped
+            records = scoped(records, package, issues)
         for group in _groups(records):
             hits = []
             all_ids, fixes, evidence = set(), set(), []
             for record, rows in group:
                 all_ids.update([record["id"], *record.get("aliases", [])])
                 applies, gaps, hints = _match(rows, package)
-                if server_matched:
+                # The OSV query omits the vcpkg triplet and packaging revision.
+                # A server hit cannot override local version evidence there.
+                if server_matched and package.type != "vcpkg":
                     if package.type == "conan":
                         # Keep the server finding, but disclose unverified Conan-specific ordering.
                         issues.update(gaps)
@@ -322,6 +331,8 @@ class OsvIndex:
                     applies = True
                 else:
                     issues.update(gaps)
+                    if server_matched and not applies and not gaps:
+                        issues.add("osv_server_disagreement")
                 evidence.append({"id": record["id"], "modified": record.get("modified"),
                                  "matched": applies, "ranges": [r for row in rows for r in row.get("ranges", [])],
                                  "versions": [v for row in rows for v in row.get("versions", [])]})

@@ -57,6 +57,8 @@ def _entry_present(path):
 
 
 def _reader(name):
+    if name == "vcpkg.json":
+        return "vcpkg"
     if name == "conan.lock":
         return "conan"
     if name == "pip-inspect.json":
@@ -78,7 +80,7 @@ def _reader(name):
     return None
 
 
-def discover(root: Path, *, skip=(), conan=False):
+def discover(root: Path, *, skip=(), conan=False, vcpkg=False):
     inputs, gaps = [], []
     check_path(root)
     if not root.is_dir():
@@ -121,6 +123,8 @@ def discover(root: Path, *, skip=(), conan=False):
                 continue
             if name == "conan.lock" and not conan:
                 gap(path, "conan_approved_graph_required")
+            elif name == "vcpkg.json" and not vcpkg:
+                gap(path, "vcpkg_approved_status_required")
             elif name in MANIFESTS and not MANIFESTS[name].intersection(files):
                 if name == "pyproject.toml" and tool_configuration_only(path):
                     continue
@@ -165,6 +169,9 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "vcpkg" and ref in self.components:
+            from scripts.vcpkg_build import details
+            result["vcpkg"] = details(self.components[ref])
         if self.provider == "rebar" and ref in self.components:
             props = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
             result.update(rebar_level=int(props["depreach:rebar_level"]),

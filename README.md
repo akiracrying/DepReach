@@ -202,6 +202,7 @@ keeps the original CI result intact.
 - **Evidence in Actions** — Use [one external JSON file](docs/CI.md#attach-reviewed-evidence) to attach a catalog, local archives, entry points and optional test coverage to a read-only scan.
 - **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
 - **Reviewed Python targets** — Trace direct calls through [hash-verified wheels](docs/PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci) from an explicit entry point. Optionally compare [function body lines recorded by tests](docs/PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage). The scan never installs those wheels.
+- **Elixir and Erlang** — Scan [public Hex packages in Mix locks](docs/HEX_LOCK.md), find declared parents and keep application aliases private.
 - **Mobile projects** — Discover Dart, Flutter and Swift locks automatically. Trace [main and development paths](docs/PUB_BUILD.md) through a trusted Dart export or [SwiftPM package paths](docs/SWIFT_BUILD.md) with observed checkout revisions. The [CI guide](docs/CI.md) covers supported sources and disclosure of repository names when OSV is selected.
 - **Vulnerability lookup** — Local VDB, offline OSV snapshots and opt-in OSV queries
 - **Reachability** — Qualified Python symbols, scoped imports and re-exports, simple instances and inheritance, exact old-side patch context, and call-chain evidence

@@ -765,6 +765,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if parents := path.get("locked_parents"):
+            listing = ", ".join(_text(item["purl"], 400) for item in parents)
+            if omitted := path.get("omitted_locked_parents"):
+                listing += f' and {_text(omitted)} more'
+            context = f'<strong>Recorded parents in mix.lock</strong><br>{listing}<br>'
         if matched:
             context = '<strong>Matched OSV package</strong><br>'
         elif target := path.get("target"):

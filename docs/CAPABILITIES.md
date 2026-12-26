@@ -30,6 +30,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | nuget | [NuGet lock](AUTOFIX.md) · `packages.lock.json` | Direct and transitive lock edges by target | Unavailable | One .NET 8 C# patch update with a v1 lock and trusted local NuGet feed |
 | msbuild | [NuGet project references](CI.md) · `*.csproj`, `*.fsproj`, `*.vbproj` | Unconditional direct PackageReference entries with exact bracketed versions | Unavailable | Unavailable |
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
+| hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Exact public Hex packages and required edges matched by application and package identity | Unavailable | Unavailable |
 | pub | [Dart and Flutter](PUB_BUILD.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Unavailable | Unavailable |
 | swift | [Swift Package Manager](SWIFT_BUILD.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Unavailable | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
@@ -187,6 +188,12 @@ No MSBuild evaluation. A sibling packages.lock.json takes precedence.
 Static input only
 
 No parent edges. Listed packages can be transitive.
+
+### hex
+
+Static Mix lock reader. No Elixir or Mix installation required.
+
+No root paths without a selected build. Optional and private dependencies leave gaps.
 
 ### pub
 

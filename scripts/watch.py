@@ -136,6 +136,12 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     node = scoped and project["provider"] in ("npm", "pnpm")
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
     bun = project["provider"] == "bun"
+    mix = project["provider"] == "hex"
+    _require(mix == (project.get("manifest", "").rsplit("/", 1)[-1] == "mix.lock"))
+    if mix:
+        _require(root == {"type": "application", "bom-ref": _ROOT, "name": "project"}
+                 and "hex_roots_unknown" in project["inventory_reasons"]
+                 and project["completeness"] != "complete" and project["instances"] <= 10_000)
     _require(bun == (project.get("manifest", "").rsplit("/", 1)[-1] == "bun.lock")
              and bun == ("bun_graph_sha256" in project))
     if bun:
@@ -172,7 +178,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _require(bun == ref.startswith("depreach:bun:"))
         refs.add(ref)
         if "purl" not in component:
-            _require(not (node or assets or go_build or service_lock or bun)
+            _require(not (node or assets or go_build or service_lock or bun or mix)
                      and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
@@ -180,6 +186,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _text(component["version"])
         pkg = _bun_package(component) if bun else _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
+        if mix:
+            _require(pkg.type == "hex" and ref == f"depreach:hex:{ordinal}")
         if composer:
             _require(pkg.type == "composer" and pkg.namespace and not pkg.qualifiers and not pkg.subpath
                      and ref == f"depreach:composer:{ordinal}")
@@ -217,14 +225,18 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         ref = _text(edge["ref"])
         children = _strings(edge["dependsOn"])
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
-        if service_lock or composer or bun:
+        if service_lock or composer or bun or mix:
             _require(_ROOT not in children and ref not in children)
-        if bun:
+        if mix:
+            _require(ref != _ROOT)
+        if bun or mix:
             _require(children and children == sorted(children))
         if assets:
             _require(all(child in targets and (ref == _ROOT or targets[ref] == targets[child]) for child in children))
         parents.add(ref)
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
+    if mix:
+        _require(sum(len(e["dependsOn"]) for e in clean["dependencies"]) <= 50_000)
     if bun:
         _check_bun_graph(clean, project, include_dev)
         if scoped:
@@ -359,6 +371,8 @@ def _load(previous, *, read=None, include_imports=False):
         _require(project["sbom_sha256"] == checksum)
         boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary,
                                                   include_dev=summary["include_dev"])
+        if project["provider"] == "hex":
+            _require(summary["coverage"] == "partial")
         if project.get("update") in ("proposed", "incomplete_constraints", "requires_wheel_validation"):
             # A CI proposal already disclosed this exact candidate in its report.
             proposal, _ = read(previous / directory / "proposal.json")
@@ -378,13 +392,18 @@ def _load(previous, *, read=None, include_imports=False):
     _require(isinstance(rows, list) and len(rows) == summary["findings"])
     findings = [_finding(row, packages) for row in rows]
     projects = {p["manifest"]: p for p in summary["projects"]}
-    go_paths = {}
+    go_paths, mix_paths = {}, {}
     for row, item in zip(rows, findings):
+        name = item["manifest"]
+        project = projects[name]
+        if project["provider"] == "hex":
+            if name not in mix_paths:
+                mix_paths[name] = DependencyPaths(boms[name], provider="hex")
+            expected = mix_paths[name].for_finding(item)
+            _require(json.dumps(row["dependency_paths"], sort_keys=True) == json.dumps(expected, sort_keys=True))
         if "go_package_evidence" not in row:
             continue
         from scripts.go_scope import previous_count
-        name = item["manifest"]
-        project = projects[name]
         _require(project["provider"] == "go-list" and summary["advisories"]["source"] == "osv"
                  and summary.get("findings_sha256") == checksum)
         if name not in go_paths:

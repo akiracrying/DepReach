@@ -91,6 +91,7 @@ def test_build_suggestions_never_replace_scan_evidence(saved, monkeypatch, capsy
     "provider", "scope", "review_hash", "flags", "counts", "mixed", "runtime", "version", "component",
     "dependency", "advisory", "missing", "status", "reasons", "inventory", "short", "duplicate",
     "no_stats", "no_record", "catalog", "over_limit", "policy", "gaps", "unmatched", "cargo", "name",
+    "pub_build", "pub_build_evidence",
 ])
 def test_bad_build_evidence_never_reaches_provider(saved, tmp_path, monkeypatch, damage):
     rows = read(saved / "findings.json")
@@ -111,6 +112,10 @@ def test_bad_build_evidence_never_reaches_provider(saved, tmp_path, monkeypatch,
         stats["unmatched_reviews"] = 21000
     elif damage == "cargo":
         project["cargo_build"] = {}
+    elif damage == "pub_build":
+        project["pub_build"] = {}
+    elif damage == "pub_build_evidence":
+        row["pub_build_evidence"] = {"status": "selected", "component_ref": "path:1", "paths": []}
     elif damage == "name":
         row["package"] = "other/module"
     elif damage == "scope":

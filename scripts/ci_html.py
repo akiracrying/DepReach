@@ -351,6 +351,14 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if build := project.get("pub_build"):
+            sources = Counter(p["source"] for p in build["packages"])
+            labels = " · ".join(f"{n} {name}" for name, n in sorted(sources.items()))
+            sdks = " · ".join(f'{sdk["name"]} {sdk["version"]}' for sdk in build["sdks"])
+            parts.append(f'<p>Dart pub selection · {_text(sdks)} · {len(build["edges"])} dependency edges</p>'
+                         f'<p>{_text(labels)}</p>'
+                         '<p>Policy covers the full lock inventory. SDK, local and Git packages can connect '
+                         'paths but receive no public package identity.</p>')
         if build := project.get("cargo_build"):
             root = build["root"]
             parts.append(f'<p>Cargo selection · <code>{_text(build["target"])}</code> · '
@@ -690,6 +698,14 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if build := row.get("pub_build_evidence"):
+        body.append('<div class="label">Dart pub selection</div>')
+        for path in build["paths"]:
+            label = "Application" if path["scope"] == "main" else "Development"
+            chain = " → ".join(_text(step.get("purl", step["ref"]), 768) for step in path["steps"])
+            body.append(f'<p class="path">{label} · <code>root → {chain}</code></p>')
+        body.append('<p>These are package paths from the approved dependency export. '
+                    'Function calls were not evaluated.</p>')
     if build := row.get("cargo_build_evidence"):
         body.append(f'<div class="label">Cargo selection</div><p>{_tag(build["status"])} · '
                     f'<code>{_text(build["target"])}</code></p>')

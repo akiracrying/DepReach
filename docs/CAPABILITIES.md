@@ -30,7 +30,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | nuget | [NuGet lock](AUTOFIX.md) · `packages.lock.json` | Direct and transitive lock edges by target | Unavailable | One .NET 8 C# patch update with a v1 lock and trusted local NuGet feed |
 | msbuild | [NuGet project references](CI.md) · `*.csproj`, `*.fsproj`, `*.vbproj` | Unconditional direct PackageReference entries with exact bracketed versions | Unavailable | Unavailable |
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
-| pub | [Dart and Flutter](CI.md) · `pubspec.lock` | Hosted pub.dev packages with direct main and development roots | Unavailable | Unavailable |
+| pub | [Dart and Flutter](PUB_BUILD.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Unavailable | Unavailable |
 | swift | [Swift Package Manager](CI.md) · `Package.resolved` | Formats 1 to 3 with exact GitHub HTTPS release pins | Unavailable | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
 | cyclonedx | [CycloneDX](CI.md) · `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Versioned package URLs and recorded dependency references | Unavailable | Unavailable |
@@ -190,9 +190,9 @@ No parent edges. Listed packages can be transitive.
 
 ### pub
 
-Static input only
+Optional --pub-deps and --pub-build for one approved Dart export
 
-Transitive parents and non-hosted sources remain unverified.
+A lock alone lacks transitive parents. Local, Git and SDK nodes are opaque.
 
 ### swift
 

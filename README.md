@@ -80,6 +80,8 @@ With a selected classpath, [trace JVM calls](docs/JVM_CALLS.md) to a reviewed
 method descriptor and distinguish overloads, interface calls and reflection.
 For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
 from an explicit `Main` using a capture of the application's IL.
+For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full
+lockfile and see renamed crates, feature lists and build or test paths.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

@@ -57,7 +57,7 @@ Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The lat
 | 4 | JVM-02 and DOTNET-02 · Connect Maven or Gradle build outputs to JVM bytecode, then NuGet target resolution to .NET IL. | Overloads and target frameworks retain distinct identities. Reflection, unresolved dispatch and missing artifacts remain explicit gaps. |
 | 5 | Expand adapters and delivery from pilot data. Prioritize Rust, PHP, Ruby and Linux ARM64 independently. | Publish a capability matrix by feature, fixtures, error counts, supported runtime and platform. |
 
-The [adapter queue](BACKLOG.md#next-language-adapters) starts with Cargo metadata and selected Rust calls, followed by Composer and Bundler. Use synthetic fixtures for engineering checks until approved pilot projects and independent labels are available. Measure each adapter separately.
+The [adapter queue](BACKLOG.md#next-language-adapters) starts with a [selected Cargo graph](CARGO_BUILD.md) and reviewed Rust calls, followed by Composer and Bundler. Keep feature unions separate from compiler configuration. Use synthetic fixtures for engineering checks until approved pilot projects and independent labels are available. Measure each adapter separately.
 
 ### Optional AI in shadow mode
 

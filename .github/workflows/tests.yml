@@ -97,6 +97,14 @@ jobs:
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs
+      - name: Compare filtered Cargo selections against an offline vendor directory
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_CARGO_SMOKE_BINARY="$(rustup which cargo)"
+          export DEPREACH_RUSTC_SMOKE_BINARY="$(rustup which rustc)"
+          test -x "$DEPREACH_CARGO_SMOKE_BINARY"
+          test -x "$DEPREACH_RUSTC_SMOKE_BINARY"
+          python -m pytest tests/test_cargo_native.py -q -rs
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |

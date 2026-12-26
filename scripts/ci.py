@@ -117,6 +117,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         if (not bom["components"] or set(inventory["reasons"]) != _SCANS["bun.lock"][1]
                 or not all(row["bom-ref"] in paths.previous for row in bom["components"])):
             raise ValueError("No consistent Bun inventory for the selected scope")
+    if args.cargo_selection:
+        args.cargo_selection.bind(bom, inventory)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest,
@@ -125,6 +127,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         args.signals.enrich(rows)
     if args.build_review:
         call_summary = args.build_review.attach(inventory, rows, paths)
+    if args.cargo_selection:
+        cargo_summary = args.cargo_selection.attach(rows)
     review = None
     test_evidence = None
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
@@ -176,6 +180,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.build_review:
         summary[args.build_field] = call_summary
+    if args.cargo_selection:
+        summary["cargo_build"] = cargo_summary
     if args.reachability_dir:
         summary["entrypoint_discovery"] = {"mode": "automatic", "count": len(
             args.python_entrypoint or args.npm_entry_file)}
@@ -218,7 +224,7 @@ def _sarif(rows, *, directory=None):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
         for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                      "go_call_evidence", "jvm_call_evidence", "dotnet_call_evidence"):
+                      "go_call_evidence", "jvm_call_evidence", "dotnet_call_evidence", "cargo_build_evidence"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -369,6 +375,9 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if build := project.get("cargo_build"):
+            lines += ["", f"Cargo selection · `{build['target']}` · {len(build['packages'])} packages · "
+                      "Full lockfile policy retained"]
         if project.get("entrypoint_discovery"):
             lines += ["", "Automatic entry point discovery · 1 candidate"]
         for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence"),
@@ -522,6 +531,14 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        args.cargo_selection = None
+        if args.cargo_metadata:
+            from scripts.cargo_build import Selection
+            stage = "cargo_build"
+            if inputs != [root / "Cargo.lock"] or report["skipped"]:
+                raise ValueError("Cargo selection requires one root Cargo.lock")
+            args.cargo_selection = Selection(inputs[0], args.cargo_metadata, args.cargo_build, output)
+            stage = "discovery"
         args.build_review = None
         for name, option, manifest, _ in _BUILD_REVIEWS:
             if not getattr(args, option):
@@ -1048,6 +1065,9 @@ def main(argv=None):
     parser.add_argument("--uv-binary", type=Path, help="Absolute path to a trusted uv executable for offline resolution")
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
+    parser.add_argument("--cargo-metadata", type=Path, action="append", help="External filtered Cargo metadata v1")
+    parser.add_argument("--cargo-build", type=Path, action="append",
+                        help="External approval binding the Cargo.lock and metadata digests to one target")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
     parser.add_argument("--go-reviewed-targets", type=Path, action="append",
                         help="External Go review with approved capture digest and exact function targets")
@@ -1129,6 +1149,8 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.cargo_metadata or args.cargo_build:
+        _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

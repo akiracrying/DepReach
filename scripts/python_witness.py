@@ -192,7 +192,9 @@ def _body(function):
         if value is None:
             continue
         for node in ast.walk(value):
-            if isinstance(node, (ast.Lambda, ast.comprehension, ast.BoolOp, ast.IfExp)):
+            # A failed comparison short-circuits the remaining operands in a chain.
+            if (isinstance(node, (ast.Lambda, ast.comprehension, ast.BoolOp, ast.IfExp))
+                    or isinstance(node, ast.Compare) and len(node.ops) > 1):
                 raise _Gap("unsupported_expression")
             if isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in _DYNAMIC:

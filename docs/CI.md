@@ -874,6 +874,10 @@ calls are unverified. Scanning never runs Composer or application scripts.
 
 ### Maven and NuGet build exports
 
+The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)
+with `--jvm-jars` and `--jvm-reviewed-targets` for one Maven export.
+The inventory steps below work without JARs.
+
 Scan a trusted build's exported dependency data to see which direct
 requirement led to a matching version. DepReach discovers both filenames
 automatically. It reads JSON locally and never invokes Maven, MSBuild or

@@ -351,6 +351,10 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if calls := project.get("jvm_calls"):
+            parts.append(f'<p>JVM static calls · {_tag(calls["status"])} · Java {_text(calls["java"])} · '
+                         f'{_text(calls["dependencies"])} dependency JARs · {_text(calls["classes"])} classes · '
+                         f'{_text(calls["visited"])} methods visited</p>')
         if calls := project.get("go_calls"):
             build = calls["build"]
             parts.append(f'<p>Go static calls · {_tag(calls["status"])} · {_text(build["go_version"])} · '
@@ -551,6 +555,29 @@ def _go_calls(data):
     return "".join(parts)
 
 
+def _jvm_calls(data):
+    message = {
+        "reachable": "A static bytecode path connects main to the reviewed method descriptor.",
+        "no_path_found": "No path to a reviewed descriptor was found on the selected classpath.",
+        "unknown": "Dispatch or missing bytecode left the call path unresolved.",
+        "unsupported": "No reviewed method matches this version and advisory.",
+    }[data["status"]]
+    parts = ['<div class="label">JVM static call review</div>', _tag(data["status"]), f'<p>{message}</p>']
+    for witness in data["witnesses"]:
+        parts.append(f'<details class="reviewed-static"><summary>{_text(witness["advisory"])} · '
+                     f'{len(witness["steps"])} methods</summary><ol>')
+        for node in witness["steps"]:
+            site = f' · {_text(node["opcode"])} at byte {_text(node["offset"])}' if node["opcode"] else ""
+            parts.append(f'<li><code>{_text(node["owner"])}.{_text(node["name"])}'
+                         f'{_text(node["descriptor"], 2048)}</code>{site}</li>')
+        parts.append('</ol></details>')
+    if data["reasons"]:
+        parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
+    parts.append('<p class="sub">Static calls only. Runtime conditions remain unverified. '
+                 'The finding stays open.</p>')
+    return "".join(parts)
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
@@ -566,6 +593,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if jvm := row.get("jvm_call_evidence"):
+        body.append(_jvm_calls(jvm))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")
     paths = row.get("installation_paths", row.get("dependency_paths", []))
     matches = set()

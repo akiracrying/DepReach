@@ -584,6 +584,10 @@ DepReach constructs `https://github.com/OWNER/REPOSITORY` from the
 accepted components. Use a local snapshot or VDB if this must stay private.
 The scanner never follows the repository URL.
 
+For a [TypeScript entry under Node 24](NPM.md#typescript-entries-under-node-24),
+use `--npm-typescript node24-strip` in a dedicated static npm scan with
+explicit entry files. Keep runtime coverage in a separate run.
+
 For npm, [compare a reviewed function with a Node coverage file](NPM.md#compare-a-reviewed-npm-target-with-node-coverage)
 using `--npm-coverage` and `--npm-coverage-root`. The results are specific
 to one test process and one installed copy. Use a separate read-only run.

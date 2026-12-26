@@ -139,7 +139,7 @@ def _collect(summary, rows, summary_digest, limit, catalog):
             for entry, ref, target_index, target, witness_index, path in pairs:
                 status, observation = _observation(test, path, npm)
                 features = {
-                    "language": "javascript" if npm else "python",
+                    "language": "typescript" if "typescript_profile" in stats else "javascript" if npm else "python",
                     "path_status": "witnessed" if path else "unconfirmed",
                     "test_status": status, "depth": min(64, len(path["steps"])) if path else 0,
                     "duplicates": len(refs) > 1,

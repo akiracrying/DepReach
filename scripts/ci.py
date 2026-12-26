@@ -147,7 +147,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
         from scripts.node_evidence import review_ci
         review = review_ci(rows, data, args.reviewed_catalog, args.npm_entry_file,
-                           args.npm_archive_cache, directory.parent)
+                           args.npm_archive_cache, directory.parent, typescript=args.npm_typescript)
         if args.npm_coverage:
             from scripts.node_test_evidence import correlate
             test_evidence = correlate(rows, data, args.reviewed_catalog, args.v8, args.npm_coverage_root)
@@ -411,6 +411,8 @@ def _markdown(report):
             if evidence := project.get(field):
                 status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
                 lines += ["", f"{label} · **{status}**"]
+                if evidence.get("typescript_profile") == "node24-strip":
+                    lines += ["", f"Node 24 type stripping · {evidence['typescript_modules']} first-party modules"]
                 if field == "jvm_calls" and (flags := jvm_method_summary(evidence)):
                     lines += ["", f"Visited JVM methods · {flags}"]
                     if "default_argument_helper" in evidence["method_flag_counts"]:
@@ -617,7 +619,7 @@ def _run(args, root, output):
             stage = "discovery"
         if args.scan_directory and (inputs != [root / args.scan_manifest] or report["skipped"]):
             raise ValueError("Unexpected inventory in selected read-only service")
-        if args.reviewed_evidence or args.reachability_dir:
+        if args.reviewed_evidence or args.reachability_dir or args.npm_typescript:
             stage = "reviewed_evidence"
             from scripts.discovery import NPM
             expected = NPM if args.npm_reviewed_targets else {"requirements.txt"}
@@ -1199,7 +1201,7 @@ def main(argv=None):
     parser.add_argument("--python-version")
     parser.add_argument("--target-os", help="npm operating system such as linux")
     parser.add_argument("--target-cpu", help="npm architecture such as x64")
-    parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
+    parser.add_argument("--node-version", action="append", help="Node version for engines constraints, e.g. 22.14.0")
     parser.add_argument("--libc", help="npm target C library such as glibc or musl")
     parser.add_argument("--reviewed-evidence", type=Path, action="append",
                         help="External absolute JSON file with reviewed targets, archives and optional test evidence")
@@ -1218,7 +1220,9 @@ def main(argv=None):
     parser.add_argument("--npm-coverage", type=Path, help="One raw Node V8 coverage JSON from a trusted test run")
     parser.add_argument("--npm-coverage-root", type=Path, help="External npm project with the tested node_modules")
     parser.add_argument("--npm-entry-file", action="append", default=[], metavar="FILE",
-                        help="Relative JS entry file in each npm project, repeatable")
+                        help="Relative JS entry file or TypeScript entry with --npm-typescript, repeatable")
+    parser.add_argument("--npm-typescript", action="append", choices=("node24-strip",),
+                        help="Review first-party TypeScript under the Node 24 type-stripping profile")
     parser.add_argument("--npm-archive-cache", type=Path, help="Local verified npm archive cache. Never downloads.")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
     parser.add_argument("--require-complete", action="store_true", help="Fail on coverage gaps")
@@ -1228,6 +1232,23 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.node_version:
+        if len(args.node_version) != 1 and (args.npm_typescript or args.reviewed_evidence or args.reachability_dir):
+            parser.error("Supply --node-version once for a reviewed scan")
+        args.node_version = args.node_version[-1]
+    if args.npm_typescript:
+        from scripts.node_reviewed import typescript_entry, typescript_version
+        allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
+                   "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
+                   "npm_typescript", "npm_entry_file", "npm_archive_cache", "npm_reviewed_targets",
+                   "target_os", "target_cpu", "node_version", "libc"}
+        if (len(args.npm_typescript) != 1 or not args.npm_entry_file
+                or not all(typescript_entry(name.removeprefix("./")) for name in args.npm_entry_file)
+                or any(k not in allowed and v != parser.get_default(k) for k, v in vars(args).items())):
+            parser.error("Use --npm-typescript once with explicit .ts, .cts or .mts entries in a dedicated npm review")
+        if args.node_version is not None and not typescript_version(args.node_version):
+            parser.error("The node24-strip profile requires Node 24")
+        args.npm_typescript = args.npm_typescript[0]
     if args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
     if args.swift_deps or args.swift_build:

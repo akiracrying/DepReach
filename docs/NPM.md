@@ -28,6 +28,46 @@ is bounded to 100 paths, 24 steps per path, 512 KiB of path evidence,
 `truncated` before using any result. No path is evidence of exploitability.
 The JS/TS advisory verdict stays `unsupported` with `is_reachable: null`.
 
+## TypeScript entries under Node 24
+
+For applications using [Node 24 type stripping](https://nodejs.org/docs/latest-v24.x/api/typescript.html),
+select a first-party TypeScript file in a dedicated read-only npm review.
+Use the `node` extra, one root npm lock and the protected inputs described
+under [reviewed targets](#reviewed-targets).
+
+```bash
+depreach ci app --offline --advisories trusted/osv.json \
+  --npm-entry-file main.cts --npm-typescript node24-strip \
+  --npm-archive-cache trusted/archives --npm-reviewed-targets trusted/reviewed.json \
+  -o reports/typed
+```
+
+Use `.cts` for CommonJS or `.mts` for ES modules. For `.ts`, set
+`"type"` to `"commonjs"` or `"module"` in the applicable package.json.
+Include the extension when referencing a local TypeScript helper. If you
+also specify `--node-version`, use an exact 24.x.y version.
+
+The scanner parses a subset of annotations on variables, parameters and
+return types, simple type declarations and whole `import type` declarations.
+It checks the structure of the remaining JavaScript and keeps hashes and
+byte offsets from the original source. For example, a top-level call to
+`forward(msg)` can lead through `function forward(msg: string): void` to
+a reviewed JavaScript function in a verified npm tarball. An import used
+only as a type supplies no runtime binding.
+
+Look for `typescript_profile` and the count of verified TypeScript modules
+in `projects[].static_evidence` in `summary.json`. Follow the steps in
+`reviewed_static_evidence.witnesses` in `findings.json`. A witness describes
+a static call chain. It leaves the advisory verdict and exit policy unchanged.
+An unresolved call remains uncertain.
+
+This mode runs neither Node nor a compiler. It excludes TSX, declaration
+files, TypeScript under `node_modules`, compiler path aliases, custom loaders,
+classes and transforms such as runtime enums. The entire typed file can
+be skipped for an unsupported construct, including a conditional, regular
+expression, template literal or arithmetic expression. Use a separate scan
+for V8 coverage. Ordinary JavaScript scans do not enable type stripping.
+
 ## Reviewed targets
 
 For static triage against a published advisory, use a protected catalog of
@@ -135,9 +175,9 @@ with the root dependency declarations in the selected lockfile.
 
 The main `depreach.py` pipeline still requires Python. The npm command now also
 verifies source artifacts and extracts JS/JSX/TS/TSX syntax facts with `--syntax`.
-Resolved JavaScript/TypeScript call graphs and patch-to-symbol reachability are
-not implemented yet. npm findings remain explicitly `unsupported`, with
-`is_reachable: null`; syntax facts alone do not establish a call path. Do not
+For bounded static calls, see [entry paths](#static-paths-from-an-entry-file)
+and [reviewed targets](#reviewed-targets). npm findings remain explicitly
+`unsupported` with `is_reachable: null`. Syntax facts alone do not establish a call path. Do not
 interpret lock-tree completeness as installed-tree or source completeness.
 
 ## Run on the checked-out real application

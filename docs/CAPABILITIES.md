@@ -34,6 +34,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Unavailable | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Exact public Hex packages and required edges matched by application and package identity | Unavailable | Unavailable |
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Unavailable | Unavailable |
+| renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Unavailable | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
 | swift | [Swift Package Manager](SWIFT_CALLS.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Direct Swift SIL calls from an approved entry to exact compiled symbols | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
@@ -217,6 +218,12 @@ No root paths without a selected build. Optional and private dependencies leave 
 Optional --rebar-build approval for public Hex matching. No Erlang installation required.
 
 A lock omits registry identity. Without approval only aggregate counts are available.
+
+### renv
+
+OSV data and optional --renv-build approval for direct dependencies. No R installation required.
+
+Private repositories, optional packages and unverified installations leave gaps.
 
 ### pub
 

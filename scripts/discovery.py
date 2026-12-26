@@ -148,14 +148,15 @@ class DependencyPaths:
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
-        if provider == "hex":
-            # Mix locks identify package parents but never the application's direct dependencies.
+        if provider in ("hex", "renv"):
+            # Retain known package parents even outside the approved application roots.
             for parent, children in edges.items():
                 if parent in self.components:
                     for child in children:
                         if child != parent and child in self.components:
                             self.parents[child].add(parent)
-            return
+            if provider == "hex" or not edges.get(self.root):
+                return
         pending = deque([self.root])
         while pending:
             parent = pending.popleft()
@@ -191,7 +192,7 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
-            if self.provider == "hex" and ref in self.parents:
+            if self.provider in ("hex", "renv") and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
                     {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]
@@ -204,7 +205,7 @@ class DependencyPaths:
                 result["reasons"].append("path_depth_limit")
                 return result
             parent = self.previous[ref]
-            alternatives = sorted(self.parents[ref] - {parent})
+            alternatives = sorted(p for p in self.parents[ref] if p != parent and p in self.previous)
             step = {"from": parent, "to": ref, "purl": self.components[ref]["purl"],
                     "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)}
             if self.provider == "conan":

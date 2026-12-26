@@ -34,7 +34,7 @@ and choose fresh output names. The same three providers as `explain` are
 available. Use a trusted job with a fixed checkout and no untrusted code.
 
 Without `--catalog` the queue contains recorded witnesses. For one root
-project, the exact catalog used for the scan can also add unconfirmed
+Python or npm project, the exact catalog used for the scan can also add unconfirmed
 combinations of recorded entry, affected installation and reviewed target.
 These are questions for the reviewer. An unmatched copy cannot borrow a
 static path or V8 observation from its sibling. A Python test observation
@@ -68,6 +68,43 @@ are opened to discover additional calls.
 `positions_changed` measures disagreement. It cannot establish accuracy,
 runtime reachability, exploitation or a verified repair. The offline tests
 use simulated replies. Benefits on real review queues remain unmeasured.
+
+### Rank build witnesses
+
+Use the same command without `--catalog` on a dedicated, trusted build
+review. Each record points to one witness on one affected installation.
+
+```bash
+depreach rank reports/checked --dry-run --limit 12 \
+  -o reports/build-priority.json --html reports/build-priority.html
+```
+
+| Report | Adapter sent with each candidate | Local checks include |
+|---|---|---|
+| [Go](GO_CALLS.md) | `go` | Package imports, symbols, selected build and source hashes |
+| [Java, Kotlin or Scala](JVM_CALLS.md) | `jvm` | Classpath scope, owner, full descriptor, generated methods and instruction offsets |
+| [.NET](DOTNET_CALLS.md) | `dotnet` | NuGet target, assembly identity, method token and signature |
+| [Rust](RUST_CALLS.md) | `rust` | Selected crate, lock edges, compiler features and source identity |
+| [PHP](PHP_CALLS.md) | `php` | Runtime Composer packages, class identities and source revisions |
+| [Ruby](RUBY_CALLS.md) | `ruby` | Selected gem, platform, class and singleton method |
+
+Use `project_index`, `finding_index` and `witness_index` to find the original
+steps under `<adapter>_call_evidence.witnesses` in the project findings.
+`instance_index` selects the matching entry in `component_refs`. All indices
+start at one. Build candidates have one entry and take the target from the
+witness. The model sees `path_status: witnessed` and `test_status: absent`.
+A gap can reflect incomplete inventory, a lookup issue or a call limitation.
+The adapter name does not assert which source language produced JVM or IL
+bytecode. No build identifiers or source locations are sent.
+
+`unknown` and `no_path_found` findings have no witness to prioritize.
+They count as `unconfirmed_target`. `unsupported` counts as
+`unreviewed_finding`. Check the original report for these cases even when
+the comparison is empty. `--limit` caps the comparison, while validation
+still covers every finding and witness. DepReach checks consistency with
+the saved SBOM and original policy. It cannot authenticate a rewritten
+report or prove that the build actually ran. Verify artifact provenance
+before ranking. No application checkout or model key is needed for preview.
 
 ## Explain an update from a CI run
 

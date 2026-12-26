@@ -58,7 +58,8 @@ negative input, an uncertain case and an excluded case.
 | PHP | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Ruby | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Dart with Pub | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **40** | **18** | **12** | **10** | **0** | **0** | **0** |
+| SwiftPM | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| **Total** | **44** | **20** | **13** | **11** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -78,6 +79,7 @@ precision, recall or runtime coverage. The Maven controls use synthetic
 decoded classes. The Gradle controls use authored class files and an
 approved runtime selection with a second copy in tests. The Dart controls
 use a captured call format and hashed UTF-8 fixtures with UTF-16 offsets.
+The SwiftPM controls use authored raw SIL and separate checkout approvals.
 Independent native checks compare real compiler output
 or interpreter traces on authored fixtures. See the [roadmap](ROADMAP.md)
 for independent application labels and release criteria.

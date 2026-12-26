@@ -40,6 +40,7 @@ _REQUIRED_MODULES = (
     "dart_review", "dart_units",
     "dart_tokens",
     "swift_build", "swift_graph",
+    "swift_review", "swift_sil",
     "hex_lock",
     "conan_build", "conan_graph",
     "rust_calls", "rust_inputs", "rust_review",

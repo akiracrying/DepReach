@@ -370,6 +370,10 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'{len(build["edges"])} package edges</p>'
                          '<p>Policy covers the full lock inventory. Package paths cannot identify '
                          'which modules the application imports or calls.</p>')
+        if calls := project.get("swift_calls"):
+            parts.append(f'<p>Swift static calls · {_tag(calls["status"])} · '
+                         f'{_text(calls["modules"])} SIL modules · {_text(calls["visited"])} of '
+                         f'{_text(calls["functions"])} functions visited</p>')
         if build := project.get("pub_build"):
             sources = Counter(p["source"] for p in build["packages"])
             labels = " · ".join(f"{n} {name}" for name, n in sorted(sources.items()))
@@ -597,7 +601,7 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
-    start = "the reviewed entry" if language in {"PHP", "Ruby"} else "main"
+    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift"} else "main"
     message = {
         "reachable": f"A static path connects {start} to a reviewed function in this build.",
         "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
@@ -609,24 +613,28 @@ def _source_calls(data, language):
     for witness in data["witnesses"]:
         parts.append(f'<details class="reviewed-static"><summary>{_text(witness["advisory"])} · '
                      f'{_text(witness["component_ref"])}</summary>')
-        if revision := witness.get("reference"):
+        if revision := witness.get("reference") or witness.get("revision"):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
-            site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
+            unit = "SIL line" if language == "Swift" else "line"
+            site = f' · Call at {unit} {_text(node["call_line"])}' if node["call_line"] else ""
             if language == "Rust":
                 symbol = f'{_text(node["crate"])}::{_text(node["function"])}'
             elif language in {"PHP", "Ruby"}:
                 symbol = f'{_text(node["purl"])} · {_text(node["symbol"])}'
+            elif language == "Swift":
+                symbol = f'{_text(node["module"])} · {_text(node["symbol"], 1024)}'
             else:
                 symbol = f'{_text(node["package"])}.{_text(node["symbol"])}'
             source = ""
-            if language == "Dart":
+            if language in {"Dart", "Swift"}:
                 package = _text(node["purl"] or "Application")
-                source = (f'<br><span class="sub">{package} · Source SHA-256 '
+                artifact = "SIL" if language == "Swift" else "Source"
+                source = (f'<br><span class="sub">{package} · {artifact} SHA-256 '
                           f'<code>{_text(node["sha256"])}</code></span>')
             parts.append(f'<li><code>{symbol}</code> · '
-                         f'Defined at line {_text(node["line"])}{site}{source}</li>')
+                         f'Defined at {unit} {_text(node["line"])}{site}{source}</li>')
         parts.append('</ol></details>')
     if data["reasons"]:
         parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
@@ -748,6 +756,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<li><code>{_text(step["purl"], 768)}</code> · '
                         f'<code>{_text(step["revision"])}</code></li>')
         body.append('</ol><p>Package path from the root with approved checkout revisions.</p>')
+        if calls := row.get("swift_call_evidence"):
+            body.append(_source_calls(calls, "Swift"))
     if build := row.get("pub_build_evidence"):
         body.append('<div class="label">Dart pub selection</div>')
         for path in build["paths"]:

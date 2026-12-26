@@ -2,7 +2,9 @@ name: Tests
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -11,28 +13,916 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python: ['3.10', '3.11', '3.12']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - run: pip install -e '.[dev,node]'
-      - run: python -m pytest tests -q
+      - name: Compare Bun dependency paths in an offline read-only checkout
+        if: matrix.python == '3.11'
+        env:
+          DEPREACH_BUN_IMAGE: docker.io/oven/bun@sha256:50317d83cd5a5ae1d8b35b3379c69f57ce1a0dbf4def91f0965653d767851834
+        run: |
+          docker pull "$DEPREACH_BUN_IMAGE"
+          python -m pytest tests/test_bun_image.py -q -rs
+      - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
+      - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
+      - name: Confirm preview archive compatibility with npm pack
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_PREVIEW_NPM="$(command -v npm)"
+          test -x "$DEPREACH_PREVIEW_NPM"
+          python -m pytest -q -rs tests/test_preview_roundtrip.py::test_real_npm_offline_pack_has_the_same_preview_contract
+      - name: Compare a function call with an import using a real coverage.py report
+        if: matrix.python == '3.11'
+        run: |
+          python -m pip install --only-binary=:all: --no-deps coverage==7.18.0
+          python -c "import coverage; assert coverage.__version__ == '7.18.0'"
+          python -m pytest tests/test_python_coverage_smoke.py -q -rs
+      - name: Reuse the Maven tree plugin on repeated test branch pushes
+        if: matrix.python == '3.11' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/ci-')
+        id: tree-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/tree-cache
+          key: depreach-test-maven-tree-3.9.0-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}
+      - name: Prepare the Maven tree plugin outside the source checkout
+        if: matrix.python == '3.11'
+        working-directory: ${{ runner.temp }}
+        env:
+          CACHED: ${{ steps.tree-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          mkdir plugin-seed
+          cd plugin-seed
+          cat > pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>depreach.tools</groupId><artifactId>plugin-seed</artifactId><version>1.0</version>
+          </project>
+          POM
+          mode=-U
+          if [[ "$CACHED" == true ]]; then mode=-o; fi
+          for delay in 0 30 90; do
+            if ((delay)); then sleep "$delay"; fi
+            if mvn -B -ntp "$mode" -Dmaven.repo.local="$RUNNER_TEMP/tree-cache" \
+              org.apache.maven.plugins:maven-dependency-plugin:3.9.0:tree \
+              -DoutputType=json -DoutputFile=seed.json > seed.log 2>&1; then
+              cat seed.log
+              break
+            fi
+            cat seed.log
+            if [[ "$mode" == -o || "$delay" == 90 ]] || ! grep -Eq 'status code: 429|Too Many Requests' seed.log; then
+              exit 1
+            fi
+          done
+          test -s seed.json
+      - name: Compare offline Maven and NuGet exports from local synthetic packages
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_MAVEN_SMOKE_CACHE="$RUNNER_TEMP/tree-cache"
+          export DEPREACH_MAVEN_SMOKE_BINARY="$(command -v mvn)"
+          export DEPREACH_JAVA_SMOKE_BINARY="$(command -v java)"
+          export DEPREACH_DOTNET_SMOKE_BINARY="$(command -v dotnet)"
+          test -x "$DEPREACH_JAVA_SMOKE_BINARY"
+          test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
+          python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py -q -rs
+      - name: Compare root declarations and constraints with Composer libraries offline
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_COMPOSER_BINARY="$(command -v composer)"
+          test -x "$DEPREACH_COMPOSER_BINARY"
+          test -x /usr/bin/php
+          python -m pytest tests/test_composer_native.py -q -rs
+      - name: Compare Go package imports with a local synthetic module proxy
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
+          test -x "$DEPREACH_GO_SMOKE_BINARY"
+          python -m pytest tests/test_go_native.py -q -rs
+      - name: Verify the offline uv resolver with a prepared cache and a synthetic advisory
+        if: matrix.python == '3.11'
+        run: |
+          python -m pip install --only-binary=:all: --no-deps uv==0.14.0
+          export DEPREACH_UV_SMOKE_BINARY="$(command -v uv)"
+          export DEPREACH_UV_SMOKE_CACHE="$RUNNER_TEMP/uv-resolver-cache"
+          "$DEPREACH_UV_SMOKE_BINARY" pip install --no-config --only-binary=:all: --no-deps \
+            --cache-dir "$DEPREACH_UV_SMOKE_CACHE" --target "$RUNNER_TEMP/uv-input" packaging==26.4
+          # A wheel download alone may leave the resolver's metadata cache empty.
+          mkdir "$RUNNER_TEMP/uv-seed"
+          cat > "$RUNNER_TEMP/uv-seed/pyproject.toml" <<'TOML'
+          [project]
+          name = "depreach-resolver-seed"
+          version = "0.1.0"
+          requires-python = ">=3.11,<3.12"
+          dependencies = ["packaging==26.4"]
+          TOML
+          "$DEPREACH_UV_SMOKE_BINARY" lock --no-config --no-sources --no-build --no-python-downloads \
+            --cache-dir "$DEPREACH_UV_SMOKE_CACHE" --project "$RUNNER_TEMP/uv-seed" --python "$(command -v python)"
+          python -m pytest tests/test_uv_smoke.py -q -rs
+      - name: Verify isolated before and after checks on Linux
+        if: matrix.python == '3.11'
+        run: |
+          docker build --network=none --tag depreach-smoke:local tests/containers
+          export DEPREACH_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-smoke:local)"
+          test -n "$DEPREACH_SMOKE_IMAGE"
+          export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
+          test -x "$DEPREACH_GO_SMOKE_BINARY"
+          python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py tests/test_nuget_smoke.py tests/test_maven_smoke.py tests/test_pnpm_image.py -q -rs
+      - name: Check built-in Python verification with synthetic wheels and no registry access inside the test containers
+        if: matrix.python == '3.11'
+        env:
+          PYTHON_IMAGE: docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+        run: |
+          python -I tests/autofix_image.py unittest "$PYTHON_IMAGE"
+          export DEPREACH_PYTHON_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$PYTHON_IMAGE")"
+          test -n "$DEPREACH_PYTHON_SMOKE_IMAGE"
+          export DEPREACH_PYTEST_SMOKE_WHEELS="$RUNNER_TEMP/pytest-wheels"
+          python -m pip download --only-binary=:all: --no-deps --require-hashes \
+            --dest "$DEPREACH_PYTEST_SMOKE_WHEELS" -r tests/fixtures/pytest-smoke.txt
+          python -m pytest tests/test_python_checker_smoke.py tests/test_component_smoke.py tests/test_hashed_pin_smoke.py -q -rs
+      - name: Check built-in Node verification with synthetic npm tarballs
+        if: matrix.python == '3.11'
+        env:
+          NODE_IMAGE: docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+        run: |
+          python -I tests/autofix_image.py npm "$NODE_IMAGE"
+          export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$NODE_IMAGE")"
+          test -n "$DEPREACH_NODE_SMOKE_IMAGE"
+          python -m pytest tests/test_node_checker_smoke.py tests/test_npm_stable_smoke.py tests/test_pilot_lifecycle.py -q -rs
+      - name: Check the CLI image with a read-only offline checkout
+        if: matrix.python == '3.11'
+        run: |
+          docker build --platform linux/amd64 --tag depreach-cli:local .
+          export DEPREACH_CLI_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-cli:local)"
+          test -n "$DEPREACH_CLI_IMAGE"
+          python -m pytest tests/test_container.py::test_linux_cli_smoke -q
+
+  go_checker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[dev]'
+      - name: Check native Go module selection and test evidence without a public proxy
+        run: |
+          export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
+          test -x "$DEPREACH_GO_SMOKE_BINARY"
+          python -m pytest tests/test_go_checker.py -q -rs
+      - name: Exercise a passing and a breaking transitive update in isolated Go containers
+        env:
+          DEPREACH_GO_CHECKER_IMAGE: docker.io/library/golang@sha256:a446c5af8caa4baa7ca94c57ed5c790ad749df3e5795c2fbf429c54c6488655a
+        run: |
+          docker pull "$DEPREACH_GO_CHECKER_IMAGE"
+          python -m pytest tests/test_go_image.py tests/test_go_download.py tests/test_go_public_image.py -q -rs
+
+  distribution:
+    runs-on: ubuntu-latest
+    outputs:
+      watch-name: depreach-watch-sample-${{ github.run_attempt }}
+      preview-id: ${{ steps.save-preview.outputs.artifact-id }}
+      preview-checksums: ${{ steps.package-preview.outputs.sha256 }}
+      linux-id: ${{ steps.save-linux.outputs.artifact-id }}
+      linux-sha256: ${{ steps.offline-check.outputs.sha256 }}
+      linux-python: ${{ steps.offline-check.outputs.python }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Build and check sdist and wheel
+        run: |
+          python -m pip install build twine
+          if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
+            python -I scripts/action_pin.py --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+          fi
+          python -m build --outdir "$RUNNER_TEMP/dist"
+          python -m twine check --strict "$RUNNER_TEMP"/dist/*
+          python - "$RUNNER_TEMP"/dist/* <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import Path, PurePosixPath
+
+          required = {p.as_posix() for p in Path("scripts").iterdir()
+                      if p.is_file() and p.suffix in {".py", ".cjs", ".json", ".go"}}
+          required.add("depreach.py")
+          for path in sys.argv[1:]:
+              with zipfile.ZipFile(path) if path.endswith(".whl") else tarfile.open(path) as archive:
+                  names = archive.namelist() if path.endswith(".whl") else archive.getnames()
+                  present = set(names) if path.endswith(".whl") else {name.partition("/")[2] for name in names}
+                  if missing := required - present:
+                      raise SystemExit(f"Missing package files in {path} {sorted(missing)}")
+                  for name in names:
+                      if {".agents", ".codex", "AGENTS.md"}.intersection(PurePosixPath(name).parts):
+                          raise SystemExit(f"Unexpected development file in {path}: {name}")
+          PY
+      - name: Test the installed wheel outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv wheel-test
+          source wheel-test/bin/activate
+          python -m pip install dist/*.whl
+          python -m pip check
+          python -I - <<'PY'
+          from scripts import ci_profile, checked_modules, checked_wheels, isolated_tests
+          for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
+              assert checker.read_bytes()
+          PY
+          depreach --help
+          depreach inventory --help
+          depreach init --help
+          if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
+            mkdir onboarding
+            echo 'demo==1.0' > onboarding/requirements.txt
+            printf 'import unittest\nclass Demo(unittest.TestCase):\n    def test_api(self): pass\n' > onboarding/test_demo.py
+            depreach init onboarding --autofix --daily --new-only --write
+            depreach init onboarding --watch new_advisory --watch severity_changed --daily --write \
+              --watch release_metadata_available --watch-registry pypi --watch mitigation_expired --watch-mitigations
+            for name in history watch; do
+              grep -F "akiracrying/DepReach/$name@$GITHUB_SHA" onboarding/.github/workflows/depreach-watch.yml
+            done
+            for name in depreach depreach-updates; do
+              grep -F "akiracrying/DepReach@$GITHUB_SHA" "onboarding/.github/workflows/$name.yml"
+            done
+            mkdir -p multi/services
+            for service in api worker; do
+              mkdir "multi/services/$service"
+              cp onboarding/requirements.txt onboarding/test_demo.py "multi/services/$service/"
+            done
+            depreach init multi --autofix --daily --write
+            python -I - <<'PY'
+          import os, yaml
+          from pathlib import Path
+          flow = yaml.safe_load(Path("multi/.github/workflows/depreach-updates.yml").read_bytes())
+          overview = flow["jobs"].pop("overview")
+          assert set(overview["needs"]) == set(flow["jobs"])
+          assert overview["permissions"] == {"contents": "read"}
+          assert overview["steps"][-1]["uses"] == "akiracrying/DepReach/fleet@" + os.environ["GITHUB_SHA"]
+          jobs = list(flow["jobs"].values())
+          assert len(jobs) == 2
+          assert {j["steps"][-1]["with"]["project-directory"] for j in jobs} == {"services/api", "services/worker"}
+          PY
+          fi
+          depreach demo --extended --ai-preview --output demo
+          test -s demo/dependency-review.html
+          test -s demo/dependency-review.json
+          test -s demo/original/index.html
+          depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json --html preview.html
+          test -s preview.html
+          echo '[]' > empty.json
+          depreach fix --dry-run -i empty.json
+          mkdir sample
+          echo 'demo==1.0' > sample/requirements.txt
+          echo 'demo>=1.0' > sample/requirements.in
+          echo '{"info":{"name":"demo","version":"1.0","requires_dist":[]}}' > releases.json
+          echo '[{"id":"TEST-1","affected":[{"package":{"ecosystem":"PyPI","name":"demo"},"versions":["0.1"]}]}]' > feed.json
+          depreach doctor sample --advisories feed.json --releases releases.json --json
+          depreach ci sample --offline --advisories empty.json --releases releases.json -o scan
+          python -c "import json; assert json.load(open('scan/summary.json'))['projects'][0]['pin_graph']['status'] == 'resolved'"
+          depreach watch scan --offline --advisories empty.json -o rescan
+          mkdir services
+          cp -r rescan services/sample
+          depreach fleet services -o fleet
+          python -c "import json; d=json.load(open('fleet/fleet.json')); assert d['services'][0]['source']=='watch' and d['counts']['available']==1"
+          python -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
+          depreach-review --help
+          python -m scripts.npm_inventory --help
+          python -c "from scripts.vulnerability_models import load_catalog; assert load_catalog()[0]"
+      - name: Share the offline watch fixture for the fleet smoke test
+        if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-watch-sample-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rescan
+          if-no-files-found: error
+          retention-days: 1
+      - name: Gate a new npm install script and preview a redacted explanation
+        working-directory: ${{ runner.temp }}
+        run: |
+          source wheel-test/bin/activate
+          python -I "$GITHUB_WORKSPACE/tests/supply_example.py" old-web new-web --new-script
+          status=0
+          depreach ci new-web --base-root old-web --fail-on-supply-chain --offline --advisories empty.json -o supply || status=$?
+          test "$status" -eq 1
+          depreach explain supply --scope supply-chain --provider openai --model preview --dry-run --output supply-preview.json
+          python -I - <<'PY'
+          import json
+          from pathlib import Path
+          run = json.loads(Path("supply/summary.json").read_bytes())
+          assert run["findings"] == 0 and run["supply_chain"]["counts"] == {"install_script_added": 1}
+          preview = json.loads(Path("supply-preview.json").read_bytes())
+          assert preview["scan_exit_code"] == 1 and preview["status"] == "preview"
+          entry, = preview["entries"]
+          assert entry["event_index"] == 1 and "sample-kit" not in json.dumps(entry)
+          PY
+      - name: Stage a platform-specific wheelhouse from the checked distribution
+        working-directory: ${{ runner.temp }}
+        run: |
+          source wheel-test/bin/activate
+          wheel="$(realpath dist/*.whl)"
+          python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node]"
+          python -I -m scripts.offline_bundle --node --wheelhouse wheels --output portable > receipt.json
+          python -I -m scripts.offline_bundle --node --wheelhouse wheels --archive portable.zip > archive.json
+          python -I -m scripts.npm_bundle --wheel "$wheel" --output npm-preview
+      - name: Check the offline installer and a local npm consumer without uv
+        id: offline-check
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          python -I - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          receipt = json.loads(Path("receipt.json").read_text())
+          assert hashlib.sha256(Path("portable/install.py").read_bytes()).hexdigest() == receipt["installer_sha256"]
+          package = json.loads(Path("archive.json").read_text())
+          assert package.pop("archive_sha256") == hashlib.sha256(Path("portable.zip").read_bytes()).hexdigest()
+          assert package == receipt
+          PY
+          manifest="$(python -I -c 'import json; print(json.load(open("receipt.json"))["manifest_sha256"])')"
+          python -I portable/install.py --sha256 "$manifest" --check
+          archive="$(python -I -c 'import json; print(json.load(open("archive.json"))["archive_sha256"])')"
+          python -I -S "$GITHUB_WORKSPACE/scripts/offline_install.py" --archive portable.zip \
+            --sha256 "$archive" --venv "$RUNNER_TEMP/clean install"
+          export DEPREACH_PYTHON="$RUNNER_TEMP/clean install/bin/python"
+          "$DEPREACH_PYTHON" -I -m pip --disable-pip-version-check check
+          "$DEPREACH_PYTHON" -I -c 'import tree_sitter_javascript, tree_sitter_typescript'
+          (cd npm-preview && npm pack --offline --ignore-scripts)
+          mkdir consumer
+          cd consumer
+          npm install --offline --ignore-scripts --no-audit --no-fund ../npm-preview/*.tgz
+          launcher=./node_modules/.bin/depreach
+          if [ "$GITHUB_REPOSITORY" = akiracrying/DepReach ]; then
+            "$launcher" init ../sample --daily > generated.yml
+            grep -F "akiracrying/DepReach@$GITHUB_SHA" generated.yml
+            "$DEPREACH_PYTHON" -I "$GITHUB_WORKSPACE/tests/test_preview_autopilot.py" "$GITHUB_SHA"
+          fi
+          "$launcher" doctor ../sample --advisories "$RUNNER_TEMP/feed.json" --releases "$RUNNER_TEMP/releases.json" --json
+          "$launcher" ci ../sample --offline --advisories ../empty.json --releases ../releases.json -o npm-run
+          cmp ../scan/findings.json npm-run/findings.json
+          cmp ../scan/project-0001/sbom.json npm-run/project-0001/sbom.json
+          "$launcher" watch npm-run --offline --advisories ../empty.json -o npm-watch
+          cmp ../rescan/findings.json npm-watch/findings.json
+          echo '[{"id":"TEST-2","affected":[{"package":{"ecosystem":"PyPI","name":"demo"},"versions":["1.0"]}]}]' > match.json
+          status=0
+          "$launcher" ci ../sample --offline --advisories match.json --fail-on any -o gated || status=$?
+          test "$status" -eq 1
+          echo "sha256=$archive" >> "$GITHUB_OUTPUT"
+          python -I -S -c 'import platform; print("python=" + platform.python_version())' >> "$GITHUB_OUTPUT"
+      - name: Check the pinned Action from an offline uv hardlink install
+        if: github.repository == 'akiracrying/DepReach'
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m pip install --only-binary=:all: --no-deps uv==0.14.0
+          export UV_CACHE_DIR="$RUNNER_TEMP/uv-dist-cache"
+          uv venv --no-config --offline --no-python-downloads --python "$(command -v python)" uv-dist
+          uv pip install --python uv-dist/bin/python --no-config --offline --no-index --link-mode hardlink \
+            --only-binary :all: --find-links wheels dist/*.whl
+          uv-dist/bin/python -I -c 'from pathlib import Path; from scripts import action_pin as p; assert Path(p.__file__).with_name("action_commit.json").stat().st_nlink > 1'
+          uv-dist/bin/depreach init sample --daily > uv-pinned.yml
+          cmp consumer/generated.yml uv-pinned.yml
+      - name: Save the checked Linux x86-64 offline kit for seven days
+        id: save-linux
+        if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-offline-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portable.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify the two installation formats from this build
+        id: package-preview
+        if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          wheel-test/bin/python -I -m scripts.preview_bundle \
+            --wheel "$RUNNER_TEMP"/dist/*.whl --npm "$RUNNER_TEMP"/npm-preview/*.tgz \
+            --sha "$GITHUB_SHA" --output "$RUNNER_TEMP/preview" > assembled.json
+          checksum="$(sha256sum preview/SHA256SUMS | cut -d' ' -f1)"
+          python -I -S "$GITHUB_WORKSPACE/scripts/check_preview.py" "$RUNNER_TEMP/preview" \
+            --commit "$GITHUB_SHA" --sha256 "$checksum" > verified.json
+          python -I -S - <<'PY'
+          import json
+          from pathlib import Path
+          assert json.loads(Path("assembled.json").read_bytes()) == json.loads(Path("verified.json").read_bytes())
+          PY
+          (cd preview && sha256sum --strict -c SHA256SUMS)
+          echo "sha256=$checksum" >> "$GITHUB_OUTPUT"
+          {
+            echo '## DepReach development preview'
+            echo
+            echo "Commit $GITHUB_SHA"
+            echo
+            echo "SHA256SUMS digest $checksum"
+            echo
+            echo 'Confirm the Windows installation job also passed before use.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the checked wheel and private npm archive for seven days
+        id: save-preview
+        if: steps.package-preview.outputs.sha256 != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-preview-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview
+          if-no-files-found: error
+          retention-days: 7
+
+  linux_preview:
+    if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: distribution
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KIT_ID: ${{ needs.distribution.outputs.linux-id }}
+      KIT_SHA256: ${{ needs.distribution.outputs.linux-sha256 }}
+      KIT_PYTHON: ${{ needs.distribution.outputs.linux-python }}
+    steps:
+      - name: Require an exact upload, digest and Python patch version
+        run: |
+          [[ "$KIT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          [[ "$KIT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$KIT_PYTHON" =~ ^3\.11\.[0-9]+$ ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ needs.distribution.outputs.linux-python }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.distribution.outputs.linux-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/offline-kit
+      - name: Reject a changed ZIP and install the exact offline kit
+        working-directory: ${{ runner.temp }}/offline-kit
+        run: |
+          set -euo pipefail
+          installer="$GITHUB_WORKSPACE/scripts/offline_install.py"
+          cp portable.zip altered.zip
+          printf x >> altered.zip
+          status=0
+          python -I -S "$installer" --archive altered.zip --sha256 "$KIT_SHA256" \
+            --venv "$RUNNER_TEMP/rejected" 2> rejection.log || status=$?
+          test "$status" -eq 1
+          grep -Fx hash_mismatch rejection.log
+          test ! -e "$RUNNER_TEMP/rejected"
+          python -I -S "$installer" --archive portable.zip --sha256 "$KIT_SHA256" \
+            --venv "$RUNNER_TEMP/scanner"
+          scanner="$RUNNER_TEMP/scanner/bin/python"
+          "$scanner" -I -m pip --disable-pip-version-check check
+          "$scanner" -I -m depreach demo --extended --ai-preview -o demo
+          test -s demo/index.html
+          mkdir sample
+          "$scanner" -I -m depreach init sample --autopilot > generated.yml
+          grep -F "akiracrying/DepReach@$GITHUB_SHA" generated.yml
+          "$scanner" -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          from scripts.offline_install import platform_id
+          target = platform_id()
+          assert target["platform"] == "linux-x86_64" and target["machine"] == "x86_64"
+          assert target["implementation"] == "cpython" and target["python"] == os.environ["KIT_PYTHON"]
+          print("## Verified Linux offline kit\n")
+          print("Commit", os.environ["GITHUB_SHA"], "\n")
+          print("Artifact ID", os.environ["KIT_ID"], "\n")
+          print("SHA-256 of `portable.zip`", os.environ["KIT_SHA256"], "\n")
+          print("Required platform", target["platform"], target["runtime"], "\n")
+          print("Required CPython", target["python"], "ABI", target["abi"])
+          PY
+
+  windows_preview:
+    if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: distribution
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Require one preview and its independent checksum
+        shell: pwsh
+        env:
+          PREVIEW_ID: ${{ needs.distribution.outputs.preview-id }}
+          CHECKSUM: ${{ needs.distribution.outputs.preview-checksums }}
+        run: |
+          if ($env:PREVIEW_ID -cnotmatch '^[1-9][0-9]{0,15}$' -or
+              $env:CHECKSUM -cnotmatch '^[a-f0-9]{64}$') { throw 'Preview receipt unavailable' }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.distribution.outputs.preview-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/preview
+      - name: Verify the Linux archives before installation and exercise Python and npm
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          CHECKSUM: ${{ needs.distribution.outputs.preview-checksums }}
+        run: |
+          & "$env:GITHUB_WORKSPACE/tests/windows_preview.ps1" -Bundle "$env:RUNNER_TEMP/preview" -Commit $env:GITHUB_SHA -Checksum $env:CHECKSUM
+
+  action_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    outputs:
+      artifact: ${{ steps.local-action.outputs.artifact-name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare offline fixture
+        run: |
+          mkdir sample
+          printf 'demo==1.0\nleaf==1.2\n' > sample/requirements.txt
+          echo 'demo>=1' > sample/requirements.in
+          echo '[{"info":{"name":"demo","version":"1.0","requires_dist":["leaf>=1"]}},{"info":{"name":"leaf","version":"1.2","requires_dist":[]}}]' > sample/pypi.json
+          echo '[{"id":"DEMO-LEAF","affected":[{"package":{"ecosystem":"PyPI","name":"leaf"},"versions":["1.2"]}]}]' > "$RUNNER_TEMP/osv.json"
+          python -I tests/supply_example.py "$RUNNER_TEMP/previous/sample/web" sample/web
+      - id: local-action
+        uses: ./
+        with:
+          advisories: ${{ runner.temp }}/osv.json
+          base-root: ${{ runner.temp }}/previous
+          fail-on-supply-chain: 'true'
+          pypi-releases: sample/pypi.json
+          python-version: '3.12.1'
+          ai-mode: preview
+      - name: Check action output
+        env:
+          REPORT: ${{ steps.local-action.outputs.report-path }}
+          AI_STATUS: ${{ steps.local-action.outputs.ai-status }}
+        run: |
+          test -s "$REPORT/index.html"
+          test -s "$REPORT/results.sarif"
+          test -s "$REPORT/ai-review.html"
+          test "$AI_STATUS" = preview
+          python -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ["REPORT"]) / "summary.json").read_text())
+          preview = json.loads((Path(os.environ["REPORT"]) / "ai-review.json").read_bytes())
+          assert preview["dry_run"] and preview["entries"] and preview["scan_exit_code"] == result["exit_code"]
+          assert preview["advisory_only"] and not preview["includes_code"]
+          assert result["python_version"] == "3.12.1"
+          changes = result["supply_chain"]
+          assert changes["fail_on"] and changes["coverage"] == "complete_for_inputs"
+          assert not changes["triggered"] and changes["events"] == 0
+          project, = json.loads((Path(os.environ["REPORT"]) / "supply-chain.json").read_bytes())["projects"]
+          assert project["manifest"] == "sample/web/package-lock.json" and project["compared"] == 1
+          sample, = [p for p in result["projects"] if p["manifest"] == "sample/requirements.txt"]
+          assert sample["pin_graph"]["status"] == "resolved" and sample["pin_graph"]["edges"] == 2
+          PY
+
+  mixed_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: .cache/depreach
+          persist-credentials: false
+      - name: Prepare independent Python, Maven, .NET and Bun services and a local OSV snapshot
+        run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py prepare
+      - id: scoped
+        uses: ./.cache/depreach
+        with:
+          scan-directory: service/backend
+          advisories: ${{ runner.temp }}/mixed-osv.json
+          ai-mode: preview
+      - id: locked
+        uses: ./.cache/depreach
+        with:
+          scan-directory: service/orders
+          advisories: ${{ runner.temp }}/mixed-osv.json
+      - id: frontend
+        uses: ./.cache/depreach
+        with:
+          scan-directory: service/frontend
+          advisories: ${{ runner.temp }}/mixed-osv.json
+          ai-mode: preview
+          ai-scope: dependencies
+      - name: Check three scoped reports, anonymized previews and untouched services
+        env:
+          BUN_REPORT: ${{ steps.frontend.outputs.report-path }}
+          BUN_STATUS: ${{ steps.frontend.outputs.exit-code }}
+          BUN_PREVIEW: ${{ steps.frontend.outputs.ai-status }}
+          REPORT: ${{ steps.scoped.outputs.report-path }}
+          STATUS: ${{ steps.scoped.outputs.exit-code }}
+          AI_STATUS: ${{ steps.scoped.outputs.ai-status }}
+          LOCKED_REPORT: ${{ steps.locked.outputs.report-path }}
+          LOCKED_STATUS: ${{ steps.locked.outputs.exit-code }}
+        run: python3 -I -B .cache/depreach/tests/test_mixed_workflow.py verify
+
+  evidence_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: .cache/depreach
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Collect V8 counters from a synthetic module outside the checkout
+        working-directory: .cache/depreach
+        run: |
+          python -m pip install '.[dev,node]'
+          export DEPREACH_COVERAGE_NODE_BINARY="$(command -v node)"
+          python -m tests.evidence_example prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/depreach-reviewed"
+      - id: reviewed
+        uses: ./.cache/depreach
+        with:
+          reviewed-evidence: ${{ runner.temp }}/depreach-reviewed/bundle.json
+          advisories: ${{ runner.temp }}/depreach-reviewed/advisories.json
+          ai-mode: preview
+          ai-scope: reachability
+      - name: Check the recorded count, retained finding and report privacy
+        working-directory: .cache/depreach
+        env:
+          REPORT: ${{ steps.reviewed.outputs.report-path }}
+          STATUS: ${{ steps.reviewed.outputs.exit-code }}
+          AI: ${{ steps.reviewed.outputs.ai-status }}
+        run: |
+          test "$STATUS" = 0
+          test "$AI" = preview
+          python -m tests.evidence_example check "$REPORT" --with-preview
+      - name: Prepare conventional inputs without a descriptor
+        run: |
+          python -I - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          review = Path(os.environ["RUNNER_TEMP"]) / "depreach-reviewed"
+          previous = json.loads((review / "bundle.json").read_bytes())
+          shutil.copyfile(review / previous["coverage"]["report"], review / "coverage.json")
+          review.rename(review.with_name("capture"))
+          PY
+      - id: save-capture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-evidence-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/capture/reviewed.json
+            ${{ runner.temp }}/capture/archives
+            ${{ runner.temp }}/capture/coverage.json
+            ${{ runner.temp }}/capture/installed
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ steps.save-capture.outputs.artifact-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/depreach-reviewed
+      - id: inferred
+        uses: ./.cache/depreach
+        with:
+          reachability-dir: ${{ runner.temp }}/depreach-reviewed
+          advisories: ${{ runner.temp }}/capture/advisories.json
+          ai-mode: preview
+          ai-scope: reachability
+      - name: Compare inferred and declared entry points against real V8 counts
+        working-directory: .cache/depreach
+        env:
+          REPORT: ${{ steps.inferred.outputs.report-path }}
+          BASELINE: ${{ steps.reviewed.outputs.report-path }}
+          AI: ${{ steps.inferred.outputs.ai-status }}
+        run: |
+          test "$AI" = preview
+          python -m tests.evidence_example check "$REPORT" --with-preview
+          cmp "$REPORT/findings.json" "$BASELINE/findings.json"
+          grep -q 'Automatic entry point discovery' "$REPORT/index.html"
+
+  watch_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: distribution
+    runs-on: ubuntu-latest
+    outputs:
+      saved: ${{ steps.repeated.outputs.artifact-id }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require an exact artifact name and prepare the changed local snapshot
+        env:
+          SAMPLE: ${{ needs.distribution.outputs.watch-name }}
+        run: |
+          test -n "$SAMPLE"
+          python3 -I tests/watch_example.py prepare "$RUNNER_TEMP"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.distribution.outputs.watch-name }}
+          path: ${{ runner.temp }}/previous
+      - name: Gate a new advisory and save the updated inventory
+        id: changed
+        uses: ./watch
+        continue-on-error: true
+        with:
+          previous: ${{ runner.temp }}/previous
+          advisories: ${{ runner.temp }}/new.json
+          fail-on-event: new_advisory
+      - name: Verify the expected failure and retained report
+        env:
+          OUTCOME: ${{ steps.changed.outcome }}
+          STATUS: ${{ steps.changed.outputs.exit-code }}
+          REPORT: ${{ steps.changed.outputs.report-path }}
+          EVENTS: ${{ steps.changed.outputs.events }}
+          ARTIFACT: ${{ steps.changed.outputs.artifact-name }}
+          SAVED_ID: ${{ steps.changed.outputs.artifact-id }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$STATUS" = 1
+          test "$EVENTS" = 1
+          test -n "$ARTIFACT"
+          [[ "$SAVED_ID" =~ ^[1-9][0-9]*$ ]]
+          python3 -I tests/watch_example.py check "$REPORT"
+      - name: Restore this upload by ID
+        id: restore
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ steps.changed.outputs.artifact-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/after-change
+      - name: Retry the same ID once in a separate directory
+        id: retry
+        if: steps.restore.outcome == 'failure'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ steps.changed.outputs.artifact-id }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/after-retry
+      - name: Verify the restored report before using it as a baseline
+        id: verified
+        env:
+          FIRST: ${{ steps.restore.outcome }}
+          RETRY: ${{ steps.retry.outcome }}
+          ORIGINAL: ${{ steps.changed.outputs.report-path }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/skipped) restored="$RUNNER_TEMP/after-change" ;;
+            failure/success) restored="$RUNNER_TEMP/after-retry" ;;
+            *) exit 1 ;;
+          esac
+          python3 -I tests/watch_example.py check "$restored"
+          diff --brief --recursive -- "$ORIGINAL" "$restored"
+          echo "path=$restored" >> "$GITHUB_OUTPUT"
+      - name: Repeat from the uploaded report
+        id: repeated
+        uses: ./watch
+        with:
+          previous: ${{ steps.verified.outputs.path }}
+          advisories: ${{ runner.temp }}/new.json
+          fail-on-event: new_advisory
+      - name: Verify no duplicate alert and one open risk
+        env:
+          STATUS: ${{ steps.repeated.outputs.exit-code }}
+          REPORT: ${{ steps.repeated.outputs.report-path }}
+          EVENTS: ${{ steps.repeated.outputs.events }}
+          UNCONFIRMED: ${{ steps.repeated.outputs.unconfirmed }}
+        run: |
+          test "$STATUS" = 0
+          test "$EVENTS" = 0
+          test "$UNCONFIRMED" = 0
+          python3 -I tests/watch_example.py repeat "$REPORT"
+
+  history_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: watch_smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate this run and the exact saved report against GitHub metadata
+        env:
+          DEPREACH_HISTORY_TOKEN: ${{ github.token }}
+          SAVED_ID: ${{ needs.watch_smoke.outputs.saved }}
+        run: python3 -I -S tests/history_example.py
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ needs.watch_smoke.outputs.saved }}
+          merge-multiple: 'true'
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/specific-report
+      - name: Verify the contents of the single selected artifact
+        run: python3 -I -S tests/watch_example.py repeat "$RUNNER_TEMP/specific-report"
+
+  fleet_smoke:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: [action_smoke, distribution]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Only the smoke test needs a checkout to load the local composite action.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reserve the report directory
+        id: reserve
+        env:
+          ARTIFACT: ${{ needs.action_smoke.outputs.artifact }}
+          WATCH: ${{ needs.distribution.outputs.watch-name }}
+        run: |
+          test -n "$ARTIFACT"
+          test -n "$WATCH"
+          reports="$(mktemp -d "$RUNNER_TEMP/depreach-services.XXXXXXXX")"
+          echo "reports=$reports" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.action_smoke.outputs.artifact }}
+          path: ${{ steps.reserve.outputs.reports }}/web
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.distribution.outputs.watch-name }}
+          path: ${{ steps.reserve.outputs.reports }}/api
+      - name: Combine CI and watch reports
+        id: complete
+        uses: ./fleet
+        with:
+          reports: ${{ steps.reserve.outputs.reports }}
+          services: '["api","web"]'
+      - name: Exercise a missing service
+        id: missing
+        uses: ./fleet
+        continue-on-error: true
+        with:
+          reports: ${{ steps.reserve.outputs.reports }}
+          services: '["api","web","worker"]'
+      - name: Check both dashboards and the missing report signal
+        env:
+          COMPLETE: ${{ steps.complete.outputs.report-path }}
+          MISSING: ${{ steps.missing.outputs.report-path }}
+          OUTCOME: ${{ steps.missing.outcome }}
+          STATUS: ${{ steps.missing.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = failure && test "$STATUS" = 4 || exit 1
+          python -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          for key, code in (("COMPLETE", 0), ("MISSING", 4)):
+              folder = Path(os.environ[key])
+              assert {p.name for p in folder.iterdir()} == {"summary.md", "fleet.json", "index.html"}
+              result = json.loads((folder / "fleet.json").read_bytes())
+              services = {s["name"]: s for s in result["services"]}
+              assert result["exit_code"] == code and result["counts"]["available"] == 2, result["counts"]
+              assert services["api"]["source"] == "watch" and services["web"]["source"] == "ci"
+              assert services["web"]["findings"] >= 1
+              if code:
+                  assert services["worker"]["reasons"] == ["missing_service_report"]
+          PY
 
   report_ui:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
       - name: Prepare report fixture
@@ -49,6 +939,10 @@ jobs:
               "severity": "HIGH" if i % 2 else "CRITICAL", "description": "A sample finding",
               "reachability": {"status": state, "reasons": ["fixture_reason"]}}
               for i, state in enumerate(states)]
+          findings[2]["installation_paths"] = [{"component_ref": "npm-instance:node_modules/package2",
+              "status": "resolved", "tree_complete": True, "steps": [
+                  {"name": "package2", "version": "1", "kind": "dependencies",
+                   "to": "node_modules/package2", "alternate_parents": ["<img src=x>"]}]}]
           findings[0]["ai_reviews"] = [{"provider": "preview", "model": "not_called", "status": "preview",
               "evidence_packet": {"evidence": [{"id": "e1", "kind": "source_excerpt", "value": {
                   "symbol": "fixture.function", "relative_path": "fixture.py", "whole_definition": True,
@@ -58,6 +952,7 @@ jobs:
               "binding_resolution_scope": "direct_commonjs_require_identity_only",
               "counts": {"by_status": {"resolved": 3}, "commonjs_bindings": {"verified_commonjs_wrapper": 3}},
               "symbol_summary": {"counts": {"by_status": {"modeled_function_target": 1, "unresolved": 2}},
+                  "entrypoint_summary": {"counts": {"paths": 2}},
                   "application_examples": [{"caller_file": "fixture.js", "caller_line": 1,
                       "target_name": "<script>bad()</script>", "target_file": "dependency.js", "target_line": 2}]}}
           components = [{"name": "package" + str(i), "version": "1", "purl": "pkg:npm/package" + str(i) + "@1"} for i in range(180)]
@@ -69,18 +964,33 @@ jobs:
         run: npm install --prefix reports/report-dom-tools --ignore-scripts --no-audit --no-fund jsdom@26.1.0 d3@7.9.0
       - name: Verify filters and optional graph without network resources
         run: node tests/report_dom_check.cjs reports/ui-fixture/report.html
+      - name: Check the offline CI overview
+        run: |
+          python -m pip install '.[dev]'
+          python tests/test_ci_ui.py reports/ci-report-ui
+          node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
+          python -m tests.test_watch_report reports/watch-ui
+          node tests/watch_dom_check.cjs reports/watch-ui
+          python -m tests.test_fleet_ui reports/fleet-ui
+          node tests/fleet_dom_check.cjs reports/fleet-ui
+          python -m tests.test_risk_html reports/risk-ui
+          node tests/risk_dom_check.cjs reports/risk-ui
+          python -m tests.test_explain_view reports/explain-ui
+          node tests/explain_dom_check.cjs reports/explain-ui
 
   node_resolution:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: ['22', '24']
+        node: ['22', '24.22.3']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
       - run: pip install -e '.[dev,node]'
@@ -90,7 +1000,33 @@ jobs:
           DEPREACH_NODE_ORACLE_REPORT: reports/node-oracle.jsonl
           DEPREACH_NODE_BINDING_ORACLE_REPORT: reports/node-binding-oracle.jsonl
         run: python -m pytest tests/test_node_resolution.py tests/test_node_imports.py tests/test_javascript_bindings.py tests/test_node_symbols.py -q
-      - uses: actions/upload-artifact@v4
+      - name: Compare one V8 function count with an import of the same synthetic package
+        run: |
+          export DEPREACH_COVERAGE_NODE_BINARY="$(command -v node)"
+          test -x "$DEPREACH_COVERAGE_NODE_BINARY"
+          python -m pytest tests/test_node_coverage_smoke.py -q -rs
+      - name: Check test discovery and suite comparison on the pinned Node runtime
+        if: matrix.node == '24.22.3'
+        run: python -m pytest tests/test_check_node.py -q -rs
+      - name: Confirm frozen pnpm installs for two parents of one synthetic package
+        if: matrix.node == '24.22.3'
+        run: |
+          tools="$(mktemp -d "$RUNNER_TEMP/pnpm.XXXXXXXX")"
+          curl --proto '=https' -fsS --max-time 60 --max-filesize 33554432 \
+            https://registry.npmjs.org/pnpm/-/pnpm-11.25.0.tgz -o "$tools/cli.tgz"
+          expected='XN6SW08HX3Jetx+64YpC/+eEUkeJ8ZthxzHLhyHsKKruFg4BqNWvT+2ypCzb8wDv4j2zVrDUoXtNY+EfirfJVg=='
+          test "$(openssl dgst -sha512 -binary "$tools/cli.tgz" | openssl base64 -A)" = "$expected"
+          tar -xzf "$tools/cli.tgz" -C "$tools" --no-same-owner
+          export DEPREACH_PNPM_SMOKE_BINARY="$tools/package/bin/pnpm.mjs"
+          test -f "$DEPREACH_PNPM_SMOKE_BINARY"
+          python -m pytest tests/test_pnpm_fix_smoke.py -q -rs
+          export DEPREACH_PNPM_CLI_TARBALL="$tools/cli.tgz"
+          image=docker.io/library/node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+          docker pull "$image"
+          export DEPREACH_NODE_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "$image")"
+          test -n "$DEPREACH_NODE_SMOKE_IMAGE"
+          python -m pytest tests/test_pnpm_node_smoke.py tests/test_check_pnpm.py -q -rs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: node-resolution-${{ matrix.node }}

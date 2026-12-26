@@ -405,6 +405,22 @@ class ModuleValues:
         mutations.extend(item["value"] for item in self.bindings.values() if item["object_mutated"])
         self.mutations=mutations
 
+    def _instance_field_nodes(self):
+        """A field initializer runs on construction, outside its lexical caller."""
+        stack=[]
+        for node in self.lexical.nodes.values():
+            if node.type not in {"field_definition","public_field_definition"}: continue
+            value=node.child_by_field_name("value")
+            if value is not None and not any(child.type=="static" for child in node.children):
+                stack.append(value)
+        deferred=set()
+        while stack:
+            node=stack.pop()
+            if node.type in FUNCTIONS or node.id in deferred: continue
+            deferred.add(node.id)
+            stack.extend(node.named_children)
+        return deferred
+
     def ir(self):
         for ref in self.facts["imports"]:
             if ref["kind"]=="commonjs_candidate":
@@ -413,10 +429,13 @@ class ModuleValues:
             elif ref["kind"]=="esm" and not ref.get("type_only"):
                 self._module(ref.get("specifier"),"import",ref["start_byte"])
         calls=[]
+        deferred=self._instance_field_nodes() if self.complete else set()
         for call in self.facts["calls"]:
             node=self.lexical.nodes.get((call["start_byte"],call["end_byte"],call["kind"]))
             target=(node.child_by_field_name("function") or node.child_by_field_name("constructor")) if node is not None else None
             calls.append({k:call[k] for k in ("owner","kind","start_byte","end_byte","line","column","target_name")})
+            if node is not None and node.id in deferred:
+                calls[-1]["deferred_class_field"]=True
             value=self.expr(target) if self.complete else unknown("symbol_ir_incomplete_or_limit")
             if target is not None and target.type=="identifier" and self.lexical._name(target)=="require":
                 if self.lexical.commonjs_reference(call,"commonjs")["status"]=="verified_commonjs_wrapper":

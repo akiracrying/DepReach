@@ -1,0 +1,229 @@
+"""Use real offline CI fixtures. The model and the application never run."""
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import shutil
+
+import pytest
+
+from scripts import reach_explain, watch
+from tests.test_ci import read, write
+from tests.test_ci_evidence_bundle import _cli, bundle, offline, project
+from tests.test_ci_explain import snapshot
+
+
+_HASH = "f" * 64
+
+
+def _scan(bundle, monkeypatch, *options, name="report", code=0):
+    out = bundle.root.parent / name
+    status = _cli(monkeypatch, bundle.root, bundle.db, out, *options)
+    assert status == code, read(out / "summary.json")
+    return out
+
+
+def _packet(eco, status, observations):
+    copies = 1 if eco == "pypi" else 2
+    return {"scope": "reviewed_reachability_only", "includes_code": False, "evidence": [
+        {"id": "e1", "kind": "static_review",
+         "value": {"ecosystem": eco, "status": "reviewed_static_path", "paths": copies, "instances": copies}},
+        {"id": "e2", "kind": "test_observation", "value": {"status": status, "observations": observations}},
+        {"id": "e3", "kind": "assessment_limits", "value": {
+            "runtime_proven": False, "build_identity_verified": False, "conditions_evaluated": False,
+            "is_reachable": None}},
+    ]}
+
+
+def _reject(directory, limit=1):
+    with pytest.raises(ValueError, match="^invalid_reachability_evidence$"):
+        reach_explain.packets(directory, limit)
+
+
+def _rewrite(out, summary, rows):
+    # Keep both finding copies and their outer checksum consistent so tests
+    # also exercise checks on the meaning of the recorded evidence.
+    write(out / "project-0001/findings.json", rows)
+    raw = write(out / "findings.json", rows).read_bytes()
+    summary["findings_sha256"] = hashlib.sha256(raw).hexdigest()
+    write(out / "summary.json", summary)
+
+
+@pytest.mark.parametrize("mode", ["positive", "zero", "changed", "static"])
+def test_closed_anonymous_packet_survives_removal_of_the_checkout_and_sources(bundle, monkeypatch, mode):
+    ecosystem = bundle.ecosystem
+    expected, observations = bundle.observed, 1 if ecosystem == "pypi" else 2
+    options = bundle.review + bundle.extra
+    if mode == "static":
+        options = bundle.review
+        expected, observations = "not_provided", None
+    elif mode == "changed":
+        bundle.source.write_bytes(bundle.source.read_bytes() + b"\n")
+        expected, observations = "unknown", None
+    elif mode == "zero":
+        path = Path(bundle.extra[1])
+        report = read(path)
+        if ecosystem == "pypi":
+            record, = report["files"].values()
+            record.update(executed_lines=[1], missing_lines=[2])
+            record["functions"]["run"].update(executed_lines=[], missing_lines=[2])
+        else:
+            for script in report["result"]:
+                for function in script["functions"]:
+                    if function["functionName"] == "run":
+                        function["ranges"][0]["count"] = 0
+                        function["isBlockCoverage"] = False
+        write(path, report)
+        expected, observations = "not_observed", 0
+    out = _scan(bundle, monkeypatch, *options, "--fail-on", "any", code=1)
+    bundle.root.rename(out.parent / "removed-checkout")
+    bundle.config.parent.rename(out.parent / "removed-review")
+    before = snapshot(out)
+    packet = _packet(ecosystem, expected, observations)
+    assert reach_explain.packets(out, 1) == (1, [(1, 1, packet)], Counter())
+    assert snapshot(out) == before
+
+
+def test_no_review_and_no_applicable_advisory_count_as_omissions(bundle, monkeypatch):
+    plain = _scan(bundle, monkeypatch, name="plain")
+    assert reach_explain.packets(plain, 1) == (0, [], Counter(unreviewed_finding=1))
+    db = read(bundle.db)
+    for row in db:
+        row.update(id="TEST-UNRELATED", aliases=[])
+    write(bundle.db, db)
+    unreviewed = _scan(bundle, monkeypatch, *bundle.review, *bundle.extra)
+    assert reach_explain.packets(unreviewed, 1) == (0, [], Counter(unreviewed_finding=1))
+
+
+def test_no_valid_static_path_never_becomes_a_negative_conclusion(project, monkeypatch):
+    out = project.parent / "unknown"
+    assert _cli(monkeypatch, project, project.parent / "db.json", out, "--python-reviewed-targets",
+                str(project.parent / "catalog.json"), "--python-wheel-cache", str(project.parent / "trusted-wheels"),
+                "--python-entrypoint", "app.missing", "--require-complete") == 3
+    packet = _packet("pypi", "not_provided", None)
+    packet["evidence"][0]["value"].update(status="unknown", paths=0)
+    assert reach_explain.packets(out, 1) == (3, [(1, 1, packet)], Counter())
+
+
+def test_index_is_local_to_project_and_limit_does_not_skip_validation(project, monkeypatch):
+    root, out = project.parent / "services", project.parent / "multiple"
+    for directory in ("api", "worker"):
+        shutil.copytree(project, root / directory)
+    assert _cli(monkeypatch, root, project.parent / "db.json", out, "--python-reviewed-targets",
+                str(project.parent / "catalog.json"), "--python-wheel-cache", str(project.parent / "trusted-wheels"),
+                "--python-entrypoint", "app.main") == 0
+    packet = _packet("pypi", "not_provided", None)
+    assert reach_explain.packets(out, 2) == (0, [(1, 1, packet), (2, 1, packet)], Counter())
+    assert reach_explain.packets(out, 1) == (0, [(1, 1, packet)], Counter(limit=1))
+    rows = read(out / "findings.json")
+    rows[-1]["reviewed_static_evidence"]["witnesses"][0]["steps"][-1]["target"]["purl"] = "pkg:pypi/outer@1.0.0"
+    write(out / "project-0002/findings.json", rows[1:])
+    summary = read(out / "summary.json")
+    summary["findings_sha256"] = hashlib.sha256(write(out / "findings.json", rows).read_bytes()).hexdigest()
+    write(out / "summary.json", summary)
+    _reject(out, limit=1)
+
+
+def test_watch_rechecks_and_damaged_or_missing_report_files_never_produce_packets(bundle, monkeypatch):
+    out = _scan(bundle, monkeypatch, *bundle.review)
+    replay = out.parent / "replay"
+    assert watch.main([str(out), "-o", str(replay), "--offline", "--advisories", str(bundle.db)]) == 0
+    _reject(replay)
+    for limit in (True, 0, 51, 1.0):
+        _reject(out, limit)
+    for file in ("findings.json", "project-0001/findings.json", "project-0001/sbom.json",
+                 "project-0001/open-risks.json"):
+        path = out / file
+        raw = path.read_bytes()
+        path.write_bytes(b"[]" if file == "project-0001/findings.json" else raw + b" ")
+        _reject(out)
+        path.write_bytes(raw)
+    path = out / "summary.json"
+    raw = path.read_bytes()
+    path.write_bytes(b'{"findings":1,' + raw.lstrip()[1:])
+    _reject(out)
+    for key in ("findings_sha256", "open_risks_sha256", "sbom_sha256"):
+        summary = json.loads(raw)
+        del (summary if key == "findings_sha256" else summary["projects"][0])[key]
+        write(path, summary)
+        _reject(out)
+    for change in ({"applied": ["modified"]}, {"exit_code": False}, {"errors": [{"kind": "private-input"}]},
+                   {"status": "error", "exit_code": 4}, {"delivery": {}}, {"verification": "failed"}):
+        write(path, {**json.loads(raw), **change})
+        _reject(out)
+
+
+def test_review_and_test_identity_checked_beyond_outer_file_digests(bundle, monkeypatch):
+    out = _scan(bundle, monkeypatch, *bundle.review, *bundle.extra)
+    summary = read(out / "summary.json")
+    service = summary["projects"][0]
+    rows = read(out / "findings.json")
+    row, = rows
+    review, test = row["reviewed_static_evidence"], row["test_evidence"]
+    path = review["witnesses"][-1]
+    final = path["steps"][-1]
+    edits = [
+        (row, "installed_version", "9.0.0"), (row, "component_refs", ["wrong"]),
+        (row["reachability"], "is_reachable", False), (row["reachability"], "status", "reachable"),
+        (review, "status", "unknown"), (review, "runtime_proven", True),
+        (review, "is_reachable", False), (review, "conditions_evaluated", 0),
+        (review, "catalog_sha256", _HASH), (review, "inventory_sha256", _HASH),
+        (review, "input_sha256", _HASH), (review, "witnesses", []),
+        (path, "advisory", "TEST-other"), (path, "entry", "extra"), (path, "component_ref", "wrong"),
+        (path, "purl", "pkg:pypi/other@1.0.0"), (path, "steps", []),
+        (final, "line", True), (final["caller"], "symbol", "private-data"),
+        (final["target"], "module_source_sha256", _HASH), (final["target"], "purl", None),
+        (test, "scope", "other"), (test, "status", "not_observed"), (test, "build_identity_verified", True),
+        (test, "runtime_proven", True), (test, "conditions_evaluated", True), (test, "is_reachable", False),
+        (test, "catalog_sha256", _HASH), (test, "report_sha256", _HASH),
+        (service["static_evidence"], "scope", "other"), (service["static_evidence"], "counts", {}),
+        (service["test_evidence"], "counts", {bundle.observed: True}),
+        (service["test_evidence"], "report_sha256", _HASH), (service["test_evidence"], "status", "incomplete"),
+    ]
+    if bundle.ecosystem == "npm":
+        item = test["instances"][-1]
+        edits += [(test, "instances", [item, item]), (item, "component_ref", row["component_refs"][0]),
+                  (item, "count", True), (item, "count", -1), (item, "count", 0), (item, "count", 1.5),
+                  (item, "start_byte", 0), (item, "qualified_name", "changed"), (item, "source_sha256", _HASH),
+                  (final["target"], "instance_ref", row["component_refs"][0]),
+                  (service["test_evidence"], "target_counts", {"function_count_reported": 2})]
+    else:
+        edits += [(test, "lines_reported", True), (test, "first_line", 1), (test, "wheel_sha256", _HASH),
+                  (test, "qualified_name", "other.run"), (path, "definition_line", 4)]
+    for node, field, value in edits:
+        saved = node[field]
+        node[field] = value
+        _rewrite(out, summary, rows)
+        with pytest.raises(ValueError, match="^invalid_reachability_evidence$"):
+            reach_explain.packets(out, 1)
+        node[field] = saved
+    _rewrite(out, summary, rows)
+    assert len(reach_explain.packets(out, 1)[1]) == 1
+
+
+@pytest.mark.parametrize("bundle", ["npm"], indirect=True)
+def test_v8_observations_capped_and_legacy_pair_of_summary_counters_optional(bundle, monkeypatch):
+    out = _scan(bundle, monkeypatch, *bundle.review, *bundle.extra)
+    summary, rows = read(out / "summary.json"), read(out / "findings.json")
+    rows[0]["test_evidence"]["instances"][-1]["count"] = 50000
+    stats = summary["projects"][0]["test_evidence"]
+    _rewrite(out, summary, rows)
+    expected = (0, [(1, 1, _packet("npm", bundle.observed, 10000))], Counter())
+    assert reach_explain.packets(out, 1) == expected
+    del stats["status"]
+    _rewrite(out, summary, rows)
+    _reject(out)
+    del stats["target_counts"]
+    _rewrite(out, summary, rows)
+    assert reach_explain.packets(out, 1) == expected
+
+
+@pytest.mark.parametrize("bundle", ["npm"], indirect=True)
+def test_two_copies_cannot_claim_different_catalog_identities_for_the_same_symbol(bundle, monkeypatch):
+    out = _scan(bundle, monkeypatch, *bundle.review, *bundle.extra)
+    summary, rows = read(out / "summary.json"), read(out / "findings.json")
+    target = rows[0]["reviewed_static_evidence"]["witnesses"][1]["steps"][-1]["target"]
+    instance = rows[0]["test_evidence"]["instances"][1]
+    target["source_sha256"] = instance["source_sha256"] = _HASH
+    _rewrite(out, summary, rows)
+    _reject(out)

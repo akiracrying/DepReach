@@ -171,6 +171,14 @@ def _process_one_component(comp: Dict) -> List[Dict]:
             "CWE": (cwe_values[0] if cwe_values else None),
             "references": urls
         }
+        # VDB may infer fix_version from a range. Keep it as a lead for
+        # review, never as proof of a published or compatible release.
+        hint, prefix = vuln.get("fix_version"), vuln.get("purl_prefix")
+        if hint and prefix:
+            from scripts.remediation import version_hint
+            candidate = version_hint(purl, prefix, hint)
+            if candidate:
+                v["vdb_fix_versions"] = [candidate]
         out.append(v)
     return out
 
@@ -217,12 +225,11 @@ def check_vulnerabilities_from_sbom(src_dir: str, bom_file: str) -> List[Dict]:
             finding["component_refs"] = sorted(instance_refs.get(purl, ()))
             all_vulns.append(finding)
 
-    seen = set()
-    unique_vulns = []
+    unique_vulns = {}
     for v in all_vulns:
         key = (v["purl"], v["cve"])
-        if key not in seen:
-            seen.add(key)
-            unique_vulns.append(v)
-
-    return unique_vulns
+        retained = unique_vulns.setdefault(key, v)
+        if retained is not v and v.get("vdb_fix_versions"):
+            retained["vdb_fix_versions"] = sorted(set(retained.get("vdb_fix_versions", []))
+                                                  | set(v["vdb_fix_versions"]))
+    return list(unique_vulns.values())

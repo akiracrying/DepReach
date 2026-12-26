@@ -1,6 +1,6 @@
 """Shared, conservative reachability semantics for every output format."""
 
-ANALYZER_VERSION = "python-static-v4.10"
+ANALYZER_VERSION = "python-static-v4.11"
 STATUSES = {"reachable", "no_path_found", "unknown", "unsupported"}
 
 
@@ -48,6 +48,12 @@ def explain_result(report):
     count = len({m["symbol"] for m in report.get("mappings", [])})
     if state == "reachable":
         return "Reference path found to patch-associated code/data" if report.get("target_kind") == "patch_associated_code_or_data" else "Call path found to a patch-associated function"
+    scope = report.get("entrypoints", {})
+    if scope.get("mode") == "selected":
+        if scope.get("reasons"):
+            return "One or more selected entry points could not be resolved"
+        if scope.get("outside_selected_roots_only"):
+            return "A path exists from another project root. No path was confirmed from the selected entry points."
     if state == "unsupported" and report.get("unsupported_changes"):
         kinds = sorted({item["change_kind"] for item in report["unsupported_changes"] if item.get("change_kind")})
         return "Patch changes require an unsupported analysis model: " + ", ".join(kinds)

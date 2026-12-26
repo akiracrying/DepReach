@@ -1,0 +1,126 @@
+"""Verify hash-bound pin changes with our own wheels in a disposable Linux checker."""
+import hashlib
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import ci
+from tests.test_python_checker_smoke import IMAGE_ENV, _fixture, _json, _wheel
+
+
+_SUITE = hashlib.sha256(b'["tests.test_version.HashTest.test_locked_wheel"]').hexdigest()
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _case(tmp_path, *, continued=False, regression=False, paired=False):
+    root, wheels, args = _fixture(tmp_path, "regression" if regression else "passing")
+    releases = tmp_path / "releases.json"
+    records = _json(releases)
+    original, candidate = [r["urls"][0]["digests"]["sha256"] for r in records]
+    assert _sha((wheels / "demo-1.0-py3-none-any.whl").read_bytes()) == original
+    assert _sha((wheels / "demo-1.1-py3-none-any.whl").read_bytes()) == candidate
+    if continued:
+        prefix = b"\xef\xbb\xbf# private-header\r\n"
+        separator = b" \\\r\n    "
+        suffix = b"  # private-inline\r\n"
+        original = original.upper()
+    else:
+        prefix, separator, suffix = b"", b" ", b"\n"
+    if paired:
+        helper = _wheel(wheels, "2.0", name="helper")
+        records.append(helper)
+        releases.write_text(json.dumps(records), encoding="utf-8")
+        checksum = helper["urls"][0]["digests"]["sha256"]
+        suffix += f"helper==2.0 --hash=sha256:{checksum}".encode() + (b"\r\n" if continued else b"\n")
+        (root / "requirements.in").write_bytes(b"demo>=1.0\nhelper==2.0\n")
+
+    def line(version, digest):
+        return prefix + b"demo==" + version + separator + b"--hash=sha256:" + digest.encode() + suffix
+
+    before, after = line(b"1.0", original), line(b"1.1", candidate)
+    pin = root / "requirements.txt"
+    pin.write_bytes(before)
+    # Bind the actual module version to the exact input bytes on each side.
+    # This file is only ever imported by the explicitly provisioned checker.
+    expected = {"1.0": _sha(before), "1.1": _sha(after)}
+    (root / "tests/test_version.py").write_text(f"""import hashlib
+from pathlib import Path
+import unittest
+import demo
+
+class HashTest(unittest.TestCase):
+    def test_locked_wheel(self):
+        raw = (Path(__file__).resolve().parents[1] / "requirements.txt").read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), {expected!r}[demo.__version__])
+        self.assertEqual(demo.answer(), 42)
+""", encoding="utf-8")
+    return SimpleNamespace(root=root, wheels=wheels, args=args, pin=pin, before=before, after=after,
+                           releases=releases, regression=regression)
+
+
+def _state(root):
+    return {path: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+            for path in root.rglob("*") if path.is_file()}
+
+
+def _run(case, *flags, name="report", expected=0):
+    out = case.root.parent / name
+    code = ci.main([*case.args, *flags, "-o", str(out)])
+    summary = _json(out / "summary.json")
+    assert code == summary["exit_code"] == expected and not summary["errors"], summary
+    for path in out.rglob("*"):
+        if path.is_file():
+            contents = path.read_bytes()
+            assert b"private-inline" not in contents and b"private-header" not in contents
+    return out, summary
+
+
+def _verify(case, image):
+    original = _state(case.root)
+    report, summary = _run(case, "--verify-python", "unittest", "--wheelhouse", str(case.wheels),
+                           "--verify-image", image, "--apply", expected=3 if case.regression else 0)
+    checks = _json(report / "verification.json")
+    stage = checks["wheel_preparation"]
+    assert stage["status"] == "prepared" and stage["declared_hashes_verified"] is True
+    assert checks["status"] == summary["verification"]
+    proposal = _json(report / "project-0001/proposal.json")
+    assert proposal["strategy"] == "hashed_python_pins" and proposal["rescan"]["status"] == "passed"
+    assert proposal["before_sha256"] == _sha(case.before) and proposal["after_sha256"] == _sha(case.after)
+    assert proposal["apply_eligible"] is (not case.regression)
+    project = summary["projects"][0]
+    assert project["hash_mode"] == "declared" and proposal["status"] == project["update"]
+    assert proposal["declared_hashes_verified"] == project["declared_hashes_verified"]
+    before, after = checks["before"], checks["after"]
+    assert before["snapshot_sha256"] != after["snapshot_sha256"]
+    assert before["status"] == "passed" and before["tests"] == 1 and before["suite_sha256"] == _SUITE
+    if case.regression:
+        assert project["declared_hashes_verified"] is True
+        assert checks["status"] == "failed" and checks["reasons"] == ["after_failed"]
+        assert after["status"] == "failed" and after["exit_code"] > 0
+        assert not summary["applied"] and _state(case.root) == original
+        return
+    assert after["status"] == "passed" and after["tests"] == 1 and after["suite_sha256"] == _SUITE
+    assert checks["status"] == "passed" and not checks["reasons"]
+    assert project["update"] == "proposed" and project["declared_hashes_verified"] is True
+    assert proposal["verification"] == "verified_wheels" and proposal["project_tests"] == "passed"
+    assert summary["python_checks"] == {"profile": "unittest", "tests": 1, "suite_sha256": _SUITE}
+    assert summary["applied"] == ["requirements.txt"] and case.pin.read_bytes() == case.after
+    unchanged = _state(case.root)
+    del original[case.pin], unchanged[case.pin]
+    assert unchanged == original
+    _, clean = _run(case, "--fail-on", "any", name="rescan")
+    assert clean["findings"] == 0 and not clean["applied"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
+                    reason="requires the explicitly provisioned Linux Docker Python checker")
+@pytest.mark.parametrize("continued,regression", [(False, False), (True, False), (True, True)])
+def test_hash_and_version_are_applied_together_only_after_both_test_runs(tmp_path, continued, regression):
+    case = _case(tmp_path, continued=continued, regression=regression)
+    _verify(case, os.environ[IMAGE_ENV])

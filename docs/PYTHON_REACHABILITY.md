@@ -6,6 +6,139 @@ Given an inventory of exact Python dependency versions and CVE fix references,
 DepReach looks for **possible static calls from first-party code to functions
 associated with those patches**. It does not execute the target application.
 
+### Reviewed Python targets in CI
+
+For exact pins in `requirements.txt` or `requirements-*.txt`, CI can
+show the shortest direct call chain to a previously reviewed function.
+Keep the catalog and wheel directory in a separate trusted location
+outside both checkouts. A catalog maintained by the scanned PR would let
+the PR choose its own evidence.
+
+```bash
+depreach ci app --offline --advisories trusted/osv.json -o reports/python-path \
+  --python-reviewed-targets trusted/reviewed.json \
+  --python-wheel-cache trusted/wheels --python-entrypoint api.handle
+```
+
+The following illustrative catalog uses placeholder hashes. Set the
+wheel digest to the SHA-256 of the entire distribution. Set the module
+digest to the SHA-256 of the exact uncompressed member bytes. Identify
+the first line of the synchronous function definition starting at one.
+Supply every selected pin as a wheel, including intermediate libraries.
+The reference records the source of the review. The scanner never opens it.
+
+```json
+{
+  "schema": 1,
+  "wheels": [{
+    "purl": "pkg:pypi/example@1.2.0",
+    "filename": "example-1.2.0-py3-none-any.whl",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }],
+  "targets": [{
+    "advisory": "TEST-123",
+    "purl": "pkg:pypi/example@1.2.0",
+    "relative_file": "example/core.py",
+    "qualified_name": "example.core.run",
+    "line": 7,
+    "module_source_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reference": "https://example.org/advisories/TEST-123"
+  }]
+}
+```
+
+CI checks the advisory ID or alias, version, wheel identity and bytes,
+module, symbol and line. It parses captured source without importing it,
+installing packages or extracting archives. The supported subset uses
+ordinary synchronous module functions with explicit imports and direct
+calls. Callbacks, class dispatch, generators, decorators, dynamic bindings
+and ambiguous module owners can prevent a match. Pinned files with
+`--hash`, unsupported directives or unresolved requirements are skipped
+for this analysis. Native modules and wheel install hooks are unsupported.
+
+Repeat `--python-entrypoint` up to 32 times. The analysis considers up
+to 16 matching projects per invocation, 64 wheels per project, 32 MiB
+of combined Python source, 2,048 files, 250,000 AST nodes and paths of up
+to 24 calls. The JSON field `reviewed_static_evidence` and the SARIF
+property `reviewedStaticEvidence` retain provenance and limitations.
+The HTML finding shows the entry, intermediate calls and final target.
+A matching path never establishes which wheel was deployed, actual argument
+values, exploit conditions or runtime execution. Missing paths never clear
+a finding or weaken a gate. The source-free `watch` run cannot recompute
+these paths. The review is opt-in and separate from the full analyzer below.
+
+### Compare a reviewed target with test coverage
+
+An existing trusted test job can supply a [coverage.py JSON report](https://coverage.readthedocs.io/en/latest/commands/cmd_json.html)
+and the exact installed source directory from the same run. Include the
+dependency in coverage measurement. Many projects collect only application
+code by default. Keep the report, installed packages, wheel cache and
+catalog outside the checkout. Use an isolated output directory.
+
+```bash
+depreach ci app --offline --advisories trusted/osv.json -o reports/test-lines \
+  --python-reviewed-targets trusted/reviewed.json \
+  --python-wheel-cache trusted/wheels --python-entrypoint api.handle \
+  --python-coverage trusted/coverage.json \
+  --python-coverage-root trusted/site-packages
+```
+
+This mode reads one root `requirements.txt`. Use a separate job for base
+comparisons, running project tests or applying changes. DepReach never
+imports the recorded modules. It reads a format 3 report with function
+regions and matches an exact relative filename such as `example/core.py`
+or the absolute path under the supplied directory on the scanner host.
+Avoid suffix matching or rewriting paths from unrelated builds. Both the
+installed source and the captured wheel member must match the reviewed
+module digest. Use regular files without links. For environments installed
+with hard links, export an independent copy with the same relative layout.
+
+Look for **Test evidence** on the finding, `test_evidence` in the JSON
+or `properties.test_evidence` in SARIF. The project summary records counts
+and the report SHA-256. Test names, raw contexts and absolute paths stay
+out of the results.
+
+| Result | Interpretation |
+| --- | --- |
+| `body_line_reported` | Both the file and function records include a supported line of the function body. The report shows its first line and the number of distinct reported lines. |
+| `not_observed` | The report accounts for the supported body but records no execution of it. Importing the module can execute the definition alone. |
+| `unknown` | Evidence is missing, inconsistent, stale or ambiguous. |
+| `unsupported` | No reviewed mapping or the function falls outside the supported subset. |
+
+This first version accepts one unambiguous target per finding and
+simple top-level synchronous functions with separate executable statements.
+It excludes decorators, nested functions, branches and one-line definitions.
+Limits include 32 MiB for the JSON report, 20,000 file entries, 32 MiB
+of installed source reads, 256 KiB and 16,384 lines per analyzed module,
+and 8 MiB of cumulative function analysis.
+
+The report alone cannot bind the measured execution to a build.
+`build_identity_verified` stays false. Ensure the source snapshot and
+report come from the same trusted run. An unrelated test can call a
+function directly. This observation is independent of the static path
+from `api.handle`. It establishes neither the caller nor the production
+configuration or arguments. Findings, policy and the reachability verdict
+remain unchanged. `watch` rechecks the inventory without this test evidence.
+
+### Select a Python entry point
+
+The full source analyzer on a trusted checkout accepts repeatable exact
+first-party function or method names. Omit the option for the original
+all-functions and module-code analysis.
+
+```bash
+depreach -i app -o report.json --entrypoint api.handle --entrypoint worker.process
+```
+
+The selection models calls starting in those bodies. It does not establish
+framework dispatch, startup side effects or complete application coverage.
+The `entrypoints` field reports the requested symbols, resolved roots,
+rejected names and whether another project root has a path. Missing or
+ambiguous symbols block a negative conclusion. The analyzer can still
+report a positive path from a resolved root. Cached findings include the
+selection in their fingerprint. The graph itself may be shared between
+different selections in one analysis session.
+
 There are three separate questions:
 
 1. Is a known affected package version present in the inventory?

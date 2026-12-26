@@ -1,0 +1,290 @@
+"""Match versioned PURLs against OSV data without executing package managers."""
+from collections import defaultdict
+from datetime import datetime
+import re
+
+from cvss import CVSS2, CVSS3, CVSS4
+from cvss.exceptions import CVSSError
+from packageurl import PackageURL
+from packaging.utils import canonicalize_name
+from packaging.version import Version
+from semver import Version as SemVer
+
+ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
+              "pub": "Pub", "swift": "SwiftURL",
+              "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
+LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def mobile_coordinate(pkg):
+    """Only public Pub coordinates and two-segment GitHub Swift identities."""
+    if (pkg.qualifiers or pkg.subpath or not isinstance(pkg.version, str)
+            or len(pkg.version) > 256 or not pkg.version.isascii() or not pkg.version.isprintable()
+            or not SemVer.is_valid(pkg.version)):
+        return False
+    if pkg.type == "pub":
+        return not pkg.namespace and bool(re.fullmatch(r"[a-z_][a-z0-9_]{0,255}", pkg.name))
+    return bool(pkg.type == "swift" and pkg.namespace
+                and re.fullmatch(r"github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}", pkg.namespace)
+                and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", pkg.name)
+                and not pkg.name.lower().endswith(".git"))
+
+
+def _key(ecosystem, name):
+    if not isinstance(ecosystem, str) or not isinstance(name, str) or not name:
+        raise ValueError("Invalid OSV package")
+    if ecosystem == "PyPI":
+        name = canonicalize_name(name)
+    if ecosystem in {"NuGet", "Packagist"}:
+        name = name.lower()
+    if ecosystem == "SwiftURL" and name.startswith("https://github.com/"):
+        name = name.removesuffix("/").removesuffix(".git")
+    return ecosystem, name
+
+
+def package_key(package):
+    sep = ":" if package.type == "maven" else "/"
+    name = sep.join(filter(None, (package.namespace, package.name)))
+    if package.type == "swift":
+        name = "https://" + name
+    return _key(ECOSYSTEMS[package.type], name)
+
+
+def _severity(record, affected):
+    levels = ["UNKNOWN"]
+    scores = []
+    for row in (record, *affected):
+        level = str(row.get("database_specific", {}).get("severity", "")).upper()
+        level = {"MODERATE": "MEDIUM", "IMPORTANT": "HIGH"}.get(level, level)
+        if level in LEVELS:
+            levels.append(level)
+        for vector in row.get("severity", []):
+            cls = {"CVSS_V2": CVSS2, "CVSS_V3": CVSS3, "CVSS_V4": CVSS4}.get(vector.get("type"))
+            if not cls or not isinstance(vector.get("score"), str):
+                continue
+            try:
+                vector = cls(vector["score"])
+                scores.append(float(vector.scores()[0]))
+                level = vector.severities()[0].upper()
+                if level in LEVELS:
+                    levels.append(level)
+            except (CVSSError, ValueError, TypeError):
+                continue
+    return max(levels, key=LEVELS.index), max(scores, default=None)
+
+
+def _range(interval, ecosystem, version):
+    """Return membership and the upper fix for this specific interval, if any."""
+    kind = interval.get("type")
+    if kind == "ECOSYSTEM" and ecosystem == "PyPI":
+        parse = Version
+    elif kind == "ECOSYSTEM" and ecosystem == "Maven":
+        from scripts.maven_version import key as parse
+    elif kind == "ECOSYSTEM" and ecosystem == "NuGet":
+        from scripts.nuget_version import key as parse
+    elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
+        parse = SemVer.parse
+    else:
+        raise ValueError("Unsupported range ordering")
+    def key(raw):
+        return parse(raw.removeprefix("v") if ecosystem == "Go" else raw)
+
+    target = key(version)
+    events, limits = [], []
+    for item in interval.get("events", []):
+        if not isinstance(item, dict) or len(item) != 1:
+            raise ValueError("Malformed OSV event")
+        op, raw = next(iter(item.items()))
+        if op not in {"introduced", "fixed", "limit", "last_affected"} or not isinstance(raw, str):
+            raise ValueError("Unknown range event")
+        if op == "limit":
+            limits.append(raw == "*" or target < key(raw))
+            continue
+        start = op == "introduced" and raw == "0"
+        events.append(((0,) if start else (1, key(raw)), op, raw))
+    if not events:
+        raise ValueError("Missing range events")
+    inside = matched = False
+    fixes = []
+    for boundary, op, raw in sorted(events):
+        if op == "introduced":
+            if inside:
+                raise ValueError("Ambiguous range")
+            inside = True
+            applicable = boundary <= (1, target)
+        else:
+            if not inside:
+                raise ValueError("Missing start")
+            inside = False
+            if applicable and ((1, target) < boundary or (op == "last_affected" and (1, target) == boundary)):
+                matched = True
+                if op == "fixed":
+                    fixes.append(raw)
+    # A limit constrains membership only after the event structure has been checked.
+    if limits and not any(limits):
+        return False, []
+    return matched or (inside and applicable), fixes
+
+
+def _match(rows, package):
+    ecosystem, _ = package_key(package)
+    version = package.version
+    match, gaps, fixes = False, set(), set()
+    for row in rows:
+        versions = row.get("versions", [])
+        ranges = row.get("ranges", [])
+        if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions) or not isinstance(ranges, list):
+            raise ValueError("Invalid OSV versions or ranges")
+        if not versions and not ranges:
+            gaps.add("osv_affected_versions_missing")
+        for value in versions:
+            if value == version:
+                match = True
+            elif ecosystem == "PyPI":
+                try:
+                    match |= Version(version) == Version(value)
+                except ValueError:
+                    gaps.add("osv_invalid_version")
+            elif ecosystem == "Go":
+                match |= value.removeprefix("v") == version.removeprefix("v")
+            elif ecosystem == "NuGet":
+                from scripts.nuget_version import key as nuget_key
+                try:
+                    match |= nuget_key(version) == nuget_key(value)
+                except ValueError:
+                    gaps.add("osv_invalid_version")
+        for interval in ranges:
+            if not isinstance(interval, dict):
+                raise ValueError("Invalid range")
+            try:
+                applies, candidates = _range(interval, ecosystem, version)
+            except (ValueError, TypeError):
+                # OSV can include release versions alongside a commit range.
+                if interval.get("type") != "GIT" or not versions:
+                    gaps.add("osv_range_unresolved")
+                continue
+            match |= applies
+            fixes.update(candidates)
+    return match, gaps, fixes
+
+
+def _groups(records):
+    """Merge alias chains only for one package at one installed version."""
+    by_id = {}
+    groups = []
+    for record, rows in records:
+        ids = {record["id"], *record.get("aliases", [])}
+        found = {by_id[item] for item in ids if item in by_id}
+        if found:
+            n = min(found)
+            for other in found - {n}:
+                groups[n].extend(groups[other])
+                for old, _ in groups[other]:
+                    for value in (old["id"], *old.get("aliases", [])):
+                        by_id[value] = n
+                groups[other] = []
+        else:
+            n = len(groups)
+            groups.append([])
+        groups[n].append((record, rows))
+        for value in ids:
+            by_id[value] = n
+    return [group for group in groups if group]
+
+
+def _validate_metadata(record):
+    if not isinstance(record.get("database_specific", {}), dict):
+        raise ValueError("Invalid OSV metadata")
+    for field in ("severity", "references"):
+        items = record.get(field, [])
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError("Invalid OSV metadata list")
+    for field in ("summary", "details"):
+        if not isinstance(record.get(field, ""), str):
+            raise ValueError("Invalid OSV description")
+
+
+class OsvIndex:
+    def __init__(self, records):
+        self.by_package = defaultdict(list)
+        self.withdrawn = 0
+        if not isinstance(records, list):
+            raise ValueError("Expected OSV records")
+        for record in records:
+            if (not isinstance(record, dict) or not isinstance(record.get("id"), str)
+                    or not record["id"] or not isinstance(record.get("aliases", []), list)
+                    or not all(isinstance(v, str) and v for v in record.get("aliases", []))):
+                raise ValueError("Malformed OSV identity")
+            _validate_metadata(record)
+            if "withdrawn" in record:
+                withdrawn = record["withdrawn"]
+                if (not isinstance(withdrawn, str)
+                        or datetime.fromisoformat(withdrawn.replace("Z", "+00:00")).tzinfo is None):
+                    raise ValueError("Invalid OSV withdrawal timestamp")
+                self.withdrawn += 1
+                continue
+            per_package = defaultdict(list)
+            if not isinstance(record.get("affected"), list) or not record["affected"]:
+                raise ValueError("Missing OSV affected packages")
+            for affected in record["affected"]:
+                if not isinstance(affected, dict) or not isinstance(affected.get("package"), dict):
+                    raise ValueError("Missing OSV package")
+                _validate_metadata(affected)
+                pkg = affected.get("package", {})
+                per_package[_key(pkg.get("ecosystem"), pkg.get("name"))].append(affected)
+            for key, rows in per_package.items():
+                self.by_package[key].append((record, rows))
+
+    def lookup(self, purl, *, server_matched=False):
+        package = PackageURL.from_string(purl)
+        if package.type not in ECOSYSTEMS or not package.version:
+            return [], ["osv_unsupported_package"]
+        if package.type in {"pub", "swift"} and not mobile_coordinate(package):
+            return [], ["osv_unsupported_package"]
+        records = self.by_package.get(package_key(package), [])
+        findings, issues = [], set()
+        imports = None
+        if package.type == "golang" and records:
+            from scripts.go_osv import ImportScopes
+            imports = ImportScopes(package, package_key(package)[1], _match, server_matched=server_matched)
+        if server_matched and not records:
+            issues.add("osv_package_mismatch")
+        for group in _groups(records):
+            hits = []
+            all_ids, fixes, evidence = set(), set(), []
+            for record, rows in group:
+                all_ids.update([record["id"], *record.get("aliases", [])])
+                applies, gaps, hints = _match(rows, package)
+                if server_matched:
+                    if not applies and not gaps:
+                        issues.add("osv_server_disagreement")
+                    applies = True
+                else:
+                    issues.update(gaps)
+                evidence.append({"id": record["id"], "modified": record.get("modified"),
+                                 "matched": applies, "ranges": [r for row in rows for r in row.get("ranges", [])],
+                                 "versions": [v for row in rows for v in row.get("versions", [])]})
+                if applies:
+                    hits.append((record, rows))
+                    fixes.update(hints)
+            if not hits:
+                continue
+            if len(hits) != len(group):
+                issues.add("osv_alias_disagreement")
+            primary, *aliases = sorted(all_ids, key=lambda x: (not x.startswith("CVE-"), x))
+            severity = [_severity(record, rows) for record, rows in hits]
+            findings.append({
+                "package": package_key(package)[1], "installed_version": package.version,
+                "purl": purl, "source": "osv", "cve": primary, "aliases": aliases,
+                "source_records": evidence, "osv_fix_versions": sorted(fixes),
+                "severity": max((s for s, _ in severity), key=LEVELS.index),
+                "score": max((s for _, s in severity if s is not None), default=None),
+                "description": hits[0][0].get("summary") or hits[0][0].get("details", "")[:1500],
+                "references": sorted({r["url"] for record, _ in hits for r in record.get("references", [])
+                                      if isinstance(r.get("url"), str) and r["url"].startswith("https://")}),
+            })
+            if imports is not None:
+                scope = imports.project(group)
+                if scope is not None:
+                    findings[-1]["go_import_scope"] = scope
+        return sorted(findings, key=lambda f: f["cve"]), sorted(issues)

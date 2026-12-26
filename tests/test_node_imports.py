@@ -196,6 +196,37 @@ def test_symbol_pipeline_adds_candidates_but_preserves_unsupported_sca(tmp_path,
     assert 'JS function target candidates' in (output/'report.html').read_text(encoding='utf-8')
 
 
+def test_entry_file_pipeline_paths_and_reproducibility(tmp_path):
+    app,inventory,sources=fixture(tmp_path,"const dep=require('dep');dep.run();")
+    (app/'unused.cjs').write_text("const dep=require('dep'); function dormant(){dep.run()}",encoding='utf-8')
+    main=audit.audit_node_imports(inventory,sources,tmp_path/'selected',entry_files=['./main.js'])
+    second=audit.audit_node_imports(inventory,sources,tmp_path/'dormant',entry_files=['unused.cjs'])
+    assert main['input_sha256'] != second['input_sha256']
+    summary=main['symbol_summary']
+    assert 'paths' not in summary['entrypoint_summary']
+    assert summary['entrypoint_summary']['counts']['paths']==1
+    assert second['symbol_summary']['entrypoint_summary']['counts']['paths']==0
+    evidence=json.loads(Path(summary['entrypoint_manifest']).read_bytes())
+    assert evidence['input_sha256'] == main['input_sha256']
+    assert evidence['status']=='unsupported' and evidence['is_reachable'] is None
+    target=evidence['paths'][0]['steps'][0]['target']
+    assert target['purl']=='pkg:npm/dep@1.0.0' and target['instance']=='node_modules/dep'
+    assert target['relative_file']=='index.js'
+    missing=audit.audit_node_imports(inventory,sources,tmp_path/'missing',entry_files=['missing.cjs'])
+    assert not missing['entrypoint_analysis_complete']
+    assert missing['symbol_summary']['entrypoint_summary']['reasons']
+
+
+def test_invalid_entry_is_rejected_before_fetching(tmp_path,monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("No network calls for an invalid path")
+    monkeypatch.setattr("requests.Session.request",forbidden)
+    with pytest.raises(SystemExit) as exc:
+        npm_inventory.main(['--input',str(tmp_path),'--output',str(tmp_path/'new'),'--entry-file','../x.cjs'])
+    assert exc.value.code==2
+    assert not (tmp_path/'new').exists()
+
+
 def test_symbol_output_cap_preserves_explicit_omissions(tmp_path,monkeypatch):
     import scripts.node_symbols as symbols
     app,inventory,sources=fixture(tmp_path,"const lib=require('dep');lib.run();lib.run();")

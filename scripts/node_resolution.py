@@ -149,9 +149,9 @@ class NodeResolver:
                         manifests[relative] = value
                     except (ValueError, UnicodeError):
                         errors[relative] = "invalid_package_json"
-        digest = hashlib.sha256()
+        digest = hashlib.sha256(b"node-capture-v2\0")
         for name in sorted(files):
-            digest.update(name.encode() + b"\0" + contents.get(name, b"") + b"\0")
+            digest.update(name.encode() + b"\0" + hashlib.sha256(contents.get(name, b"")).digest())
         return {"files": files, "contents": contents, "manifests": manifests, "errors": errors, "warnings": warnings, "sha256": digest.hexdigest()}
 
     def canonical_instance(self, instance):

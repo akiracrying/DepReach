@@ -3,6 +3,7 @@ import os
 import re
 import html as html_lib
 from collections import defaultdict
+from scripts.npm_paths import instance_ref
 from scripts.reachability_result import reachability_status, reachability_value, explain_result, suggested_next_action
 from urllib.parse import urlparse
 
@@ -62,7 +63,133 @@ def _clean_description(desc: str, max_len: int = 200) -> str:
     return desc
 
 
-def generate_html_report(project_name: str, sbom_file: str, json_report_file: str, html_file: str, *, findings_override=None) -> None:
+def _installation_paths_html(finding):
+    """Render lockfile evidence without turning installation edges into calls."""
+    paths = finding.get("installation_paths")
+    if not paths:
+        return ""
+    sections = []
+    for path in paths:
+        steps = path.get("steps", [])
+        labels = []
+        for step in steps:
+            name, declared = step["name"], step.get("declared_name")
+            alias = f"{declared} → " if declared and declared != name else ""
+            label = f"{alias}{name}@{step.get('version') or '?'}"
+            kind = step["kind"] + (" · optional" if step.get("optional") else "")
+            labels.append(f'<li><b>{html_lib.escape(label)}</b> · {html_lib.escape(kind)}'
+                          f'<br><code>{html_lib.escape(step["to"])}</code>')
+            parents = step.get("alternate_parents") or []
+            if parents:
+                others = ", ".join(parent or "project root" for parent in parents)
+                labels.append(f'<br>Other parents: {html_lib.escape(others)}')
+            labels.append('</li>')
+        details = f'<ol>{"".join(labels)}</ol>' if steps else '<p>Root path unknown</p>'
+        notices = []
+        if not path.get("tree_complete"):
+            notices.append("Partial lockfile graph")
+        if path.get("truncated"):
+            notices.append("Evidence truncated")
+        notices.extend(path.get("reasons", []))
+        if notices:
+            details += '<p>' + html_lib.escape(" · ".join(notices)) + '</p>'
+        ref = html_lib.escape(str(path.get("component_ref") or "Unknown instance"))
+        sections.append(f'<section><code>{ref}</code>{details}</section>')
+    return (f'<details class="installation-paths"><summary>Installation paths · {len(paths)}</summary>'
+            '<p>From project root in the npm lockfile. Runtime calls are evaluated separately.</p>'
+            + "".join(sections) + '</details>')
+
+
+def _reviewed_text(value, limit=512):
+    if not isinstance(value, str):
+        return "unknown"
+    return html_lib.escape(value[:limit] + ("…" if len(value) > limit else ""))
+
+
+def _reviewed_chain(finding, witness):
+    """Render a single recorded path. Never join steps or instances from different witnesses."""
+    if not isinstance(witness, dict):
+        return ""
+    entry, steps, ref = witness.get("entry"), witness.get("steps"), witness.get("component_ref")
+    refs = finding.get("component_refs")
+    if (not isinstance(entry, str) or not entry or not isinstance(steps, list) or not 1 <= len(steps) <= 24
+            or not isinstance(ref, str) or not isinstance(refs, list) or len(refs) > 1024 or ref not in refs
+            or not witness.get("purl") or witness["purl"] != finding.get("purl")):
+        return ""
+    python = finding["reviewed_static_evidence"].get("scope") == "reviewed_python_static_paths"
+    if python and (not ref.startswith("python:") or refs != [ref]
+                   or not isinstance(witness["purl"], str) or not witness["purl"].startswith("pkg:pypi/")):
+        return ""
+    previous = None
+    path = [f'<li>Entry <code>{_reviewed_text(entry)}</code></li>']
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or not isinstance(step.get("target"), dict):
+            return ""
+        target = step["target"]
+        location, module = target.get("instance"), target.get("relative_file")
+        symbol = target.get("symbol") or target.get("qualified_name")
+        final = index == len(steps) - 1
+        if not isinstance(module, str) or not isinstance(symbol, str):
+            return ""
+        if python:
+            caller = step.get("caller")
+            if (not isinstance(caller, dict) or (index and previous != caller)
+                    or (not index and (caller.get("symbol") != entry or caller.get("purl") is not None))
+                    or (final and target.get("purl") != witness["purl"])):
+                return ""
+            previous = target
+            location = target.get("purl")
+            prefix = _reviewed_text(location) + " · " if location else ""
+        else:
+            if not isinstance(location, str):
+                return ""
+            if final and (not location or len(location) > 512 or instance_ref(location) != ref
+                          or target.get("instance_ref") != ref or target.get("purl") != witness["purl"]):
+                return ""
+            prefix = _reviewed_text(location) + "/" if location else ""
+        label = "Reviewed target " if final else ""
+        path.append(f'<li>{label}<code>{prefix}{_reviewed_text(module)}</code> · '
+                    f'<code>{_reviewed_text(symbol, 288)}</code></li>')
+    return (f'<p>{_reviewed_text(witness.get("advisory"), 192)} · <code>{_reviewed_text(ref, 2048)}</code></p>'
+            f'<ol>{"".join(path)}</ol>')
+
+
+def _reviewed_static_html(finding):
+    """Shared by the standalone and CI reports. This is separate from call-analysis verdicts."""
+    evidence = finding.get("reviewed_static_evidence")
+    if not isinstance(evidence, dict):
+        return ""
+    state = evidence.get("status")
+    witnesses = evidence.get("witnesses")
+    chain = ""
+    if state == "reviewed_static_path" and isinstance(witnesses, list) and witnesses:
+        chain = _reviewed_chain(finding, witnesses[0])
+    label = "unsupported" if state == "unsupported" else "unknown"
+    if chain:
+        label = "static path"
+    ecosystem = "Python" if evidence.get("scope") == "reviewed_python_static_paths" else "npm"
+    body = [f'<details class="reviewed-static"><summary>Reviewed {ecosystem} evidence · {label}</summary>',
+            '<p>Runtime reachability and exploit conditions were not assessed.</p>']
+    if chain:
+        body.append(chain)
+        body.append(f'<p>Additional recorded paths · {len(witnesses) - 1}</p>')
+    reasons = evidence.get("reasons")
+    if isinstance(reasons, list) and reasons:
+        notes = " · ".join(_reviewed_text(reason, 128).replace("_", " ") for reason in reasons[:8])
+        body.append(f'<p>Limitations · {notes}{" …" if len(reasons) > 8 else ""}</p>')
+    return "".join(body) + '</details>'
+
+
+def _scan_summary_html(summary):
+    if not summary:
+        return ""
+    from scripts.scan_summary import summary_lines
+    body = "".join(f"<p>{html_lib.escape(line)}</p>" for line in summary_lines(summary))
+    return f'<section class="card" id="scan-coverage"><h2>Scan coverage</h2>{body}</section>'
+
+
+def generate_html_report(project_name: str, sbom_file: str, json_report_file: str, html_file: str, *,
+                         findings_override=None, scan_summary=None) -> None:
     """
     Generate standalone HTML report with dependency bubble graph and vulnerabilities table.
     """
@@ -230,7 +357,11 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
         symbols = module_lookup["symbol_summary"]
         call_counts = symbols.get("counts", {}).get("by_status", {})
         labels = " | ".join(html_lib.escape(str(key) + ": " + str(value)) for key, value in sorted(call_counts.items()))
-        module_lookup_html += '<details class="card"><summary>JS function target candidates | scan-wide analysis</summary><p>' + labels + '</p><p>Stable local/imported values only. These are function targets of call expressions, including calls inside unused functions. Entrypoint paths, receiver/callback flow and vulnerability mapping are pending.</p>'
+        module_lookup_html += '<details class="card"><summary>JS function target candidates | scan-wide analysis</summary><p>' + labels + '</p><p>Stable local and imported values only. These targets include calls inside unused functions. Receiver flow, callbacks and vulnerability mapping remain limited.</p>'
+        entry = module_lookup.get("symbol_summary", {}).get("entrypoint_summary")
+        if entry:
+            count = entry.get("counts", {}).get("paths", 0)
+            module_lookup_html += '<p>Static path candidates from selected entry files · ' + html_lib.escape(str(count)) + '. See symbols/entrypoints.json for scope and limits.</p>'
         omitted_calls = symbols.get("counts", {}).get("omitted_records", 0)
         if omitted_calls:
             module_lookup_html += '<p>' + html_lib.escape(str(omitted_calls)) + ' call records were omitted by output limits; coverage is incomplete. See the symbol summary for reasons.</p>'
@@ -616,6 +747,16 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
     .col-analysis p {{ font-size:12px; margin-top:8px; line-height:1.5; }}
     .col-package small {{ display:block; color:var(--text-muted); margin-top:5px; }}
     .ai-opinion {{ border-left:2px solid var(--accent); padding-left:10px; margin-top:10px; }}
+    #scan-coverage {{ border-left:3px solid var(--accent); overflow-wrap:anywhere; }}
+    #scan-coverage h2 {{ font-size:15px; margin:4px 0 8px; }}
+    #scan-coverage p {{ font-size:13px; margin:5px 0; }}
+    .installation-paths section {{ border-top:1px solid var(--border-subtle); padding:10px 0; overflow-wrap:anywhere; }}
+    .installation-paths ol {{ padding-left:20px; }}
+    .installation-paths li {{ margin:8px 0; }}
+    .installation-paths code {{ color:var(--text-muted); }}
+    .reviewed-static {{ border-left:2px solid var(--accent); margin:10px 0; padding-left:10px; overflow-wrap:anywhere; }}
+    .reviewed-static ol {{ padding-left:20px; }}
+    .reviewed-static li {{ margin:8px 0; }}
     .table-wrapper {{ max-height:none; background:var(--bg-panel); }}
     #vuln-table {{ table-layout:auto; }}
     #vuln-table td {{ vertical-align:top; padding:16px 12px; overflow-wrap:anywhere; }}
@@ -633,15 +774,16 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
           <span>DepReach · Reachability-aware SCA</span>
         </div>
         <h1>Security report for <span style="color: var(--accent)">{project_name}</span></h1>
-        <p>Components: {total_components} · Vulnerabilities: {total_vulns} · Reachable: {total_reachable}</p>
+        <p>Components: {total_components} · Reported findings: {total_vulns} · Reachable: {total_reachable}</p>
       </div>
     </div>
 
     <div class="summary-grid">{summary_cards}</div>
+    {_scan_summary_html(scan_summary)}
     {module_lookup_html}
     <p>Static paths and incomplete analysis are shown separately. Select a count to filter findings.</p>
     <details class="card" id="dependency-map">
-      <summary>Explore dependencies · {total_components} installed components</summary>
+      <summary>Explore dependencies · {total_components} inventory components</summary>
       <div class="package-list">{package_list}</div>
       <h2>Package risk overview</h2>
       <p>Packages are grouped by name and version. Lines connect packages to the project; they do not represent call paths. Hover or focus a node for its label.</p>
@@ -656,14 +798,14 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
           <span class="legend-dot" style="background: var(--warning)"></span> vulnerable (no confirmed path)
         </div>
         <div class="legend-item">
-          <span class="legend-dot" style="background: var(--success)"></span> no known vulnerabilities
+          <span class="legend-dot" style="background: var(--success)"></span> no reported findings
         </div>
         <div class="legend-item">
           <span class="legend-dot" style="background: var(--accent)"></span> project root
         </div>
       </div>
       <label class="graph-filter">
-        <input type="checkbox" id="hide-clean-nodes" checked> Hide packages with no vulnerabilities
+        <input type="checkbox" id="hide-clean-nodes" checked> Hide packages with no reported findings
       </label>
       <p id="graph-note" role="status"></p>
     </details>
@@ -743,9 +885,14 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
         html += f'              <td class="col-package"><span class="pkg-filter" data-package="{pkg_esc}" title="Filter by this package">{pkg_esc}</span><small>{ver}</small></td>\n'
         html += f'<td>{cve}<br/><span class="severity-badge severity-{sev}">{sev}</span> · {html_lib.escape(str(score or "—"))}</td>'
         html += '<td class="col-analysis">'
+        html += _installation_paths_html(v)
         html += f'<span class="reach-pill reach-{reach_status}">{reach_label}</span>'
+        html += _reviewed_static_html(v)
         html += '<p><strong>Next:</strong> ' + html_lib.escape(suggested_next_action(reach)) + '</p>'
-        if isinstance(reach, dict) and (reach.get("reasons") or reach.get("paths")):
+        selected = reach.get("entrypoints", {}) if isinstance(reach, dict) else {}
+        if selected.get("mode") == "selected":
+            html += '<p><strong>Entry points</strong> ' + html_lib.escape(", ".join(selected["requested"])) + '</p>'
+        if isinstance(reach, dict) and (reach.get("reasons") or reach.get("paths") or selected.get("mode") == "selected"):
             html += '<p>' + html_lib.escape(explain_result(reach)) + '</p>'
             details = []
             if v.get("component_refs"):
@@ -1175,13 +1322,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--input", required=True, help="Saved findings JSON")
     parser.add_argument("--sbom", required=True)
+    parser.add_argument("--summary", help="Scan summary for this exact findings file and SBOM")
     parser.add_argument("--output", required=True, help="New HTML file")
     parser.add_argument("--project", default="DepReach")
     args = parser.parse_args(argv)
     output = Path(args.output)
     if output.exists() or not Path(args.input).is_file() or not Path(args.sbom).is_file():
         parser.error("input and SBOM must exist; output must be a new file")
-    generate_html_report(args.project, args.sbom, args.input, args.output)
+    summary = None
+    if args.summary:
+        from scripts.scan_summary import load_summary
+        try:
+            summary = load_summary(args.summary, args.sbom, args.input)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    generate_html_report(args.project, args.sbom, args.input, args.output, scan_summary=summary)
     print(output)
     return 0
 

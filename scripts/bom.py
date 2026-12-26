@@ -84,10 +84,14 @@ def generate_sbom_python(src_dir=".", output_file="sbom.json", *, target_environ
         )
         if os.path.getsize(temporary) == 0:
             return False
+        bom = json.loads(Path(temporary).read_text(encoding="utf-8"))
         if inventory is not None:
             from scripts.inventory import annotate_sbom
-            bom = json.loads(Path(temporary).read_text(encoding="utf-8"))
-            Path(temporary).write_text(json.dumps(annotate_sbom(bom, inventory), indent=2), encoding="utf-8")
+            annotate_sbom(bom, inventory)
+        else:
+            properties = bom.setdefault("metadata", {}).setdefault("properties", [])
+            properties.append({"name": "depreach:inventory-provider", "value": provider})
+        Path(temporary).write_text(json.dumps(bom, indent=2), encoding="utf-8")
         os.replace(temporary, abs_out)
         return True
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:

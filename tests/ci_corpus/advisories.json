@@ -1,0 +1,127 @@
+[
+  {
+    "id": "EVAL-PY",
+    "aliases": [
+      "REF-PY"
+    ],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "case-name"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.2.0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "EVAL-NPM",
+    "aliases": [],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "leaf"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "fixed": "1.1.0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "EVAL-WITHDRAWN",
+    "aliases": [],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "leaf"
+        },
+        "versions": [
+          "1.1.0"
+        ]
+      }
+    ],
+    "withdrawn": "2025-01-01T00:00:00Z"
+  },
+  {
+    "id": "EVAL-PY-GAP",
+    "aliases": [],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "PyPI",
+          "name": "unspecified"
+        },
+        "ranges": [
+          {
+            "type": "GIT",
+            "repo": "https://example.invalid/synthetic.git",
+            "events": [
+              {
+                "introduced": "0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "EVAL-ALIAS",
+    "aliases": [
+      "REF-NPM"
+    ],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "aliasdemo"
+        },
+        "versions": [
+          "1.0.0"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "REF-NPM",
+    "aliases": [
+      "EVAL-ALIAS"
+    ],
+    "affected": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "aliasdemo"
+        },
+        "versions": [
+          "2.0.0"
+        ]
+      }
+    ]
+  }
+]

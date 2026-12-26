@@ -10,7 +10,7 @@ import requests
 from packageurl import PackageURL
 from packaging.utils import canonicalize_name
 
-from scripts.osv import ECOSYSTEMS, OsvIndex, mobile_coordinate, package_key
+from scripts.osv import OsvIndex, package_key, supported_coordinate
 
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -137,8 +137,7 @@ class Advisories:
             return _osv_query(purl)
         from scripts.composition_analysis import _process_one_component
         pkg = PackageURL.from_string(purl)
-        if (pkg.type not in ECOSYSTEMS or not pkg.version
-                or pkg.type in {"pub", "swift"} and not mobile_coordinate(pkg)):
+        if not supported_coordinate(pkg, purl):
             return [], ["vdb_unsupported_package"]
         rows = _process_one_component({"purl": purl, "name": package_key(pkg)[1]})
         return [{**row, "source": "vdb"} for row in rows], []

@@ -11,16 +11,26 @@ from packaging.version import Version
 from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
-              "pub": "Pub", "swift": "SwiftURL",
+              "pub": "Pub", "swift": "SwiftURL", "hex": "Hex",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
 
+def _plain_semver(pkg):
+    return (not pkg.qualifiers and not pkg.subpath and isinstance(pkg.version, str)
+            and len(pkg.version) <= 256 and pkg.version.isascii() and pkg.version.isprintable()
+            and SemVer.is_valid(pkg.version))
+
+
+def hex_coordinate(pkg):
+    """A namespace identifies a private Hex organization. Never project it onto hex.pm."""
+    return (pkg.type == "hex" and not pkg.namespace and _plain_semver(pkg)
+            and bool(re.fullmatch(r"[a-z][a-z0-9_]{0,99}", pkg.name)))
+
+
 def mobile_coordinate(pkg):
     """Only public Pub coordinates and two-segment GitHub Swift identities."""
-    if (pkg.qualifiers or pkg.subpath or not isinstance(pkg.version, str)
-            or len(pkg.version) > 256 or not pkg.version.isascii() or not pkg.version.isprintable()
-            or not SemVer.is_valid(pkg.version)):
+    if not _plain_semver(pkg):
         return False
     if pkg.type == "pub":
         return not pkg.namespace and bool(re.fullmatch(r"[a-z_][a-z0-9_]{0,255}", pkg.name))
@@ -28,6 +38,25 @@ def mobile_coordinate(pkg):
                 and re.fullmatch(r"github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}", pkg.namespace)
                 and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", pkg.name)
                 and not pkg.name.lower().endswith(".git"))
+
+
+def public_hex_purl(pkg, purl, *, component_version=False):
+    """Reject source annotations and path segments erased by PURL normalization."""
+    if not hex_coordinate(pkg):
+        return False
+    base = f"pkg:hex/{pkg.name}"
+    if component_version and purl == base:
+        return True
+    return purl.replace("%2B", "+").replace("%2b", "+") == f"{base}@{pkg.version}"
+
+
+def supported_coordinate(pkg, purl):
+    """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "hex":
+        return public_hex_purl(pkg, purl)
+    if pkg.type in {"pub", "swift"}:
+        return mobile_coordinate(pkg)
+    return pkg.type in ECOSYSTEMS and bool(pkg.version)
 
 
 def _key(ecosystem, name):
@@ -73,6 +102,17 @@ def _severity(record, affected):
     return max(levels, key=LEVELS.index), max(scores, default=None)
 
 
+def _hex_version(raw):
+    """Stay within Elixir 1.20 Version.compare limits for ECOSYSTEM events."""
+    if not isinstance(raw, str) or len(raw) > 256 or not raw.isascii() or not raw.isprintable():
+        raise ValueError("Invalid Hex version")
+    parsed = SemVer.parse(raw)
+    if (max(parsed.major, parsed.minor, parsed.patch) >= 10**14
+            or any(part.isdigit() and len(part) > 14 for part in (parsed.prerelease or "").split("."))):
+        raise ValueError("Hex version outside supported numeric bounds")
+    return parsed
+
+
 def _range(interval, ecosystem, version):
     """Return membership and the upper fix for this specific interval, if any."""
     kind = interval.get("type")
@@ -82,6 +122,8 @@ def _range(interval, ecosystem, version):
         from scripts.maven_version import key as parse
     elif kind == "ECOSYSTEM" and ecosystem == "NuGet":
         from scripts.nuget_version import key as parse
+    elif kind == "ECOSYSTEM" and ecosystem == "Hex":
+        parse = _hex_version
     elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
         parse = SemVer.parse
     else:
@@ -237,9 +279,7 @@ class OsvIndex:
 
     def lookup(self, purl, *, server_matched=False):
         package = PackageURL.from_string(purl)
-        if package.type not in ECOSYSTEMS or not package.version:
-            return [], ["osv_unsupported_package"]
-        if package.type in {"pub", "swift"} and not mobile_coordinate(package):
+        if not supported_coordinate(package, purl):
             return [], ["osv_unsupported_package"]
         records = self.by_package.get(package_key(package), [])
         findings, issues = [], set()

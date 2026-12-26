@@ -24,7 +24,7 @@ MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock", "bun.lock"}, 
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
              "go.sum": {"go.mod"},
              "bun.lockb": set(),
-             "mix.lock": set(), "pubspec.yaml": {"pubspec.lock"}, "Package.swift": {"Package.resolved"}}
+             "mix.exs": {"mix.lock"}, "pubspec.yaml": {"pubspec.lock"}, "Package.swift": {"Package.resolved"}}
 MAX_FILES = 250000
 MAX_INPUTS = 500
 MAX_DEPTH = 48
@@ -138,6 +138,14 @@ class DependencyPaths:
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
+        if provider == "hex":
+            # Mix locks identify package parents but never the application's direct dependencies.
+            for parent, children in edges.items():
+                if parent in self.components:
+                    for child in children:
+                        if child != parent and child in self.components:
+                            self.parents[child].add(parent)
+            return
         pending = deque([self.root])
         while pending:
             parent = pending.popleft()
@@ -163,6 +171,12 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
+            if self.provider == "hex" and ref in self.parents:
+                parents = sorted(self.parents[ref])
+                result["locked_parents"] = [
+                    {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]
+                ]
+                result["omitted_locked_parents"] = max(0, len(parents) - 8)
             return result
         steps = []
         while ref != self.root:

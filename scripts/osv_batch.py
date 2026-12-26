@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from packageurl import PackageURL
 
-from scripts.osv import ECOSYSTEMS, OsvIndex, mobile_coordinate, package_key
+from scripts.osv import OsvIndex, package_key, supported_coordinate
 
 QUERY_URL = "https://api.osv.dev/v1/querybatch"
 DETAIL_URL = "https://api.osv.dev/v1/vulns/"
@@ -38,9 +38,7 @@ def query_key(purl):
     """Send only package identity. SwiftURL uses a canonical GitHub repository name."""
     try:
         pkg = PackageURL.from_string(purl)
-        if pkg.type not in ECOSYSTEMS or not pkg.version or not _VERSION.fullmatch(pkg.version):
-            return None
-        if pkg.type in {"pub", "swift"} and not mobile_coordinate(pkg):
+        if not supported_coordinate(pkg, purl) or not _VERSION.fullmatch(pkg.version):
             return None
         ecosystem, name = package_key(pkg)
     except _BAD_DATA:

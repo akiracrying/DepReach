@@ -18,6 +18,7 @@ EXCLUDED = frozenset({".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox", "_
 PYTHON = {"uv.lock", "poetry.lock", "Pipfile.lock"}
 NPM = {"npm-shrinkwrap.json", "package-lock.json"}
 MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock", "bun.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
+             "conanfile.py": {"conan.lock"}, "conanfile.txt": {"conan.lock"},
              "requirements.in": {"requirements.txt"},
              "Cargo.toml": {"Cargo.lock"}, "Pipfile": {"Pipfile.lock"},
              "composer.json": {"composer.lock"}, "Gemfile": {"Gemfile.lock"},
@@ -55,6 +56,8 @@ def _entry_present(path):
 
 
 def _reader(name):
+    if name == "conan.lock":
+        return "conan"
     if name == "pip-inspect.json":
         return "environment"
     if name in {"pom.xml", "packages.config"} or name.endswith((".csproj", ".fsproj", ".vbproj")):
@@ -74,7 +77,7 @@ def _reader(name):
     return None
 
 
-def discover(root: Path, *, skip=()):
+def discover(root: Path, *, skip=(), conan=False):
     inputs, gaps = [], []
     check_path(root)
     if not root.is_dir():
@@ -115,7 +118,9 @@ def discover(root: Path, *, skip=()):
             path = parent / name
             if name == "package-lock.json" and "npm-shrinkwrap.json" in files:
                 continue
-            if name in MANIFESTS and not MANIFESTS[name].intersection(files):
+            if name == "conan.lock" and not conan:
+                gap(path, "conan_approved_graph_required")
+            elif name in MANIFESTS and not MANIFESTS[name].intersection(files):
                 if name == "pyproject.toml" and tool_configuration_only(path):
                     continue
                 gap(path, "unsupported_or_missing_lock")
@@ -159,6 +164,9 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "conan" and ref in self.components:
+            result["conan"] = {p["name"].removeprefix("depreach:"): p["value"]
+                               for p in self.components[ref]["properties"]}
         if self.provider in ("maven-tree", "maven-repository", "nuget-assets") and ref in self.components:
             props = {p["name"]: p["value"] for p in self.components[ref].get("properties", [])}
             if self.provider == "nuget-assets":
@@ -187,6 +195,8 @@ class DependencyPaths:
             alternatives = sorted(self.parents[ref] - {parent})
             step = {"from": parent, "to": ref, "purl": self.components[ref]["purl"],
                     "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)}
+            if self.provider == "conan":
+                step["context"] = self.components[ref]["properties"][0]["value"]
             if self.provider in ("maven-tree", "maven-repository"):
                 fields = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
                 step.update(scope=fields["depreach:scope"], optional=fields["depreach:optional"])

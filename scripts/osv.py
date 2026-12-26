@@ -11,7 +11,7 @@ from packaging.version import Version
 from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
-              "pub": "Pub", "swift": "SwiftURL", "hex": "Hex",
+              "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
@@ -26,6 +26,20 @@ def hex_coordinate(pkg):
     """A namespace identifies a private Hex organization. Never project it onto hex.pm."""
     return (pkg.type == "hex" and not pkg.namespace and _plain_semver(pkg)
             and bool(re.fullmatch(r"[a-z][a-z0-9_]{0,99}", pkg.name)))
+
+
+def conan_coordinate(pkg):
+    """Only unscoped name/version identities are eligible for ConanCenter matching."""
+    return (pkg.type == "conan" and not pkg.namespace and not pkg.qualifiers and not pkg.subpath
+            and isinstance(pkg.version, str) and bool(re.fullmatch(r"[0-9][A-Za-z0-9_.+-]{0,99}", pkg.version))
+            and bool(re.fullmatch(r"[a-z0-9][a-z0-9_+.-]{0,99}", pkg.name))
+            and all(".." not in field and not field.endswith(".") for field in (pkg.name, pkg.version)))
+
+
+def public_conan_purl(pkg, purl):
+    """Do not collapse a user, channel, revision or other annotations into a public lookup."""
+    return (conan_coordinate(pkg)
+            and purl.replace("%2B", "+").replace("%2b", "+") == f"pkg:conan/{pkg.name}@{pkg.version}")
 
 
 def mobile_coordinate(pkg):
@@ -52,6 +66,8 @@ def public_hex_purl(pkg, purl, *, component_version=False):
 
 def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "conan":
+        return public_conan_purl(pkg, purl)
     if pkg.type == "hex":
         return public_hex_purl(pkg, purl)
     if pkg.type in {"pub", "swift"}:
@@ -129,6 +145,8 @@ def _range(interval, ecosystem, version):
     else:
         raise ValueError("Unsupported range ordering")
     def key(raw):
+        if ecosystem == "ConanCenter" and len(raw) > 100:
+            raise ValueError("Conan version outside supported bounds")
         return parse(raw.removeprefix("v") if ecosystem == "Go" else raw)
 
     target = key(version)
@@ -296,6 +314,9 @@ class OsvIndex:
                 all_ids.update([record["id"], *record.get("aliases", [])])
                 applies, gaps, hints = _match(rows, package)
                 if server_matched:
+                    if package.type == "conan":
+                        # Keep the server finding, but disclose unverified Conan-specific ordering.
+                        issues.update(gaps)
                     if not applies and not gaps:
                         issues.add("osv_server_disagreement")
                     applies = True

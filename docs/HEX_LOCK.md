@@ -17,6 +17,9 @@ Open `index.html` and expand a finding to see the recorded parents. Each item in
 
 A lock does not establish which dependencies the application selected directly. Root paths stay `unknown` and code reachability stays `unsupported` with `is_reachable: null`. Coverage stays partial when there are public packages. `--require-complete` therefore blocks on coverage gaps. `--omit-dev` cannot separate environments in this format.
 
+For `rebar.lock`, use the [Rebar3 reader](REBAR_LOCK.md). A Rebar3
+package entry needs separate public registry approval.
+
 ## Supported inputs
 
 - A literal map with quoted or plain application keys and [Hex tuples](https://github.com/hexpm/hex/blob/main/lib/hex/utils.ex) of seven or eight fields. Packages need an explicit `hexpm` repository, valid checksum shapes and exact semantic versions. DepReach does not authenticate the lock or compare hashes against downloaded archives.

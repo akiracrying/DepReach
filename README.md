@@ -91,6 +91,8 @@ from a trusted build in the scan directory. Follow the dependency path to
 the affected version and see its Maven scope or .NET target.
 For Gradle, [trace the selected runtime classpath](docs/GRADLE_BUILD.md)
 and distinguish transitive version changes from test-only dependencies.
+Use the [Gradle JVM review](docs/JVM_CALLS.md#use-a-gradle-runtime-classpath)
+to check an exact method on the approved JARs in classpath order.
 With a selected classpath, [trace Java, Kotlin and Scala bytecode](docs/JVM_CALLS.md)
 to a reviewed method descriptor. Inspect synthetic methods, bridges and
 default argument helpers alongside overloads and unresolved dispatch.

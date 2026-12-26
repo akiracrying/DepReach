@@ -112,3 +112,12 @@ artifacts leave explicit gaps. A missing JAR digest cannot establish binary
 identity. A selected package alone gives no call or runtime verdict.
 Use a fresh export after any change. An inventory-only recheck drops this
 build evidence.
+
+## Review a method in a selected JAR
+
+For a complete runtime export with a unique digest per JAR, add
+`--jvm-jars` and `--jvm-reviewed-targets` together. Follow the
+[Gradle method review](JVM_CALLS.md#use-a-gradle-runtime-classpath) to
+bind the classpath order and the full method descriptor. The runtime
+component reference must agree in both the package path and the call path.
+A test-only copy cannot supply the call target.

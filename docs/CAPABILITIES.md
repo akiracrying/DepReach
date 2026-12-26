@@ -26,7 +26,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | bun | [JavaScript with Bun](CI.md) · `bun.lock` | Text lock v1 with separate registry copies and recorded parent paths | Unavailable | Unavailable |
 | gomod | [Go module declarations](AUTOFIX.md) · `go.mod` | Direct requirements and recorded indirect versions | Unavailable | One eligible requirement with go.sum and approved module data |
 | maven | [Maven declarations](AUTOFIX.md) · `pom.xml` | Direct dependencies, simple local properties and managed versions | Unavailable | Single patch update in a supported JAR tree with a trusted local Maven repository |
-| gradle | [Gradle](GRADLE_BUILD.md) · `gradle.lockfile` | Locked Maven coordinates by configuration and optional approved runtimeClasspath paths | Unavailable | Unavailable |
+| gradle | [JVM with Gradle](GRADLE_BUILD.md) · `gradle.lockfile` | Locked Maven coordinates by configuration and optional approved runtimeClasspath paths | Selected JVM main to reviewed methods in the ordered Gradle runtime classpath | Unavailable |
 | nuget | [NuGet lock](AUTOFIX.md) · `packages.lock.json` | Direct and transitive lock edges by target | Unavailable | One .NET 8 C# patch update with a v1 lock and trusted local NuGet feed |
 | msbuild | [NuGet project references](CI.md) · `*.csproj`, `*.fsproj`, `*.vbproj` | Unconditional direct PackageReference entries with exact bracketed versions | Unavailable | Unavailable |
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
@@ -70,7 +70,7 @@ Review options · `--go-calls` `--go-reviewed-targets`
 
 Java 8 to 21 target and approved classpath JARs
 
-Reflection and unresolved dispatch can leave gaps. A Gradle lock cannot select this classpath.
+Reflection and unresolved dispatch can leave gaps. Gradle uses its own approved classpath export.
 
 Review options · `--jvm-jars` `--jvm-reviewed-targets`
 
@@ -168,9 +168,11 @@ Parent inheritance, imported BOMs and mediation can change the selected versions
 
 ### gradle
 
-Optional --gradle-graph and --gradle-build for a trusted Gradle 9.3.1 export
+Gradle 9.3.1 export, build receipt, exact JARs and schema 2 JVM catalog
 
-A lock alone cannot establish parents. Runtime selection does not prove a call.
+A lock alone cannot establish parents. Gaps or changed JARs prevent method review.
+
+Review options · `--gradle-graph` `--gradle-build` `--jvm-jars` `--jvm-reviewed-targets`
 
 ### nuget
 

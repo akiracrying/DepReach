@@ -200,7 +200,10 @@ class _Body:
     def _bind(self, node, bindings):
         pattern = node.child_by_field_name("pattern")
         if pattern and pattern.type == "identifier":
-            bindings[_name(pattern)] = None
+            # An empty path marks a local scalar. It still shadows imports.
+            value = node.child_by_field_name("value")
+            scalar = value and (value.type.endswith("_literal") or value.type == "unit_expression")
+            bindings[_name(pattern)] = () if scalar else None
             return True
         return pattern is not None and pattern.type == "_"
 
@@ -288,8 +291,12 @@ class _Body:
             # A bare path can construct a unit struct, whose Drop impl may
             # call a target without an explicit call expression here.
             path = _path(node)
+            if path and len(path) == 1 and bindings.get(path[0]) == ():
+                return True
             if not path or _resolve(self.scope, path, bindings) not in self.functions:
                 self.gaps.add("rust_implicit_value")
+                # Its destructor can also prevent the next call from running.
+                return False
             return True
         if kind == "unit_expression" or kind.endswith("_literal"):
             return True

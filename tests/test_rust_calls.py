@@ -170,6 +170,27 @@ def test_unit_struct_could_have_an_implicit_drop_call(value):
     assert _TARGET not in reached and "rust_implicit_value" in gaps
 
 
+@pytest.mark.parametrize("before", ["let _ = old::Trigger;", "{ let _value = old::Trigger; }",
+                                     "consume(old::Trigger);"])
+def test_implicit_drop_might_not_return_before_a_later_call(before):
+    graph = _app("fn main() { " + before + " old::decode(); } fn consume(_: old::Trigger) {}",
+                 leaf="pub struct Trigger; impl Drop for Trigger { fn drop(&mut self) { loop {} } }"
+                      "pub fn decode() {}")
+    reached, gaps = _reachable(graph)
+    assert _TARGET not in reached and "rust_implicit_value" in gaps
+
+
+def test_function_item_does_not_prevent_later_calls():
+    reached, gaps = _reachable(_app("fn main() { let _ = old::skip; old::decode(); }"))
+    assert _TARGET in reached and not gaps
+
+
+def test_local_scalar_argument_is_distinct_from_a_unit_constructor():
+    graph = _app("fn main() { let x = 1; old::decode(x); }", leaf="pub fn decode(_: i32) {}")
+    reached, gaps = _reachable(graph)
+    assert _TARGET in reached and not gaps
+
+
 @pytest.mark.parametrize("source", [
     "fn main() { old::de\u0301code(); }",
     "fn main() {} fn de\u0301code() {}",

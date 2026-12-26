@@ -24,6 +24,7 @@ BUILTINS = set("_http_agent _http_client _http_common _http_incoming _http_outgo
 PREFIX_ONLY_BUILTINS = {"sea", "sqlite", "test", "test/reporters"}
 UNDEFINED = object()
 CAPTURE_EXTENSIONS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".json"}
+TYPESCRIPT_EXTENSIONS = {".ts", ".tsx", ".mts", ".cts"}
 
 
 class ResolutionError(ValueError):
@@ -47,7 +48,10 @@ def _target_segments(value):
 
 
 class NodeResolver:
-    def __init__(self, inventory, source_context, *, conditions=()):
+    def __init__(self, inventory, source_context, *, conditions=(), typescript=None):
+        if typescript not in (None, "node24-strip"):
+            raise ValueError("Unsupported TypeScript profile")
+        self.typescript = typescript
         self.inventory = inventory
         self.target_os = inventory.get("selection", {}).get("target_os") or sys.platform
         if (source_context.get("inventory_sha256") is not None
@@ -70,6 +74,8 @@ class NodeResolver:
         self.instances[""] = {"location": "", "source_location": "", "name": inventory.get("project_name"), "purl": None}
         self.roots = {"": str(Path(inventory["root"]).resolve())}
         self.roots.update({s["location"]: str(Path(s["source"]).resolve()) for s in source_context["sources"]})
+        if typescript and any(key and root == self.roots[""] for key, root in self.roots.items()):
+            raise ValueError("Ambiguous TypeScript application root")
         if any(not isinstance(c, str) or not c or c.startswith(".") or "," in c for c in conditions):
             raise ValueError("Invalid Node condition")
         self.conditions = {"node", "node-addons", "module-sync", *conditions}
@@ -193,6 +199,24 @@ class NodeResolver:
                 return name, self._manifest(name)
         return None, {}
 
+    def _typescript_format(self, instance, relative, template, scope, package):
+        # Node strips types in first-party files only. A .ts file without
+        # an explicit package type may need runtime syntax detection.
+        path = PurePosixPath(relative)
+        if (instance or "node_modules" in {part.lower() for part in path.parts}
+                or relative.lower().endswith((".d.ts", ".d.mts", ".d.cts"))):
+            return None
+        if path.suffix == ".mts":
+            return "esm"
+        if path.suffix == ".cts":
+            return "commonjs"
+        if path.suffix == ".ts" and scope is not None:
+            if "type" in template["warnings"].get(posixpath.join(scope, "package.json"), ()):
+                return None
+            kind = package.get("type")
+            return "esm" if kind == "module" else "commonjs" if kind == "commonjs" else None
+        return None
+
     def _file(self, candidate):
         physical = self._physical(candidate)
         if not physical:
@@ -203,8 +227,10 @@ class NodeResolver:
         known_formats = {".mjs": "esm", ".cjs": "commonjs", ".json": "json_data", ".node": "native_addon"}
         if suffix in known_formats:
             format_name = known_formats[suffix]
-        elif suffix in {".ts", ".tsx", ".mts", ".cts"}:
+        elif suffix in TYPESCRIPT_EXTENSIONS:
             format_name = "typescript_requires_runtime_profile"
+            if self.typescript:
+                format_name = self._typescript_format(instance, relative, template, scope, package) or format_name
         elif suffix in {".js", ""}:
             kind = package.get("type")
             format_name = "esm" if kind == "module" else "commonjs" if kind == "commonjs" else "javascript_auto"
@@ -395,7 +421,7 @@ class NodeResolver:
 
     def resolve(self, instance, relative_file, specifier, *, mode="require"):
         evidence = {"importer_instance": instance, "importer_file": relative_file, "specifier": specifier, "mode": mode,
-                    "profile": "node22_24_default", "target_os": self.target_os, "conditions": sorted(self.conditions | {mode}),
+                    "profile": self.typescript or "node22_24_default", "target_os": self.target_os, "conditions": sorted(self.conditions | {mode}),
                     "resolution_is_invocation": False}
         try:
             if mode not in {"require", "import"}:
@@ -406,6 +432,9 @@ class NodeResolver:
             importer = _normalize(posixpath.join(instance, relative_file))
             if self._physical(importer) is None:
                 raise ResolutionError("importer_not_in_captured_tree")
-            return {**evidence, **self._resolve(importer, specifier, mode, self.conditions | {mode}, ())}
+            result = self._resolve(importer, specifier, mode, self.conditions | {mode}, ())
+            if self.typescript and result.get("module_format") == "requires_loader_format_check":
+                raise ResolutionError("requires_loader_format_check", "unsupported")
+            return {**evidence, **result}
         except ResolutionError as exc:
             return {**evidence, "status": exc.status, "reason": exc.reason}

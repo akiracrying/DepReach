@@ -151,6 +151,7 @@ _RUNTIME_FILES = {
     "scripts/node_coverage.py", "scripts/node_test_evidence.py", "scripts/node_evidence.py",
     "scripts/node_entrypoints.py", "scripts/node_imports.py", "scripts/node_resolution.py",
     "scripts/node_symbols.py", "scripts/javascript_syntax.py", "scripts/javascript_bindings.py",
+    "scripts/typescript_strip.py",
     "scripts/javascript_values.py", "scripts/npm_inventory.py", "scripts/npm_constraints.py",
     "scripts/npm_paths.py", "scripts/npm_sources.py", "scripts/source_store.py",
     "scripts/node_reviewed.py", "scripts/npm_cli.cjs",

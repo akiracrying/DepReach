@@ -180,18 +180,20 @@ def test_offline_forwarding_immutable_path_and_exit_code(launcher, bundle):
     assert args[args.index("--python") + 1] == "3.11"
 
 
-@pytest.mark.parametrize("flag", [
-    ["--npm-reviewed-targets", "trusted targets.json"], ["--npm-reviewed-targets=trusted.json"]
-])
-def test_reviewed_node_targets_request_parsers_from_the_bundled_wheel(launcher, bundle, flag):
+@pytest.mark.parametrize("language,extra", [("npm", "node"), ("rust", "rust")])
+@pytest.mark.parametrize("joined", [False, True])
+def test_reviewed_targets_request_parsers_from_the_bundled_wheel(launcher, bundle, language, extra, joined):
     from urllib.parse import unquote, urlsplit
+
+    option = f"--{language}-reviewed-targets"
+    flag = [option + "=trusted.json"] if joined else [option, "trusted targets.json"]
 
     run, _ = launcher
     directory, _ = bundle
     result = run("ci", "--offline", *flag)
     assert result.returncode == 37 and result.stderr == ""
     args = json.loads(result.stdout)["args"]
-    prefix = "depreach[node] @ "
+    prefix = f"depreach[{extra}] @ "
     requirement = args[args.index("--from") + 1]
     assert requirement.startswith(prefix)
     parsed = urlsplit(requirement[len(prefix):])

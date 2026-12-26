@@ -160,6 +160,7 @@ def test_stale_bytecode_and_shadow_package_cannot_replace_the_checked_modules(in
 @pytest.mark.parametrize("name", [
     "depreach.py", "scripts/__init__.py", "scripts/ci.py", "scripts/ai_review.py",
     "scripts/checked_go.py", "scripts/check_go.go", "scripts/go_calls.go",
+    "scripts/il_capture.cs", "scripts/il_capture.csproj.in",
     "scripts/vulnerability_models.json", "scripts/check_node.cjs", "scripts/npm_cli.cjs", artifacts.INFO + "METADATA",
 ])
 def test_installed_bytes_match_even_for_unimported_runtime_files(installed, name):
@@ -173,7 +174,8 @@ def test_installed_bytes_match_even_for_unimported_runtime_files(installed, name
     assert json.loads(installed.calls.read_text(encoding="utf-8")) == str(installed.python)
 
 
-@pytest.mark.parametrize("filename", ["check_node.cjs", "check_go.go", "go_calls.go"])
+@pytest.mark.parametrize("filename", ["check_node.cjs", "check_go.go", "go_calls.go",
+                                      "il_capture.cs", "il_capture.csproj.in"])
 def test_missing_installed_resource_fails_before_main(installed, filename):
     (installed.site / "scripts" / filename).rename(installed.prefix / "removed")
     result = installed.run("demo")

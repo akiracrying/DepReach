@@ -43,8 +43,8 @@ class Inputs:
         self.states[path] = before
         return raw, hashlib.sha256(raw).hexdigest()
 
-    def document(self, path, limit=16 * 1024 * 1024):
-        raw, digest = self.capture(path, limit)
+    def document(self, path, limit=16 * 1024 * 1024, *, inventory=False):
+        raw, digest = self.capture(path, limit, inventory=inventory)
         require(raw.count(b"[") + raw.count(b"{") <= 300_000 and raw.count(b",") <= 1_000_000)
         try:
             data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
@@ -93,6 +93,17 @@ def trace(previous, target):
         steps.append((node, site))
         node, site = previous[node]
     return reversed(steps)
+
+
+def match(row, targets, used):
+    """Prevent aliases from silently pooling distinct reviews or findings."""
+    keys = {(row["purl"], value) for value in {row["cve"], *row.get("aliases", [])}}
+    matches = keys.intersection(targets)
+    if not matches:
+        return None
+    require(len(matches) == 1 and not used.intersection(matches))
+    used.update(matches)
+    return matches.pop()
 
 
 def evidence(witnesses, reasons, *, reviewed):

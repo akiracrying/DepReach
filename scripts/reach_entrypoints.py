@@ -21,6 +21,8 @@ _MAX_CONFIG = 256 * 1024
 _COMMAND = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", re.I)
 _NODE_DEFAULTS = ("index.js", "main.js", "main.cjs", "main.mjs")
+_TYPED_DEFAULTS = tuple(f"{base}.{ext}" for base in ("index", "main")
+                        for ext in ("ts", "cts", "mts", "js", "cjs", "mjs"))
 _PY_DEFAULTS = ("main.py", "app.py", "src/main.py", "src/app.py")
 
 
@@ -77,7 +79,27 @@ def _one(mapping):
     return value
 
 
-def _npm(root):
+def _typed_entry(root, name, package):
+    from scripts.node_reviewed import typescript_entry
+
+    if not typescript_entry(name):
+        raise _Rejected("entrypoint_unsupported")
+    if not name.endswith(".ts"):
+        return
+    # A nested package shadows the outer module type even when it omits
+    # its own type. Do not infer the format from syntax in the entry file.
+    parent = (root / name).parent
+    while parent != root:
+        raw = _config(parent / "package.json")
+        if raw is not None:
+            package = json.loads(raw, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+            break
+        parent = parent.parent
+    if not isinstance(package, dict) or package.get("type") not in ("module", "commonjs"):
+        raise _Rejected("entrypoint_unsupported")
+
+
+def _npm(root, typescript):
     from scripts.node_entrypoints import validate_entry_files
     from scripts.node_resolution import MAX_SOURCE_FILE_BYTES
 
@@ -99,7 +121,8 @@ def _npm(root):
         binary = data["bin"]
         choices.append(binary if isinstance(binary, str) else _one(binary))
     if not choices:
-        choices = [name for name in _NODE_DEFAULTS if _file(root / name, MAX_SOURCE_FILE_BYTES)]
+        defaults = _TYPED_DEFAULTS if typescript else _NODE_DEFAULTS
+        choices = [name for name in defaults if _file(root / name, MAX_SOURCE_FILE_BYTES)]
     if not choices:
         raise _Rejected("entrypoint_missing")
     normalized = validate_entry_files(choices)
@@ -107,13 +130,17 @@ def _npm(root):
         raise _Rejected("entrypoint_ambiguous")
     name, = normalized
     parts = name.split("/")
-    if (len(parts) > 16 or not name.endswith((".js", ".cjs", ".mjs"))
+    if (len(parts) > 16 or (not typescript and not name.endswith((".js", ".cjs", ".mjs")))
             or any(not _COMMAND.fullmatch(part) or part.endswith(".")
                    or _DEVICE.fullmatch(part.split(".")[0]) or part.lower() in {"venv", "__pycache__"}
                    for part in parts)):
         raise _Rejected("entrypoint_unsupported")
+    if typescript:
+        _typed_entry(root, name, data)
     if not _file(root / name, MAX_SOURCE_FILE_BYTES):
         raise _Rejected("entrypoint_missing")
+    if typescript and (root / name).resolve(strict=True).relative_to(root.resolve(strict=True)).parts != tuple(parts):
+        raise _Rejected("entrypoint_unsafe")
     return normalized
 
 
@@ -199,11 +226,13 @@ def _python(root):
     return [symbol]
 
 
-def discover(root: Path, ecosystem: str) -> list[str]:
+def discover(root: Path, ecosystem: str, *, typescript: str | None = None) -> list[str]:
     """Return one normalized first-party candidate or a path-free diagnostic."""
     try:
+        if typescript is not None and (typescript != "node24-strip" or ecosystem != "npm"):
+            raise _Rejected("entrypoint_unsupported")
         if ecosystem == "npm":
-            return _npm(_root(root))
+            return _npm(_root(root), typescript)
         if ecosystem == "pypi":
             from scripts.python_witness import _Gap
             try:

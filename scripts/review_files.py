@@ -91,7 +91,8 @@ def _review_input(parts, directory, ecosystem):
         if directory:
             _require(parts[0] in {"archives", "installed"})
         else:
-            _require(parts[0] in {"reviewed.json", "coverage.json", "provenance.json"})
+            _require(parts[0] in {"reviewed.json", "coverage.json", "provenance.json"}
+                     or (ecosystem == "npm" and parts[0] == "typescript.json"))
         return parts[0] != "provenance.json"
     if parts[0] == "archives":
         extension = ".whl" if ecosystem == "pypi" else ".tgz"
@@ -104,6 +105,7 @@ def _validate(names, files, ecosystem, evidence):
         _require("reviewed.json" in files and any(key.startswith("archives/") for key in files))
         _require(("coverage.json" in files) == ("installed" in names)
                  == any(key.startswith("installed/") for key in files))
+        _require("typescript.json" not in files or "coverage.json" not in files)
     elif ecosystem == "pypi":
         _require("requirements.txt" in files and not names.intersection(discovery.NPM))
     else:

@@ -137,6 +137,12 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
     bun = project["provider"] == "bun"
     conan = project["provider"] == "conan"
+    gradle = "gradle_build" in project and "jvm_calls" in project
+    if gradle:
+        from scripts import gradle_graph
+        _require(include_dev and project["provider"] == "gradle" and project["manifest"] == "gradle.lockfile")
+        # Check the complete canonical lock projection before retaining configuration labels.
+        gradle_graph.runtime(bom)
     _require(conan == (project.get("manifest", "").rsplit("/", 1)[-1] == "conan.lock")
              and conan == ("conan_build" in project))
     if conan:
@@ -221,7 +227,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
-        if conan:
+        if conan or gradle:
             kept["properties"] = component["properties"]
         if assets:
             targets[ref], kept["properties"] = _nuget_target(component, pkg)

@@ -203,6 +203,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             # Delay publication of the classpath evidence until the final
             # input check, including the project-level copy of each finding.
             args.selection.confirm()
+            if args.build_review:
+                args.build_review.confirm()
             write_json(directory / "findings.json", rows)
         summary[args.selection_field] = selection_summary
         if args.rust_reviewed_targets:
@@ -614,6 +616,12 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "jvm" and args.gradle_graph:
+                from scripts.jvm_review import Review
+                args.build_review = Review(inputs[0], args.jvm_jars, args.jvm_reviewed_targets,
+                                           output, gradle=args.selection)
+                stage = "discovery"
+                continue
             if inputs != [root / manifest] or report["skipped"]:
                 raise ValueError("Call review requires one matching build export at the root")
             if name == "go":
@@ -1271,7 +1279,10 @@ def main(argv=None):
     if args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
     if args.gradle_graph or args.gradle_build:
-        _build_review(parser, args, ("gradle_graph", "gradle_build"))
+        fields = ("gradle_graph", "gradle_build")
+        if args.jvm_jars or args.jvm_reviewed_targets:
+            fields += ("jvm_jars", "jvm_reviewed_targets")
+        _build_review(parser, args, fields)
     if args.swift_deps or args.swift_build:
         _build_review(parser, args, ("swift_deps", "swift_build"))
     if args.pub_deps or args.pub_build:
@@ -1281,6 +1292,8 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
+        if name == "jvm" and args.gradle_graph:
+            continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):
             _build_review(parser, args, (option, catalog))

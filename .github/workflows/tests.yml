@@ -189,7 +189,8 @@ jobs:
           export GRADLE_USER_HOME="$tools/home"
           export DEPREACH_GRADLE_BINARY="$tools/gradle-9.3.1/bin/gradle"
           test -x "$DEPREACH_GRADLE_BINARY"
-          python -m pytest tests/test_gradle_native.py -q -rs
+          export DEPREACH_JAVAC_BINARY="$JAVA_HOME/bin/javac"
+          python -m pytest tests/test_gradle_native.py tests/test_jvm_gradle_native.py tests/test_shadow_gradle.py -q -rs
       - name: Compare root declarations and constraints with Composer libraries offline
         if: matrix.python == '3.11'
         run: |

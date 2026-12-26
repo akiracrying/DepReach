@@ -23,6 +23,8 @@ _PROFILES = {
     "php": ("composer", "composer.lock", "composer", "php_psr4_static_v1"),
     "ruby": ("bundler", "Gemfile.lock", "gem", "ruby_singleton_static_v1"),
 }
+_GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
+_BUILD_INPUTS = {"cargo": "cargo_build", "gradle": "gradle_build"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -37,7 +39,8 @@ def _policy(language, summary, project, rows):
     """Recompute the original single-build gate from saved facts on a fresh dictionary."""
     from scripts import ci, risk
 
-    gaps = set(_INVENTORY_GAPS[language])
+    gaps = ({"gradle_dependency_graph_unknown"} if project["provider"] == "gradle"
+            else set(_INVENTORY_GAPS[language]))
     if language == "php" and "composer_platform_requirement_unmodeled" in project["inventory_reasons"]:
         gaps.add("composer_platform_requirement_unmodeled")
     _check(project["inventory_reasons"] == sorted(gaps)
@@ -60,12 +63,13 @@ def _policy(language, summary, project, rows):
         _same(summary[key], expected[key])
 
 
-def _row(language, stats, row, paths, package_type):
+def _row(language, stats, row, paths, package_type, gradle):
     pkg = PackageURL.from_string(row["purl"])
     _check(pkg.type == package_type and row["package"] == package_key(pkg)[1]
            and pkg.version and pkg.version == row["installed_version"]
            and not pkg.subpath and not pkg.qualifiers)
-    _check({k for k in row if k.endswith("_build_evidence")} == ({"cargo_build_evidence"} if language == "rust" else set())
+    build = _BUILD_INPUTS.get(paths.provider)
+    _check({k for k in row if k.endswith("_build_evidence")} == ({build + "_evidence"} if build else set())
            and ("go_package_evidence" not in row or language == "go"))
     refs = row["component_refs"]
     _check(refs and refs == sorted(set(refs)))
@@ -95,7 +99,14 @@ def _row(language, stats, row, paths, package_type):
     ids = {row["cve"], *aliases}
     _check(all(_text(value, 512) for value in ids))
     keys = _WITNESS | {"php": {"reference"}, "dotnet": {"target"}}.get(language, set())
-    connected = {p["component_ref"] for p in row["dependency_paths"] if p["status"] == "resolved"}
+    if gradle is not None:
+        # A Gradle lock has no dependency edges. Only the approved export
+        # identifies the runtime copy among all locked configurations.
+        ref = gradle[row["purl"]]["ref"]
+        _check(ref in refs)
+        connected = {ref}
+    else:
+        connected = {p["component_ref"] for p in row["dependency_paths"] if p["status"] == "resolved"}
     for path in witnesses:
         _check(path.keys() == keys and path["component_ref"] in connected
                and _text(path["advisory"], 192, _ID) and path["advisory"] in ids
@@ -112,11 +123,13 @@ def validate(summary, rows, boms):
         return None
     _check(len(fields) == len(summary["projects"]) == 1 and not summary["skipped"])
     language = fields.pop().removesuffix("_calls")
-    provider, manifest, package_type, scope = _PROFILES[language]
     project, = summary["projects"]
+    profile = _GRADLE if language == "jvm" and project["provider"] == "gradle" else _PROFILES[language]
+    provider, manifest, package_type, scope = profile
+    build = _BUILD_INPUTS.get(provider)
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
-           and {k for k in project if k.endswith("_build")} == ({"cargo_build"} if language == "rust" else set())
+           and {k for k in project if k.endswith("_build")} == ({build} if build else set())
            and ("composer_graph" in project) == (language == "php")
            and evidence == ({language + "_call_evidence"} if rows else set()))
     _policy(language, summary, project, rows)
@@ -129,8 +142,15 @@ def validate(summary, rows, boms):
     _reasons(stats["reasons"])
     _check(stats["scope"] == scope and stats["runtime_proven"] is False
            and stats["reasons"] == sorted(set(stats["reasons"])))
+    gradle = None
+    if provider == "gradle":
+        from scripts import gradle_build
+        _check(summary["include_dev"] is True and "project_directory" not in summary
+               and project["update"] == "not_requested" and project["manifest_sha256"] is None
+               and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
+        gradle = gradle_build.validate_saved(project, boms[manifest], rows)
     paths = DependencyPaths(boms[manifest], provider=provider)
-    counts = Counter(_row(language, stats, row, paths, package_type) for row in rows)
+    counts = Counter(_row(language, stats, row, paths, package_type, gradle) for row in rows)
     reviewed = [r[language + "_call_evidence"] for r in rows if r[language + "_call_evidence"]["calls_evaluated"]]
     minimum = stats["unmatched_reviews"] + sum(max(1, len(data["witnesses"])) for data in reviewed)
     _check(1 <= minimum <= maximum)
@@ -139,7 +159,7 @@ def validate(summary, rows, boms):
     _check(stats["status"] == ("incomplete" if incomplete else "analyzed"))
     if language in ("jvm", "dotnet"):
         from scripts import shadow_bytecode
-        shadow_bytecode.validate(language, stats, rows)
+        shadow_bytecode.validate(language, stats, rows, gradle=gradle)
     else:
         from scripts import shadow_source
         shadow_source.validate(language, stats, rows, project=project, bom=boms[manifest])

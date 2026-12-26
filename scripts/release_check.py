@@ -125,6 +125,7 @@ _RUNTIME_FILES = {
     "scripts/swift_build.py", "scripts/swift_graph.py",
     "scripts/swift_review.py", "scripts/swift_sil.py",
     "scripts/hex_lock.py",
+    "scripts/rebar_lock.py", "scripts/rebar_build.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",
     "scripts/rust_calls.py", "scripts/rust_inputs.py", "scripts/rust_review.py",
     "scripts/php_calls.py", "scripts/php_inputs.py", "scripts/php_review.py",

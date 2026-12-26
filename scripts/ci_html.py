@@ -351,6 +351,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if counts := project.get("rebar_counts"):
+            parts.append(f'<p>Rebar3 · {counts["pins"]} pins · {counts["packages"]} package entries · '
+                         f'{counts["other"]} other sources · {counts["direct"]} level-zero pins</p>')
+            if build := project.get("rebar_build"):
+                scope = "Approved dependency edges" if build["graph"] else "Only level-zero links to the root"
+                parts.append(f'<p>{build["selected"]} approved public Hex instances · {scope}</p>')
+            else:
+                parts.append('<p>The lock omits registry identity. Supply an external '
+                             '<code>--rebar-build</code> approval to check public Hex packages.</p>')
         if build := project.get("conan_build"):
             parts.append(f'<p>Conan selection · {build["host"]} host packages · {build["build"]} build packages</p>'
                          '<p>Both contexts count toward policy. The graph identifies selected binaries. '
@@ -817,6 +826,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if "rebar_level" in path:
+            level = path["rebar_level"]
+            label = "Direct" if level == 0 else "Transitive"
+            context = (f'<strong>{label} · Rebar3 level {_text(level)}</strong><br>'
+                       f'Outer SHA-256 <code>{_text(path["outer_sha256"])}</code><br>')
         if conan := path.get("conan"):
             label = "Build dependency" if conan["context"] == "build" else "Host dependency"
             context = (f'<strong>{label}</strong> · Package ID <code>{_text(conan["package_id"])}</code><br>'

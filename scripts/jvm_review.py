@@ -10,7 +10,9 @@ from scripts.review_catalog import _ID, _SHA, _exact, _text
 
 _STATIC = 0x0008
 _FINAL = 0x0010
+_BRIDGE = 0x0040
 _ABSTRACT = 0x0400
+_SYNTHETIC = 0x1000
 _PUBLIC = 0x0001
 _PRIVATE = 0x0002
 _INTERFACE = 0x0200
@@ -18,6 +20,46 @@ _METHOD = {"owner", "name", "descriptor"}
 _FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.jar")
 _MAIN = ("main", "([Ljava/lang/String;)V")
 _OBJECT_INIT = ("java/lang/Object", "<init>", "()V")
+_CONSTRUCTOR_MARKER = "Lkotlin/jvm/internal/DefaultConstructorMarker;)V"
+_SCALA_DEFAULT = re.compile(r".+\$default\$[1-9][0-9]*")
+
+
+def _masked_constructor(cls, descriptor):
+    if not descriptor.endswith(_CONSTRUCTOR_MARKER):
+        return False
+    # One int mask per 32 parameters, within the JVM's 255-slot limit.
+    # Private access bridges end in the same marker. Confirm actual delegation
+    # to the unmasked constructor, even when shorter overloads also exist.
+    delegates = {c.descriptor for c in cls.methods["<init>", descriptor].calls
+                 if c.opcode == "invokespecial" and c.name == "<init>" and c.owner == cls.owner}
+    if len(delegates) != 1:
+        return False
+    prefix = descriptor.removesuffix(_CONSTRUCTOR_MARKER)
+    for _ in range(8):
+        if not prefix.endswith("I") or prefix.endswith("[I"):
+            break
+        prefix = prefix[:-1]
+        if prefix != "(" and prefix + ")V" in delegates and ("<init>", prefix + ")V") in cls.methods:
+            return True
+    return False
+
+
+def _method_flags(cls, name, descriptor):
+    """Describe bytecode shapes without inferring the source language or adding edges."""
+    access = cls.methods[name, descriptor].access
+    flags = []
+    default_helper = _SCALA_DEFAULT.fullmatch(name) is not None
+    if access & _BRIDGE:
+        flags.append("bridge")
+    if access & _SYNTHETIC:
+        flags.append("synthetic")
+        if access & _STATIC and name.endswith("$default") and name != "$default":
+            default_helper = True
+        elif name == "<init>":
+            default_helper = _masked_constructor(cls, descriptor)
+    if default_helper:
+        flags.append("default_argument_helper")
+    return flags
 
 
 def _identity(data):
@@ -84,6 +126,10 @@ class Review:
             require(target not in methods)
             methods.append(target)
         self.previous, self.gaps = build_calls.walk(self.entry, self._outgoing)
+        self.method_flags = {}
+        for key in self.previous:
+            if flags := _method_flags(self.classes[key[0]], key[1], key[2]):
+                self.method_flags[key] = flags
 
     def _load(self, jars, entry, classpath):
         require(type(classpath) is list and 1 <= len(classpath) <= 128)
@@ -153,8 +199,11 @@ class Review:
         return edges, gaps
 
     def _step(self, key, site):
-        return {"owner": key[0], "name": key[1], "descriptor": key[2], "jar_sha256": self.digests[key[0]],
+        step = {"owner": key[0], "name": key[1], "descriptor": key[2], "jar_sha256": self.digests[key[0]],
                 "offset": site[0] if site else None, "opcode": site[1] if site else None}
+        if key in self.method_flags:
+            step["method_flags"] = self.method_flags[key]
+        return step
 
     def _assess(self, row, refs):
         key = build_calls.match(row, self.targets, self.used)
@@ -184,9 +233,11 @@ class Review:
             counts[data["status"]] += 1
         self.inputs.confirm()
         incomplete = self.gaps or any(r["jvm_call_evidence"]["reasons"] for r in rows)
+        flags = Counter(flag for labels in self.method_flags.values() for flag in labels)
         return {"status": "incomplete" if incomplete else "analyzed", "scope": "jvm_main_static_v1",
                 "entry": self.entry[0], "java": self.java, "review_sha256": self.catalog_sha256,
                 "entry_sha256": self.digests[self.entry[0]], "dependencies": len(self.selected),
                 "classes": len(self.classes), "visited": len(self.previous), "counts": dict(counts),
+                **({"method_flag_counts": dict(flags)} if flags else {}),
                 "unmatched_reviews": len(self.targets) - len(self.used), "reasons": sorted(self.gaps),
                 "runtime_proven": False}

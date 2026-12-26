@@ -155,7 +155,9 @@ def test_exact_static_call_and_fresh_watch(project, tmp_path):
     data = run(3)
     assert data["is_reachable"] is True and not data["runtime_proven"]
     assert data["witnesses"][0]["steps"][0]["offset"] == 0
+    assert all("method_flags" not in step for step in data["witnesses"][0]["steps"])
     report = tmp_path / "result"
+    assert "method_flag_counts" not in read(report / "summary.json")["projects"][0]["jvm_calls"]
     page = (report / "index.html").read_text(encoding="utf-8")
     assert "invokestatic at byte 0" in page and "sample/Codec.encode(I)V" in page
     fresh = tmp_path / "fresh"
@@ -164,6 +166,93 @@ def test_exact_static_call_and_fresh_watch(project, tmp_path):
     row, = read(fresh / "findings.json")
     assert "jvm_call_evidence" not in row
     assert "jvm_calls" not in read(fresh / "summary.json")["projects"][0]
+
+
+def _counts(tmp_path):
+    return read(tmp_path / "result" / "summary.json")["projects"][0]["jvm_calls"].get("method_flag_counts")
+
+
+def test_bridge_and_default_methods_are_distinct_visited_declarations(project, tmp_path):
+    doc, classes, _, _, _, run = project
+    helper = ("sample/Bridge", "forward$default", "(IILjava/lang/Object;)V")
+    classes["entry"] = _class(_ORIGIN, access=0x1009, calls=(
+        jvm_class.Call(*helper, "invokestatic", 0), jvm_class.Call(*helper, "invokestatic", 8)))
+    classes["bridge"] = _class(helper, access=0x1009, calls=(jvm_class.Call(*_TARGET, "invokevirtual", 5),))
+    classes["lib"] = _class(_TARGET, access=0x1051)
+    classes["lib"].methods["encode", "(J)V"] = jvm_class.Method(0x1051, (), ())
+
+    data = run(0)
+    assert data["status"] == "reachable" and data["runtime_proven"] is False
+    witness, = data["witnesses"]
+    steps = witness["steps"]
+    assert [(s["owner"], s["name"], s["descriptor"]) for s in steps] == [_ORIGIN, helper, _TARGET]
+    assert [s["jar_sha256"] for s in steps] == [jar["sha256"] for jar in [doc["entry"], *doc["classpath"]]]
+    assert [s["method_flags"] for s in steps] == [
+        ["synthetic"], ["synthetic", "default_argument_helper"], ["bridge", "synthetic"]]
+    assert _counts(tmp_path) == {"synthetic": 3, "default_argument_helper": 1, "bridge": 1}
+    result, = read(tmp_path / "result" / "results.sarif")["runs"][0]["results"]
+    assert result["properties"]["jvm_call_evidence"] == data
+
+
+@pytest.mark.parametrize("reason", [None, "virtual_dispatch"])
+def test_bridge_never_redirects_to_an_overload_or_resolves_dynamic_dispatch(project, tmp_path, reason):
+    _, classes, _, _, _, run = project
+    classes["entry"] = _class(_ORIGIN, access=0x1009, calls=(
+        jvm_class.Call("sample/Codec", "encode", "(J)V", "invokevirtual", 2),))
+    access = 0x1041 if reason else 0x1051
+    classes["lib"].methods["encode", "(J)V"] = jvm_class.Method(access, (), ())
+    data = run(0)
+    assert data["status"] == ("unknown" if reason else "no_path_found")
+    assert data["is_reachable"] is (None if reason else False)
+    assert data["reasons"] == ([reason] if reason else [])
+    assert data["witnesses"] == []
+    assert _counts(tmp_path) == ({"synthetic": 1} if reason else {"bridge": 1, "synthetic": 2})
+
+
+@pytest.mark.parametrize("name,access,expected", [
+    ("forward$default$1", 9, ["default_argument_helper"]),
+    ("forward$default$10", 0x1011, ["synthetic", "default_argument_helper"]),
+    ("$default$1", 9, []), ("forward$default$0", 9, []), ("forward$default$01", 9, []),
+    ("forward$default$1extra", 9, []), ("forward$default", 9, []),
+    ("access$synthetic$bridge", 9, []), ("$default", 0x1009, ["synthetic"]),
+    ("forward$default", 0x1011, ["synthetic"]),
+])
+def test_default_helpers_are_only_shape_labels(project, tmp_path, name, access, expected):
+    _, classes, _, _, _, run = project
+    helper = ("sample/Bridge", name, "()I")
+    opcode = "invokestatic" if access & 8 else "invokevirtual"
+    classes["entry"] = _class(_ORIGIN, calls=(jvm_class.Call(*helper, opcode, 3),))
+    classes["bridge"] = _class(helper, access=access, calls=(jvm_class.Call(*_TARGET, "invokestatic", 0),))
+    data = run(0)
+    assert data["status"] == "reachable"
+    step = data["witnesses"][0]["steps"][1]
+    assert step["name"] == name and step.get("method_flags", []) == expected
+    assert _counts(tmp_path) == ({flag: 1 for flag in expected} or None)
+
+
+@pytest.mark.parametrize("params,base,synthetic,helper", [
+    ("JI", "J", True, True), ("I" * 35, "I" * 33, True, True),
+    ("JI", "J", False, False), ("J", "J", True, False),
+    ("JI", "JI", True, False), ("[I", "J", True, False),
+])
+def test_constructor_marker_requires_a_mask_and_a_matching_shorter_constructor(
+        project, params, base, synthetic, helper):
+    _, classes, _, _, _, run = project
+    ctor = ("sample/Bridge", "<init>", f"({params}Lkotlin/jvm/internal/DefaultConstructorMarker;)V")
+    classes["entry"] = _class(_ORIGIN, calls=(jvm_class.Call(*ctor, "invokespecial", 3),))
+    delegate = jvm_class.Call(ctor[0], "<init>", f"({base})V", "invokespecial", 0)
+    classes["bridge"] = _class(ctor, access=0x1001 if synthetic else 1,
+                               calls=(delegate, jvm_class.Call(*_TARGET, "invokestatic", 3)))
+    classes["bridge"].methods["<init>", "(J)V"] = jvm_class.Method(1, (), ())
+    classes["bridge"].methods["<init>", f"({base})V"] = jvm_class.Method(1, (), ())
+    data = run(0)
+    assert data["status"] == "reachable"
+    step = data["witnesses"][0]["steps"][1]
+    assert step["descriptor"] == ctor[2]
+    expected = ["synthetic"] if synthetic else []
+    if helper:
+        expected.append("default_argument_helper")
+    assert step.get("method_flags", []) == expected
 
 
 def test_unreviewed_advisory_remains_unsupported(project):

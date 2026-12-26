@@ -120,6 +120,7 @@ _RUNTIME_FILES = {
     "scripts/cargo_registry.py", "scripts/cargo_fix.py", "scripts/python_pin_graph.py",
     "scripts/cargo_graph.py", "scripts/cargo_build.py",
     "scripts/pub_build.py", "scripts/pub_graph.py",
+    "scripts/swift_build.py", "scripts/swift_graph.py",
     "scripts/rust_calls.py", "scripts/rust_inputs.py", "scripts/rust_review.py",
     "scripts/php_calls.py", "scripts/php_inputs.py", "scripts/php_review.py",
     "scripts/class_review.py", "scripts/ruby_calls.py", "scripts/ruby_inputs.py", "scripts/ruby_review.py",

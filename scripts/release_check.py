@@ -102,6 +102,7 @@ _RUNTIME_FILES = {
     "scripts/ci_explain.py", "scripts/ci_setup.py", "scripts/watch_setup.py", "scripts/export_inventory.py",
     "scripts/action_pin.py", "scripts/ci_components.py", "scripts/action_explain.py", "scripts/explain_html.py",
     "scripts/action_autofix.py", "scripts/evidence_bundle.py", "scripts/reach_entrypoints.py", "scripts/action_watch.py",
+    "scripts/review_files.py", "scripts/review_provenance.py",
     "scripts/check_python.py", "scripts/checked_wheels.py", "scripts/isolated_tests.py",
     "scripts/hashed_pins.py", "scripts/hashed_fix.py", "scripts/python_fix.py",
     "scripts/check_node.cjs", "scripts/checked_modules.py", "scripts/ci_profile.py",

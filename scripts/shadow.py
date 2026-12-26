@@ -141,7 +141,7 @@ def _run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach rank", description=__doc__, allow_abbrev=False)
     parser.add_argument("run", type=Path, help="Trusted saved CI report with reviewed call evidence")
-    parser.add_argument("--catalog", type=Path, help="Exact reviewed catalog to include unconfirmed pairs")
+    parser.add_argument("--catalog", type=Path, help="Exact Python or npm catalog to include unconfirmed pairs")
     parser.add_argument("--output", "-o", required=True, type=Path, help="New ranking JSON outside the original report")
     parser.add_argument("--html", type=Path, help="New standalone HTML comparison")
     parser.add_argument("--provider", choices=ai_review.PROVIDERS, default="openai")

@@ -379,7 +379,7 @@ def _packets(root, limit, *, return_records=False):
     reader.confirm()
     if return_records:
         # Local projections can reuse these exact records after all validation.
-        return summary, rows, summary_digest
+        return summary, rows, summary_digest, boms
     return summary["exit_code"], result, omitted
 
 

@@ -35,6 +35,7 @@ _REQUIRED_MODULES = (
     "jvm_review", "jvm_jars", "jvm_class",
     "dotnet_review", "dotnet_capture",
     "cargo_graph", "cargo_build",
+    "pub_build", "pub_graph",
     "rust_calls", "rust_inputs", "rust_review",
     "php_calls", "php_inputs", "php_review",
     "class_review", "ruby_calls", "ruby_inputs", "ruby_review",

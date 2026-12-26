@@ -33,7 +33,8 @@ _BUILD_REVIEWS = (
 )
 _STATIC_SUMMARIES = ("static_evidence", "rust_calls", *(name + "_calls" for name, *_ in _BUILD_REVIEWS))
 _SARIF_FIELDS = ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                 "cargo_build_evidence", "rust_call_evidence", *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
+                 "pub_build_evidence", "cargo_build_evidence", "rust_call_evidence",
+                 *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
 
 
 def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory_complete=False):
@@ -122,11 +123,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         if (not bom["components"] or set(inventory["reasons"]) != _SCANS["bun.lock"][1]
                 or not all(row["bom-ref"] in paths.previous for row in bom["components"])):
             raise ValueError("No consistent Bun inventory for the selected scope")
-    if args.cargo_selection:
-        args.cargo_selection.bind(bom, inventory)
+    if args.selection:
+        args.selection.bind(bom, inventory)
         if args.rust_reviewed_targets:
             from scripts.rust_review import Review
-            rust = Review(args.cargo_selection, args.rust_reviewed_targets, args.rust_sources)
+            rust = Review(args.selection, args.rust_reviewed_targets, args.rust_sources)
     write_json(directory / "sbom.json", bom)
     write_json(directory / "inventory.json", inventory)
     rows, checked, gaps = _matches(bom, paths, provider, manifest,
@@ -135,8 +136,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         args.signals.enrich(rows)
     if args.build_review:
         call_summary = args.build_review.attach(inventory, rows, paths)
-    if args.cargo_selection:
-        cargo_summary = args.cargo_selection.attach(rows)
+    if args.selection:
+        selection_summary = args.selection.attach(rows)
         if args.rust_reviewed_targets:
             rust_summary = rust.attach(rows)
     review = None
@@ -190,8 +191,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.build_review:
         summary[args.build_field] = call_summary
-    if args.cargo_selection:
-        summary["cargo_build"] = cargo_summary
+    if args.selection:
+        summary[args.selection_field] = selection_summary
         if args.rust_reviewed_targets:
             summary["rust_calls"] = rust_summary
     if args.reachability_dir:
@@ -386,6 +387,9 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if build := project.get("pub_build"):
+            lines += ["", f"Dart pub selection · {len(build['packages'])} packages · "
+                      f"{len(build['edges'])} dependency edges · Full lockfile policy retained"]
         if build := project.get("cargo_build"):
             lines += ["", f"Cargo selection · `{build['target']}` · {len(build['packages'])} packages · "
                       "Full lockfile policy retained"]
@@ -547,13 +551,20 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
-        args.cargo_selection = None
+        args.selection = None
+        if args.pub_deps:
+            from scripts.pub_build import Selection
+            stage = args.selection_field = "pub_build"
+            if inputs != [root / "pubspec.lock"] or report["skipped"]:
+                raise ValueError("Dart selection requires one root pubspec.lock")
+            args.selection = Selection(inputs[0], args.pub_deps, args.pub_build, output)
+            stage = "discovery"
         if args.cargo_metadata:
             from scripts.cargo_build import Selection
-            stage = "cargo_build"
+            stage = args.selection_field = "cargo_build"
             if inputs != [root / "Cargo.lock"] or report["skipped"]:
                 raise ValueError("Cargo selection requires one root Cargo.lock")
-            args.cargo_selection = Selection(inputs[0], args.cargo_metadata, args.cargo_build, output)
+            args.selection = Selection(inputs[0], args.cargo_metadata, args.cargo_build, output)
             stage = "discovery"
         args.build_review = None
         for name, option, manifest, _ in _BUILD_REVIEWS:
@@ -1098,6 +1109,10 @@ def main(argv=None):
                         help="External review binding Rust functions and compiler features to the Cargo selection")
     parser.add_argument("--rust-sources", type=Path, action="append",
                         help="External directory of approved Rust crate sources named by SHA-256")
+    parser.add_argument("--pub-deps", type=Path, action="append",
+                        help="External dart pub deps --json output for one pubspec.lock")
+    parser.add_argument("--pub-build", type=Path, action="append",
+                        help="External approval binding pubspec.yaml, pubspec.lock and the Dart dependency export")
     parser.add_argument("--cargo-build", type=Path, action="append",
                         help="External approval binding the Cargo.lock and metadata digests to one target")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
@@ -1181,6 +1196,8 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.pub_deps or args.pub_build:
+        _build_review(parser, args, ("pub_deps", "pub_build"))
     if args.rust_reviewed_targets or args.rust_sources:
         _build_review(parser, args, ("cargo_metadata", "cargo_build", "rust_reviewed_targets", "rust_sources"))
     elif args.cargo_metadata or args.cargo_build:

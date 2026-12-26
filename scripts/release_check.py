@@ -120,6 +120,8 @@ _RUNTIME_FILES = {
     "scripts/cargo_registry.py", "scripts/cargo_fix.py", "scripts/python_pin_graph.py",
     "scripts/cargo_graph.py", "scripts/cargo_build.py",
     "scripts/pub_build.py", "scripts/pub_graph.py",
+    "scripts/dart_review.py", "scripts/dart_units.py",
+    "scripts/dart_tokens.py",
     "scripts/swift_build.py", "scripts/swift_graph.py",
     "scripts/hex_lock.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",

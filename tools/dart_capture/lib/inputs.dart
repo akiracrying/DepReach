@@ -154,6 +154,7 @@ class Inputs {
   // check does not try to solve the dependency constraints again.
   void _checkLanguage(Map spec, Map item) {
     final constraint = VersionConstraint.parse(spec['environment']['sdk']);
+    require(constraint.allows(Version.parse(sdk)));
     final min = (constraint as VersionRange).min!;
     require(item['languageVersion'] == '${min.major}.${min.minor}');
   }

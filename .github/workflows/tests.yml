@@ -128,7 +128,7 @@ jobs:
           test -x "$DEPREACH_SWIFT_BINARY"
           "$DEPREACH_SWIFT_BINARY" --version
           python -m pytest tests/test_swift_native.py -q -rs
-      - name: Compare Dart package paths with an offline pub selection
+      - name: Compare Dart package paths and analyzer calls with an offline pub selection
         if: matrix.python == '3.11'
         run: |
           set -euo pipefail
@@ -142,7 +142,9 @@ jobs:
           )
           export DEPREACH_DART_BINARY="$RUNNER_TEMP/dart-sdk/bin/dart"
           test -x "$DEPREACH_DART_BINARY"
-          python -m pytest tests/test_pub_native.py -q -rs
+          export DART_SUPPRESS_ANALYTICS=true PUB_CACHE="$RUNNER_TEMP/dart-tools"
+          "$DEPREACH_DART_BINARY" pub get --enforce-lockfile --no-example --directory=tools/dart_capture
+          python -m pytest tests/test_pub_native.py tests/test_dart_calls_native.py -q -rs
       - name: Compare filtered Cargo selections against an offline vendor directory
         if: matrix.python == '3.11'
         run: |
@@ -324,14 +326,22 @@ jobs:
                       if p.is_file() and (p.suffix in {".py", ".cjs", ".json", ".go", ".cs", ".gradle"}
                                           or p.name.endswith(".csproj.in"))}
           required.add("depreach.py")
+          dart_tool = {"tools/dart_capture/" + name for name in
+                       ("pubspec.yaml", "pubspec.lock", "bin/capture.dart", "lib/inputs.dart")}
           for path in sys.argv[1:]:
               with zipfile.ZipFile(path) if path.endswith(".whl") else tarfile.open(path) as archive:
                   names = archive.namelist() if path.endswith(".whl") else archive.getnames()
                   present = set(names) if path.endswith(".whl") else {name.partition("/")[2] for name in names}
                   if missing := required - present:
                       raise SystemExit(f"Missing package files in {path} {sorted(missing)}")
+                  if path.endswith(".whl"):
+                      assert not dart_tool.intersection(present)
+                  else:
+                      for name in dart_tool:
+                          member, = [item for item in names if item.partition("/")[2] == name]
+                          assert archive.extractfile(member).read() == Path(name).read_bytes()
                   for name in names:
-                      if {".agents", ".codex", "AGENTS.md"}.intersection(PurePosixPath(name).parts):
+                      if {".agents", ".codex", ".dart_tool", "AGENTS.md"}.intersection(PurePosixPath(name).parts):
                           raise SystemExit(f"Unexpected development file in {path}: {name}")
           PY
       - name: Test the installed wheel outside the checkout
@@ -344,6 +354,7 @@ jobs:
           python -I - <<'PY'
           from importlib.resources import files
           from scripts import ci_profile, checked_modules, checked_wheels, gradle_build, gradle_graph, isolated_tests
+          from scripts import dart_review, dart_tokens, dart_units
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
               assert checker.read_bytes()

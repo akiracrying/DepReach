@@ -378,6 +378,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'<p>{_text(labels)}</p>'
                          '<p>Policy covers the full lock inventory. SDK, local and Git packages can connect '
                          'paths but receive no public package identity.</p>')
+        if calls := project.get("dart_calls"):
+            parts.append(f'<p>Dart static calls · {_tag(calls["status"])} · '
+                         f'Analyzer {_text(calls["analyzer"])} · {_text(calls["visited"])} functions visited</p>')
         if build := project.get("cargo_build"):
             root = build["root"]
             parts.append(f'<p>Cargo selection · <code>{_text(build["target"])}</code> · '
@@ -617,8 +620,13 @@ def _source_calls(data, language):
                 symbol = f'{_text(node["purl"])} · {_text(node["symbol"])}'
             else:
                 symbol = f'{_text(node["package"])}.{_text(node["symbol"])}'
+            source = ""
+            if language == "Dart":
+                package = _text(node["purl"] or "Application")
+                source = (f'<br><span class="sub">{package} · Source SHA-256 '
+                          f'<code>{_text(node["sha256"])}</code></span>')
             parts.append(f'<li><code>{symbol}</code> · '
-                         f'Defined at line {_text(node["line"])}{site}</li>')
+                         f'Defined at line {_text(node["line"])}{site}{source}</li>')
         parts.append('</ol></details>')
     if data["reasons"]:
         parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
@@ -746,8 +754,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             label = "Application" if path["scope"] == "main" else "Development"
             chain = " → ".join(_text(step.get("purl", step["ref"]), 768) for step in path["steps"])
             body.append(f'<p class="path">{label} · <code>root → {chain}</code></p>')
-        body.append('<p>These are package paths from the approved dependency export. '
-                    'Function calls were not evaluated.</p>')
+        if calls := row.get("dart_call_evidence"):
+            body.append(_source_calls(calls, "Dart"))
+        else:
+            body.append('<p>These are package paths from the approved dependency export. '
+                        'Function calls were not evaluated.</p>')
     if build := row.get("cargo_build_evidence"):
         body.append(f'<div class="label">Cargo selection</div><p>{_tag(build["status"])} · '
                     f'<code>{_text(build["target"])}</code></p>')

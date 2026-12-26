@@ -13,6 +13,7 @@ scripts/**
 !scripts/check_pnpm.cjs
 !scripts/check_go.go
 !scripts/go_calls.go
+!scripts/gradle_capture.gradle
 !scripts/il_capture.cs
 !scripts/il_capture.csproj.in
 !scripts/vulnerability_models.json

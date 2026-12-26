@@ -167,6 +167,29 @@ jobs:
           export DEPREACH_JVM_TOOLCHAIN="$RUNNER_TEMP/jvm-tools"
           python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
           python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py -q -rs
+      - name: Compare Gradle runtime paths with an offline Maven fixture
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          test -x "$JAVA_HOME/bin/javac"
+          tools="$(mktemp -d "$RUNNER_TEMP/gradle.XXXXXXXX")"
+          archive=gradle-9.3.1-bin.zip
+          digest=b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06
+          (
+            cd "$tools"
+            download() {
+              curl --fail --location --proto '=https' --proto-redir '=https' --silent --show-error \
+                --retry 2 --max-time 180 "https://$1/distributions/$archive" -o "$archive"
+            }
+            download services.gradle.org || download downloads.gradle.org
+            echo "$digest  $archive" | sha256sum --strict -c -
+            unzip -q "$archive"
+          )
+          export GRADLE_USER_HOME="$tools/home"
+          export DEPREACH_GRADLE_BINARY="$tools/gradle-9.3.1/bin/gradle"
+          test -x "$DEPREACH_GRADLE_BINARY"
+          python -m pytest tests/test_gradle_native.py -q -rs
       - name: Compare root declarations and constraints with Composer libraries offline
         if: matrix.python == '3.11'
         run: |
@@ -297,7 +320,7 @@ jobs:
           from pathlib import Path, PurePosixPath
 
           required = {p.as_posix() for p in Path("scripts").iterdir()
-                      if p.is_file() and (p.suffix in {".py", ".cjs", ".json", ".go", ".cs"}
+                      if p.is_file() and (p.suffix in {".py", ".cjs", ".json", ".go", ".cs", ".gradle"}
                                           or p.name.endswith(".csproj.in"))}
           required.add("depreach.py")
           for path in sys.argv[1:]:
@@ -318,7 +341,9 @@ jobs:
           python -m pip install dist/*.whl
           python -m pip check
           python -I - <<'PY'
-          from scripts import ci_profile, checked_modules, checked_wheels, isolated_tests
+          from importlib.resources import files
+          from scripts import ci_profile, checked_modules, checked_wheels, gradle_build, gradle_graph, isolated_tests
+          assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
               assert checker.read_bytes()
           PY

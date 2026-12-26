@@ -531,6 +531,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
 | `conan.lock` | [Approved Conan 2 selection](CONAN_BUILD.md) with separate host and build package IDs and direct edges. Requires an external graph and receipt |
+| `vcpkg.json` | [Approved vcpkg installations](VCPKG_BUILD.md) with triplets, features and per-port revisions. Provide `--vcpkg-status`, `--vcpkg-build` and OSV data |
 | `mix.lock` | [Elixir and Erlang Hex packages](HEX_LOCK.md) on hex.pm with required lock edges. Application roots and optional edges remain unresolved |
 | `rebar.lock` | [Erlang Rebar3 pins](REBAR_LOCK.md) and levels. Use `--rebar-build` for approved public Hex versions and optional parent edges. Without approval the report contains only counts and gaps. |
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Use an [approved Dart graph](PUB_BUILD.md) for transitive parents and separate main and dev paths. A [Dart review](DART_CALLS.md) follows resolved calls to approved functions. |

@@ -40,6 +40,12 @@ inputs:
   reachability-dir:
     description: Infer one root entry point using an external directory with reviewed.json and archives/. Read-only.
     default: ''
+  evidence-sha256:
+    description: Approved SHA-256 of provenance.json. Requires reachability-dir and evidence-run-id.
+    default: ''
+  evidence-run-id:
+    description: Approved GitHub run that produced the evidence. Requires reachability-dir and evidence-sha256.
+    default: ''
   mitigations:
     description: Absolute path under runner.temp to a trusted JSON mitigation policy for a manual or scheduled read-only default-branch scan.
     default: ''
@@ -175,6 +181,8 @@ runs:
         ADVISORIES: ${{ inputs.advisories }}
         REVIEWED_EVIDENCE: ${{ inputs.reviewed-evidence }}
         REACHABILITY_DIR: ${{ inputs.reachability-dir }}
+        EVIDENCE_SHA256: ${{ inputs.evidence-sha256 }}
+        EVIDENCE_RUN_ID: ${{ inputs.evidence-run-id }}
         MITIGATIONS: ${{ inputs.mitigations }}
         BASE_ROOT: ${{ inputs.base-root }}
         NEW_ONLY: ${{ inputs.new-only }}
@@ -312,6 +320,23 @@ runs:
             except (OSError, ValueError, RuntimeError):
                 block("Invalid reviewed-evidence path.")
             args += ["--reachability-dir" if directory else "--reviewed-evidence", evidence]
+        digest = config.get("EVIDENCE_SHA256", "")
+        build_run = config.get("EVIDENCE_RUN_ID", "")
+        if digest or build_run:
+            if (not directory or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                    or not re.fullmatch(r"[1-9][0-9]{0,15}", build_run)):
+                block("Use reachability-dir with an approved evidence-sha256 and evidence-run-id.")
+            # Bind to this checkout's expected identity independently of the downloaded files.
+            repository = config.get("GITHUB_REPOSITORY", "")
+            revision = config.get("GITHUB_SHA", "")
+            if (config.get("GITHUB_ACTIONS") != "true" or config.get("GITHUB_SERVER_URL") != "https://github.com"
+                    or event not in ("push", "workflow_dispatch", "schedule")
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}", repository)
+                    or repository.endswith(("/.", "/.."))
+                    or not re.fullmatch(r"[0-9a-f]{40}", revision) or revision == "0" * 40):
+                block("Evidence verification requires a GitHub push, manual run or schedule with a valid revision.")
+            args += ["--evidence-sha256", digest, "--evidence-run-id", build_run,
+                     "--evidence-repository", repository, "--evidence-revision", revision]
         trusted_run = (event in ("schedule", "workflow_dispatch")
                        and config.get("GITHUB_ACTIONS") == "true"
                        and config.get("GITHUB_SERVER_URL") == "https://github.com"
@@ -535,7 +560,10 @@ runs:
                     status = result.returncode
             elif result.returncode == 2:
                 status = 2
-                if "--reachability-dir" in args:
+                if "--evidence-sha256" in args:
+                    print("::error::Check the approved evidence run and digest, checkout revision, "
+                          "build target and entry point. Rebuild stale evidence before retrying.")
+                elif "--reachability-dir" in args:
                     print("::error::Check the approved review directory and the single project entry point. "
                           "For ambiguous entry points, use reviewed-evidence with explicit entries.")
         except (OSError, ValueError, AttributeError):

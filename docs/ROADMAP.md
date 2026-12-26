@@ -18,7 +18,7 @@ Sprints 2 and 3 share one acceptance review. The development branch builds on th
 | LINUX-02 | Retrieve the [offline Linux x86-64 kit](PREVIEW.md#linux-x86-64-offline-installation) for a qualifying build and check its SHA-256. Test a clean install in another Ubuntu job with the matching CPython and platform. Keep Windows compatibility checks. | A modified ZIP must fail before an environment is installed. A platform mismatch requires a compatible build. |
 | REACH-03 | Use [automatic entry point discovery](CI.md#discover-a-call-entry-point) for a single Python or npm project and an approved artifact. Generate an isolated read-only GitHub job and preview the optional AI request. | Ambiguous entry points must stop automatic selection. An import alone cannot establish a call. A stale test capture must stay inconclusive. |
 
-The scanner can infer an entry without a hand-written bundle descriptor. A trusted build or reviewer still supplies the version-specific target catalog and archives. The workflow consumes an explicitly selected artifact. It does not produce one. The current model integration explains existing evidence. It does not create graph edges, select targets or override a scanner decision.
+The scanner can infer an entry without a hand-written bundle descriptor. A trusted build or reviewer still supplies the version-specific target catalog and archives. A trusted producer can [seal the inputs](CI.md#seal-a-review-artifact) with the build identity. The generated job restores a selected artifact and requires an independently approved digest. The current model integration explains existing evidence. It does not create graph edges, select targets or override a scanner decision.
 
 ## How a change travels through CI
 

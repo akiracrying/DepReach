@@ -173,9 +173,10 @@ class _Body:
         elif op in {"thin_to_thick_function", "partial_apply", "begin_apply"}:
             self.gaps.append("swift_indirect_call")
         elif op == "return":
-            result = re.fullmatch(rf"return ({_VALUE}) : \$(.+)", code)
-            require(not value and result and self.values.get(result[1]) == result[2])
-            require(result[2] == self.shape[1])
+            # Swift 6.4 can omit the redundant annotation on a return.
+            result = re.fullmatch(rf"return ({_VALUE})(?: : \$(.+))?", code)
+            require(not value and result and self.values.get(result[1]) == self.shape[1])
+            require(result[2] is None or result[2] == self.shape[1])
         elif self.ended:
             self.gaps.append("swift_control_flow")
         elif op == "debug_value" and not value:

@@ -35,6 +35,17 @@ def test_call_site_is_apply_not_nearest_declaration_or_reference():
     }
 
 
+def test_swift_64_return_infers_type_from_the_ssa_value():
+    body = _function(_REF, _CALL).replace("return %9 : $()", "return %9 // id: %10")
+    assert _read(body)[_APP]["calls"] == [(_TARGET, 5)]
+
+
+@pytest.mark.parametrize("returned", ["%2", "%0", "%9 : $Int", "%9 :"])
+def test_return_still_requires_a_defined_value_of_the_declared_type(returned):
+    with pytest.raises(ValueError):
+        _read(_function(_REF, _CALL).replace("return %9 : $()", "return " + returned))
+
+
 def test_exact_scalar_argument_selects_only_the_reviewed_overload():
     symbol = "$s3App5startyySiF"
     export = _function("  debug_value %0 : $Int, let, name \"i\"",

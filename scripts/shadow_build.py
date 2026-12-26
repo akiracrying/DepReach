@@ -22,9 +22,12 @@ _PROFILES = {
     "rust": ("cargo", "Cargo.lock", "cargo", "rust_entry_static_v1"),
     "php": ("composer", "composer.lock", "composer", "php_psr4_static_v1"),
     "ruby": ("bundler", "Gemfile.lock", "gem", "ruby_singleton_static_v1"),
+    "dart": ("pub", "pubspec.lock", "pub", "dart_main_static_v1"),
+    "swift": ("swift", "Package.resolved", "swift", "swift_sil_static_v1"),
 }
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
-_BUILD_INPUTS = {"cargo": "cargo_build", "gradle": "gradle_build"}
+_BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
+_MOBILE = {"dart", "swift"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -39,12 +42,14 @@ def _policy(language, summary, project, rows):
     """Recompute the original single-build gate from saved facts on a fresh dictionary."""
     from scripts import ci, risk
 
-    gaps = ({"gradle_dependency_graph_unknown"} if project["provider"] == "gradle"
-            else set(_INVENTORY_GAPS[language]))
-    if language == "php" and "composer_platform_requirement_unmodeled" in project["inventory_reasons"]:
-        gaps.add("composer_platform_requirement_unmodeled")
-    _check(project["inventory_reasons"] == sorted(gaps)
-           and project["completeness"] == ("partial" if gaps else "complete"))
+    # Mobile profiles derive inventory gaps from the selected packages below.
+    if language not in _MOBILE:
+        gaps = ({"gradle_dependency_graph_unknown"} if project["provider"] == "gradle"
+                else set(_INVENTORY_GAPS[language]))
+        if language == "php" and "composer_platform_requirement_unmodeled" in project["inventory_reasons"]:
+            gaps.add("composer_platform_requirement_unmodeled")
+        _check(project["inventory_reasons"] == sorted(gaps)
+               and project["completeness"] == ("partial" if gaps else "complete"))
     policy = summary["policy"]
     _check(policy["fail_on"] in ("never", "any", "high", "critical")
            and type(policy["require_complete"]) is bool and policy["new_only"] is False
@@ -98,8 +103,12 @@ def _row(language, stats, row, paths, package_type, gradle):
     _check(type(aliases) is list and len(aliases) <= 128)
     ids = {row["cve"], *aliases}
     _check(all(_text(value, 512) for value in ids))
-    keys = _WITNESS | {"php": {"reference"}, "dotnet": {"target"}}.get(language, set())
-    if gradle is not None:
+    keys = _WITNESS | {"php": {"reference"}, "dotnet": {"target"}, "swift": {"revision"}}.get(language, set())
+    if language in _MOBILE:
+        # The approved build can resolve a transitive path absent from the lock.
+        # Its edges, membership and witness ownership are checked by the adapter.
+        connected = set(refs)
+    elif gradle is not None:
         # A Gradle lock has no dependency edges. Only the approved export
         # identifies the runtime copy among all locked configurations.
         ref = gradle[row["purl"]]["ref"]
@@ -113,6 +122,33 @@ def _row(language, stats, row, paths, package_type, gradle):
                and path["advisory"] == witnesses[0]["advisory"] and type(path["steps"]) is list
                and 2 <= len(path["steps"]) <= min(65, stats["visited"]))
     return status
+
+
+def _mobile_records(summary, project, rows, bom):
+    """Recheck the advisory evidence before a recorded path can enter the queue."""
+    from scripts.dependency_explain import _Hints
+
+    source = summary["advisories"]
+    hints = _Hints(source)
+    if source["source"] == "osv":
+        if source["mode"] == "snapshot":
+            _hash(source["sha256"])
+            total = _int(source["records"])
+            _int(source["withdrawn"], 0, total - bool(rows))
+        else:
+            _check(set(source) == {"source", "mode"})
+    _int(project["findings"], len(rows), len(rows))
+    _int(project["instances"], len(bom["components"]), len(bom["components"]))
+    checked = _int(project["versions_checked"], len({r["purl"] for r in rows}), len(project["packages"]))
+    _check(project["lookup_issues"] or checked == len(project["packages"]))
+    identities = set()
+    for row in rows:
+        _check(("risk" in row) == ("risk" in summary))
+        hints.count(row, PackageURL.from_string(row["purl"]))
+        for name in (row["cve"], *row.get("aliases", [])):
+            key = row["purl"], name
+            _check(key not in identities)
+            identities.add(key)
 
 
 def validate(summary, rows, boms):
@@ -143,11 +179,12 @@ def validate(summary, rows, boms):
     _check(stats["scope"] == scope and stats["runtime_proven"] is False
            and stats["reasons"] == sorted(set(stats["reasons"])))
     gradle = None
-    if provider == "gradle":
-        from scripts import gradle_build
+    if provider == "gradle" or language in _MOBILE:
         _check(summary["include_dev"] is True and "project_directory" not in summary
                and project["update"] == "not_requested" and project["manifest_sha256"] is None
                and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
+    if provider == "gradle":
+        from scripts import gradle_build
         gradle = gradle_build.validate_saved(project, boms[manifest], rows)
     paths = DependencyPaths(boms[manifest], provider=provider)
     counts = Counter(_row(language, stats, row, paths, package_type, gradle) for row in rows)
@@ -157,7 +194,14 @@ def validate(summary, rows, boms):
     _same(stats["counts"], counts)
     incomplete = stats["reasons"] or any(row[language + "_call_evidence"]["reasons"] for row in rows)
     _check(stats["status"] == ("incomplete" if incomplete else "analyzed"))
-    if language in ("jvm", "dotnet"):
+    if language in _MOBILE:
+        if language == "dart":
+            from scripts.shadow_dart import validate as validate_mobile
+        else:
+            from scripts.shadow_swift import validate as validate_mobile
+        _mobile_records(summary, project, rows, boms[manifest])
+        validate_mobile(project, boms[manifest], rows)
+    elif language in ("jvm", "dotnet"):
         from scripts import shadow_bytecode
         shadow_bytecode.validate(language, stats, rows, gradle=gradle)
     else:

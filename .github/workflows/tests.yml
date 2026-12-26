@@ -40,6 +40,9 @@ jobs:
       - name: Check reviewed call adapters on authored offline cases
         if: matrix.python == '3.11'
         run: python -m tests.adapter_matrix --output reports/adapter-matrix
+      - name: Compare anonymous review orders against offline priority labels
+        if: matrix.python == '3.11'
+        run: python -m tests.rank_matrix --output reports/rank-matrix
       - name: Confirm preview archive compatibility with npm pack
         if: matrix.python == '3.11'
         run: |
@@ -371,6 +374,7 @@ jobs:
           from scripts import ci_profile, checked_modules, checked_wheels, gradle_build, gradle_graph, isolated_tests
           from scripts import dart_review, dart_tokens, dart_units
           from scripts import swift_review, swift_sil
+          from scripts import shadow_dart, shadow_swift
           from scripts import rebar_build, rebar_lock
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()

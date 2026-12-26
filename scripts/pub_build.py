@@ -16,6 +16,28 @@ def _manifest(raw):
     return doc
 
 
+def evidence(build, rows, previous):
+    """Project the same bounded package paths for a scan or saved-evidence check."""
+    packages = {p["ref"]: p for p in build["packages"]}
+    remaining = 100_000
+    for row in rows:
+        ref, = row["component_refs"]
+        package = packages[ref]
+        require(package["source"] == "hosted" and package["purl"] == row["purl"])
+        paths = []
+        for scope in package["scopes"]:
+            steps, current = [], ref
+            while current != _ROOT:
+                require(len(steps) < 64 and remaining > 0)
+                remaining -= 1
+                step = packages[current]
+                steps.append({key: step[key] for key in ("ref", "source", "purl") if key in step})
+                current = previous[current, scope]
+            paths.append({"scope": scope, "steps": steps[::-1]})
+        require(paths)
+        yield {"status": "selected", "component_ref": ref, "paths": paths}
+
+
 class Selection:
     def __init__(self, path, deps, approval, output):
         self.override = path.with_name("pubspec_overrides.yaml")
@@ -47,24 +69,8 @@ class Selection:
         self.confirm()
 
     def attach(self, rows):
-        packages = {p["ref"]: p for p in self.build["packages"]}
         previous = pub_graph.paths(self.build)
-        remaining = 100_000
-        for row in rows:
-            ref, = row["component_refs"]
-            package = packages[ref]
-            require(package["source"] == "hosted" and package["purl"] == row["purl"])
-            paths = []
-            for scope in package["scopes"]:
-                steps, current = [], ref
-                while current != _ROOT:
-                    require(len(steps) < 64 and remaining > 0)
-                    remaining -= 1
-                    step = packages[current]
-                    steps.append({key: step[key] for key in ("ref", "source", "purl") if key in step})
-                    current = previous[current, scope]
-                paths.append({"scope": scope, "steps": steps[::-1]})
-            require(paths)
-            row["pub_build_evidence"] = {"status": "selected", "component_ref": ref, "paths": paths}
+        for row, selected in zip(rows, evidence(self.build, rows, previous), strict=True):
+            row["pub_build_evidence"] = selected
         self.confirm()
         return self.build

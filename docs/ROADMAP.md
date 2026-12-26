@@ -61,9 +61,25 @@ The [adapter queue](BACKLOG.md#next-language-adapters) includes a [selected Carg
 
 The [next language work](BACKLOG.md#next-call-analysis-and-ecosystem-work) evaluates optional AI ranking across supported build profiles. Each adapter needs a positive example, an unused or mismatched dependency, an uncertainty case and an independent native or export check. Extend optional ranking only after the underlying evidence can be checked locally.
 
+### Additional languages and verification
+
+The [next registry and language work](BACKLOG.md#registry-identity-and-additional-languages)
+starts with R, Julia, Haskell and OCaml. Each needs exact registry identity,
+an independent version or export check and a report that distinguishes a
+missing parent from an unreachable function. A private mirror, a local
+checkout or a different registry with the same package name must never be
+silently treated as the public package.
+
+Extend call review to compiled Clojure, Erlang and selected R functions
+only where build evidence can identify both the installation and the
+target. Track direct calls and uncertain dispatch separately. Compare the
+expanded inventory profiles with fixed offline controls and carry one
+additional lock family through an isolated update, regression checks and
+a fresh scan. A failed check or an unresolved copy keeps the risk open.
+
 ### Optional AI in shadow mode
 
-The development CLI supports an offline preview and one opt-in comparison for reviewed Python and npm evidence and [six build adapters](AI_REVIEW.md#rank-build-witnesses). Measure reviewer time, provider cost and acceptance on a held-out pilot before changing prioritization defaults.
+The development CLI supports an offline preview and one opt-in comparison for reviewed Python and npm evidence and [eight build adapters](AI_REVIEW.md#rank-build-witnesses). The [offline priority checks](AI_REVIEW.md#compare-priorities-offline) separate incorrect suggestions, invalid responses and abstentions. Measure reviewer time, provider cost and acceptance on a held-out pilot before changing prioritization defaults.
 
 1. Enumerate bounded candidate IDs locally from approved metadata, existing entry points and versioned symbols. Treat every input as untrusted.
 2. Default to no model. Preview the exact outgoing fields. Use opaque IDs and structured features for ranking. Semantic source review needs a separately approved local model or an explicit source-sharing policy.

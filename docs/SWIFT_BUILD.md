@@ -44,7 +44,7 @@ Open `index.html` for the selected revisions. The project in `summary.json` cont
 
 ## Interpretation and boundaries
 
-- A package identity is independent of its display name, library product or Swift module. This evidence establishes neither module imports nor code execution. Call status remains `unsupported` with `is_reachable: null`. The ordinary lock SBOM, parent gaps and CI policy are unchanged.
+- A package identity is independent of its display name, library product or Swift module. This evidence establishes neither module imports nor code execution. Without a separate [Swift compiler review](SWIFT_CALLS.md), call status remains `unsupported` with `is_reachable: null`. The ordinary lock SBOM, parent gaps and CI policy are unchanged.
 - Supported inputs use SwiftPM lock formats 1–3, exact GitHub HTTPS releases and a matching full revision per lowercase repository identity. Every pin must be present in the tree. Repeated occurrences must describe the same checkout and children. Missing or inconsistent evidence fails the scan.
 - Branches, local dependencies, registries, unrecognized sources and incomplete selections require a separate inventory-only scan. The scanner does not reproduce resolution, authenticate a tag or validate compiler settings.
 - Limits are 10,000 pins, 50,000 dependency occurrences, 64 edges per route and 100,000 rendered path steps. Maximum input sizes are 1 MiB for the manifest, 4 MiB for the approval and 16 MiB each for the tree and lock.

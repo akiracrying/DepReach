@@ -29,8 +29,11 @@ _BUILD_REVIEWS = (
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
     ("php", "php_sources", "composer.lock", "PHP static call review"),
+    ("ruby", "ruby_sources", "Gemfile.lock", "Ruby singleton call review"),
 )
 _STATIC_SUMMARIES = ("static_evidence", "rust_calls", *(name + "_calls" for name, *_ in _BUILD_REVIEWS))
+_SARIF_FIELDS = ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
+                 "cargo_build_evidence", "rust_call_evidence", *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
 
 
 def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory_complete=False):
@@ -232,9 +235,7 @@ def _sarif(rows, *, directory=None):
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
-        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                      "go_call_evidence", "jvm_call_evidence", "dotnet_call_evidence", "cargo_build_evidence",
-                      "rust_call_evidence", "php_call_evidence"):
+        for field in _SARIF_FIELDS:
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -563,6 +564,8 @@ def _run(args, root, output):
                 from scripts.jvm_review import Review
             elif name == "php":
                 from scripts.php_review import Review
+            elif name == "ruby":
+                from scripts.ruby_review import Review
             else:
                 from scripts.dotnet_review import Review
             args.build_review = Review(inputs[0], getattr(args, option),
@@ -1079,6 +1082,10 @@ def main(argv=None):
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
     parser.add_argument("--cargo-metadata", type=Path, action="append", help="External filtered Cargo metadata v1")
+    parser.add_argument("--ruby-reviewed-targets", type=Path, action="append",
+                        help="External Ruby singleton method review for a pure Ruby Bundler selection")
+    parser.add_argument("--ruby-sources", type=Path, action="append",
+                        help="External directory of approved Ruby class or module files named by SHA-256")
     parser.add_argument("--php-reviewed-targets", type=Path, action="append",
                         help="External PSR-4 class review with Composer revisions, entry and targets")
     parser.add_argument("--php-sources", type=Path, action="append",
@@ -1178,10 +1185,10 @@ def main(argv=None):
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):
             _build_review(parser, args, (option, catalog))
-    for language, selected in (("Rust", args.rust_reviewed_targets), ("PHP", args.php_reviewed_targets)):
-        if selected:
+    for language in ("Rust", "PHP", "Ruby"):
+        extra = language.lower()
+        if getattr(args, extra + "_reviewed_targets"):
             from importlib import import_module
-            extra = language.lower()
             try:
                 import_module("tree_sitter")
                 import_module("tree_sitter_" + extra)

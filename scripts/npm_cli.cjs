@@ -156,7 +156,7 @@ function run() {
   } else {
     const reviewed = name => args[0] === 'ci' && args.some(arg =>
       arg === '--' + name + '-reviewed-targets' || arg.startsWith('--' + name + '-reviewed-targets='));
-    const language = ['npm', 'rust', 'php'].find(reviewed);
+    const language = ['npm', 'rust', 'php', 'ruby'].find(reviewed);
     const extra = language === 'npm' ? 'node' : language;
     const requirement = extra ? 'depreach[' + extra + '] @ ' + pathToFileURL(wheel).href : wheel;
     const options = ['tool', 'run', '--isolated', '--no-build', '--no-python-downloads', '--no-config',

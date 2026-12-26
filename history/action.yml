@@ -1,0 +1,115 @@
+name: DepReach report history
+description: Select one previous artifact for the dedicated DepReach monitor at the current revision.
+inputs:
+  github-token:
+    description: Read-only Actions token. Omitted on a manual fresh scan.
+    default: ''
+  fresh:
+    description: Request a new inventory on a manual run of the protected monitor.
+    default: 'false'
+outputs:
+  mode:
+    description: Use scan to collect a new inventory or watch to recheck the selected report.
+    value: ${{ steps.history.outputs.mode }}
+  run-id:
+    description: Workflow run ID for a recheck, empty for a new scan.
+    value: ${{ steps.history.outputs.run-id }}
+  artifact-id:
+    description: One selected artifact ID for a recheck, empty for a new scan.
+    value: ${{ steps.history.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: '3.11'
+        token: ''
+    - name: Select a saved inventory for this exact revision
+      id: history
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        DEPREACH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        DEPREACH_FRESH: ${{ inputs.fresh }}
+        DEPREACH_HISTORY_TOKEN: >-
+          ${{ inputs.fresh == 'false' && github.server_url == 'https://github.com'
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+          && inputs.github-token || '' }}
+      run: |
+        import os
+        from pathlib import Path
+        import re
+        import subprocess
+        import sys
+        import tempfile
+
+        env = os.environ
+        branch = env.get("DEPREACH_DEFAULT_BRANCH", "")
+        event = env.get("GITHUB_EVENT_NAME")
+        repo = env.get("GITHUB_REPOSITORY", "")
+        ref = "refs/heads/" + branch
+        workflow = repo + "/.github/workflows/depreach-watch.yml@" + ref
+        fresh = env.get("DEPREACH_FRESH")
+        token = env.get("DEPREACH_HISTORY_TOKEN", "")
+
+        def stop():
+            raise SystemExit("Cannot select a trusted inventory. Check the monitor context and Actions read access.")
+
+        if (env.get("RUNNER_OS") != "Linux" or env.get("GITHUB_ACTIONS") != "true"
+                or env.get("GITHUB_SERVER_URL") != "https://github.com"
+                or env.get("GITHUB_API_URL") != "https://api.github.com"
+                or event not in ("workflow_dispatch", "schedule") or env.get("GITHUB_REF_TYPE") != "branch"
+                or not branch or env.get("GITHUB_REF_NAME") != branch or env.get("GITHUB_REF") != ref
+                or not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+", repo)
+                or env.get("GITHUB_WORKFLOW_REF") != workflow
+                or not re.fullmatch(r"[a-f0-9]{40}", env.get("GITHUB_SHA", ""))
+                or env.get("GITHUB_SHA") == "0" * 40
+                or env.get("GITHUB_WORKFLOW_SHA") != env.get("GITHUB_SHA")
+                or fresh not in ("true", "false") or (fresh == "true" and event != "workflow_dispatch")):
+            stop()
+
+        mode, run, artifact = "scan", "", ""
+        if fresh == "false":
+            temp = Path(env["RUNNER_TEMP"])
+            action = Path(env["GITHUB_ACTION_PATH"])
+            keys = ("GITHUB_ACTIONS", "GITHUB_SERVER_URL", "GITHUB_API_URL", "GITHUB_REPOSITORY",
+                    "GITHUB_REPOSITORY_ID", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT",
+                    "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "GITHUB_SHA", "GITHUB_REF_TYPE",
+                    "GITHUB_REF_NAME", "GITHUB_REF", "GITHUB_EVENT_NAME", "DEPREACH_DEFAULT_BRANCH",
+                    "DEPREACH_HISTORY_TOKEN")
+            if (not token or not temp.is_absolute() or ".." in temp.parts
+                    or not action.is_absolute() or ".." in action.parts or action.name != "history"
+                    or action.is_relative_to(temp) or any(not env.get(k) for k in keys)):
+                stop()
+            with tempfile.TemporaryDirectory(prefix="depreach-history-", dir=temp) as private:
+                target = Path(private) / "selected"
+                target.touch(mode=0o600, exist_ok=False)
+                clean = {key: env[key] for key in keys}
+                clean.update(GITHUB_OUTPUT=str(target), HOME=private, LANG="C.UTF-8",
+                             PATH="/usr/bin:/bin", LD_LIBRARY_PATH=str(Path(sys.base_prefix) / "lib"))
+                try:
+                    result = subprocess.run([sys.executable, "-I", "-S", action / "select_report.py"],
+                                            env=clean, cwd=private, timeout=90, stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if result.returncode or target.stat().st_size > 128:
+                        stop()
+                    lines = target.read_text(encoding="ascii").splitlines()
+                    values = dict(line.split("=", 1) for line in lines)
+                    if len(lines) != 3 or set(values) != {"mode", "run-id", "artifact-id"}:
+                        stop()
+                    mode, run, artifact = values["mode"], values["run-id"], values["artifact-id"]
+                    if mode == "watch":
+                        if not all(re.fullmatch(r"[1-9][0-9]{0,15}", number)
+                                   and int(number) < 2**53 for number in (run, artifact)):
+                            stop()
+                        if run == env["GITHUB_RUN_ID"]:
+                            stop()
+                    elif mode != "scan" or run or artifact:
+                        stop()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    stop()
+
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("mode=" + mode, "run-id=" + run, "artifact-id=" + artifact, sep="\n", file=output)

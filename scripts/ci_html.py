@@ -1,0 +1,988 @@
+"""A portable, self-contained view over a CI run. All project data is plain text."""
+import base64
+import hashlib
+import html
+import json
+import re
+from collections import Counter
+from itertools import chain, islice
+
+from scripts.discovery import check_path
+from scripts.html_report import _reviewed_static_html
+from scripts.scan_summary import atomic_output
+
+_LIMIT = 1000
+_ARTIFACT_BYTES = 8_000_000
+
+WATCH_LABELS = {
+    "new_advisory": "New advisory",
+    "advisory_unconfirmed": "Advisory no longer confirmed",
+    "severity_changed": "Severity changed",
+    "go_import_match": "New Go import match",
+    "fix_hints_changed": "Suggested fixes changed",
+    "mitigation_expired": "Mitigation review overdue",
+    "release_metadata_available": "Release metadata available",
+}
+
+_STYLE = """
+:root{color-scheme:light;--ink:#152945;--muted:#52647b;--line:#dbe4ec;--teal:#086f6e}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f5f8fb;font:15px/1.5 system-ui,sans-serif}
+main,header>div{max-width:1120px;padding:24px;margin:auto;overflow-wrap:anywhere}header{background:#102641;color:#fff}
+header>div,.bar,.title,.filters,.row,.identity{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header>div,.title,.row{justify-content:space-between}.brand{font-weight:750;font-size:19px;letter-spacing:-.4px}
+.brand svg{vertical-align:middle;margin-right:10px}header small{color:#c9ddef}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,36px);letter-spacing:-1px}h2{font-size:21px;letter-spacing:-.35px}
+small,.sub{color:var(--muted);font-size:13px}.stats{display:grid;grid-template-columns:repeat(4,1fr);
+gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin:22px 0}
+.stats div{background:white;padding:18px 22px}.stats strong{font-size:28px;display:block;font-variant-numeric:tabular-nums}
+.panel,details{border:1px solid var(--line);background:#fff;border-radius:12px;margin:12px 0}
+.panel{padding:18px 20px}summary{cursor:pointer;padding:16px 18px;font-weight:600;overflow-wrap:anywhere}
+details[open] summary{border-bottom:1px solid var(--line)}.body{padding:16px 20px;overflow-wrap:anywhere}
+.tag{background:#e8eff7;color:#364f70;font-size:12px;border-radius:6px;padding:4px 8px;display:inline-block;font-weight:650}
+.high,.critical,.failed,.error,.policy_failed,.triggered{background:#ffe5e3;color:#9e2829}
+.partial,.incomplete,.medium,.blocked,.incomplete_constraints{background:#fff1cf;color:#835010}
+.passed,.complete_for_inputs,.written{background:#dcf4ef;color:#09635a}
+.row{padding:10px 0}.row+.row{border-top:1px solid #e8edf2}
+.bar>*,.row>*,.title>*{min-width:0}.project+.project,.project+.row{border-top:1px solid var(--line)}
+.project{padding:5px 0}.proposal{border-left:3px solid #459b98;padding-left:14px;margin:6px 0 16px}
+.proposal p+p,.action+.action{margin-top:5px}
+.action{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.action code{min-width:0}.action strong{font-size:13px;color:var(--teal)}
+.decision{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.decision div{background:#f2f6fa;padding:10px 14px;border-radius:8px}
+.decision small{display:block;margin-bottom:4px}.decision code{font-size:15px;font-weight:600}
+.source+.source{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+.source code{display:block;color:var(--muted)}
+.label{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;margin:14px 0 4px}
+code,.mono{font:13px/1.6 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;white-space:normal}
+.path{margin:5px 0;padding:8px 12px;border-left:3px solid #52b6ac;background:#eff8f8}
+.reviewed-static{border-left:3px solid var(--teal);padding:0 12px 8px;overflow-wrap:anywhere}
+.reviewed-static summary{padding:10px 0}.reviewed-static ol{padding-left:22px}.reviewed-static li{margin:6px 0}
+.reviewed-static p{font-size:13px;color:var(--muted);margin-top:8px}
+input,select{background:white;color:var(--ink);padding:10px 12px;border-radius:7px;border:1px solid #b6c6d6;font:inherit}
+input{flex:1;min-width:180px}input:focus,select:focus,summary:focus-visible{outline:3px solid #9eddd5}
+.filters{margin:14px 0}.section{margin-top:28px}summary .tag{margin:0 6px}
+.filters label{display:flex;align-items:center;gap:8px;cursor:pointer}
+#kev-only{flex:none;min-width:0;width:17px;height:17px;margin:0;accent-color:var(--teal)}
+#risk-summary .sub,.risk-detail{margin-top:8px}.risk-detail{border-left:3px solid var(--line);padding-left:12px}
+.finding[data-kev="listed"] .kev{background:#ffe5e3;color:#9e2829}
+.watch-event,.unconfirmed-finding{display:grid;grid-template-columns:1fr 1.4fr;gap:12px}
+.watch-event code,.unconfirmed-finding code{display:block}
+.watch-event strong+.tag{margin-inline-start:.5rem}
+.watch-event strong{color:var(--teal)}.watch-event[data-kind="mitigation_expired"] strong{color:#925315}
+.hint-versions{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:6px 0}
+.hint-versions dt{font-size:13px;color:var(--muted)}.hint-versions dd{min-width:0;margin:0}
+#watch-scope{max-width:84ch;margin-top:8px}#watch-unconfirmed .panel{border-left:4px solid #d3923e}
+footer{padding:25px 0;font-size:13px;color:var(--muted)}[hidden]{display:none}
+@media(max-width:640px){.stats{grid-template-columns:1fr 1fr}.stats div{padding:12px}
+main,header>div{padding:16px}.filters{gap:7px}.filters>*{width:100%}.body,summary,.panel{padding:14px}
+.decision,.watch-event,.unconfirmed-finding{grid-template-columns:1fr;gap:5px}.action{gap:4px}.action strong{width:100%}
+.proposal{padding-left:10px}.bar,.row{gap:8px}.tag{max-width:100%}}
+"""
+_SCRIPT = """
+const search = document.getElementById('search');
+const level = document.getElementById('level');
+const kevOnly = document.getElementById('kev-only');
+const cards = Array.from(document.querySelectorAll('.finding'), card => ({
+  card, text: card.textContent.toLowerCase()
+}));
+function filter(){
+  let count = 0;
+  const query = search.value.toLowerCase().trim();
+  for(const {card, text} of cards){
+    const show = (!level.value || card.dataset.level===level.value) && text.includes(query)
+      && (!kevOnly || !kevOnly.checked || card.dataset.kev==='listed');
+    card.hidden = !show;
+    if(show) count++;
+  }
+  document.getElementById('count').textContent = count + ' of ' + cards.length + ' shown';
+  document.getElementById('no-match').hidden = count !== 0;
+}
+if(search && level){
+  search.addEventListener('input', filter);
+  level.addEventListener('change', filter);
+  if(kevOnly) kevOnly.addEventListener('change', filter);
+  filter();
+}
+"""
+
+
+def _text(value, limit=512):
+    plain = str(value if value is not None else "unknown")
+    return html.escape(plain[:limit] + ("…" if len(plain) > limit else ""))
+
+
+def _words(value):
+    return _text(value).replace("_", " ")
+
+
+def _tag(value):
+    key = str(value).lower()
+    style = key if key in {"high", "critical", "failed", "error", "policy_failed", "triggered", "partial", "incomplete",
+                           "medium", "blocked", "incomplete_constraints", "passed", "complete_for_inputs",
+                           "written", "metadata_only"} else "neutral"
+    return f'<span class="tag {style}">{_words(value)}</span>'
+
+
+def _hash(content):
+    return base64.b64encode(hashlib.sha256(content.encode()).digest()).decode()
+
+
+def _sources(summary, *, risk_sources=None):
+    parts = ['<details class="sources"><summary>Data sources</summary><div class="body">']
+    for purpose, key, source in [("Advisories", "", summary.get("advisories", {})),
+                                 *(("Releases", k, item) for k, item in summary.get("releases", {}).items())]:
+        name = source.get("source", key)
+        label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm",
+                 "cargo": "crates.io", "go": "Go modules", "maven": "Maven repository",
+                 "nuget": "NuGet repository"}.get(name, "Unknown")
+        parts.append(f'<div class="source"><strong>{purpose} · {label}</strong> {_tag(source.get("mode"))}')
+        if source.get("update"):
+            parts.append(' Database refresh ' + _tag(source["update"]))
+        if "records" in source:
+            parts.append(f' · {_text(source["records"])} records')
+        if name == "go" and source.get("mode") == "public_proxy" and "modules" in source:
+            parts.append(f' · {_text(source["modules"])} releases checked with the Go proxy and checksum database')
+        if "snapshot_time" in source or source.get("mode") == "snapshot":
+            parts.append(f'<p>Snapshot date · {_text(source.get("snapshot_time") or "unavailable")}</p>')
+        if source.get("sha256"):
+            parts.append(f'<code>SHA-256 · {_text(source["sha256"])}</code>')
+        parts.append('</div>')
+    for key, label in (("kev", "CISA KEV"), ("epss", "FIRST EPSS")):
+        if source := (risk_sources or {}).get(key):
+            parts.append(f'<div class="source"><strong>{label}</strong> · {_text(source.get("records"))} records'
+                         f'<p>Snapshot date · {_text(source.get("date"))} · Age in days · {_text(source.get("age_days"))}'
+                         f' · Version · {_text(source.get("version"))}</p>'
+                         f'<code>SHA-256 · {_text(source.get("sha256"))}</code></div>')
+    return "".join(parts) + '</div></details>'
+
+
+def _artifact(output, directory, name):
+    """Only read small, regular files from this run's generated project directories."""
+    if not re.fullmatch(r"project-[0-9]{4,}", directory):
+        return None
+    path = output / directory / name
+    try:
+        check_path(path)
+        if path.is_file() and path.stat().st_size <= _ARTIFACT_BYTES:
+            with path.open("rb") as stream:
+                raw = stream.read(_ARTIFACT_BYTES + 1)
+            if len(raw) <= _ARTIFACT_BYTES:
+                result = json.loads(raw)
+                if isinstance(result, list if name == "open-risks.json" else dict):
+                    return result
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _reasons(values):
+    return ", ".join(_words(item) for item in values[:10]) + ("…" if len(values) > 10 else "")
+
+
+def _attempts(evidence):
+    if "parent_search" in evidence or evidence.get("strategy") == "parent_upgrade":
+        title, search = "Parent upgrade", evidence.get("parent_search", evidence)
+    elif "alternative_search" in evidence or "attempts" in evidence:
+        title, search = "Compatible release search", evidence.get("alternative_search", evidence)
+    else:
+        return ""
+    notes = [f'<strong>{title}</strong> · Attempts {_text(search.get("attempts"))}']
+    blocked = [search["reason"]] if search.get("reason") else []
+    if search is not evidence:
+        for action in search.get("actions", [])[:10]:
+            blocked.extend(action.get("reasons", [])[:10])
+    if blocked:
+        notes.append(_reasons(list(dict.fromkeys(blocked))))
+    counts = Counter(search.get("rejected", {}))
+    counts.update(item["reason"] for item in search.get("rejections", []))
+    if counts:
+        notes.append("Rejected · " + ", ".join(f"{_words(k)} × {_text(v)}" for k, v in counts.most_common(10)))
+    return '<p class="search">' + " · ".join(notes) + '</p>'
+
+
+def _proposed(action, eligible):
+    return eligible and action.get("status") == "proposed" and bool(action.get("target_purl"))
+
+
+def _proposal(evidence, eligible):
+    parts = ['<div class="proposal">']
+    if search := evidence.get("registry_search"):
+        detail = "Limited release window" if search.get("truncated") else "Registry metadata"
+        parts.append(f'<p>{detail} · Requests {_text(search.get("network_requests", search.get("requests")))}'
+                     f' · Cache hits {_text(search.get("cache_hits", 0))}</p>')
+        if search.get("reason"):
+            parts.append(f'<p>{_words(search["reason"])}</p>')
+    if evidence.get("verification") == "metadata_only":
+        if evidence.get("declared_hashes_verified") is True:
+            parts.append('<p>All declared SHA-256 hashes matched, but the project checks did not pass.</p>')
+        else:
+            parts.append('<p>Release checks ' + _tag("metadata_only") + ' · Package archives were not verified.</p>')
+        if evidence.get("strategy") == "hashed_python_pins" and evidence.get("status") == "requires_wheel_validation":
+            parts.append('<p>Preview only. The version and SHA-256 must change together. '
+                         'Use <code>--verify-python</code> to check both sets of wheel files and run the tests.</p>')
+        if evidence.get("strategy") == "pnpm_frozen_graph" and evidence.get("status") == "proposed":
+            parts.append('<p>pnpm · Checked the root manifest, all incoming version ranges and SHA-512 '
+                         'metadata. The dependency graph is unchanged. '
+                         f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+            if not eligible:
+                parts.append('<p>Run the built-in pnpm project checker with <code>--verify-node</code> '
+                             'or a trusted <code>--verify-image</code> before writing the lockfile.</p>')
+        if evidence.get("transitive_resolution") == "uv_offline":
+            parts.append('<p>uv checked both lock files offline. One package version changed. '
+                         f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+    elif evidence.get("verification") == "verified_wheels":
+        parts.append('<p>Verified wheel hashes and resolved dependencies offline with pip for both runs.</p>')
+        if evidence.get("declared_hashes_verified") is True:
+            parts.append('<p>All declared SHA-256 hashes matched the original and updated wheels.</p>')
+    elif evidence.get("verification") == "verified_tarballs":
+        if evidence.get("transitive_resolution") == "pnpm_frozen_install":
+            parts.append('<p>Verified SHA-512 archives and tested both frozen installs using '
+                         'pnpm 11.25.0 in isolated Node containers.</p>')
+        else:
+            parts.append('<p>Verified SHA-512 archives and reconstructed both npm trees at the locked paths.</p>')
+    elif evidence.get("verification") == "verified_maven_archives":
+        pin = ("Set the transitive version in <code>dependencyManagement</code>"
+               if evidence.get("strategy") == "maven_transitive_management" else "Update the direct version")
+        parts.append(f'<p>Maven · {pin} in <code>pom.xml</code>.</p>'
+                     f'<p>Matched SHA-256 for {_text(evidence.get("packages_checked"))} POM and JAR pairs, '
+                     'including the candidate. Dependency edges unchanged. '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if not eligible:
+            parts.append('<p>Check both builds and their tests in a trusted <code>--verify-image</code> '
+                         'before applying the change.</p>')
+    elif evidence.get("verification") == "verified_nuget_archives":
+        pin = ("Promote a transitive package to an exact direct reference"
+               if evidence.get("strategy") == "nuget_transitive_pin" else "Update an exact direct reference")
+        parts.append(f'<p>NuGet · {pin} in <code>{_text(evidence.get("project"))}</code> and refresh '
+                     '<code>packages.lock.json</code>.</p>'
+                     f'<p>Verified SHA-512 archives for {_text(evidence.get("packages_checked"))} installed '
+                     f'packages and the candidate. Parent constraints checked · {_text(evidence.get("incoming_requirements"))}. '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if not eligible:
+            parts.append('<p>Check locked restores and tests in a trusted <code>--verify-image</code> '
+                         'before applying both files.</p>')
+    elif evidence.get("verification") == "verified_go_artifacts":
+        checks = evidence.get("module_checks", {})
+        parts.append(f'<p>Verified Go archives and module files · {_text(evidence.get("archives_checked"))} releases. '
+                     f'Direct modules {_text(checks.get("direct"))} · Indirect {_text(checks.get("indirect"))} · '
+                     f'New checksums {_text(checks.get("sums_added"))}. '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if evidence.get("project_tests", "not_run") == "not_run":
+            parts.append('<p>Use <code>--verify-go</code> to check module selection and compare '
+                         'the test suite with the same approved local modules before applying.</p>')
+    if evidence.get("reason") or evidence.get("kind"):
+        parts.append(f'<p>Update stopped · {_words(evidence.get("reason") or evidence["kind"])}</p>')
+    direct = evidence.get("direct_reasons", [])
+    if evidence.get("direct_reason"):
+        direct = [evidence["direct_reason"]]
+    if direct:
+        parts.append('<p>Direct update blocked · ' + _reasons(direct) + '</p>')
+    parts.append(_attempts(evidence))
+    constraints = evidence.get("constraints", {})
+    for key in ("missing_requires_dist", "unresolved_dependencies"):
+        if constraints.get(key):
+            parts.append(f'<p>Incomplete constraints · {_words(key)} ({len(constraints[key])})</p>')
+    actions = evidence.get("actions", [])
+    for action in actions[:30]:
+        role = "Parent" if action.get("role") == "parent" else "Dependency"
+        parts.append(f'<div class="action"><strong>{role}</strong><code>{_text(action.get("purl"))}</code>')
+        if _proposed(action, eligible):
+            parts.append(f' → <code class="target">{_text(action["target_purl"])}</code>')
+            if action.get("locations"):
+                parts.append(f'<small>Installations · {len(action["locations"])}</small>')
+            if evidence.get("strategy") == "unchanged_npm_dependencies":
+                parts.append(f'<small>Unchanged child requirements · {_text(action["dependency_count"])}. '
+                             'All installation paths preserved.</small>')
+        elif action.get("status") == "proposed" and (
+                evidence.get("transitive_resolution") in ("uv_offline", "closed_go_requirements")
+                or evidence.get("status") == "requires_wheel_validation"
+                or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin",
+                                                "maven_direct_pin", "maven_transitive_management")):
+            parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
+        else:
+            reasons = action.get("reasons", [])
+            parts.append(_tag("blocked") + (" " + _reasons(reasons) if reasons else ""))
+        parts.append('</div>')
+    if len(actions) > 30:
+        parts.append('<p>Showing 30 changes. See proposal.json for all decisions.</p>')
+    rescan = evidence.get("rescan")
+    if rescan and rescan.get("status") == "blocked":
+        parts.append(f'<p class="rescan">Proposed inventory rescan {_tag("blocked")} '
+                     f'{_words(rescan["reason"])} · {_reasons(rescan.get("pin_graph", {}).get("reasons", []))}</p>')
+    elif rescan:
+        parts.append(f'<p class="rescan">Proposed inventory rescan {_tag(rescan["status"])}'
+                     f' · {_text(rescan["versions_checked"])} versions checked'
+                     f' · {len(rescan["removed"])} matches removed · {len(rescan["remaining"])} remaining</p>')
+    elif actions:
+        parts.append('<p class="rescan">Proposed inventory rescan ' + _tag("not_run") + '</p>')
+    return "".join(parts) + '</div>'
+
+
+def _project(output, project, applied, risks, proposals, *, recheck=False):
+    name = project["manifest"]
+    reasons = project.get("inventory_reasons", []) + project.get("lookup_issues", [])
+    update = project.get("update", "failed")
+    status = (f'{_text(project.get("versions_checked"))} versions checked' if recheck else
+              f'{_tag(update)} {_tag("written" if name in applied else "not_written")}')
+    parts = [f'<article class="project"><div class="row"><div><code>{_text(name)}</code>'
+             f'<p class="sub">{_reasons(reasons)}</p></div>'
+             f'<div>{_tag(project.get("completeness", "error"))} {status}</div></div>']
+    if project.get("status") == "scanned":
+        if project.get("entrypoint_discovery", {}).get("mode") == "automatic":
+            parts.append('<p>Automatic entry point discovery · Static evidence is scoped to the selected entry. '
+                         'Runtime conditions remain unverified.</p>')
+        if graph := project.get("composer_graph"):
+            parts.append(f'<p>Composer requirements · {_text(graph["direct"])} direct · '
+                         f'{_text(graph["transitive"])} transitive · '
+                         f'{_text(graph["development"])} development packages. '
+                         'The PHP environment and installed packages were not checked.</p>')
+        if resolved := project.get("resolution_graph"):
+            source = {"maven-tree": "Maven dependency tree", "maven-repository": "Local Maven repository",
+                      "nuget-assets": "NuGet restore"}.get(project["provider"], "Dependency tree")
+            note = ("Modeled from local POMs. Check both versions in your build."
+                    if project["provider"] == "maven-repository"
+                    else "Build export only. Check that it matches the intended build.")
+            targets = f' · {_text(resolved["targets"])} targets' if "targets" in resolved else ""
+            parts.append(f'<p>{source}{targets} · {_text(resolved["direct"])} direct · '
+                         f'{_text(resolved["transitive"])} transitive · '
+                         f'{_text(resolved["disconnected"])} unlinked. {note}</p>')
+        if imports := project.get("go_imports"):
+            parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
+                         f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
+                         f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if evidence := project.get("test_evidence"):
+            counts = evidence["counts"]
+            node = evidence["scope"] == "node_v8_function_ranges"
+            label = "Node V8 function counts" if node else "Python body lines"
+            observed = counts.get("function_count_reported" if node else "body_line_reported", 0)
+            parts.append(f'<p>{label} · Findings with test evidence · {_text(observed)} reported · '
+                         f'{_text(counts.get("not_observed", 0))} not observed · '
+                         f'{_text(counts.get("unknown", 0))} unknown · '
+                         f'{_text(counts.get("unsupported", 0))} unsupported</p>')
+            if node and not evidence["installation_matches_inputs"]:
+                parts.append('<p>Could not match the test installation to the manifest and lock.</p>')
+        graph = project.get("pin_graph")
+        if graph:
+            parts.append(f'<p>Python dependency graph {_tag(graph["status"])} · '
+                         f'{_text(graph["roots"])} direct · {_text(graph["reachable"])} of {_text(graph["pins"])} '
+                         f'pins linked · {_text(graph["edges"])} edges</p>')
+        directory = project["artifacts"]
+        if project.get("findings"):
+            items = _artifact(output, directory, "open-risks.json")
+            if items is None:
+                parts.append('<p>Risk details unavailable. See open-risks.json.</p>')
+            for item in items or []:
+                for advisory in (item["advisory"], *item["aliases"]):
+                    key = name, item["purl"], advisory
+                    if key in risks:
+                        risks[key] = item
+        if not recheck and update not in ("not_requested", "incomplete_inputs"):
+            evidence = _artifact(output, directory, "proposal.json")
+            if evidence is None:
+                parts.append('<p>Update details unavailable. See proposal.json.</p>')
+            else:
+                eligible = update == "proposed" and evidence.get("apply_eligible") is True
+                parts.append(_proposal(evidence, eligible))
+                for action in evidence.get("actions", []):
+                    key = name, action.get("purl")
+                    if key in proposals:
+                        proposals[key] = action, eligible
+    return "".join(parts) + '</article>'
+
+
+def _decision(row, risk, proposal, applied):
+    action, eligible = proposal or ({}, False)
+    hint = risk.get("candidate_version") if risk else None
+    if not hint:
+        for floor in action.get("advisory_floors", []):
+            if floor["id"] == row.get("cve"):
+                hint = floor["fixed_version"]
+                break
+    selected = _proposed(action, eligible)
+    target = action.get("candidate_version") if selected else None
+    written = "written" if selected and row["manifest"] in applied else "not_written"
+    if proposal is None and row["manifest"] in applied:
+        # A file-level write alone cannot identify which package changed.
+        written, target = "unknown", "Unavailable"
+    return ('<div class="decision">'
+            f'<div><small>Advisory hint</small><code>{_text(hint or "Unavailable")}</code></div>'
+            f'<div><small>Proposed version</small><code>{_text(target or "None")}</code></div>'
+            f'<div><small>Checkout</small>{_tag(written)}</div></div>')
+
+
+def _percentage(value):
+    if type(value) in (float, int) and 0 <= value <= 1:
+        return f"{value * 100:.6g}%" if value else "0%"
+    return None
+
+
+def _risk_display(signals):
+    """Keep CVE-level evidence distinct from the update decision and static paths."""
+    if not signals:
+        return "", "", ""
+    kev, epss = signals["kev"], signals["epss"]
+    badges, detail = [], []
+    cves = signals["cves"]
+    if cves:
+        mapped = ", ".join(_text(cve, 80) for cve in cves[:5])
+        detail.append(f'<p>Mapped CVEs · {mapped}{"…" if len(cves) > 5 else ""}</p>')
+    else:
+        detail.append("<p>No mapped CVE</p>")
+    status = kev.get("status")
+    if status not in ("listed", "not_listed", "unknown", "not_checked"):
+        status = "unknown"
+    if status != "not_checked":
+        badges.append(f'<span class="tag kev">KEV {_words(status)}</span>')
+    if status == "listed":
+        for match in kev["matches"][:5]:
+            detail.append(f'<p>KEV · {_text(match.get("cve"), 80)} · Added {_text(match.get("date_added"), 32)}</p>')
+        if len(kev["matches"]) > 5:
+            detail.append("<p>Showing 5 KEV matches. See findings.json for the full list.</p>")
+    if epss.get("status") != "not_checked":
+        score = _percentage(epss.get("max_probability")) if epss.get("status") == "scored" else None
+        if score and epss.get("cve"):
+            percentile = _percentage(epss.get("percentile")) or "unknown"
+            detail.append(f'<p>Highest EPSS · {_text(epss["cve"], 80)} · {score} probability'
+                          f' · Percentile · {percentile} · CVEs scored · {_text(epss.get("scored"))}</p>')
+        else:
+            score = "unknown"
+        badges.append(f'<span class="tag epss">EPSS {score}</span>')
+    return f' data-kev="{status}"', " ".join(badges), '<div class="risk-detail">' + "".join(detail) + '</div>'
+
+
+def _v8_evidence(data):
+    parts = ['<div class="label">Test evidence</div>', _tag(data["status"])]
+    for row in data["instances"][:10]:
+        name = f' · {_text(row["qualified_name"])}' if row["qualified_name"] else ""
+        if row["count"] is None:
+            detail = _words(row["reason"])
+        elif row["count"]:
+            detail = f'V8 reported a function count of {_text(row["count"])}.'
+        else:
+            detail = "V8 recorded zero calls in this process. Other runs may call the function."
+        parts.append(f'<p><code>{_text(row["component_ref"])}{name}</code> · {detail}</p>')
+    if not data["instances"]:
+        parts.append(f'<p>{_words(data["reason"])}</p>')
+    elif len(data["instances"]) > 10:
+        parts.append('<p>Showing 10 targets. See findings.json for the full list.</p>')
+    parts.append('<p>Counts refer to one Node coverage file. Check that it came from this build. '
+                 'They cannot identify the caller or establish production use or the advisory conditions.</p>')
+    return "".join(parts)
+
+
+def _test_evidence(data):
+    if not data:
+        return ""
+    if data.get("scope") == "node_v8_function_ranges":
+        return _v8_evidence(data)
+    state = data["status"]
+    if state in {"body_line_reported", "not_observed"}:
+        symbol = f'<code>{_text(data["qualified_name"])}</code>'
+        if state == "body_line_reported":
+            message = (f'Coverage recorded a body line in {symbol} at line {_text(data["first_line"])}. '
+                       f'Total body lines reported: {_text(data["lines_reported"])}.')
+        else:
+            message = f'No body line was recorded for {symbol}. Other runs may reach it.'
+        message += ' The installed source matches the reviewed wheel. Verify that the report came from this build.'
+    else:
+        message = f'Cannot attribute test lines. Reason: {_words(data["reason"])}.'
+    return ('<div class="label">Test evidence</div>' + _tag(state) + '<p>' + message +
+            ' This does not establish a production call path or the advisory conditions.</p>')
+
+
+def _go_scope(data, matches):
+    status = data["status"]
+    message = {
+        "imported": "A root import chain includes a package listed by OSV.",
+        "not_in_export": "No OSV-listed package appears in this export. Other builds may differ.",
+        "unknown": "The available evidence cannot establish a package match.",
+    }[status]
+    parts = [f'<strong>OSV package scope</strong> {_tag(status)}']
+    if not data["complete"]:
+        parts.append(_tag("partial"))
+    if data["platform_restricted"]:
+        parts.append(_tag("platform restrictions"))
+    if data["symbols_declared"]:
+        parts.append(_tag("symbols listed"))
+    parts.append(f'<p>{message}</p>')
+    packages = sorted(data["affected_packages"], key=lambda name: "go-import:" + name not in matches)
+    if packages:
+        names = ", ".join(f'<code>{_text(name, 1024)}</code>' for name in packages[:10])
+        more = " … See findings.json for the full list." if len(packages) > 10 else ""
+        parts.append(f'<p>OSV packages for this version · {names}{more}</p>')
+    if data["reasons"]:
+        parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
+    parts.append('<p class="sub">Calls and platform conditions were not assessed. '
+                 'Runtime reachability remains unknown. The finding stays open.</p>')
+    return " ".join(parts)
+
+
+def _finding(row, risk, proposal, applied, *, recheck=False):
+    level = str(row.get("severity") or "UNKNOWN").upper()
+    if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+        level = "UNKNOWN"
+    title = f'{_text(row.get("package"))} <code>{_text(row.get("installed_version"))}</code>'
+    attrs, badges, evidence = _risk_display(None if recheck else row.get("risk"))
+    body = [f'<details class="finding" data-level="{level}"{attrs}><summary>{_tag(level)} {title} '
+            f' · {_text(row.get("cve"))}{badges}</summary><div class="body">',
+            f'<code>{_text(row["manifest"])}</code><p>{_text(row.get("description", ""), 4096)}</p>', evidence]
+    if recheck:
+        body.append('<div class="label">Saved package identity</div>' + f'<code>{_text(row["purl"])}</code>')
+        if risk and risk.get("candidate_version"):
+            body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
+    else:
+        body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")
+    paths = row.get("installation_paths", row.get("dependency_paths", []))
+    matches = set()
+    if is_go_list:
+        body.append('<div class="label">Go package imports</div>')
+        if imports := row.get("go_package_evidence"):
+            matches = set(imports["imported_refs"])
+            body.append(_go_scope(imports, matches))
+            if matches:
+                paths = sorted(paths, key=lambda path: path["component_ref"] not in matches)
+        else:
+            body.append('<p>These imports lead to a module version listed in an advisory. '
+                        'Calls to affected functions were not assessed.</p>')
+    else:
+        body.append('<div class="label">Dependency evidence</div>')
+    for path in paths[:10]:
+        steps = path.get("steps", [])
+        matched = path.get("component_ref") in matches
+        if is_go_list and steps:
+            explanation = " → ".join(_text(step["to"].removeprefix("go-import:"), 180) for step in steps[:24])
+        else:
+            explanation = " → ".join(_text(step["purl"], 180) for step in steps[:24]) if steps else _reasons(path["reasons"])
+        if len(steps) > 24 or path.get("truncated"):
+            explanation += " → …"
+            if matched:
+                explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
+        identity = row["purl"] if is_go_list and steps else path["component_ref"]
+        context = ""
+        if matched:
+            context = '<strong>Matched OSV package</strong><br>'
+        elif target := path.get("target"):
+            context = f'<strong>NuGet target · {_text(target)}</strong><br>'
+        elif scope := path.get("scope"):
+            context = f'<strong>Maven scope · {_text(scope)}</strong><br>'
+        body.append(f'<div class="path">{context}<code>{explanation}</code><br><small>{_text(identity)}</small></div>')
+    if not paths:
+        body.append('<p>Path unavailable</p>')
+    if len(paths) > 10:
+        body.append('<p>Showing 10 paths. See findings.json for the full list.</p>')
+    body.append(_reviewed_static_html(row))
+    body.append(_test_evidence(row.get("test_evidence")))
+    if risk:
+        recommendation = "Current recommendation" if recheck else "Original recommendation"
+        body.append(f'<div class="label">{recommendation}</div>' + _tag(risk["fix_status"]))
+        body.append('<p>' + _words(risk["next_action"]["kind"]).capitalize() + '</p>')
+        detail = risk.get("mitigation")
+        if detail:
+            body.append(f'<p>Mitigation {_tag(risk["mitigation_status"])} · {_text(detail["owner"])} '
+                        f'· review by {_text(detail["review_by"])}</p>')
+            body.extend(f'<p>{_text(item)}</p>' for item in detail.get("measures", [])[:10])
+    body.append('</div></details>')
+    return "".join(body)
+
+
+def _section(parts, rows, budget, reference):
+    """Keep complete, well-formed cards within a UTF-8 byte budget."""
+    for index, detail in enumerate(rows):
+        budget -= len(detail.encode("utf-8"))
+        if index >= _LIMIT or budget < 0:
+            parts.append(f'<p>Display limit reached. See {reference} for the complete list.</p>')
+            break
+        parts.append(detail)
+
+
+def _finding_identity(item):
+    advisory = f'<strong>{_text(item["cve"])}</strong>' if item.get("cve") else ""
+    return (f'<div>{advisory}<code>{_text(item["purl"])}</code>'
+            f'<small>{_text(item["manifest"])}</small></div>')
+
+
+def _watch_hints(values):
+    if not values:
+        return "No hint"
+    return ", ".join(_text(value, 80) for value in values[:5]) + ("…" if len(values) > 5 else "")
+
+
+def _hint_versions(values):
+    """Keep versions whole. A clipped suffix could identify a different release."""
+    if not values:
+        return "<small>None listed</small>"
+    entries = []
+    budget = 64 * 1024
+    for version in islice(values, 128):
+        if len(version) > 8192:
+            break
+        entry = f"<code>{html.escape(version)}</code>"
+        budget -= len(entry.encode("utf-8"))
+        if budget < 0:
+            break
+        entries.append(entry)
+    if len(entries) < len(values):
+        entries.append(f"<small>Showing {len(entries)} of {len(values)} hints. See watch.json.</small>")
+    return "".join(entries)
+
+
+def _change(event, matched=()):
+    kind = event["kind"] if event["kind"] in WATCH_LABELS else "other"
+    label = WATCH_LABELS.get(kind, "Other change")
+    marker = '<small class="tag">Policy match</small>' if kind in matched else ""
+    if kind == "severity_changed":
+        detail = f'{_tag(event["previous_severity"])} → {_tag(event["severity"])}'
+    elif kind == "go_import_match":
+        detail = f'Matching packages · {_text(event["previous_import_count"])} → {_text(event["import_count"])}'
+    elif kind == "fix_hints_changed":
+        previous, current = event["previous_fix_hints"], event["fix_hints"]
+        if not previous:
+            title = "First fix hint reported" if len(current) == 1 else "First fix hints reported"
+        elif not current:
+            title = "Fix hints no longer listed"
+        else:
+            title = "Suggested fix versions changed"
+        return (f'<article class="row watch-event" data-kind="{kind}" aria-label="{label}">'
+                f'<div><strong>{title}</strong>{marker}<dl class="hint-versions">'
+                f'<dt>Previous</dt><dd>{_hint_versions(previous)}</dd>'
+                f'<dt>Current</dt><dd>{_hint_versions(current)}</dd></dl>'
+                f'<small>Fix hints are unverified. The risk remains open.</small></div>{_finding_identity(event)}</article>')
+    elif kind == "release_metadata_available":
+        detail = f'<code>{_text(event["target_purl"])}</code>Test this version on a fresh checkout.'
+    elif kind == "mitigation_expired":
+        detail = "Review the mitigation and confirm whether it remains effective."
+    elif kind == "advisory_unconfirmed":
+        detail = "The earlier risk remains open."
+    elif kind == "new_advisory":
+        detail = "Advisory hint · " + _watch_hints(event["fix_hints"])
+    else:
+        detail = "See watch.json for details."
+    return (f'<article class="row watch-event" data-kind="{kind}"><div><strong>{label}</strong>{marker}'
+            f'<p>{detail}</p></div>{_finding_identity(event)}</article>')
+
+
+def _unconfirmed(row):
+    return ('<article class="row unconfirmed-finding"><div>Open risk'
+            f'<p>Last reported severity {_tag(row.get("severity", "unavailable"))}</p></div>'
+            f'{_finding_identity(row)}</article>')
+
+
+def _watch_overview(parts, summary, watch):
+    events, pending = watch["events"], summary["unconfirmed"]
+    if summary.get("inventory_precedes_update"):
+        parts.append('<p class="panel">This inventory predates an applied change. '
+                     'Scan the updated checkout to replace it.</p>')
+    parts.append('<p id="watch-scope">DepReach rechecked the versions in a saved software bill of materials. '
+                 'The checkout was not scanned or changed. No application tests ran and no pull requests '
+                 'were created or updated. Runtime reachability was not assessed.</p>'
+                 '<div class="stats" id="watch-summary">')
+    for label, count in (("Versions checked", summary["versions_checked"]), ("Current findings", summary["findings"]),
+                         ("Changes", len(events)), ("Unconfirmed findings", len(pending))):
+        parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
+    parts.append('</div>')
+    if summary["coverage"] != "complete_for_inputs":
+        parts.append('<p>Coverage is partial. Review the saved inventory and lookup gaps below.</p>')
+    matched = ()
+    if policy := watch.get("event_policy"):
+        selected = policy["fail_on_event"]
+        kinds = [label for kind, label in WATCH_LABELS.items() if kind in selected]
+        scope = "All changes" if "any" in selected else ", ".join(kinds) or "No event types selected"
+        matched = policy["matched"]
+        count = sum(matched.values())
+        parts.append(f'<section class="panel" id="watch-policy"><h2>Event policy</h2>'
+                     f'<p>{scope} · <strong>{count} matched</strong></p>')
+        if summary["exit_code"] == 3:
+            parts.append('<p>Check incomplete. Review gaps and unconfirmed findings before acting on changes.</p>')
+        elif summary["exit_code"] == 1:
+            parts.append('<p>CI stopped on the marked changes. Save this report for the next recheck.</p>')
+        elif policy["require_complete"]:
+            parts.append('<p>Coverage check passed.</p>')
+        parts.append('</section>')
+    signals = summary.get("risk", {})
+    if signals:
+        _risk_overview(parts, signals, False)
+    parts.append(_sources(summary, risk_sources=signals.get("sources")))
+    parts.append('<section id="watch-changes" class="section"><h2>Changes since the previous report</h2>'
+                 '<div class="panel">')
+    if events:
+        if matched:
+            # Keep actionable changes on screen even when the display is truncated.
+            events = sorted(events, key=lambda event: event["kind"] not in matched)
+        _section(parts, (_change(event, matched) for event in events), 1_200_000, "watch.json")
+    else:
+        parts.append('<p>No changes were observed in the available evidence.</p>')
+    parts.append('</div></section>')
+    if pending:
+        parts.append('<section id="watch-unconfirmed" class="section"><h2>Unconfirmed findings still open</h2>'
+                     '<p>The provider could not confirm these earlier findings. Check the original advisories '
+                     'before closing any risk.</p><div class="panel">')
+        _section(parts, map(_unconfirmed, pending), 1_000_000, "summary.json")
+        parts.append('</div></section>')
+
+
+def _risk_overview(parts, signals, new_only):
+    sources = signals["sources"]
+    parts.append('<section id="risk-summary" class="panel"><div class="bar">')
+    if signals.get("coverage"):
+        parts.append(f'<span>CVE coverage {_tag(signals["coverage"])}</span>')
+    for key, label in (("kev", "KEV matches"), ("epss", "Findings with EPSS")):
+        if key in sources:
+            parts.append(f'<span>{label} <strong>{_text(signals[key + "_findings"])}</strong></span>')
+            if sources[key].get("stale"):
+                parts.append(f'<span class="tag partial">{key.upper()} snapshot is stale</span>')
+    parts.append(f'<span>Without a mapped CVE <strong>{_text(signals["unmapped_findings"])}</strong></span>')
+    if signals.get("missing_scores"):
+        parts.append(f'<span>Missing EPSS scores <strong>{_text(signals["missing_scores"])}</strong></span>')
+    if signals.get("fail_on_kev"):
+        state = "triggered" if signals.get("triggered") else "not_triggered"
+        scope = " for new findings and instances" if new_only else ""
+        parts.append(f'<span>KEV policy{scope} {_tag(state)}</span>')
+    parts.append('</div><p class="sub">Counts cover all findings. KEV and EPSS help prioritize review. '
+                 'They do not establish reachability.</p></section>')
+
+
+def _ci_overview(parts, summary, applied):
+    signals = summary.get("risk") or {}
+    policy = "triggered" if summary["policy"]["triggered"] else summary["policy"]["fail_on"]
+    supply = summary.get("supply_chain")
+    policy_label = "Severity policy" if signals.get("fail_on_kev") or supply else "Policy"
+    parts.append('<p class="sub">Version matches in the original inputs. Runtime reachability was not assessed.</p>'
+                 '<div class="stats">')
+    for label, count in (("Scanned inputs", summary["projects_scanned"]), ("Versions checked", summary["versions_checked"]),
+                         ("Findings", summary["findings"]), ("Skipped inputs", len(summary["skipped"]))):
+        parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
+    delivery = summary.get("delivery", {})
+    draft = _tag(delivery.get("status", "not_run"))
+    if "pull_request" in delivery:
+        draft += f' #{_text(delivery["pull_request"])}'
+    if delivery.get("reason"):
+        draft += ' · ' + _words(delivery["reason"])
+    parts.append(f'</div><div class="bar"><span>{policy_label} {_tag(policy)}</span>')
+    if supply:
+        state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
+        if supply["fail_on"] and supply["coverage"] != "complete_for_inputs":
+            state = "incomplete"
+        parts.append(f'<span>Supply chain policy {_tag(state)}</span>')
+    parts.append(f'<span>Application tests {_tag(summary.get("verification", "not_run"))}</span>'
+                 f'<span>Files written {_tag(len(applied))}</span><span>Draft PR {draft}</span></div>')
+    if checks := summary.get("python_checks") or summary.get("node_checks") or summary.get("go_checks"):
+        parts.append(f'<p>Both copies passed the same {_text(checks["tests"])} tests '
+                     f'with {_text(checks["profile"])}.</p>')
+        if summary.get("go_checks"):
+            parts.append(f'<p>Go {_text(checks["toolchain"])} · Checked module versions against '
+                         'the approved local proxy in separate offline containers.</p>')
+    if control := summary.get("mitigation_control"):
+        outcome = "No temporary control was applied." if control["status"] == "blocked" else "The advisory remains open."
+        parts.append(f'<section class="panel"><h2>Temporary control {_tag(control["status"])}</h2>'
+                     f'<p>Project tests {_tag(control["project_tests"])} · effect {_tag(control["effect"])}</p>'
+                     f'<p>{outcome} A configuration change cannot prove runtime protection.</p>')
+        if control.get("reason"):
+            parts.append(f'<p>Change stopped · {_words(control["reason"])}</p>')
+        if control.get("review_by"):
+            parts.append(f'<p>Review by {_text(control["review_by"])}</p>')
+        parts.append('</section>')
+    if change := summary.get("migration"):
+        parts.append(f'<section class="panel"><h2>Python API migration {_tag(change.get("status"))}</h2>')
+        if change.get("reason"):
+            parts.append(f'<p>Update stopped · {_words(change["reason"])}</p>')
+        if change.get("edits"):
+            parts.append(f'<p><code>{_text(change["file"])}</code> · '
+                         f'{_text(change["purl"])} → {_text(change["target_purl"])}</p><ol>')
+            for edit in change["edits"][:20]:
+                parts.append(f'<li>Line {_text(edit["line"])} · <code>{_text(edit["before"])}</code> → '
+                             f'<code>{_text(edit["after"])}</code></li>')
+            parts.append('</ol><p>See migration.json for all positions and regression.py for the extra test.</p>')
+        parts.append('</section>')
+    reasons = summary.get("verification_reasons")
+    if isinstance(reasons, list) and reasons:
+        parts.append(f'<p class="verification-reasons">Verification stopped · {_reasons(reasons)}</p>')
+    if signals:
+        _risk_overview(parts, signals, summary["policy"].get("new_only"))
+    parts.append(_sources(summary, risk_sources=signals.get("sources")))
+    if summary.get("comparison"):
+        comparison = summary["comparison"]
+        parts.append('<div class="panel">Compared with base · ' + ' · '.join(
+            f'{_text(comparison[key])} {_words(key)}' for key in
+            ("new", "added_instances", "resolved", "unchanged", "uncertain", "coverage_regressions")) + '</div>')
+
+
+def _supply_overview(parts, supply):
+    from scripts.ci_supply import label as manager_label
+    labels = {"integrity_removed": "Strong integrity no longer confirmed",
+              "integrity_changed": "Integrity changed for the same version",
+              "source_changed": "Source changed", "install_script_added": "New install script flag"}
+    advice = {
+        "integrity_removed": "Restore a verified digest before installing this version.",
+        "integrity_changed": "Compare the artifact against an independently trusted copy.",
+        "source_changed": "Confirm the registry and artifact location with the package owner.",
+        "install_script_added": "Review the package's install hooks before permitting execution.",
+    }
+    counts = supply["summary"]
+    noun = "change" if counts["events"] == 1 else "changes"
+    parts.append('<section id="supply-chain" class="section"><h2>Supply chain changes</h2>'
+                 '<div class="panel"><div class="bar">'
+                 f'<strong>{counts["events"]} {manager_label(counts)} {noun}</strong>{_tag(counts["coverage"])}</div>'
+                 '<p>Review lockfile metadata against the trusted base. Changes alone do not establish compromise.</p>')
+    if counts["provider"] in ("pnpm", "mixed"):
+        parts.append('<p>pnpm checks declarations once per package version across importers and peer contexts. '
+                     'An implicit source identifies no registry. Install scripts are outside this check.</p>')
+    if counts["gaps"]:
+        parts.append(f'<p>Comparison gaps · {_reasons(counts["gaps"])}</p>')
+
+    def row(event):
+        label = labels[event["kind"]]
+        pnpm = event["manifest"].split("/")[-1] == "pnpm-lock.yaml"
+        if pnpm and event["kind"] == "source_changed":
+            label = "Tarball declaration changed"
+        old = event["previous_purl"]
+        previous = _text(old) + " → " if old and old != event["purl"] else ""
+        return (f'<article class="row watch-event"><div><strong>{label}</strong>'
+                f'<code>{previous}{_text(event["purl"])}</code><p class="sub">{advice[event["kind"]]}</p></div>'
+                f'<div><code>{_text(event["manifest"])}</code>'
+                f'<code>{"Shared version declaration" if pnpm else _text(event["location"])}</code></div></article>')
+
+    _section(parts, map(row, supply["events"]), 1_000_000, "supply-chain.json")
+    parts.append('</div></section>')
+
+
+def _comparison_gaps(parts, diff):
+    """Keep earlier risks visible even when the new scan has no matches."""
+    uncertain = diff.get("uncertain", [])
+    gaps = diff.get("coverage_regressions", [])
+    if not uncertain and not gaps and diff.get("same_source") is not False:
+        return
+    parts.append('<section id="comparison-gaps" class="section"><h2>Comparison needs review</h2>'
+                 '<div class="panel">')
+    if diff.get("same_source") is False:
+        parts.append('<p>Scan both revisions against the same advisory snapshot.</p>')
+    if gaps:
+        parts.append('<p>Restore the missing inputs or match the scan settings, then compare again. '
+                     'Use <code>--require-complete</code> to require full coverage of supported inputs.</p>')
+        _section(parts, (f'<p class="row"><code>{_text(item["manifest"] or "Whole scan")}</code>'
+                         f' · {_words(item["reason"])}</p>' for item in gaps), 100_000, "diff.json")
+    if uncertain:
+        parts.append('<p>Keep uncertain baseline findings open. Review current findings below '
+                     'before treating them as newly introduced.</p>')
+
+        def card(row):
+            side = "Baseline" if row["diff_side"] == "base" else "Current"
+            return (f'<article class="row unconfirmed-finding">{_finding_identity(row)}'
+                    f'<div>{_tag(side)} {_words(row["diff_reason"])}</div></article>')
+
+        _section(parts, map(card, uncertain), 400_000, "diff.json")
+    parts.append('<p class="sub">See diff.json for the complete comparison.</p></div></section>')
+
+
+def _context_changes(parts, diff):
+    """Make the exact location behind an instance-only failure visible in CI."""
+    added, removed = diff["added_instances"], diff["removed_instances"]
+    if not added and not removed:
+        return
+
+    def card(row, state):
+        route = row.get("dependency_path") or {}
+        if "target" in route:
+            where = "NuGet target · " + _text(route["target"])
+        elif "scope" in route:
+            steps = route["steps"]
+            where = "Maven path · " + " → ".join(
+                f'<code>{_text(s["purl"], 160)}</code> ({_text(s["scope"])}'
+                + (", optional" if s["optional"] == "true" else "") + ")" for s in steps[:8])
+            if len(steps) > 8:
+                where += " → … (see diff.json)"
+        else:
+            where = "npm installation · " + _text(row["component_ref"].removeprefix("npm-instance:"))
+        return (f'<div class="row"><div class="bar">{_tag(state)} {_tag(row.get("severity"))} '
+                f'<strong>{_text(row.get("cve"))}</strong></div>'
+                f'<code>{_text(row["purl"])}</code><p>{where}</p>'
+                f'<small>{_text(row["manifest"])}</small></div>')
+
+    parts.append('<section id="instance-changes" class="section"><h2>Changes to affected instances</h2>'
+                 '<div class="panel"><p>These findings exist in both scans. A new location can trigger '
+                 'the new-only gate. A removed location does not close the finding.</p>')
+    cards = (card(row, state) for state, group in (("Added", added), ("Removed", removed)) for row in group)
+    _section(parts, cards, 500_000, "diff.json")
+    parts.append("</div></section>")
+
+
+def write_report(output, summary, rows, *, watch=None, supply=None, diff=None):
+    """Render bounded finding details. JSON remains the complete record."""
+    source = summary.get("advisories", {})
+    applied = set(summary["applied"])
+    recheck = watch is not None
+    title = "Saved SBOM recheck" if recheck else "Dependency review"
+    csp = (f"default-src 'none'; script-src 'sha256-{_hash(_SCRIPT)}'; "
+           f"style-src 'sha256-{_hash(_STYLE)}'; base-uri 'none'; form-action 'none'")
+    parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
+             f'<meta http-equiv="Content-Security-Policy" content="{csp}">',
+             '<meta name="viewport" content="width=device-width, initial-scale=1">',
+             f'<title>DepReach · {title}</title><style>{_STYLE}</style></head><body>',
+             '<header><div><span class="brand"><svg width="26" height="28" viewBox="0 0 28 28" aria-hidden="true">'
+             '<path d="M5 5L22 14L5 23Z" stroke="#7ee0cf" fill="none" stroke-width="2"/>'
+             '<g fill="#7ee0cf"><circle cx="5" cy="5" r="4"/><circle cx="22" cy="14" r="4"/>'
+             '<circle cx="5" cy="23" r="4"/></g></svg>DepReach</span>',
+             f'<small>{_text(source.get("source","unknown").upper())} · {_text(source.get("mode"))}</small></div></header>',
+             f'<main><div class="title"><h1>{title}</h1>',
+             f'<div class="bar">{_tag(summary["status"])} {_tag(summary["coverage"])}</div></div>']
+    if summary.get("project_directory"):
+        parts.append(f'<p>Project scope · <code>{_text(summary["project_directory"])}</code>. '
+                     'This report covers one service only.</p>')
+    if recheck:
+        _watch_overview(parts, summary, watch)
+    else:
+        _ci_overview(parts, summary, applied)
+        if diff:
+            _comparison_gaps(parts, diff)
+            _context_changes(parts, diff)
+        if supply:
+            _supply_overview(parts, supply)
+    inventory = "Saved inventory" if recheck else "Inventory and update status"
+    parts.append(f'<h2 class="section">{inventory}</h2><div class="panel">')
+    risks = {(row["manifest"], row["purl"], row["cve"]): None for row in islice(rows, _LIMIT)}
+    proposals = {(name, purl): None for name, purl, _ in risks}
+    projects = (_project(output, p, applied, risks, proposals, recheck=recheck) for p in summary["projects"])
+    skipped = (f'<div class="row"><code>{_text(gap["path"])}</code>{_tag(gap["reason"])}</div>'
+               for gap in summary["skipped"])
+    errors = (f'<div class="row">{_tag("error")} {_text(error["stage"])} · {_text(error["kind"])}</div>'
+              for error in summary["errors"])
+    _section(parts, chain(errors, projects, skipped), 1_000_000 if recheck else 1_500_000, "summary.json")
+    if not summary["projects"] and not summary["skipped"]:
+        parts.append("<p>No supported dependency inputs were scanned.</p>")
+    parts.append('</div>')
+    if recheck:
+        parts.append('<section id="watch-current">')
+    label = "Current findings" if recheck else "Findings"
+    parts.append(f'<div class="title section"><h2>{label}</h2><small id="count" aria-live="polite"></small></div>')
+    if rows:
+        note = ("SARIF includes only current findings. Verify any update on a fresh checkout." if recheck else
+                "Original risks remain open here, even after a successful proposal rescan or write.")
+        kev_filter = ""
+        if not recheck and (summary.get("risk") or {}).get("kev_findings"):
+            kev_filter = '<label><input id="kev-only" type="checkbox">KEV matches only</label>'
+        parts.append(f'<p class="sub">{note}</p>'
+                     '<div class="filters"><input type="search" id="search" aria-label="Search findings" '
+                     'placeholder="Search by package, advisory or file"><select id="level" aria-label="Severity">'
+                     '<option value="">All severities</option><option>CRITICAL</option><option>HIGH</option>'
+                     '<option>MEDIUM</option><option>LOW</option><option>UNKNOWN</option></select>'
+                     f'{kev_filter}</div>'
+                     '<p id="no-match" class="panel" hidden>No displayed findings match these filters.</p>')
+    elif recheck and summary["unconfirmed"]:
+        parts.append('<p class="panel">All earlier unconfirmed findings remain open. See the list above.</p>')
+    elif diff and (diff.get("uncertain") or not diff.get("comparable", True)):
+        parts.append('<p class="panel">Check scan errors and coverage. '
+                     '<a href="#comparison-gaps">Review the comparison</a> before closing earlier findings.</p>')
+    elif summary["errors"] or not summary["versions_checked"] or (recheck and summary["status"] == "incomplete"):
+        parts.append('<p class="panel">No results to display. Check scan errors and coverage.</p>')
+    else:
+        parts.append('<p class="panel">No matches for the versions checked against this source.</p>')
+    cards = (_finding(row, risks.get((row["manifest"], row["purl"], row["cve"])),
+                      proposals.get((row["manifest"], row["purl"])), applied, recheck=recheck) for row in rows)
+    _section(parts, cards, 4_000_000 if recheck else 6_000_000, "findings.json")
+    if recheck:
+        parts.append('</section>')
+    parts.append('<footer>DepReach · See summary.json for input hashes and policy details.</footer></main>'
+                 f'<script>{_SCRIPT}</script></body></html>')
+    with atomic_output(output / "index.html") as temporary:
+        temporary.write_bytes("".join(parts).encode("utf-8"))

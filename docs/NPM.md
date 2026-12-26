@@ -1,5 +1,132 @@
 # npm inventory and SCA checkpoint
 
+## Static paths from an entry file
+
+In the development checkout, install the `node` extra and supply an explicit
+first-party entry module to the source audit. The npm source audit can
+download registry tarballs. Run it on a trusted checkout.
+
+```bash
+python -m scripts.npm_inventory --input app --output reports/npm-paths --entry-file main.cjs
+```
+
+The repeatable flag enables the existing source, syntax, module and symbol
+audits. Use a project-relative path with forward slashes. The maximum is 32
+entry modules of 512 UTF-8 bytes each. Open
+`module-resolution/symbols/entrypoints.json` for one static path candidate
+per modeled target and entry file. Each step retains the locked installation,
+caller, target and source fingerprints. The selected files participate in
+the analysis fingerprint. The audit never runs the target code.
+
+Starting from the selected module's top-level calls, the analysis follows
+supported direct and constructor calls in JavaScript. An import alone,
+passing a callback or constructing a generator does not establish a call
+into its body. The report retains explicit limitations for dynamic values,
+custom loaders, module initialization and TypeScript compilation. Search
+is bounded to 100 paths, 24 steps per path, 512 KiB of path evidence,
+100,000 indexed and 10,000 examined call sites. Read `reasons` and
+`truncated` before using any result. No path is evidence of exploitability.
+The JS/TS advisory verdict stays `unsupported` with `is_reachable: null`.
+
+## Reviewed targets
+
+For static triage against a published advisory, use a protected catalog of
+reviewed functions and the exact npm tarballs from the lock. Install this
+checkout with `python -m pip install ".[node]"`. First populate a trusted
+cache separately, on a machine authorized to download the package archives.
+Then run the scanner against the local inputs.
+
+```bash
+python -m scripts.npm_inventory --input app --output reports/materialized \
+  --sources --source-cache trusted/archives
+depreach ci app --offline --advisories trusted/osv.json \
+  --npm-entry-file main.cjs --npm-archive-cache trusted/archives \
+  --npm-reviewed-targets trusted/reviewed.json -o reports/reviewed
+```
+
+The second command never fetches a missing archive. It verifies integrity,
+extracts fresh sources in a temporary directory, and checks that the bytes
+parsed match the capture made at extraction. The CLI passes newly computed
+paths in memory. Previous reports are never trusted as evidence. Source
+analysis in this mode is limited to 256 registry instances per npm input.
+An unsupported source, missing archive or unavailable parser leaves
+coverage incomplete. The optional `node` extra is required for parsing.
+
+The [synthetic catalog fixture](../tests/test_node_reviewed.py) shows
+the schema. A document has `schema_version` 1, `review` with a written
+`basis` and HTTPS `references`, and a `targets` array. Each entry names
+one advisory, exact versioned PURL, relative JS file, qualified function
+name, starting byte and two SHA-256 values for the definition and module.
+Use `advisory`, `purl`, `relative_file`, `qualified_name`, `start_byte`,
+`source_sha256` and `module_source_sha256`. Hash unmodified source bytes.
+Review each release separately, including renamed functions. The scanner
+does not validate the reviewer's conclusions or visit reference URLs.
+
+`reviewed_static_evidence` records the catalog fingerprint, matching
+installation, and a bounded witness from the chosen entry file. SARIF
+exposes it in `properties.reviewedStaticEvidence`. A match means there
+is a modeled static path to that exact target. Runtime conditions and
+exploitability remain unassessed. A missing path yields no negative
+conclusion. A path for one installation says nothing about another copy.
+The standalone command also accepts `--scan --entry-file main.cjs
+--reviewed-targets FILE --cache-only` with a populated local VDB.
+
+### Compare a reviewed npm target with Node coverage
+
+Use one raw [Node V8 coverage report](https://nodejs.org/api/cli.html#node_v8_coveragedir)
+from an existing, trusted test run. Keep that installation at its original
+absolute path. Keep the report, installed copy, reviewed catalog and archive
+cache outside the checkout being scanned. Scan a single npm project with
+the same `package.json` and lock bytes.
+
+```sh
+depreach ci app --offline --advisories trusted/osv.json \
+  --npm-entry-file main.cjs --npm-archive-cache trusted/archives \
+  --npm-reviewed-targets trusted/reviewed.json \
+  --npm-coverage "$V8_REPORT_FILE" \
+  --npm-coverage-root "$TESTED_PROJECT_ROOT" -o reports/test-evidence
+```
+
+`TESTED_PROJECT_ROOT` contains `node_modules`, the manifest and the lock.
+Use one report JSON file, up to 32 MiB. A test runner may produce more
+than one file. Select the process of interest. DepReach never combines
+counts across runs or runs the tests for this command.
+
+Each `test_evidence.instances` item refers to a specific installed copy.
+The scanner follows the reviewed static path, verifies the exact module
+and function bytes, and compares the function name and [V8 range](https://v8.dev/blog/javascript-code-coverage)
+in UTF-16 code units with the byte span. It selects files by their reviewed
+paths. It never follows a URL from a coverage report. Mapped sources,
+ambiguous ranges, changed bytes and missing evidence yield no positive result.
+
+| Status | Meaning |
+|---|---|
+| `function_count_reported` | At least one matching function has a positive counter. Inspect the individual instances to see which copy. |
+| `not_observed` | The matched functions have zero counts in this file. Another process or input can give a different result. |
+| `unknown` | At least one required input, path or range could not be tied to the reviewed target. |
+| `unsupported` | This finding lacks a supported reviewed target. |
+
+Use the HTML finding, `findings.json` or SARIF `properties.test_evidence`.
+The counts do not identify the caller or prove the identity of the build.
+They have no effect on reachability, policy, mitigation status or update
+eligibility. A later `watch` run cannot reuse them.
+
+## Installation evidence
+
+The development checkout adds an installation path per reported locked
+instance to JSON `installation_paths`, HTML and SARIF result properties.
+Each step records the exact location, declared name, package identity,
+edge kind and other known incoming parents. Shared nodes and cycles are
+handled by one breadth-first search. Other parents may include back edges.
+The selected shortest path is deterministic in the captured graph.
+
+The current limits are 64 edges, 32,768 characters of step values per path
+and 16 alternate parents per step. Depth and text limits produce an unknown
+path. Dropped parents are counted. The evidence is specific to the lockfile,
+independent of execution paths and SARIF code flows. A disconnected package
+is never assumed to be a direct dependency. See the [AutoFix preview and
+coverage summary](AUTOFIX.md) for interpreting a scan.
+
 The npm command reads package-lock.json or npm-shrinkwrap.json (versions 2 and
 3), exports the locked installation tree as CycloneDX 1.5, and can query the
 configured local VDB. It does not install dependencies or execute application

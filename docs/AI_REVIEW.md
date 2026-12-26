@@ -1,10 +1,233 @@
 # Optional API review
 
-DepReach's scan and static verdicts work without AI. The optional second step
-reviews an existing JSON report through OpenAI, DeepSeek or Claude. It appends
-`ai_reviews` beside each selected finding; it never changes reachability,
-severity, call paths or scan exit codes. AI opinions are triage suggestions,
-not proof of exploitability or a reason to suppress an incomplete finding.
+DepReach builds dependency and static call paths locally. Optional AI review
+can suggest follow-up checks through OpenAI, DeepSeek or Claude. Model
+responses cannot change severity, call paths, reachability or exit codes.
+The CI command `depreach explain` writes separate files. The legacy
+`depreach-review` interface appends `ai_reviews` to its output and has a
+different disclosure policy.
+
+For a single Python or npm project, preview the
+[generated review workflow](CI.md#generate-a-read-only-github-job) with
+`depreach init . --reachability --ai-preview --ai-scope reachability`.
+The scanner selects the entry point deterministically. The optional
+preview shows the evidence a model could receive. It never calls a model
+or asks one to find a function. Candidate ranking is [planned](ROADMAP.md).
+
+## Explain an update from a CI run
+
+The development CLI has a separate command for update candidates. Preview
+the exact outgoing bodies first. A preview uses neither credentials nor the
+network. The example uses an illustrative model identifier.
+
+```bash
+depreach explain reports/run-1 --provider openai --model MODEL_ID \
+  --dry-run --limit 3 --max-input-chars 24000 --max-tokens 500 \
+  --max-total-tokens 1500 --output reports/explanations-preview.json \
+  --html reports/explanations-preview.html
+```
+
+Inspect `entries[].body`. Evidence is restricted to structured fields from
+the plan, metadata checks, rescan, open risks and application tests. Requests
+exclude code, paths, package names, free-form descriptions, URLs and owners.
+Use the one-based project and action indices to locate an item locally.
+For Maven and NuGet, DepReach recomputes the plan evidence from the saved
+project findings. It refuses inconsistent advice before contacting a
+provider. The `build_export` evidence gives counts of direct dependencies
+above affected packages, alternate routes and Maven scopes or NuGet targets.
+Package and target names stay local. Keep both report files in trusted storage.
+To request opinions, supply a model available to your account, configure
+the provider credential, remove `--dry-run` and choose a new output file.
+
+The response must cite known evidence IDs. It cannot change a finding,
+authorize an update or trigger a PR. Limits reserve the maximum output
+per call, including failed attempts. Input characters and output tokens
+bound usage. They do not establish a currency budget. A partial response
+keeps `status: partial` and `scan_exit_code`. Always gate on the original
+CI command. Inspect suggestions independently before acting.
+
+### Read the offline page
+
+The optional `--html` page shows each decision alongside the facts sent
+to the model. Select a citation to jump to the corresponding fact in
+that entry. The page has no scripts or external resources. Preview mode
+shows the evidence without an opinion. A completed review can accompany
+a failing scan. Use the scanner exit code for policy.
+
+Choose new, distinct output paths. DepReach reserves both files before
+making any provider request. A conflict at either path stops the command.
+
+## Review dependency paths
+
+To try this on fictional data without an API key, run
+`depreach demo --extended --ai-preview -o .depreach-ci/demo`. Open
+`.depreach-ci/demo/index.html` to compare the original scan, anonymized
+evidence and request bodies. The example uses two transitive copies of a
+single npm package. Its synthetic updates run separately and leave that
+original report unchanged. No request leaves the machine.
+
+Use this review to decide which dependency to examine first, including
+when the advisory has no suggested fix. Start with a trusted, read-only
+`depreach ci` report with inventory findings. Preview the exact request.
+
+```bash
+depreach explain reports/run-1 --scope dependencies \
+  --provider openai --model offline-preview --dry-run \
+  --output reports/dependencies.json --html reports/dependencies.html
+```
+
+The project and finding numbers identify the local rows in the CI report.
+The request contains three groups of facts.
+
+* **e1** counts affected package instances. Each instance has one selected
+  direct or transitive path, or an unknown path. The deepest known path
+  and a flag for additional parent edges give context. One package with
+  two parents still counts as one instance.
+* **e2** counts suggested versions and records whether the project inventory
+  and advisory lookups were complete. A hint can be missing or unsuitable.
+* **e3** keeps both runtime and fix verification unconfirmed.
+
+Counts are capped at 10,000. Package names, versions, paths and advisory
+IDs stay local. The reviewer can rank a relevant check and up to two
+more steps, with all three evidence IDs. For example, an indirect path
+can prompt a check of the direct parent's compatible releases. With an
+unknown path the reviewer can suggest collecting the matching build graph.
+DepReach writes the explanation from local phrases. Invalid replies have
+no effect on the scan.
+
+DepReach checks the saved SBOM, findings and open risks before making any
+request, including findings beyond the review limit. It reconstructs paths
+from the saved graph. In npm it checks package identities and installation
+locations. The SBOM cannot verify the original dependency specifications.
+Use original CI artifacts from a trusted source. Reports with applied
+updates, delivery, isolated verification or reused inventories are excluded.
+Use `--scope reachability` for reviewed calls and test observations.
+
+For the GitHub Action set `ai-mode: preview` and `ai-scope: dependencies`.
+The generator supports `depreach init . --autopilot --ai-preview --ai-scope dependencies`.
+Only read-only scan jobs use this scope. Draft jobs keep their update
+preview. The monitor needs no model or key.
+
+## Review paths and test observations
+
+Start with a trusted CI artifact from a Python or npm scan with
+[reviewed evidence](CI.md#attach-reviewed-evidence). Preview the exact
+request locally before enabling a model.
+
+```bash
+depreach explain reports/checked --scope reachability \
+  --provider openai --model offline-preview --dry-run \
+  --output reports/path-review.json --html reports/path-review.html
+```
+
+Use the finding number to look up the package in the original report.
+DepReach checks the saved summary, inventory, open risks, findings and
+per-installation evidence for consistency. Keep the originals in trusted
+storage. These checks cannot authenticate the producer.
+
+The three cited facts describe the static path, the observation in tests
+and the limits of the assessment. The model sees only categories and
+counts capped at 10,000. Package and function names, paths, source, hashes
+and raw coverage stay local. For Python a positive count describes reported
+function body lines. For npm it describes calls counted by V8. A zero applies
+only to the supplied test run. Missing and inconclusive observations remain
+separate states. Production execution, build identity and the conditions
+in the advisory remain unverified.
+
+The model can prioritize a check from a fixed list and suggest up to two
+more. Every response must cite all three facts. DepReach generates the
+displayed text locally and rejects free-form claims. The scan verdict and
+eligibility for an update remain unchanged.
+
+To preview the same request in a GitHub scan, add these inputs to the step
+after preparing the trusted bundle.
+
+```yaml
+with:
+  reviewed-evidence: ${{ runner.temp }}/review/bundle.json
+  ai-mode: preview
+  ai-scope: reachability
+```
+
+## Explanations in GitHub Actions
+
+Start with `depreach init . --ai-preview` in a trusted, revision-pinned
+installation. Add `--autofix --daily` to preview verified update jobs too.
+Or set `ai-mode: preview` on an existing scan step. Download the artifact
+and inspect `ai-review.html` and `ai-review.json`. Preview uses the
+`openai` request format by default and sends nothing to a model.
+
+Live review requires a trusted manual or scheduled job on the default
+branch of a GitHub.com repository. The following example is a step for
+such a job. Replace the commit and model placeholders. Use a provider
+secret dedicated to reviews. Keep that secret out of pull request jobs.
+GitHub requires [explicit secret inputs for composite actions](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#secrets-context).
+
+```yaml
+- uses: akiracrying/DepReach@REVIEWED_COMMIT_SHA
+  with:
+    ai-mode: review
+    ai-provider: openai
+    ai-model: YOUR_MODEL_ID
+    ai-key: ${{ secrets.DEPREACH_AI_KEY }}
+```
+
+Set `ai-provider` to `openai`, `deepseek` or `claude`. The default
+`ai-scope` is `updates`. Choose `supply-chain` when a comparison with
+`base-root` is available, or `reachability` for reviewed functions.
+The explanation runs after the scan in a
+separate process. The model receives structured evidence only. A model
+response cannot request another operation or change the scan result.
+
+Each invocation allows up to three requests, 24,000 total input characters,
+500 output tokens per request and 1,500 reserved output tokens in total.
+Budgets apply separately to each service job. The step allows 110 seconds
+for the helper. The summary can be up to 32 MiB and each explanation
+file up to 1 MiB. Live keys must contain 8 to 4,096 printable ASCII
+characters without spaces. Provider billing depends on the selected
+service and model.
+
+The `ai-status` output can be `preview`, `completed`, `partial`,
+`blocked` or `unavailable`. It is empty if the step did not run.
+Model responses stay in the review files. The job summary shows the status.
+Missing credentials, invalid responses and timeouts leave `exit-code`
+and the original scan artifacts intact.
+
+## Explain an npm lock change
+
+This scope also covers pnpm v9. The pnpm request uses counts of version
+declarations shared across importers and peer contexts. It has no install
+script evidence. The response cannot choose the install script check.
+An implicit tarball declaration does not identify a registry. Regenerate
+older mixed reports that were produced before pnpm comparison support.
+
+Start with a [base comparison](CI.md#review-npm-lock-changes-before-a-cve).
+You can review a supply event even when there are no advisory matches.
+
+```bash
+depreach explain reports/review --scope supply-chain --provider openai \
+  --model MODEL_ID --dry-run --output reports/change-preview.json
+```
+
+The command checks the stored digests of the comparison and the base
+summary. Keep the whole report in a trusted artifact store. Hashes cannot
+authenticate a replaced report if its summary was also replaced.
+Each request covers one event. The model receives categories and
+counts, including whether the versions match, comparison coverage and
+the change policy outcome. Package identities, paths, URLs, hashes,
+version strings, script text and raw diagnostics stay local.
+
+The three JSON files (`summary.json`, `base/summary.json` and
+`supply-chain.json`) must each fit in 32 MiB. An oversized report can
+still be inspected locally. Lowering `--limit` reduces the number of
+requests, but does not bypass validation of the whole comparison.
+
+Use the one-based `event_index` in `supply-chain.json` and
+`project_index` in `summary.json` to locate the original observations.
+An explanation can suggest reviewing the source, inspecting install
+hooks or independently verifying the artifact. It cannot change a
+policy decision or establish that a package is malicious. Use the
+same request budgets and explicit provider opt-in as for updates.
 
 ## Preview before sending
 
@@ -22,7 +245,10 @@ credentials. `YOUR_MODEL_ID` is a placeholder: use an actual model ID available
 in your provider account. No default model is silently selected.
 
 The input contains bounded advisory text, package identity, static statuses,
-mapped symbols, modeled paths, reasons and available patch provenance. By default source
+mapped symbols, modeled paths, reasons and available patch provenance. Source
+issues are summarized separately for blocking and nonblocking gaps. Only known
+reason codes, counts and a recognized scope explanation are included for those
+fields. Unknown reasons are grouped under `unknown_source_issue`. By default source
 files are not opened. Common file/source/root fields and credential-like keys
 are excluded from structured evidence. Existing reports can still contain
 sensitive information in arbitrary prose: inspect the preview before sending

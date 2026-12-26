@@ -1,6 +1,6 @@
 """Audit Node path candidates and lexical identity of direct CommonJS require.
 
-Exported values, invocation and vulnerability reachability remain unmodeled.
+Optional value and entry file audits record static candidates only.
 """
 import argparse
 from collections import Counter
@@ -26,7 +26,12 @@ def _in_scope(relative, include_tests):
     return True
 
 
-def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), include_tests=False, resolve_symbols=False):
+def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), include_tests=False,
+                       resolve_symbols=False, entry_files=(), capture_entrypoints=None):
+    if entry_files:
+        from scripts.node_entrypoints import validate_entry_files
+        entry_files = validate_entry_files(entry_files)
+        resolve_symbols = True
     resolver = NodeResolver(inventory, source_context, conditions=conditions)
     destination = Path(output_dir).resolve()
     destination.mkdir(parents=True, exist_ok=False)
@@ -128,13 +133,16 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
                 for loc,path in sorted(resolver.roots.items()) for relative,keys in resolver.templates[path]['warnings'].items()]
     captures = [{'instance':loc,'sha256':resolver.templates[path]['sha256']} for loc,path in sorted(resolver.roots.items())]
     engine = hashlib.sha256()
-    for name in ('node_imports.py','node_resolution.py','javascript_syntax.py','javascript_bindings.py','javascript_values.py','node_symbols.py'):
+    engines = ['node_imports.py','node_resolution.py','javascript_syntax.py','javascript_bindings.py','javascript_values.py','node_symbols.py']
+    if entry_files:
+        engines.append('node_entrypoints.py')
+    for name in engines:
         engine.update(name.encode()+b'\0'+Path(__file__).with_name(name).read_bytes().replace(b'\r\n',b'\n')+b'\0')
     parser_versions = {name:importlib.metadata.version(name) for name in ('tree-sitter','tree-sitter-javascript','tree-sitter-typescript')}
     fingerprint = hashlib.sha256(json.dumps([inventory.get('input_sha256'),captures,engine.hexdigest(),parser_versions,
-        sorted(resolver.conditions),resolver.target_os,include_tests,resolve_symbols,'node-imports-v3'],sort_keys=True).encode()).hexdigest()
+        sorted(resolver.conditions),resolver.target_os,include_tests,resolve_symbols,entry_files,'node-imports-v5'],sort_keys=True).encode()).hexdigest()
     complete = not issues and not (counts['unresolved'] or counts['unsupported']) and source_context.get('complete',False) and inventory.get('tree_complete',True)
-    summary = {'schema_version':1,'analyzer_version':'node-imports-v3','profile':'node22_24_default',
+    summary = {'schema_version':1,'analyzer_version':'node-imports-v5','profile':'node22_24_default',
         'engine_source_sha256':engine.hexdigest(),'parser_versions':parser_versions,
         'target_os':resolver.target_os,'conditions':sorted(resolver.conditions),'input_sha256':fingerprint,
         'source_captures':captures, 'sources_complete':source_context.get('complete',False),
@@ -158,11 +166,18 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
                   'omitted_modules':omitted_modules,'omitted_records':omitted_records}}
     if resolve_symbols:
         from scripts.node_symbols import audit_node_symbols
-        symbols = audit_node_symbols(resolver, modules, symbol_templates, destination/'symbols', provenance={
+        symbols = audit_node_symbols(resolver, modules, symbol_templates, destination/'symbols', entry_files=entry_files,
+            capture_entrypoints=capture_entrypoints,
+            complete=complete and summary['commonjs_binding_complete'], provenance={
             'input_sha256':fingerprint, 'engine_source_sha256':engine.hexdigest(),
             'module_manifest':str((destination/'summary.json').resolve())})
         summary['symbol_manifest'] = str((destination/'symbols/summary.json').resolve())
         summary['symbol_summary'] = symbols
+        if entry_files:
+            summary['entrypoint_analysis_complete'] = symbols['entrypoint_analysis_complete']
+            if capture_entrypoints is not None:
+                from scripts.node_evidence import bind_capture
+                bind_capture(capture_entrypoints, inventory, source_context, summary)
         summary['exported_value_resolution_implemented'] = True
         summary['exported_value_resolution_scope'] = 'stable_value_candidates'
         summary['call_target_resolution_implemented'] = True
@@ -181,17 +196,20 @@ def main(argv=None):
     parser.add_argument('--condition',action='append',default=[])
     parser.add_argument('--include-tests',action='store_true')
     parser.add_argument('--resolve-symbols',action='store_true',help='Also audit stable function target candidates; no vulnerability verdicts')
+    parser.add_argument('--entry-file', action='append', default=[], help='First-party JS entry file relative to the project root (repeatable)')
     args=parser.parse_args(argv)
     try:
         inventory=json.loads(Path(args.inventory).read_text(encoding='utf-8'))
         sources=json.loads(Path(args.sources).read_text(encoding='utf-8'))
-        summary=audit_node_imports(inventory,sources,args.output,conditions=args.condition,include_tests=args.include_tests,resolve_symbols=args.resolve_symbols)
+        summary=audit_node_imports(inventory,sources,args.output,conditions=args.condition,include_tests=args.include_tests,
+                                   resolve_symbols=args.resolve_symbols,entry_files=args.entry_file)
     except (ValueError,OSError,RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(summary['counts'],indent=2))
     if summary.get('symbol_summary'): print(json.dumps(summary['symbol_summary']['counts'],indent=2))
-    print('Module/value target candidates only; entrypoint paths and JS/TS vulnerability reachability remain unsupported.')
-    return 0 if summary['candidate_lookup_complete'] and summary['commonjs_binding_complete'] and summary.get('symbol_audit_complete',True) else 3
+    print('Static candidates only. JS/TS vulnerability reachability remains unsupported.')
+    return 0 if (summary['candidate_lookup_complete'] and summary['commonjs_binding_complete']
+                 and summary.get('symbol_audit_complete',True) and summary.get('entrypoint_analysis_complete',True)) else 3
 
 
 if __name__=='__main__':

@@ -1,17 +1,181 @@
 # DepReach
 
-**DepReach** is a Python Software Composition Analysis (SCA) tool. It identifies vulnerable package versions, maps fix patches to functions and supported literal data in the versioned dependency source, and reports possible static call paths from your application.
+**DepReach** is a Software Composition Analysis (SCA) tool. It scans dependency versions and records how packages enter a project. Its Python analyzer also maps fix patches to functions and supported literal data in versioned sources and reports possible static call paths from your application.
 
-A reachable **patch-associated function** is evidence for triage, not proof of exploitability. Missing source, unmatched patches, and unsupported dynamic behavior remain **unknown**, rather than being labeled safe. See [analysis contract and limitations](docs/PYTHON_REACHABILITY.md).
+A path to a **patch-associated function** helps prioritize review. Exploitability still depends on runtime conditions. Missing source, unmatched patches and unresolved dynamic calls can leave the result **unknown**. See the [analysis contract and limitations](docs/PYTHON_REACHABILITY.md).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://pypi.org/project/depreach/)
 
+## CI and verified updates
+
+[Linux quick start](docs/START.md) · [0.3.0 release notes](docs/releases/v0.3.0.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
+
+Generated GitHub Actions workflows run on Ubuntu. Start with the
+[tested wheel or private npm preview](docs/PREVIEW.md) from a successful
+run for a reviewed commit. In a trusted application checkout, preview a
+read-only PR check with `depreach init . --new-only --fail-on high`.
+Manual runs check the entire inventory. To add monitoring and eligible
+update drafts, preview [autopilot](docs/START.md#choose-a-github-workflow)
+instead. Review the YAML before adding `--write`.
+
+For a single pinned Python or npm project with reviewed source archives,
+preview [automatic entry point discovery](docs/CI.md#discover-a-call-entry-point)
+with `depreach init . --reachability --ai-preview --ai-scope reachability`.
+The read-only job reports static paths and optional test observations. The
+preview uses no model or key.
+
+For development, install this trusted checkout in a separate environment
+with `python -m pip install .`. Source installs require a reviewed
+`--action-sha` for GitHub workflow generation.
+For disconnected runners, prepare an [offline installation](docs/OFFLINE.md)
+or [transfer one verified ZIP](docs/OFFLINE.md#transfer-one-zip).
+The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
+Try the complete offline example first, or scan a checkout directly.
+
+```bash
+depreach demo --extended --ai-preview --output .depreach-ci/demo
+depreach ci /path/to/checkout --output .depreach-ci/run-1
+depreach watch .depreach-ci/run-1 --output .depreach-ci/recheck-1
+```
+
+Use a new folder for each run. DepReach excludes `.depreach-ci` from
+discovery so that the demo lockfiles and SBOMs stay out of subsequent scans.
+Open `.depreach-ci/demo/index.html` for a walkthrough. Compare the synthetic
+Python, npm and Go projects before and after the updates. Recheck a saved
+SBOM, inspect a [Rust lock update](docs/AUTOFIX.md#cargo-lock-updates) and
+preview a [Python API change](docs/AUTOFIX.md#python-api-migrations).
+The fourth scenario proposes disabling document previews while the
+application waits for an upstream fix.
+The [fleet overview](docs/CI.md#compare-saved-reports-across-services) combines
+four service reports. Open `.depreach-ci/demo/fleet/index.html` to see where each
+affected version occurs and which inventories need a fresh scan.
+Open `dependency-review.html` inside the demo folder to see the evidence
+behind two transitive npm copies, one direct Go dependency and one Python
+pin of unknown origin. `--ai-preview` adds these example requests from
+the original scan. The demo runs offline without application execution,
+model credentials or any requests to a model.
+Ordinary `depreach demo` keeps the original three-project example.
+
+Use [`depreach doctor .`](docs/CI.md#check-local-readiness) to check a local
+advisory source, supported inputs and the suggested test profile without a
+network connection. For Python, pair `requirements.in` with exact pins and
+[PyPI release metadata](docs/AUTOFIX.md#trace-python-pins) to identify
+the direct dependency behind a vulnerable package.
+For Go, scan [the package list from a build](docs/CI.md#go-package-imports)
+to see which imports lead to an affected module version. If OSV names
+specific packages, the report highlights matching import paths and
+keeps unverified call and platform conditions visible. With a trusted
+local module proxy and download receipts, [prepare and test a Go update](docs/AUTOFIX.md#update-one-go-requirement)
+to a direct or indirect requirement. The built-in
+[`--verify-go` profile](docs/AUTOFIX.md#built-in-go-checks) checks module
+selection and compares passing test suites in two offline containers.
+For Java and .NET, keep [Maven and NuGet exports](docs/CI.md#maven-and-nuget-build-exports)
+from a trusted build in the scan directory. Follow the dependency path to
+the affected version and see its Maven scope or .NET target.
+
+When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
+A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).
+The finding stays open for rechecks. Configure a [watch policy](docs/CI.md#stop-ci-on-a-change)
+to stop CI on a newly available candidate or an overdue mitigation.
+The [watch Action](docs/CI.md#watch-in-github-actions) rechecks a saved report
+without a project checkout. It uploads the next snapshot even when an event stops the job.
+Generate a [separate monitor](docs/CI.md#generate-a-monitor) with
+`depreach init . --watch new_advisory --daily`. It collects a new inventory
+on the first run of each revision and then reuses that revision's report.
+When a fix is pending, the monitor can also [track a review date and newly published release metadata](docs/CI.md#follow-up-when-there-is-no-verified-update).
+
+With a base checkout, review [npm and pnpm supply chain changes](docs/CI.md#review-npm-lock-changes-before-a-cve)
+even when no advisory matches. A new npm install script flag, a changed
+source declaration or different integrity for the same release can stop
+the pull request check. A shared version in pnpm v9 produces one signal
+even when several workspace packages use it.
+
+The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
+export CycloneDX, JSON and SARIF, and support base versus head comparison.
+Provide SPDX or CycloneDX from a build, and optionally
+[prioritize findings with KEV and EPSS](docs/CI.md#prioritize-findings-with-kev-and-epss).
+Use [`depreach init`](docs/CI.md#generate-a-pipeline) to generate a pinned
+GitHub or GitLab pipeline. With a trusted build that bundles its Action
+revision, [preview the complete GitHub setup](docs/CI.md#start-with-one-command)
+in a trusted checkout. This includes read-only checks on pull requests,
+daily monitoring and, for supported projects, verified update drafts.
+
+```bash
+depreach init . --autopilot
+```
+
+For one Go module with tests and **only public dependencies**, use
+`depreach init . --autopilot --allow-go` to include [Go update drafts](docs/CI.md#go-update-drafts).
+This allows the update job to send module names and versions to the public
+Go proxy and checksum service. Omit the flag for a read-only Go scan.
+
+For a source checkout or an unstamped package, add
+`--action-sha "$DEPREACH_ACTION_SHA"` with the full SHA of a reviewed
+DepReach commit available on GitHub. Review the YAML before adding
+`--write`. The draft job enables registry
+downloads, isolated tests and write permissions. For [independent services](docs/CI.md#independent-services-in-one-repository),
+the generator keeps one repository scan and creates separate draft jobs
+for up to eight Python, npm or pnpm projects. For a single-project
+[pnpm v9 lock](docs/AUTOFIX.md#frozen-pnpm-installs-in-the-node-checker), the job also downloads
+the pinned pnpm CLI from the npm registry and tests both frozen installs.
+With multiple services, open the `depreach-fleet-…` artifact to see findings,
+test outcomes and missing reports together. The same dashboard can include
+independent read-only Maven, Go, Rust, PHP, Ruby, .NET and
+[Bun](docs/CI.md#bun-dependency-paths) services.
+With two to eight of these services alone, `--autopilot` generates a
+read-only overview. Its daily monitor also flags new, changed and withdrawn
+fix hints so you can revisit a risk even when the checkout has not changed.
+Add [`--ai-preview --ai-scope dependencies`](docs/AI_REVIEW.md#review-dependency-paths)
+to preview a review of direct, transitive and unknown paths without sending
+anything to a model.
+Ambiguous layouts keep only
+the read-only workflows. The command does not activate a schedule or open a PR.
+
+The default advisory source uses a local VDB database. Add `--source osv`
+to send package names, ecosystems and versions to OSV during scans and
+rechecks, including PRs. With this choice the monitor also flags a known
+advisory that now names an [import in a saved Go build](docs/CI.md#go-package-imports).
+
+Already have a trusted scheduled job for a single Python or Node project?
+Use [the Action's `autofix` input](docs/CI.md#choose-a-checker-at-run-time)
+to detect its package manager and tests on each run. With an explicit
+GitHub token the job can open a draft after isolated checks. Pull requests
+stay read-only. The CLI can also prepare [Maven patch updates](docs/AUTOFIX.md#maven-patch-updates-from-a-local-repository)
+and [offline NuGet updates](docs/AUTOFIX.md#nuget-patch-updates-for-net-8)
+from approved local artifacts.
+
+Add `--ai-preview` to include an [offline explanation preview](docs/AI_REVIEW.md#explanations-in-github-actions)
+in the job artifact. Open `ai-review.html` to see the evidence, then
+review the exact request bodies in `ai-review.json`. Live review needs
+a separate credential and an explicit choice of model.
+
+Add a saved `pip-inspect.json` or use
+`depreach inventory` when declared ranges omit installed Python versions.
+Use [AutoFix](docs/AUTOFIX.md#verified-proposals) to evaluate Python pin and
+npm leaf or parent updates, rescan proposed versions and optionally test both copies
+in a local container. Use the [built-in Python checks](docs/AUTOFIX.md#built-in-python-checks)
+or [Node.js checks](docs/AUTOFIX.md#built-in-nodejs-checks) to compare
+the same unittest, pytest or node:test suite before and after the change.
+For [hashed Python requirements](docs/AUTOFIX.md#update-a-python-pin-and-its-wheel-hash),
+the version and SHA-256 change together after both sets of wheels pass verification.
+Draft PR delivery needs a separate trusted workflow.
+These commands require DepReach 0.3.0 or a matching development build.
+See the [container instructions](docs/CONTAINER.md), [local npm package](docs/NPM_CLI.md)
+and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run).
+For reviewed Python or npm functions, [preview which checks to prioritize](docs/AI_REVIEW.md#review-paths-and-test-observations)
+using static paths and test observations. The model receives only categories
+and counts when live review is enabled.
+
 ## Features
 
 - **SBOM** — CycloneDX via cyclonedx-py for Python; an additional npm lockfile command preserves installation instances
-- **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`; [scope and commands](docs/NPM.md). `--sources` verifies package bytes; `--syntax` extracts JS/TS AST facts (node extra). `--resolve-imports` audits Node module paths and direct CommonJS `require` identity, and implies source/syntax stages. `--resolve-symbols` also audits stable function target candidates; these are separate from CVE paths. JS/TS reachability is not implemented yet
-- **Vulnerability lookup** — Local VDB (e.g. appthreat-vulnerability-db)
+- **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`. The [source audit](docs/NPM.md) verifies package bytes, parses JS/TS, resolves supported imports and identifies function targets. `--entry-file main.cjs` traces static call candidates. JS/TS advisory reachability remains unsupported
+- **Evidence in Actions** — Use [one external JSON file](docs/CI.md#attach-reviewed-evidence) to attach a catalog, local archives, entry points and optional test coverage to a read-only scan.
+- **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
+- **Reviewed Python targets** — Trace direct calls through [hash-verified wheels](docs/PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci) from an explicit entry point. Optionally compare [function body lines recorded by tests](docs/PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage). The scan never installs those wheels.
+- **Mobile projects** — Discover Dart, Flutter and Swift locks automatically. The [CI guide](docs/CI.md) covers supported sources and disclosure of repository names when OSV is selected.
+- **Vulnerability lookup** — Local VDB, offline OSV snapshots and opt-in OSV queries
 - **Reachability** — Qualified Python symbols, scoped imports and re-exports, simple instances and inheritance, exact old-side patch context, and call-chain evidence
 - **Caching** — SQLite cache keyed by project and dependency source contents, patch contents, analysis options and analyzer version
 - **HTML report** — Interactive dependency graph, filter by package, zoom, “hide clean”
@@ -37,6 +201,21 @@ depreach -i /path/to/your/project -o report.json
 ```
 
 Reports are written to `reports/<project_name>/` (JSON, SBOM, HTML). Use `--sarif <file>` to also emit SARIF 2.1 with call paths.
+
+### AutoFix preview in the development checkout
+
+Install this checkout with `pip install -e ".[dev,node]"`. After a scan, inspect
+the proposed actions without modifying the project or contacting a registry.
+
+```bash
+depreach fix --dry-run -i reports/my-app/report.json --requirements ./my-app/requirements.txt
+depreach fix --dry-run -i reports/npm-scan/vulnerabilities.json -o proposed-updates.json
+```
+
+The [preview](docs/AUTOFIX.md) groups advisory evidence by package version,
+identifies npm parents and can preview a simple Python pin change.
+Candidates still need release, compatibility, build and rescan checks.
+The [published 0.2.0 release](docs/releases/v0.2.0.md) predates this command.
 
 For inventory generation, provide a resolved virtualenv, `poetry.lock`, `Pipfile`/`Pipfile.lock`, or pinned `requirements.txt`. A bare `pyproject.toml` or `uv.lock` is not supported yet. A requirements-only inventory may omit transitive dependencies; use the resolved environment when complete inventory matters. The scanner rejects missing package identities and unversioned inventory entries. VDB must contain both a populated index and vulnerability data; an incomplete database is a scan error.
 
@@ -79,6 +258,7 @@ depreach -i ./my-app -o report.json --cache --ignore "flask" --sarif report.sari
 | Artifact | Path | Description |
 |----------|------|-------------|
 | JSON report | `reports/<name>/report.json` | Vulns with CVE, severity, description, references, reachability |
+| Scan summary | `reports/<name>/scan-summary.json` | Coverage, matched and ignored counts, VDB update status and input hashes even when no findings are reported |
 | SBOM | `reports/<name>/<name>_sbom.json` | CycloneDX SBOM |
 | HTML report | `reports/<name>/report.html` | Interactive graph, filter by package, zoom |
 | SARIF | path from `--sarif` | SARIF 2.1 with `isReachable` in result properties (for ASPM) |
@@ -105,7 +285,9 @@ mapping evidence levels, unsupported change kinds and explicit source blockers.
 See [the labeled evaluation corpus](docs/EVALUATION.md) for measured coverage
 and known abstentions; these measurements do not establish ecosystem accuracy.
 
-Remaining work and acceptance criteria: [next implementation steps](docs/NEXT_STEPS.md).
+See the [product roadmap](docs/ROADMAP.md), [prioritized backlog](docs/BACKLOG.md)
+and [development and release process](docs/DELIVERY.md). The [engineering checklist](docs/NEXT_STEPS.md)
+tracks the underlying analysis requirements.
 
 ## Optional AI second opinion
 

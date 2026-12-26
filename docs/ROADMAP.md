@@ -1,0 +1,74 @@
+# DepReach product roadmap
+
+[Linux quick start](START.md) · [Engineering queue](BACKLOG.md) · [Delivery gates](DELIVERY.md) · [Sprint 1 archive](SPRINT_01.md)
+
+## Product outcome
+
+A developer should be able to install DepReach on a Linux runner and get a useful review on the next pull request. For each affected installation, show the version, parent chain, relevant call paths, test observations, unresolved questions and safest next action. When a supported change passes verification, a trusted job can prepare a draft. Keep outstanding risks visible until a fresh scan confirms the repair.
+
+A reference scenario drives the roadmap. Install two copies of the same npm package, invoke only one and verify that the report identifies the called copy. Reject a candidate that breaks tests. Check a passing candidate against a fresh inventory and account for **both** copies. Reproduce the journey without an AI provider before measuring the value of optional review.
+
+## Combined sprint 2–3
+
+Sprints 2 and 3 share one acceptance review. The development branch builds on the [Sprint 1 baseline](https://github.com/akiracrying/DepReach/actions/runs/51243846474). See the [queue](BACKLOG.md) for verification and outstanding integration gates.
+
+| Work | What a developer can try | Counterexample to preserve |
+| --- | --- | --- |
+| EN-02 | Follow the English [quick start](START.md), read the reports and select a workflow. Authored interfaces, code, documentation and examples use English. | A package name or a path containing Unicode must retain its identity. |
+| LINUX-02 | Retrieve the [offline Linux x86-64 kit](PREVIEW.md#linux-x86-64-offline-installation) for a qualifying build and check its SHA-256. Test a clean install in another Ubuntu job with the matching CPython and platform. Keep Windows compatibility checks. | A modified ZIP must fail before an environment is installed. A platform mismatch requires a compatible build. |
+| REACH-03 | Use [automatic entry point discovery](CI.md#discover-a-call-entry-point) for a single Python or npm project and an approved artifact. Generate an isolated read-only GitHub job and preview the optional AI request. | Ambiguous entry points must stop automatic selection. An import alone cannot establish a call. A stale test capture must stay inconclusive. |
+
+The scanner can infer an entry without a hand-written bundle descriptor. A trusted build or reviewer still supplies the version-specific target catalog and archives. The workflow consumes an explicitly selected artifact. It does not produce one. The current model integration explains existing evidence. It does not create graph edges, select targets or override a scanner decision.
+
+## How a change travels through CI
+
+1. **Set up.** Preview `depreach init . --autopilot`. Add `--reachability` for the separate reviewed job when the required artifact exists. Review the YAML and use `--write` to create new files. Setup alone never activates workflows or changes settings. [GitLab and other runners](CI.md#gitlab-and-other-runners) have separate setup instructions.
+2. **Compare the PR.** Read the proposed checkout and its base with read-only permissions. Autopilot defaults to a High and Critical threshold for new findings and additional affected instances. A passing comparison can coexist with older unresolved findings. A manual full scan covers the whole inventory.
+3. **Explain the installation.** Discover versioned inputs and build exports. Preserve conflicting versions, installation identity, target environment, available dependency paths and missing edges. The default provider is VDB. Explicit OSV API mode shares identifiers and versions. An offline run uses a supplied snapshot.
+4. **Review calls.** The optional Ubuntu job runs manually on the default branch and, with autopilot, at 05:47 UTC. It selects a single entry, verifies reviewed inputs and records static and optional test evidence separately. A [preview](AI_REVIEW.md#review-paths-and-test-observations) shows structured data locally without sending it to a model.
+5. **Try a repair.** Eligible trusted jobs can check original and modified copies in isolation, compare test outcomes, rescan and prepare a draft. A failed check blocks delivery. Compare affected instances after the change. See [verified updates](AUTOFIX.md) for supported profiles, networking and permissions.
+6. **Keep monitoring.** A scheduled [watch](CI.md#recheck-without-a-checkout) can recheck an inventory for unchanged code. Track new advisories, changed fix hints and expiring mitigations where configured. After a code change, build a fresh inventory. A disappearing dependency path or a newly available version alone cannot close a risk.
+
+When no verified update exists, keep the affected copy, owner, reason, mitigation and review deadline together. Test any approved temporary code or configuration control. Lockfile changes can also trigger a separate [supply chain review](CI.md#review-npm-lock-changes-before-a-cve). Keep suspicious changes distinct from published advisories and confirmed impacts.
+
+## Evidence contract
+
+The CI summary retains `depreach.ci` schema version 1. Automatic discovery adds `projects[].entrypoint_discovery` with mode and count. The existing per-finding fields remain readable by consumers of explicit evidence. Compare JSON, HTML, the job summary and SARIF in regression tests. Version any incompatible contract change before adding language adapters.
+
+| Question | Evidence to retain | Limit |
+| --- | --- | --- |
+| What is present? | Manifest, lockfile, build export or SBOM, package version, instance and advisory snapshot | An affected version can exist without being invoked. |
+| Why is it installed? | Supported edges and paths from roots to each installation with target selection | A package edge says nothing about a specific function call. |
+| Which calls are modeled? | Entry, versioned symbol, reviewed mapping, matching source and archive fingerprints, static witnesses and gaps | A path to a changed function alone cannot establish advisory relevance. |
+| What did a test exercise? | Source-bound Python line observations or V8 function counts from a specific capture | A zero count cannot prove absence in production. A relocated V8 file URL can leave evidence unknown. |
+| Are runtime conditions met? | Separate deployment, configuration and input evidence | CI keeps `runtime_proven` false for this review. |
+
+Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The latter two have `is_reachable: null`. A bounded negative result covers only the modeled scope. A CI inventory finding can retain `unsupported` while `reviewed_static_evidence` records a witness and `test_evidence` records a test observation.
+
+[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. The new entry selection covers a narrower set of layouts. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go imports](CI.md#go-package-imports), Maven and NuGet dependency paths are useful precursors to call analysis.
+
+## Delivery sequence after this sprint
+
+| Order | Work | Acceptance |
+| --- | --- | --- |
+| 1 | REACH-05 · Build a reproducible review artifact from approved build inputs and published advisory references. Bind it to the repository, revision, target, package instances and source hashes. | Reject stale or mismatched provenance. Keep candidate symbols separate from reviewed targets. Verify a cross-run restore, including V8 file identity. |
+| 2 | AI-07 · Rank locally enumerated entry and target candidates in shadow mode. | A controlled comparison shows which suggestions pass independent validation and which remain uncertain. The scanner baseline is identical with the model off, unavailable or misleading. |
+| 3 | GO-04 · Model supported Go functions and methods for the selected build, platform and tags. | Distinguish an unused import, a direct call, a transitive call and unresolved interface dispatch. |
+| 4 | JVM-02 and DOTNET-02 · Connect Maven or Gradle build outputs to JVM bytecode, then NuGet target resolution to .NET IL. | Overloads and target frameworks retain distinct identities. Reflection, unresolved dispatch and missing artifacts remain explicit gaps. |
+| 5 | Expand adapters and delivery from pilot data. Prioritize Rust, PHP, Ruby and Linux ARM64 independently. | Publish a capability matrix by feature, fixtures, error counts, supported runtime and platform. |
+
+### Optional AI in shadow mode
+
+1. Enumerate bounded candidate IDs locally from approved metadata, existing entry points and versioned symbols. Treat every input as untrusted.
+2. Default to no model. Preview the exact outgoing fields. Use opaque IDs and structured features for ranking. Semantic source review needs a separately approved local model or an explicit source-sharing policy.
+3. Accept only known candidate and evidence IDs, abstention and an allowed next check. Cap requests, tokens, cost and elapsed time. Record model, policy and input fingerprint. Give the model no repository write access or command execution.
+4. Recheck the version, installation, artifact hash, source location, symbol, advisory mapping and supported edges locally. Reject fabricated IDs, unrelated functions and ambiguous mappings.
+5. Write suggestions separately. Keep the original reports, policy, exit codes and draft decisions unchanged on every provider outcome. Compare incremental validated paths, invalid suggestions, missed candidates, latency, cost and reviewer time on held-out examples.
+
+## Adoption and release criteria
+
+Start read-only in 3–5 approved projects with independently labeled cases. Report errors, correct conclusions, unknowns, unsupported inputs and skipped cases with denominators per language. Compare cold and warm runs, time to first useful report and p95 duration. Compare attempted, rejected, verified, drafted, accepted and reverted repairs, including remaining affected copies.
+
+A real draft pilot must demonstrate repeat-run deduplication, rejection of a stale base, read-only fork behavior and recovery from a failing test. Require zero false closures in the regression set. The [delivery process](DELIVERY.md) separates branch checks, integration, release tags, PyPI, npm and digest-pinned container availability. Verify each channel independently before recommending it.
+
+The [original engineering ledger](IMPLEMENTATION_STATUS.md) tracks the ten longer-term analysis requirements. Its older paths and measurements are historical. The [Sprint 1 archive](SPRINT_01.md) preserves prior work and the full queue at the baseline revision.

@@ -18,6 +18,7 @@ from scripts.update_db import update_vdb
 from scripts.composition_analysis import check_vulnerabilities_from_sbom, count_sbom_components
 from scripts.cache import init_cache
 from scripts.reachability_result import reachability_status, explain_result
+from scripts.scan_summary import atomic_output, build_summary, save_summary, start_summary, summary_lines, write_json
 from scripts.html_report import generate_html_report
 from scripts.sarif_report import write_sarif
 
@@ -28,11 +29,6 @@ from rich.markup import escape
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-logging.basicConfig(
-    filename="depreach.log",
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
 logger = logging.getLogger(__name__)
 
 console = Console()
@@ -61,10 +57,10 @@ def _run_with_timed_status(msg_template: str, task_fn, spinner: str = "dots", do
             time.sleep(0.5)
         t.join()
     elapsed = int(time.time() - start)
-    if done_msg:
-        console.print(f"[dim]{done_msg} in {elapsed}s[/dim]")
     if exc[0]:
         raise exc[0]
+    if done_msg:
+        console.print(f"[dim]{done_msg} in {elapsed}s[/dim]")
     return result[0]
 
 
@@ -111,7 +107,7 @@ def print_vulns(vulns: list[dict]):
     table = Table(title="Vulnerabilities Report", box=box.SQUARE, padding=(0, 1), show_lines=True)
 
     if not vulns:
-        console.print("[bold yellow]No vulnerabilities found.[/bold yellow]")
+        console.print("[bold yellow]No findings to display for this inventory and filter.[/bold yellow]")
         return
 
     from collections import Counter
@@ -190,6 +186,9 @@ def dep_reach(args):
     package_sources = getattr(args, "package_sources", {}) or {}
     dependency_sources = list(dict.fromkeys([*dependency_sources, *package_sources.values()]))
     include_tests = getattr(args, "include_tests", False)
+    entrypoints = tuple(getattr(args, "entrypoint", ()) or ())
+    if any(not entry.strip() for entry in entrypoints):
+        raise ValueError("An entry point must be a nonempty first-party symbol")
     bom_options = {}
     for option in ("target_environment", "requirements_file", "all_environments"):
         if getattr(args, option, None):
@@ -212,16 +211,27 @@ def dep_reach(args):
     report_filename = os.path.basename(output_file) or "report.json"
     output_file = os.path.join(output_dir, report_filename)
     sbom_file = os.path.join(output_dir, f"{project_name}_sbom.json")
+    manifest_path = os.path.join(output_dir, "dependency-sources.json")
+    html_report_file = os.path.join(output_dir, "report.html")
+    sarif_path = getattr(args, "sarif", None)
+    outputs = [output_file, sbom_file, manifest_path, html_report_file]
+    if sarif_path:
+        outputs.append(sarif_path)
+    if len({os.path.normcase(os.path.abspath(path)) for path in outputs}) != len(outputs):
+        raise ValueError("Report, SBOM, source manifest, HTML and SARIF paths must be distinct")
     os.makedirs(output_dir, exist_ok=True)
+    summary_path = start_summary(output_dir, reserved=outputs, report_path=output_file)
 
     if show_logo():
         console.print()
+        update_status = "skipped"
         if not skip_update:
-            _run_with_timed_status(
+            update_status = _run_with_timed_status(
                 "[bold]Updating Vulnerabilities Database[/bold]",
                 lambda: update_vdb(silent=True),
-                done_msg="VDB updated",
             )
+            if update_status == "failed":
+                console.print("[yellow]VDB update failed. Checking whether the local database is usable.[/yellow]")
         logger.info("Generating SBOM (Python) for %s -> %s", src_dir, sbom_file)
         sbom_generated = _run_with_timed_status(
             "[bold]Generating SBOM…[/bold]",
@@ -247,29 +257,27 @@ def dep_reach(args):
             done_msg="Scanning completed",
         )
 
+        matched = len(vulns)
         ignore_packages = {s.strip().lower() for s in (getattr(args, "ignore", "") or "").split(",") if s.strip()}
         if ignore_packages:
-            before = len(vulns)
             vulns = [v for v in vulns if (v.get("package") or "").lower() not in ignore_packages]
-            if before != len(vulns):
-                logger.info("Ignored %d vulns for packages: %s", before - len(vulns), ignore_packages)
+            if matched != len(vulns):
+                logger.info("Ignored %d vulns for packages: %s", matched - len(vulns), ignore_packages)
 
         use_cache = args.cache
 
         if use_cache:
             init_cache()
 
+        source_context = None
         if vulns:
-            import json
             source_context = _run_with_timed_status(
                 "[bold]Resolving exact dependency sources...[/bold]",
                 lambda: prepare_source_context(sbom_file, overrides=package_sources, jobs=args.jobs),
                 done_msg="Dependency sources prepared",
             )
-            manifest_path = os.path.join(output_dir, "dependency-sources.json")
             source_context["manifest_path"] = os.path.abspath(manifest_path)
-            with open(manifest_path, "w", encoding="utf-8") as stream:
-                json.dump(source_context, stream, indent=2)
+            write_json(manifest_path, source_context)
             resolved_packages = {item["purl"]: item["source"] for item in source_context["sources"]}
             dependency_sources = list(dict.fromkeys([*dependency_sources, *resolved_packages.values()]))
             package_sources = {**resolved_packages, **package_sources}
@@ -286,6 +294,7 @@ def dep_reach(args):
                         use_cache=use_cache, cve=vuln["cve"],
                         library_source=package_sources.get(vuln["purl"]),
                         analysis_session=session, source_context=source_context,
+                        **({"entrypoints": entrypoints} if entrypoints else {}),
                     )
                     return idx, report
 
@@ -308,30 +317,33 @@ def dep_reach(args):
                 for finding in vulns:
                     finding["reachability"]["analysis_metrics"] = metrics
 
+        write_json(output_file, vulns)
+        summary = build_summary(sbom_file, output_file, matched=matched, reported=len(vulns),
+                                update_status=update_status, source_context=source_context)
+        for line in summary_lines(summary):
+            console.print(line, markup=False)
         print_vulns(vulns)
 
-        with open(output_file, "w", encoding="utf-8") as f:
-            import json
-            json.dump(vulns, f, indent=2, ensure_ascii=False)
-
         # HTML report next to JSON report
-        html_report_file = os.path.join(output_dir, "report.html")
         try:
-            generate_html_report(project_name, sbom_file, output_file, html_report_file)
+            with atomic_output(html_report_file) as temporary:
+                generate_html_report(project_name, sbom_file, output_file, temporary, scan_summary=summary)
             console.print(f"[dim]HTML report saved to {html_report_file}[/dim]")
         except Exception as e:
             logger.exception("Failed to generate HTML report: %s", e)
             raise RuntimeError("HTML report generation failed") from e
 
-        sarif_path = getattr(args, "sarif", None)
         if sarif_path:
             try:
-                write_sarif(vulns, sarif_path, project_uri=os.path.abspath(src_dir))
+                with atomic_output(sarif_path) as temporary:
+                    write_sarif(vulns, temporary, project_uri=os.path.abspath(src_dir))
                 console.print(f"[dim]SARIF report saved to {sarif_path}[/dim]")
             except Exception as e:
                 logger.exception("Failed to write SARIF: %s", e)
                 raise RuntimeError("Requested SARIF export failed") from e
 
+        save_summary(summary_path, summary)
+        console.print(f"Scan summary saved to {summary_path}", markup=False)
         statuses = [reachability_status(v.get("reachability")) for v in vulns]
         has_reachable = "reachable" in statuses
         if not has_reachable and any(s in {"unknown", "unsupported"} for s in statuses):
@@ -354,6 +366,7 @@ def run(
     dependency_sources=(),
     package_sources=None,
     include_tests: bool = False,
+    entrypoints=(),
     target_environment=None,
     all_environments: bool = False,
     requirements_file=None,
@@ -373,6 +386,7 @@ def run(
         dependency_source=list(dependency_sources),
         package_sources=package_sources or {},
         include_tests=include_tests,
+        entrypoint=[entrypoints] if isinstance(entrypoints, str) else list(entrypoints),
         target_environment=target_environment,
         all_environments=all_environments,
         requirements_file=requirements_file,
@@ -381,13 +395,53 @@ def run(
 
 
 def main():
-    """CLI entry point (for pip-installed depreach and programmatic use)."""
+    """CLI entry point for installed and module invocations."""
+    if sys.argv[1:2] == ["doctor"]:
+        from scripts.doctor import main as doctor
+        return doctor(sys.argv[2:])
+    if sys.argv[1:2] == ["init"]:
+        from scripts.ci_setup import main as configure
+        return configure(sys.argv[2:])
+    if sys.argv[1:2] == ["inventory"]:
+        from scripts.export_inventory import main as inventory
+        return inventory(sys.argv[2:])
+    if sys.argv[1:2] == ["demo"]:
+        from scripts.demo import main as demo
+        return demo(sys.argv[2:])
+    if sys.argv[1:2] == ["explain"]:
+        from scripts.ci_explain import main as explain_updates
+        return explain_updates(sys.argv[2:])
+    if sys.argv[1:2] == ["fleet"]:
+        from scripts.fleet import main as fleet
+        return fleet(sys.argv[2:])
+    if sys.argv[1:2] == ["watch"]:
+        from scripts.watch import main as watch
+        return watch(sys.argv[2:])
+    if sys.argv[1:2] == ["ci"]:
+        from scripts.ci import main as scan_ci
+        return scan_ci(sys.argv[2:])
+    if sys.argv[1:2] == ["fix"]:
+        from scripts.remediation import main as preview_fix
+        return preview_fix(sys.argv[2:])
+
     if sys.stdin.isatty():
         fd = os.open(os.devnull, os.O_RDONLY)
         os.dup2(fd, 0)
         os.close(fd)
 
-    parser = argparse.ArgumentParser(description="DepReach — Next Gen SCA analyzer")
+    parser = argparse.ArgumentParser(
+        description="DepReach Python dependency and static reachability analysis",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Other commands (use --help with each command for options)
+  depreach ci [ROOT]             Discover projects and check dependency versions
+  depreach doctor [ROOT]         Check local scan inputs and the automatic test profile
+  depreach init [ROOT]           Generate a pinned GitHub or GitLab pipeline
+  depreach demo -o DIR          Try the offline update and monitoring example
+  depreach watch RUN -o DIR     Recheck saved inventories without a checkout
+  depreach fleet RUNS -o DIR    Group findings across saved service reports offline
+  depreach inventory --help     Export installed Python metadata to CycloneDX
+  depreach fix --dry-run        Preview updates for an existing findings report
+  depreach explain RUN --help   Preview or request advisory AI explanations""")
     parser.add_argument("--input", "-i", required=True, help="Path to source code directory")
     parser.add_argument("--output", "-o", required=True, help="Path to output result file (JSON)")
     parser.add_argument("--skip-update", action="store_true", help="Skip updating the vulnerability database")
@@ -398,11 +452,18 @@ def main():
 
     parser.add_argument("--dependency-source", action="append", default=[], help="Additional dependency source root (repeatable; exact installed versions)")
     parser.add_argument("--include-tests", action="store_true", help="Include first-party tests in possible call roots")
+    parser.add_argument("--entrypoint", action="append", default=[], metavar="SYMBOL",
+                        help="Start at this first-party Python symbol, e.g. app.handler (repeatable)")
     parser.add_argument("--package-source", action="append", default=[], metavar="PURL=PATH", help="Use local source for an exact package version (repeatable)")
     parser.add_argument("--target-environment", help="JSON marker environment override for pinned requirements; defaults to scanner environment")
     parser.add_argument("--all-environments", action="store_true", help="Keep all requirement marker alternatives; not one resolved runtime")
     parser.add_argument("--requirements", dest="requirements_file", help="Explicit requirements file, relative to input directory or absolute (for example requirements/prod.txt)")
     args = parser.parse_args()
+    logging.basicConfig(
+        filename="depreach.log",
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+    )
     args.package_sources = {}
     for entry in args.package_source:
         purl, separator, path = entry.partition("=")

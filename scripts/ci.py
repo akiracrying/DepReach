@@ -1,0 +1,1209 @@
+"""Discover projects, match advisories and prepare updates without running project code."""
+import argparse
+import hashlib
+import os
+import platform
+import re
+import stat
+import sys
+import uuid
+from collections import defaultdict
+from pathlib import Path
+from urllib.parse import quote
+
+from scripts import risk
+from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
+from scripts.ci_diff import compare_runs, fingerprint, npm_gap_ids
+from scripts.ci_html import write_report
+from scripts.ci_proposals import prepare
+from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
+from scripts.osv import LEVELS
+from scripts.reachability_result import result
+from scripts.remediation import PLAN_PREFIXES, build_plan
+from scripts.sarif_report import vulns_to_sarif
+from scripts.scan_summary import atomic_output, write_json
+
+
+def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory_complete=False):
+    refs = defaultdict(list)
+    issues, rows = set(), []
+    for component in bom["components"]:
+        if component.get("purl"):
+            refs[component["purl"]].append(component["bom-ref"])
+        else:
+            issues.add("component_without_purl")
+    checked = 0
+    if hasattr(provider, "prefetch"):
+        provider.prefetch(refs)
+    for purl, locations in sorted(refs.items()):
+        findings, gaps = provider.lookup(purl)
+        issues.update(gaps)
+        if findings or not gaps:
+            checked += 1
+        for finding in findings:
+            row = {**finding, "component_refs": sorted(locations), "manifest": manifest,
+                   "reachability": result("unsupported", reasons=["inventory_only"])}
+            field = "installation_paths" if not inventory_paths and purl.startswith("pkg:npm/") and manifest.endswith(
+                ("package-lock.json", "npm-shrinkwrap.json")) else "dependency_paths"
+            row[field] = paths.for_finding(row)
+            # The cached lookup may be shared by go.mod and several builds.
+            # Bind a fresh assessment only to paths derived from a Go export.
+            scope = row.pop("go_import_scope", None)
+            if scope is not None and paths.provider == "go-list" and purl.startswith("pkg:golang/"):
+                from scripts.go_scope import compare
+                row["go_package_evidence"] = compare(row, scope, inventory_complete=inventory_complete)
+            row["fingerprint"] = fingerprint(row)
+            rows.append(row)
+    if not refs:
+        issues.add("no_versioned_components")
+    return rows, checked, sorted(issues)
+
+
+def _options(args):
+    return dict(include_dev=not args.omit_dev, python_version=args.python_version,
+                target_os=args.target_os, target_cpu=args.target_cpu, node_version=args.node_version, libc=args.libc)
+
+
+def _workspace_candidates(root, inputs, skipped):
+    """Only offer discovered files to the closest lock. Do not follow YAML paths."""
+    roots = {item.parent for item in inputs if item.name in ("pnpm-lock.yaml", "package-lock.json",
+                                                              "npm-shrinkwrap.json", "yarn.lock", "bun.lock")}
+    available = {item.parent: set() for item in inputs if item.name == "pnpm-lock.yaml"}
+    if available:
+        for gap in skipped:
+            if gap["reason"] != "unsupported_or_missing_lock" or not gap["path"].endswith("/package.json"):
+                continue
+            item = root / gap["path"]
+            parent = next((p for p in item.parents if p in roots), None)
+            if parent in available:
+                available[parent].add(item.relative_to(parent).as_posix())
+    return available
+
+
+def _uncovered_manifests(skipped, projects):
+    """A workspace binding can close only the missing-lock gap for that exact file."""
+    covered = set()
+    for project in projects:
+        if project.get("provider") == "pnpm" and "workspace_files" in project:
+            parent = Path(project["manifest"]).parent
+            covered.update((parent / member).as_posix() for member in project["workspace_files"]
+                           if member.endswith("/package.json"))
+    return [gap for gap in skipped if gap["reason"] != "unsupported_or_missing_lock" or gap["path"] not in covered]
+
+
+def _scan(path, manifest, directory, args, provider, releases, policy, *, baseline=False, workspace_paths=None):
+    from scripts.mitigations import open_risks
+    options = _options(args)
+    pypi = releases["pypi"]
+    lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
+    if args.maven_repo:
+        bom, inventory, paths, data = args.paired_update.inventory(path)
+    else:
+        bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, capture_supply=bool(args.base_root),
+                                                    workspace_paths=workspace_paths, **options)
+    if args.scan_directory and args.omit_dev and inventory["provider"] == "composer":
+        from scripts.ci_components import _SCANS
+        if not bom["components"] or set(inventory["reasons"]) - _SCANS["composer.lock"][1]:
+            raise ValueError("No consistent Composer inventory after filtering development packages")
+    if args.scan_directory and inventory["provider"] == "bun":
+        from scripts.ci_components import _SCANS
+        if (not bom["components"] or set(inventory["reasons"]) != _SCANS["bun.lock"][1]
+                or not all(row["bom-ref"] in paths.previous for row in bom["components"])):
+            raise ValueError("No consistent Bun inventory for the selected scope")
+    write_json(directory / "sbom.json", bom)
+    write_json(directory / "inventory.json", inventory)
+    rows, checked, gaps = _matches(bom, paths, provider, manifest,
+                                   inventory_complete=inventory["completeness"] == "complete")
+    if args.signals is not None:
+        args.signals.enrich(rows)
+    review = None
+    test_evidence = None
+    if inventory["provider"] == "npm" and args.npm_reviewed_targets:
+        from scripts.node_evidence import review_ci
+        review = review_ci(rows, data, args.reviewed_catalog, args.npm_entry_file,
+                           args.npm_archive_cache, directory.parent)
+        if args.npm_coverage:
+            from scripts.node_test_evidence import correlate
+            test_evidence = correlate(rows, data, args.reviewed_catalog, args.v8, args.npm_coverage_root)
+    if inventory["provider"] == "pinned_requirements" and args.python_reviewed_targets:
+        review = args.python_review.attach(path, inventory, bom, data, rows)
+    if provider.info.get("update") == "failed":
+        gaps.append("database_refresh_failed")
+    actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
+    plan = build_plan(actionable, data if isinstance(data, bytes) else None)
+    risks = open_risks(rows, plan, policy=policy)
+    write_json(directory / "findings.json", rows)
+    write_json(directory / "plan.json", plan)
+    write_json(directory / "open-risks.json", risks)
+    try:
+        status, proposal = "not_requested", None
+        if not baseline and args.paired_update:
+            status, proposal = args.paired_update.prepare(
+                directory, bom, inventory, plan, rows, gaps, options, provider)
+        elif not baseline:
+            status, proposal = prepare(
+                path, directory, bom, inventory, data, plan, rows, gaps, options, provider,
+                releases, candidates=args.candidate_search,
+                uv_resolver=args.uv_resolver,
+                require_checks=bool(args.verify_image or args.python_migration),
+                python_checker=bool(args.verify_python and path == args.root.absolute() / "requirements.txt"))
+    except Exception as exc:
+        # Preserve positive matches even if the release service or rescan failed.
+        status, proposal = "error", None
+        write_json(directory / "proposal.json", {"status": status, "kind": type(exc).__name__})
+    summary = {"manifest": manifest, "artifacts": directory.name, "status": "scanned",
+               "sbom_sha256": hashlib.sha256((directory / "sbom.json").read_bytes()).hexdigest(),
+               "open_risks_sha256": hashlib.sha256((directory / "open-risks.json").read_bytes()).hexdigest(),
+               "provider": inventory["provider"], "input_sha256": inventory["input_sha256"],
+               "manifest_sha256": inventory.get("manifest_sha256"),
+               "completeness": inventory["completeness"], "inventory_reasons": inventory["reasons"],
+               "instances": len(bom["components"]), "versions_checked": checked,
+               "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
+               "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if inventory["provider"] == "npm" and inventory["reasons"]:
+        summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
+    if args.reachability_dir:
+        summary["entrypoint_discovery"] = {"mode": "automatic", "count": len(
+            args.python_entrypoint or args.npm_entry_file)}
+    if inventory["provider"] == "bun":
+        from scripts.bun_lock import graph_digest
+        summary["installed_tree_verified"] = inventory["installed_tree_verified"]
+        summary["bun_graph_sha256"] = graph_digest(bom, dict(summary, include_dev=inventory["include_dev"]))
+    if inventory["provider"] == "pnpm" and args.verify_image and not baseline:
+        summary["checker"] = "pnpm_node_test" if args.verify_node else "custom_image"
+    if inventory["provider"] == "pinned_requirements":
+        from scripts.hashed_fix import requested
+        if requested(data):
+            summary["hash_mode"] = "declared"
+    if review is not None:
+        summary["static_evidence"] = review
+        if args.python_coverage:
+            summary["test_evidence"] = args.python_review.test_evidence
+        if test_evidence is not None:
+            summary["test_evidence"] = test_evidence
+    for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files"):
+        if key in inventory:
+            summary[key] = inventory[key]
+    if workspace_paths and inventory["provider"] == "pnpm":
+        declared = {item["path"] + "/package.json" for item in inventory["importers"]}
+        unconfirmed = (workspace_paths & declared) - inventory.get("workspace_files", {}).keys()
+        if unconfirmed:
+            summary["unconfirmed_workspace_members"] = sorted(unconfirmed)
+    if args.base_root and inventory["provider"] in ("npm", "pnpm"):
+        args.supply_comparison.add(manifest, data, baseline=baseline)
+    return summary, rows, proposal
+
+
+def _sarif(rows, *, directory=None):
+    if directory:
+        rows = [dict(row, manifest=directory + "/" + row["manifest"]) for row in rows]
+        for row in rows:
+            row["fingerprint"] = fingerprint(row)
+    sarif = vulns_to_sarif(rows)
+    for row, item in zip(rows, sarif["runs"][0]["results"]):
+        item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
+        item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
+        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence"):
+            if field in row:
+                item["properties"][field] = row[field]
+    return sarif
+
+
+def _replace(path, before, after):
+    check_path(path)
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.read_bytes() != before:
+        raise ValueError("Changed or linked input")
+    with atomic_output(path) as tmp:
+        tmp.write_bytes(after)
+        tmp.chmod(stat.S_IMODE(info.st_mode) & 0o777)
+        check_path(path)
+        if path.read_bytes() != before:
+            raise ValueError("Input changed while preparing update")
+
+
+def apply_updates(proposals):
+    """Apply to a disposable trusted checkout. Recheck bytes and roll back on failure."""
+    applied = []
+    try:
+        for path, before, after in proposals:
+            _replace(path, before, after)
+            applied.append((path, before, after))
+    except Exception:
+        for path, before, after in reversed(applied):
+            _replace(path, after, before)
+        raise
+
+
+def _confirm_component(args):
+    if getattr(args, "scan_directory", None):
+        from scripts.ci_components import select_components
+        _, scans, _ = select_components(args.workspace, include_read_only=True)
+        name = scans.get(args.scan_directory)
+        if not name or name != getattr(args, "scan_manifest", name):
+            raise ValueError("Selected read-only service changed")
+        args.scan_manifest = name
+        return
+    from scripts.ci_components import detect_components
+    active, _ = detect_components(args.workspace)
+    if active.get(args.project_directory) != (args.verify_python or "node:test"):
+        raise ValueError("Selected project or test profile changed")
+
+
+def _confirm_profile(root, args, inputs, skipped):
+    """Re-establish the profile and exact inventory before each privileged step."""
+    from scripts.action_autofix import select
+    expected = {"unittest": "requirements.txt", "pytest": "requirements.txt", "go": "go.mod",
+                "npm": "package-lock.json", "pnpm": "pnpm-lock.yaml"}[args.autofix_profile]
+    if skipped or inputs != [root / expected]:
+        raise ValueError("Selected automatic profile changed")
+    selected = select(root, go=True) if args.autofix_profile == "go" else select(root)
+    if selected["profile"] != args.autofix_profile:
+        raise ValueError("Selected automatic profile changed")
+
+
+def _check_inputs(root, skip, report, args):
+    if args.project_directory:
+        _confirm_component(args)
+    inputs, skipped = discover(root, skip=skip)
+    if getattr(args, "autofix_profile", None):
+        _confirm_profile(root, args, inputs, skipped)
+    candidates = _workspace_candidates(root, inputs, skipped)
+    if _uncovered_manifests(skipped, report["projects"]) != report["skipped"] or len(inputs) != len(report["projects"]):
+        raise ValueError("Discovery scope changed")
+    for path, project in zip(inputs, report["projects"]):
+        if project["manifest"] != path.relative_to(root).as_posix():
+            raise ValueError("Inventory moved")
+        if project.get("provider") == "maven-repository":
+            _, current, _, _ = args.paired_update.inventory(path, fresh=True)
+        else:
+            _, current, _, _ = load_inventory(path, workspace_paths=candidates.get(path.parent), **_options(args))
+        if any(project.get(key) != current.get(key)
+               for key in ("provider", "input_sha256", "manifest_sha256", "workspace_files")):
+            raise ValueError("Inventory changed")
+        if project.get("provider") == "pnpm" and project.get("update") == "proposed":
+            from scripts.pnpm_ci import supported_layout
+            if not supported_layout(path):
+                raise ValueError("pnpm configuration changed")
+
+
+def _matches_policy(rows, threshold):
+    if threshold == "never":
+        return False
+    if threshold == "any":
+        return bool(rows)
+    for row in rows:
+        level = str(row.get("severity") or "UNKNOWN").upper()
+        if level in LEVELS and LEVELS.index(level) >= LEVELS.index(threshold.upper()):
+            return True
+    return False
+
+
+def _summarize(report, rows, args, *, diff=None):
+    scanned = [p for p in report["projects"] if p["status"] == "scanned"]
+    gaps = (bool(report["skipped"]) or not scanned or
+            any(p["lookup_issues"] or p["completeness"] != "complete"
+                or p.get("static_evidence", {}).get("status") == "incomplete" for p in scanned))
+    chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
+    risk_incomplete = kev_triggered = False
+    if getattr(args, "signals", None) is not None:
+        evidence = args.signals.summarize(rows, chosen, args.fail_on_kev)
+        report["risk"] = evidence
+        risk_incomplete = ((args.require_complete and evidence["coverage"] == "partial")
+                           or (args.fail_on_kev and evidence["sources"]["kev"]["stale"]))
+        kev_triggered = evidence["triggered"]
+    uncertain = False
+    if diff is not None:
+        report["comparison"] = {key: len(diff[key]) for key in
+                                ("new", "resolved", "unchanged", "new_advisories", "uncertain", "coverage_regressions",
+                                 "added_instances", "removed_instances")}
+        report["comparison"]["comparable"] = diff["comparable"]
+        uncertain = bool(diff["coverage_regressions"] or not diff["comparable"] or
+                         any(row.get("diff_side") == "head" for row in diff["uncertain"]))
+    report.update(projects_scanned=len(scanned), versions_checked=sum(p["versions_checked"] for p in scanned),
+                  findings=len(rows), coverage="partial" if gaps else "complete_for_inputs",
+                  policy={"fail_on": args.fail_on, "require_complete": args.require_complete,
+                          "new_only": args.new_only, "triggered": _matches_policy(chosen, args.fail_on)})
+    supply = report.get("supply_chain", {})
+    if report["errors"]:
+        report.update(status="error", coverage="unknown", exit_code=4)
+    elif (not report["versions_checked"] or (gaps and args.require_complete) or risk_incomplete
+          or (supply.get("fail_on") and supply["coverage"] != "complete_for_inputs")
+          or report.get("verification") in ("failed", "blocked")
+          or report.get("migration", {}).get("status") == "blocked"
+          or report.get("mitigation_control", {}).get("status") == "blocked"
+          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven")
+                 and p.get("update") == "blocked" for p in scanned)
+          or (uncertain and (args.new_only or args.require_complete))):
+        report.update(status="incomplete", exit_code=3)
+    elif report["policy"]["triggered"] or kev_triggered or supply.get("triggered"):
+        report.update(status="policy_failed", exit_code=1)
+    else:
+        report.update(status="observed" if gaps or rows else "scanned", exit_code=0)
+
+
+def _markdown(report):
+    # No user-controlled Markdown, terminal sequences, advisory descriptions or URLs.
+    lines = ["## DepReach", "", f"**{report['status']}** · {report['coverage'].replace('_', ' ')}",
+             "", "| Projects scanned | Versions checked by project | Findings | Skipped | Errors |",
+             "|---:|---:|---:|---:|---:|",
+             f"| {report['projects_scanned']} | {report['versions_checked']} | {report['findings']} | "
+             f"{len(report['skipped'])} | {len(report['errors'])} |", "",
+             "The scan covers versioned inputs. Runtime reachability was not assessed.",
+             "", f"Application checks · {report.get('verification', 'not_run')}",
+             "", "View summary.json for paths, gaps and project artifacts."]
+    for project in report.get("projects", []):
+        if project.get("entrypoint_discovery"):
+            lines += ["", "Automatic entry point discovery · 1 candidate"]
+        for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence")):
+            if evidence := project.get(field):
+                status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
+                lines += ["", f"{label} · **{status}**"]
+    if report.get("project_directory"):
+        lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]
+    if report.get("autofix_profile"):
+        lines += ["", f"Automatic checker profile · {report['autofix_profile']}"]
+    if supply := report.get("supply_chain"):
+        state = "triggered" if supply["triggered"] else "enabled" if supply["fail_on"] else "off"
+        from scripts.ci_supply import label
+        lines += ["", f"Supply chain changes · {supply['events']} · {label(supply)} · {supply['coverage'].replace('_', ' ')}",
+                  f"Change policy {state}. Review supply-chain.json separately from advisory findings."]
+    if report["applied"]:
+        lines += ["", f"Changed {len(report['applied'])} file(s) in the checkout. Findings refer to the original files."]
+    if migration := report.get("migration"):
+        lines += ["", f"Python API migration · {migration['status']} · {len(migration['edits'])} call edits",
+                  "See migration.json for the version pair, source digests and edit coordinates."]
+    if control := report.get("mitigation_control"):
+        outcome = "No temporary control was applied." if control["status"] == "blocked" else "The advisory remains open."
+        lines += ["", f"Temporary control · {control['status']} · project tests {control['project_tests']}",
+                  outcome + " See mitigation-control.json for the decision."]
+    if checks := report.get("python_checks") or report.get("node_checks") or report.get("go_checks"):
+        lines += ["", f"Verified the same {checks['tests']} tests with {checks['profile']} in both copies."]
+    if report.get("verification") in ("failed", "blocked"):
+        lines += ["", "The update was withheld. See verification.json for test and dependency preparation details."]
+        lines += [f"- `{reason}`" for reason in report.get("verification_reasons", [])
+                  if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)]
+    if "delivery" in report:
+        lines += ["", f"Draft delivery · {report['delivery']['status']}"]
+    if "comparison" in report:
+        diff = report["comparison"]
+        lines += ["", f"Compared with base · {diff['new']} new · {diff['added_instances']} additional copies · "
+                  f"{diff['resolved']} resolved · "
+                  f"{diff['uncertain']} uncertain · {diff['coverage_regressions']} coverage regressions"]
+    return "\n".join(lines + risk.markdown(report)) + "\n"
+
+
+def _new_report(args):
+    return {"format": "depreach.ci", "schema_version": 1, "projects": [], "skipped": [], "errors": [],
+              "applied": [], "scope": "declarative_inventory", "excluded_directories": sorted(EXCLUDED),
+              "target_os": args.target_os, "target_cpu": args.target_cpu, "node_version": args.node_version,
+              "libc": args.libc,
+              "python_version": args.python_version, "include_dev": not args.omit_dev}
+
+
+def _scan_projects(args, root, output, report, inputs, provider, releases, policy, *, baseline=False):
+    report["advisories"] = provider.info
+    report["releases"] = {name: registry.info for name, registry in releases.items()}
+    rows, proposals = [], []
+    candidates = _workspace_candidates(root, inputs, report["skipped"])
+    for number, path in enumerate(inputs, 1):
+        manifest = path.relative_to(root).as_posix()
+        directory = output / f"project-{number:04d}"
+        try:
+            project, findings, proposal = _scan(path, manifest, directory, args, provider, releases, policy,
+                                                 baseline=baseline, workspace_paths=candidates.get(path.parent))
+            rows.extend(findings)
+            if "pin_graph_lookup_failed" in project["inventory_reasons"]:
+                report["errors"].append({"stage": "release_graph", "manifest": manifest,
+                                         "kind": "pin_graph_lookup_failed"})
+            if any(reason.startswith(("osv_batch_", "osv_detail_", "osv_modified_"))
+                   for reason in project["lookup_issues"]):
+                report["errors"].append({"stage": "advisories", "manifest": manifest,
+                                         "kind": "incomplete_osv_response"})
+            if project["update"] == "error":
+                report["errors"].append({"stage": "proposal", "manifest": manifest, "kind": "verification_failed"})
+            if proposal:
+                proposals.append(proposal)
+        except Exception as exc:
+            # Exceptions may contain raw registry credentials and untrusted terminal control codes.
+            report["errors"].append({"stage": "scan", "manifest": manifest, "kind": type(exc).__name__})
+            project = {"manifest": manifest, "status": "failed"}
+        report["projects"].append(project)
+    report["skipped"] = _uncovered_manifests(report["skipped"], report["projects"])
+    return rows, proposals
+
+
+def _record_verification(report, output, root, proposals):
+    """Keep per-file evidence consistent with the final verification gate."""
+    projects = {p["manifest"]: p for p in report["projects"]}
+    passed = report["verification"] == "passed"
+    for path, before, after in proposals:
+        if path.suffix == ".py" and report.get("migration", {}).get("file") == path.name and path.parent == root:
+            continue
+        project = projects[path.relative_to(root).as_posix()]
+        artifact = output / project["artifacts"] / "proposal.json"
+        data, _ = _document(artifact)
+        if (data.get("before_sha256") != hashlib.sha256(before).hexdigest()
+                or data.get("after_sha256") != hashlib.sha256(after).hexdigest()):
+            raise ValueError("Proposal changed during verification")
+        if project["update"] == "requires_wheel_validation":
+            if passed and not report.get("python_checks"):
+                raise ValueError("Missing Python wheel checks")
+            if project.get("hash_mode"):
+                data["declared_hashes_verified"] = project.get("declared_hashes_verified") is True
+                data["status"] = "proposed" if passed else "incomplete_constraints"
+            data["wheel_validation"] = "passed" if passed else "unconfirmed"
+            project["update"] = "proposed" if passed else "incomplete_constraints"
+        data["project_tests"] = report["verification"]
+        if project["provider"] == "pnpm":
+            data["required_check"] = project["checker"]
+        if passed and report.get("python_checks"):
+            data.update(verification="verified_wheels", transitive_resolution="offline_pip")
+        if passed and report.get("node_checks"):
+            pnpm = project["provider"] == "pnpm"
+            data.update(verification="verified_tarballs", archive_verified=True,
+                        transitive_resolution="pnpm_frozen_install" if pnpm else "checked_lock_tree")
+        data["apply_eligible"] = passed and project["update"] == "proposed"
+        write_json(artifact, data)
+
+
+def _withdraw_eligibility(report, output):
+    """Keep the original test result, but never offer an update after a failed final gate."""
+    for project in report["projects"]:
+        if project.get("update") != "proposed":
+            continue
+        artifact = output / project["artifacts"] / "proposal.json"
+        try:
+            data, _ = _document(artifact)
+            if data.get("apply_eligible"):
+                data["apply_eligible"] = False
+                write_json(artifact, data)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            report["errors"].append({"stage": "proposal", "kind": type(exc).__name__})
+
+
+def _run(args, root, output):
+    from scripts.isolated_tests import NODE_IMAGE
+
+    report = _new_report(args)
+    control, policy, supply = None, None, None
+    rows, proposals, diff = [], [], None
+    stage = "discovery"
+    try:
+        if args.project_directory:
+            stage = "project_directory"
+            report["project_directory"] = args.project_directory
+            _confirm_component(args)
+            stage = "discovery"
+        skip = {p.absolute() for p in (output, args.advisories, args.releases, args.npm_releases, args.mitigations,
+                                      args.kev, args.epss, args.cargo_releases) if p}
+        if args.base_root:
+            from scripts.ci_supply import Comparison
+            args.supply_comparison = Comparison()
+            check_path(args.base_root.absolute())
+            skip.add(args.base_root.resolve())
+        inputs, report["skipped"] = discover(root, skip=skip)
+        if args.autofix_profile:
+            stage = "autofix_profile"
+            _confirm_profile(root, args, inputs, report["skipped"])
+            report["autofix_profile"] = args.autofix_profile
+            stage = "discovery"
+        if args.scan_directory and (inputs != [root / args.scan_manifest] or report["skipped"]):
+            raise ValueError("Unexpected inventory in selected read-only service")
+        if args.reviewed_evidence or args.reachability_dir:
+            stage = "reviewed_evidence"
+            from scripts.discovery import NPM
+            expected = NPM if args.npm_reviewed_targets else {"requirements.txt"}
+            if (args.reachability_dir and args.python_reviewed_targets
+                    and report["skipped"] == [{"path": "pyproject.toml", "reason": "unsupported_or_missing_lock"}]):
+                from scripts.reach_entrypoints import script_only_project
+                if script_only_project(root):
+                    report["skipped"] = []
+            if (len(inputs) != 1 or inputs[0].name not in expected or inputs[0].parent != root
+                    or report["skipped"]):
+                raise ValueError("Reviewed evidence requires a single matching root project")
+            stage = "discovery"
+        if args.npm_coverage:
+            stage = "npm_coverage"
+            from scripts.discovery import NPM
+            from scripts.node_coverage import load_coverage as load_v8
+            if len(inputs) != 1 or inputs[0].name not in NPM or inputs[0].parent != root or report["skipped"]:
+                raise ValueError("Test evidence requires a single root npm project")
+            args.v8 = load_v8(args.npm_coverage, args.npm_coverage_root, (root, output))
+        coverage = None
+        if args.python_coverage:
+            stage = "python_coverage"
+            from scripts.python_coverage import load_coverage
+            if inputs != [root / "requirements.txt"] or report["skipped"]:
+                raise ValueError("Test evidence requires a single requirements.txt at the root")
+            coverage = load_coverage(args.python_coverage, args.python_coverage_root, (root, output))
+        if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
+            raise ValueError("An explicit uv update requires one complete root project")
+        args.paired_update = None
+        if args.maven_repo:
+            from scripts.maven_fix import Update
+            stage = "maven_inputs"
+            if inputs != [root / "pom.xml"] or report["skipped"]:
+                raise ValueError("A Maven update requires a single root project")
+            args.paired_update = Update(args, root, output)
+        if args.go_proxy or args.allow_go:
+            from scripts.go_fix import Update
+            stage = "go_inputs"
+            if inputs != [root / "go.mod"] or report["skipped"]:
+                raise ValueError("An explicit Go update requires a single root module")
+            args.paired_update = Update(args, root, output)
+        if args.nuget_feed:
+            from scripts.nuget_fix import Update
+            stage = "nuget_inputs"
+            if inputs != [root / "packages.lock.json"] or report["skipped"]:
+                raise ValueError("A NuGet update requires a single root lock")
+            args.paired_update = Update(args, root, output)
+        stage = "risk"
+        args.signals = risk.load(args)
+        if args.python_migration:
+            stage = "migration_rule"
+            from scripts import migration
+            recipe = migration.load_rule(args.python_migration, (root, args.base_root))
+        if inputs or args.base_root:
+            if args.npm_reviewed_targets:
+                stage = "reviewed_targets"
+                from scripts.node_reviewed import load_reviewed
+                args.reviewed_catalog = load_reviewed(args.npm_reviewed_targets.absolute())
+            if args.python_reviewed_targets:
+                stage = "python_reviewed_targets"
+                from scripts.python_reviewed import Review
+                args.python_review = Review(args.python_reviewed_targets, args.python_wheel_cache,
+                                            args.python_entrypoint, (root, args.base_root), output, coverage=coverage)
+            stage = "mitigations"
+            from scripts.mitigations import validate_policy
+            if args.mitigations:
+                if args.mitigation_rule:
+                    from scripts.flag_control import policy_digest
+                    approved = policy_digest(args.mitigations, root)
+                policy, report["mitigations_sha256"] = _document(args.mitigations)
+                if args.mitigation_rule and approved != report["mitigations_sha256"]:
+                    raise ValueError("Mitigation policy changed before scan")
+                validate_policy(policy)
+            stage = "advisories"
+            provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
+            stage = "releases"
+            releases = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
+                        "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
+            if args.cargo_releases or args.allow_cargo:
+                from scripts.cargo_registry import CargoReleases
+                releases["cargo"] = CargoReleases(snapshot=args.cargo_releases, network=args.allow_cargo)
+            if args.paired_update:
+                releases[args.paired_update.ecosystem] = args.paired_update.releases
+            rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
+            if args.paired_update:
+                proposals.extend(args.paired_update.proposals)
+        if args.scan_directory:
+            stage = "project_directory"
+            _check_inputs(root, skip, report, args)
+        stage = "export"
+        write_json(output / "findings.json", rows)
+        report["findings_sha256"] = hashlib.sha256((output / "findings.json").read_bytes()).hexdigest()
+        write_json(output / "results.sarif", _sarif(rows, directory=args.project_directory))
+        if args.base_root:
+            stage = "comparison"
+            base = args.base_root.absolute()
+            base_report = _new_report(args)
+            paths, base_report["skipped"] = discover(base, skip=skip)
+            base_rows, _ = _scan_projects(args, base, output / "base", base_report, paths,
+                                          provider, {"pypi": releases["pypi"], "npm": NpmReleases()}, policy,
+                                          baseline=True)
+            _summarize(base_report, base_rows, args)
+            write_json(output / "base/findings.json", base_rows)
+            base_report["findings_sha256"] = hashlib.sha256((output / "base/findings.json").read_bytes()).hexdigest()
+            if "mitigations_sha256" in report:
+                base_report["mitigations_sha256"] = report["mitigations_sha256"]
+            write_json(output / "base/summary.json", base_report)
+            if base_report["errors"]:
+                report["errors"].append({"stage": stage, "kind": "base_scan_failed"})
+            _summarize(report, rows, args)
+            diff = compare_runs({"summary": base_report, "findings": base_rows},
+                                {"summary": report, "findings": rows}, same_run=True)
+            write_json(output / "diff.json", diff)
+            stage = "supply_chain"
+            supply = args.supply_comparison.finish(base_report, report, fail_on=args.fail_on_supply_chain)
+            if supply:
+                report["supply_chain"] = supply["summary"]
+                write_json(output / "supply-chain.json", supply)
+                report["supply_chain_sha256"] = hashlib.sha256((output / "supply-chain.json").read_bytes()).hexdigest()
+                report["supply_base_sha256"] = hashlib.sha256((output / "base/summary.json").read_bytes()).hexdigest()
+        regression = None
+        if args.mitigation_rule:
+            stage = "mitigation_rule"
+            from scripts.flag_control import Control
+            if proposals:
+                raise ValueError("A control must be a separate change")
+            control = Control(root, args, report, rows, policy)
+            if control.proposal is not None:
+                proposals.append(control.proposal)
+        if args.python_migration:
+            stage = "migration"
+            regression = migration.prepare(root, output, report, proposals, recipe)
+        _summarize(report, rows, args, diff=diff)
+        # A reviewed feature switch changes only its own config file.
+        hashed = [] if control else [p for p in report["projects"] if p.get("hash_mode") and p.get("findings")]
+        pnpm = [] if control else [p for p in report["projects"] if p.get("provider") == "pnpm"
+                                   and p.get("findings") and p.get("update") != "not_requested"]
+        if (pnpm and (args.apply or args.verify_image) and report["exit_code"] == 0
+                and (not args.verify_image or args.verify_python
+                     or (args.github_draft and (not args.verify_node or args.verify_image != NODE_IMAGE))
+                     or report["skipped"] or len(report["projects"]) != 1
+                     or pnpm[0]["manifest"] != "pnpm-lock.yaml"
+                     or pnpm[0]["update"] != "proposed" or len(proposals) != 1)):
+            reason = ("pnpm_update_unverified" if pnpm[0]["update"] != "proposed"
+                      else "requires_pnpm_project_checker")
+            report.update(verification="blocked", verification_reasons=[reason])
+            write_json(output / "verification.json", {"status": "blocked", "reasons": [reason]})
+            _summarize(report, rows, args, diff=diff)
+        if (hashed and (args.apply or args.verify_image) and report["exit_code"] == 0
+                and (not args.verify_python or report["skipped"] or len(report["projects"]) != 1
+                     or hashed[0]["manifest"] != "requirements.txt"
+                     or hashed[0]["update"] != "requires_wheel_validation" or len(proposals) != 1)):
+            reason = "requires_hashed_python_checker" if not args.verify_python else "hashed_update_unverified"
+            report.update(verification="blocked", verification_reasons=[reason])
+            write_json(output / "verification.json", {"status": "blocked", "reasons": [reason]})
+            _summarize(report, rows, args, diff=diff)
+        if args.verify_image and proposals and report["exit_code"] == 0:
+            stage = "verification"
+            from scripts.isolated_tests import confirm, run_checks
+            _check_inputs(root, skip, report, args)
+            checks = dict(image=args.verify_image, timeout=args.verify_timeout, exclude=skip)
+            if regression is not None:
+                checks.update(regression=regression)
+            if args.verify_python:
+                checks.update(python_profile=args.verify_python, lookup_release=releases["pypi"].lookup,
+                              wheelhouse=args.wheelhouse, download=args.download_wheels)
+            if args.verify_node:
+                checks.update(node_profile=True, archive_cache=args.npm_archive_cache,
+                              download=args.download_npm_archives)
+                if pnpm:
+                    checks["lookup_release"] = releases["npm"].cached
+            if args.verify_go:
+                checks.update(go_inputs=(args.go_proxy, args.go_releases, output))
+            expected = tuple(proposals)
+            tests = run_checks(root, proposals, **checks)
+            if hashed:
+                from scripts.checked_wheels import declared_wheels_match
+                _, before, after = expected[0]
+                hashed[0]["declared_hashes_verified"] = declared_wheels_match(
+                    before, after, tests.get("wheel_preparation"))
+            if tests.get("status") == "passed":
+                verified = confirm(root, proposals, tests, **checks)
+                bound = regression is None or all(
+                    entry.get("regression_sha256") == report["migration"]["regression_sha256"]
+                    for entry in (tests, tests.get("before", {}), tests.get("after", {})))
+                if (not verified or tuple(proposals) != expected or not bound
+                        or (hashed and not hashed[0]["declared_hashes_verified"])):
+                    if hashed:
+                        hashed[0]["declared_hashes_verified"] = False
+                    tests = {"status": "blocked", "reasons": ["unconfirmed_verification_inputs"]}
+                else:
+                    report["verified_inputs"] = verified
+                    if args.verify_python or args.verify_node or args.verify_go:
+                        key = "python_checks" if args.verify_python else "go_checks" if args.verify_go else "node_checks"
+                        report[key] = {"profile": args.verify_python or ("go test" if args.verify_go else "node:test"),
+                                       "tests": tests["after"]["tests"],
+                                       "suite_sha256": tests["after"]["suite_sha256"]}
+                        if args.verify_go:
+                            from scripts.isolated_tests import GO_VERSION
+                            report[key].update(toolchain=GO_VERSION, checker_sha256=tests["checker_sha256"],
+                                               input_sha256={s: tests["go_preparation"][s]["manifest_sha256"]
+                                                             for s in ("before", "after")})
+                        if pnpm:
+                            staged = tests["module_preparation"]
+                            _, before, after = expected[0]
+                            report[key].update(
+                                manager=staged["manager"], pnpm_checker_sha256=tests["pnpm_checker_sha256"],
+                                registry_sha256={s: staged[s]["manifest_sha256"] for s in ("before", "after")},
+                                lock_sha256={"before": hashlib.sha256(before).hexdigest(),
+                                             "after": hashlib.sha256(after).hexdigest()})
+            report["verification"] = tests["status"] if tests["status"] in ("failed", "passed") else "blocked"
+            if report["verification"] != "passed":
+                report["verification_reasons"] = sorted({
+                    reason for field in (tests, tests.get("wheel_preparation", {}), tests.get("module_preparation", {}),
+                                         tests.get("go_preparation", {}))
+                    for reason in field.get("reasons", [])
+                    if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason)})[:8]
+            write_json(output / "verification.json", tests)
+            if args.python_migration:
+                migration.record(output, report, tests)
+            if control:
+                control.record(report, expected)
+            elif args.paired_update:
+                args.paired_update.record(report, expected)
+            else:
+                _record_verification(report, output, root, expected)
+            _summarize(report, rows, args, diff=diff)
+        if (any(p.get("update") == "requires_wheel_validation"
+                and (not p.get("hash_mode") or args.verify_image or args.apply) for p in report["projects"])
+                and report["exit_code"] == 0):
+            raise ValueError("Unverified wheel constraints")
+        if (args.apply or args.github_draft) and proposals and report["exit_code"] == 0:
+            stage = "apply" if args.apply else "delivery"
+            _check_inputs(root, skip, report, args)
+            if hashed and (hashed[0].get("declared_hashes_verified") is not True
+                           or not report.get("verified_inputs")
+                           or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                raise ValueError("Unverified hashed update")
+            if any(path.name == "pnpm-lock.yaml" for path, _, _ in proposals):
+                if (not pnpm or (args.github_draft and not args.verify_node) or not report.get("verified_inputs")
+                        or report.get("verification") != "passed"
+                        or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                    raise ValueError("Unverified pnpm update")
+        if args.apply and proposals and report["exit_code"] == 0:
+            if args.uv_resolver and report.get("verification") != "passed":
+                raise ValueError("Unverified uv update")
+            if args.python_migration and report["migration"]["status"] != "verified":
+                raise ValueError("Unverified migration")
+            pair = args.paired_update
+            if pair and (report.get("verification") != "passed" or not pair.evidence["apply_eligible"]
+                         or not pair.confirm(report, proposals)
+                         or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                pair.block(pair.prefix + "_inputs_changed")
+                pair.save(report)
+            elif control and (control.evidence["status"] != "verified" or not control.confirm(report, proposals)):
+                control.evidence.update(status="blocked", reason="control_inputs_changed")
+            else:
+                apply_updates(proposals)
+                report["applied"] = [p.relative_to(root).as_posix() for p, _, _ in proposals]
+                if control:
+                    control.evidence["status"] = "applied"
+        if args.github_draft and proposals and report["exit_code"] == 0:
+            stage = "delivery"
+            from scripts.github_pr import submit
+            if args.paired_update:
+                pair = args.paired_update
+                if (args.autofix_profile != "go" or not args.verify_go or not args.allow_go
+                        or report.get("verification") != "passed" or not pair.evidence["apply_eligible"]
+                        or not pair.confirm(report, proposals)
+                        or confirm(root, proposals, tests, **checks) != report["verified_inputs"]):
+                    raise ValueError("Unverified Go delivery")
+                report["delivery"] = submit(root, proposals, report, go_proof=(tests, checks))
+            elif pnpm:
+                report["delivery"] = submit(root, proposals, report, pnpm_proof=(tests, checks))
+            else:
+                report["delivery"] = submit(root, proposals, report)
+            write_json(output / "delivery.json", report["delivery"])
+            if report["delivery"]["status"] == "blocked":
+                report["errors"].append({"stage": stage, "kind": report["delivery"]["reason"]})
+                if args.paired_update:
+                    args.paired_update.block("go_delivery_blocked")
+                    args.paired_update.save(report)
+    except Exception as exc:
+        report["errors"].append({"stage": stage, "kind": type(exc).__name__})
+        if control and stage in {"verification", "apply"}:
+            control.evidence.update(status="blocked", reason="control_" + stage + "_failed")
+        if stage in {"verification", "apply", "delivery"} and args.paired_update:
+            args.paired_update.block(args.paired_update.prefix + "_" + stage + "_failed")
+            try:
+                args.paired_update.save(report)
+            except OSError as write_error:
+                report["errors"].append({"stage": "proposal", "kind": type(write_error).__name__})
+    if report["errors"] and stage in {"verification", "apply", "delivery"} and not (control or args.paired_update):
+        _withdraw_eligibility(report, output)
+    _summarize(report, rows, args, diff=diff)
+    if control:
+        write_json(output / "mitigation-control.json", control.evidence)
+    try:
+        sections = {k: v for k, v in (("supply", supply), ("diff", diff)) if v}
+        write_report(output, report, rows, **sections)
+    except Exception as exc:
+        report["errors"].append({"stage": "html", "kind": type(exc).__name__})
+        _summarize(report, rows, args, diff=diff)
+    write_json(output / "summary.json", report)
+    with atomic_output(output / "summary.md") as tmp:
+        tmp.write_text(_markdown(report), encoding="utf-8")
+    print(f"DepReach {report['status']} | {report['projects_scanned']} inputs | "
+          f"{len(rows)} findings | {report['coverage']} | {len(report['errors'])} errors")
+    print("Report " + ascii(str(output / "summary.json")))
+    return report["exit_code"]
+
+
+def _uv_options(parser, args):
+    if args.uv_binary is None and args.uv_cache is None:
+        return None
+    if not (args.uv_binary and args.uv_cache and args.releases):
+        parser.error("Provide --uv-binary, --uv-cache and --releases together")
+    if (args.github_draft or args.verify_python or args.verify_node or args.python_migration or args.omit_dev
+            or args.allow_npm or args.allow_cargo or args.cargo_releases or args.npm_releases):
+        parser.error("Use a dedicated full project scan and custom checker for uv updates")
+    if args.apply and not args.verify_image:
+        parser.error("Applying a uv update requires a dedicated --verify-image")
+    try:
+        for path in (args.uv_binary, args.uv_cache, args.releases):
+            if (not path.is_absolute() or ".." in path.parts or str(path).startswith(("\\\\", "//"))
+                    or any(":" in part for part in path.parts[1:])):
+                raise ValueError
+            check_path(path)
+            for checkout in (args.root, args.base_root):
+                if checkout and path.resolve(strict=True).is_relative_to(checkout.resolve()):
+                    raise ValueError
+        if (not args.uv_binary.is_file() or not args.uv_cache.is_dir() or not args.releases.is_file()
+                or not os.access(args.uv_binary, os.X_OK)
+                or args.uv_cache in args.uv_binary.parents
+                or any(place and place.resolve().is_relative_to(args.uv_cache)
+                       for place in (args.root, args.base_root, args.output, args.releases))):
+            raise ValueError
+    except (ValueError, RuntimeError, OSError):
+        parser.error("Use absolute paths to a trusted uv executable, separate cache and releases outside the checkout")
+    return {"binary": args.uv_binary, "cache": args.uv_cache}
+
+
+def _select_component(parser, args):
+    from scripts.ci_components import valid_path
+    from scripts.isolated_tests import NODE_IMAGE, PYTHON_IMAGE
+    if (not args.github_draft or not valid_path(args.project_directory)
+            or bool(args.verify_node) == bool(args.verify_python)
+            or args.verify_image != (NODE_IMAGE if args.verify_node else PYTHON_IMAGE)
+            or args.uv_binary or args.go_proxy or args.cargo_releases or args.allow_cargo
+            or args.python_reviewed_targets or args.npm_reviewed_targets):
+        parser.error("--project-directory requires a GitHub draft for a detected service and its built-in image")
+    if (args.verify_node and (not args.download_npm_archives or args.allow_pypi or args.releases)
+            or args.verify_python and (not args.download_wheels or args.allow_npm or args.npm_releases)):
+        parser.error("Use only the selected project's registry and verified downloads for a scoped draft")
+    _scope_root(parser, args)
+
+
+def _scope_root(parser, args):
+    args.workspace = args.root.absolute()
+    if args.output is None:
+        args.output = args.workspace / ".depreach-ci" / uuid.uuid4().hex
+    else:
+        try:
+            output, workspace = args.output.resolve(), args.workspace.resolve()
+        except (OSError, ValueError, RuntimeError):
+            parser.error("Cannot resolve project or report location")
+        if output.is_relative_to(workspace) and not output.is_relative_to(workspace / ".depreach-ci"):
+            parser.error("Place service reports outside the checkout or under its .depreach-ci directory")
+    args.root = args.workspace / args.project_directory
+
+
+def _configure_evidence(parser, args):
+    from scripts.evidence_bundle import load, load_directory
+
+    allowed = {
+        "root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
+        "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
+        "python_version", "target_os", "target_cpu", "node_version", "libc", "reviewed_evidence", "reachability_dir",
+    }
+    if (len(args.reviewed_evidence or []) + len(args.reachability_dir or []) != 1
+            or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
+        parser.error("Choose one --reviewed-evidence or --reachability-dir in a dedicated read-only scan of one revision")
+    if args.output is None:
+        args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
+    try:
+        if args.reachability_dir:
+            args.reachability_dir = args.reachability_dir[0]
+            fields = load_directory(args.reachability_dir, args.root.absolute(), args.output.absolute())
+        else:
+            args.reviewed_evidence = args.reviewed_evidence[0]
+            fields = load(args.reviewed_evidence, args.root.absolute(), args.output.absolute())
+    except ValueError as exc:
+        if args.reachability_dir:
+            parser.error(f"Cannot prepare automatic reachability ({exc}). Check the trusted directory or supply "
+                         "--reviewed-evidence with explicit entry points.")
+        parser.error("Invalid external reviewed evidence configuration")
+    except (OSError, RuntimeError):
+        parser.error("Invalid external reviewed evidence configuration")
+    for name, value in fields.items():
+        setattr(args, name, value)
+
+
+def _validate_autofix_profile(parser, args):
+    from scripts.isolated_tests import GO_IMAGE, NODE_IMAGE, PYTHON_IMAGE
+    allowed = {
+        "root", "output", "source", "advisories", "fail_on", "require_complete", "kev", "epss",
+        "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", "autofix_profile",
+        "verify_image", "verify_timeout", "github_draft", "search_alternatives",
+    }
+    if args.autofix_profile == "go":
+        allowed.update(("allow_go", "verify_go"))
+        matched = (args.verify_go and args.allow_go and not args.search_alternatives
+                   and not args.kev and not args.epss and args.verify_image == GO_IMAGE)
+    elif args.autofix_profile in ("unittest", "pytest"):
+        allowed.update(("verify_python", "allow_pypi", "download_wheels"))
+        matched = (args.verify_python == args.autofix_profile and args.allow_pypi and args.download_wheels
+                   and args.verify_image in (None, PYTHON_IMAGE))
+    else:
+        allowed.update(("verify_node", "allow_npm", "download_npm_archives"))
+        matched = (args.verify_node and args.allow_npm and args.download_npm_archives
+                   and args.verify_image in (None, NODE_IMAGE))
+    if (not args.github_draft or (not args.search_alternatives and args.autofix_profile != "go") or not matched
+            or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
+        parser.error("--autofix-profile requires a dedicated GitHub draft and the selected built-in checker")
+    if args.advisories:
+        try:
+            check_path(args.advisories.absolute())
+            if args.advisories.resolve(strict=True).is_relative_to(args.root.resolve(strict=True)):
+                raise ValueError
+        except (OSError, ValueError, RuntimeError):
+            parser.error("Keep trusted AutoFix advisory snapshots outside the checkout on an unlinked path")
+
+
+def _validate_scan_directory(parser, args):
+    from scripts.ci_components import valid_path
+    # Check parsed options before constructing any resolver, GitHub client or
+    # verification context. New write capabilities are excluded by default.
+    allowed = {
+        "root", "scan_directory", "output", "source", "advisories", "offline",
+        "fail_on", "require_complete", "python_version", "omit_dev", "kev", "epss",
+        "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
+    }
+    if (not valid_path(args.scan_directory)
+            or any(name not in allowed and value != parser.get_default(name)
+                   for name, value in vars(args).items())):
+        parser.error("--scan-directory requires a read-only service scan with no registry or comparison")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
+    parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
+    parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
+    parser.add_argument("--scan-directory", help="Read-only service in a detected multi-project workspace")
+    parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm", "go"),
+                        help="Require a matching root checker profile for an automatic GitHub draft")
+    parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--source", choices=("vdb", "osv"), default="vdb",
+                        help="VDB by default. OSV sends package names and versions to api.osv.dev.")
+    source.add_argument("--advisories", type=Path, help="Use a local OSV JSON record, array or vulns envelope")
+    parser.add_argument("--offline", action="store_true", help="Never refresh VDB or contact data providers")
+    releases = parser.add_mutually_exclusive_group()
+    releases.add_argument("--releases", type=Path, help="PyPI version JSON snapshot for plain pin proposals")
+    releases.add_argument("--allow-pypi", action="store_true", help="Send Python package names and versions to PyPI")
+    parser.add_argument("--uv-binary", type=Path, help="Absolute path to a trusted uv executable for offline resolution")
+    parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
+    parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
+    parser.add_argument("--allow-go", action="store_true",
+                        help="With --verify-go, send selected Go module names and versions to the public Go proxy "
+                             "and checksum service in a separate container. Use only for public dependencies.")
+    parser.add_argument("--go-releases", type=Path, help="Absolute path to trusted go mod download -json receipts")
+    parser.add_argument("--nuget-feed", type=Path, help="Absolute path to a separate local NuGet archive directory")
+    parser.add_argument("--nuget-releases", type=Path, help="Absolute path to trusted NuGet SHA-512 release records")
+    parser.add_argument("--maven-repo", type=Path, help="Absolute path to a separate local Maven repository")
+    parser.add_argument("--maven-releases", type=Path, help="Absolute path to trusted POM and JAR SHA-256 records")
+    npm = parser.add_mutually_exclusive_group()
+    npm.add_argument("--npm-releases", type=Path, help="Local npm version metadata for v3 leaf updates")
+    npm.add_argument("--allow-npm", action="store_true", help="Send npm names and versions to registry.npmjs.org")
+    cargo = parser.add_mutually_exclusive_group()
+    cargo.add_argument("--cargo-releases", type=Path, help="Local JSON array of crates.io sparse index records")
+    cargo.add_argument("--allow-cargo", action="store_true", help="Send crate names to index.crates.io")
+    parser.add_argument("--search-alternatives", action="store_true",
+                        help="Look up alternative releases and npm parents at explicitly enabled registries")
+    delivery = parser.add_mutually_exclusive_group()
+    delivery.add_argument("--apply", action="store_true", help="Write eligible updates in a disposable trusted checkout")
+    delivery.add_argument("--github-draft", action="store_true",
+                          help="Create or update a verified draft PR from a trusted scheduled or manual Actions run")
+    parser.add_argument("--verify-image", help="Run before and after checks in a local Linux Docker image pinned by digest")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--verify-python", choices=("unittest", "pytest"),
+                          help="Run built-in checks in a local Python 3.11 Docker image for root requirements.txt")
+    profiles.add_argument("--verify-node", action="store_true",
+                          help="Run node:test in a local Node 24 Docker image for a root npm v3 or pnpm v9 lock")
+    profiles.add_argument("--verify-go", action="store_true",
+                          help="Run go test in a pinned offline Docker image with local inputs or --allow-go")
+    parser.add_argument("--download-npm-archives", action="store_true",
+                        help="Allow verified downloads from registry.npmjs.org including the CLI for pnpm checks")
+    wheels = parser.add_mutually_exclusive_group()
+    wheels.add_argument("--wheelhouse", type=Path, help="Local directory of trusted universal Python wheels")
+    wheels.add_argument("--download-wheels", action="store_true",
+                        help="Allow verified downloads from files.pythonhosted.org for built-in Python checks")
+    parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds per check, default 300")
+    parser.add_argument("--mitigations", type=Path, help="Trusted mitigation records for open risks")
+    parser.add_argument("--mitigation-rule", type=Path,
+                        help="External reviewed rule for a single temporary JSON feature switch")
+    risk.add_arguments(parser, policy=True)
+    parser.add_argument("--omit-dev", action="store_true")
+    parser.add_argument("--python-version")
+    parser.add_argument("--target-os", help="npm operating system such as linux")
+    parser.add_argument("--target-cpu", help="npm architecture such as x64")
+    parser.add_argument("--node-version", help="Node version for engines constraints, e.g. 22.14.0")
+    parser.add_argument("--libc", help="npm target C library such as glibc or musl")
+    parser.add_argument("--reviewed-evidence", type=Path, action="append",
+                        help="External absolute JSON file with reviewed targets, archives and optional test evidence")
+    parser.add_argument("--reachability-dir", type=Path, action="append",
+                        help="Infer entry points using an external directory with reviewed.json and archives/")
+    parser.add_argument("--python-coverage", type=Path, help="External coverage.py JSON report from a trusted test run")
+    parser.add_argument("--python-coverage-root", type=Path, help="External installed package tree for the same run")
+    parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
+    parser.add_argument("--python-migration", type=Path,
+                        help="External reviewed Python rename rule and regression case. Writing requires --verify-python")
+    parser.add_argument("--python-wheel-cache", type=Path, help="External wheel cache for static analysis only")
+    parser.add_argument("--python-entrypoint", action="append", default=[], metavar="MODULE.FUNCTION",
+                        help="Python function in each pinned requirements project, repeatable")
+    parser.add_argument("--npm-reviewed-targets", type=Path, help="Trusted, version-specific JS review catalog")
+    parser.add_argument("--npm-coverage", type=Path, help="One raw Node V8 coverage JSON from a trusted test run")
+    parser.add_argument("--npm-coverage-root", type=Path, help="External npm project with the tested node_modules")
+    parser.add_argument("--npm-entry-file", action="append", default=[], metavar="FILE",
+                        help="Relative JS entry file in each npm project, repeatable")
+    parser.add_argument("--npm-archive-cache", type=Path, help="Local verified npm archive cache. Never downloads.")
+    parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
+    parser.add_argument("--require-complete", action="store_true", help="Fail on coverage gaps")
+    parser.add_argument("--base-root", type=Path, help="Compare another checkout using this run's advisory provider")
+    parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
+    parser.add_argument("--fail-on-supply-chain", action="store_true",
+                        help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
+    args = parser.parse_args(argv)
+    if args.verify_go:
+        from scripts.isolated_tests import GO_IMAGE
+        if not (args.go_proxy and args.go_releases) and not args.allow_go:
+            parser.error("--verify-go needs --go-proxy and --go-releases, or --allow-go")
+        if args.verify_image is not None and args.verify_image != GO_IMAGE:
+            parser.error("--verify-go requires the exact built-in Go image")
+        args.verify_image = GO_IMAGE
+    if args.reviewed_evidence or args.reachability_dir:
+        _configure_evidence(parser, args)
+    if args.autofix_profile:
+        _validate_autofix_profile(parser, args)
+    if args.scan_directory is not None:
+        _validate_scan_directory(parser, args)
+    if args.maven_repo or args.maven_releases:
+        from scripts import maven_fix
+        maven_fix.validate(parser, args)
+    if args.nuget_feed or args.nuget_releases:
+        from scripts import nuget_fix
+        nuget_fix.validate(parser, args)
+    risk.validate(parser, args)
+    args.uv_resolver = _uv_options(parser, args)
+    if args.go_proxy or args.go_releases or args.allow_go:
+        from scripts import go_fix
+        if args.output is None:
+            args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
+        go_fix.validate(parser, args)
+    if args.mitigation_rule:
+        if not args.mitigations:
+            parser.error("--mitigation-rule requires a trusted --mitigations policy")
+        if (args.github_draft or args.base_root or args.verify_python or args.verify_node or args.omit_dev
+                or args.python_migration or args.releases or args.allow_pypi or args.npm_releases
+                or args.allow_npm or args.cargo_releases or args.allow_cargo):
+            parser.error("Use a dedicated full project scan and custom checker for a temporary control")
+        if args.apply and not args.verify_image:
+            parser.error("Applying a temporary control requires --verify-image")
+    if args.python_migration:
+        if args.github_draft or args.verify_node or (args.verify_image and not args.verify_python):
+            parser.error("--python-migration supports local preview or built-in Python checks only")
+        if args.apply and not args.verify_python:
+            parser.error("Applying a --python-migration requires --verify-python")
+        if not (args.releases or args.allow_pypi):
+            parser.error("--python-migration requires --releases or --allow-pypi")
+    if args.python_version is None:
+        args.python_version = "3.11" if args.verify_python else platform.python_version()
+    if args.verify_python:
+        from scripts.isolated_tests import PYTHON_IMAGE
+        args.verify_image = args.verify_image or PYTHON_IMAGE
+        if not (args.releases or args.allow_pypi) or not (args.wheelhouse or args.download_wheels):
+            parser.error("--verify-python requires PyPI metadata and either --wheelhouse or --download-wheels")
+        if not re.fullmatch(r"3\.11(?:\.[0-9]{1,3})?", args.python_version):
+            parser.error("Built-in Python verification requires Python 3.11")
+        if args.download_wheels and not args.allow_pypi:
+            parser.error("--download-wheels requires --allow-pypi")
+        if args.wheelhouse and args.wheelhouse.resolve().is_relative_to(args.root.resolve()):
+            parser.error("Keep the wheelhouse outside the application checkout")
+    elif args.wheelhouse or args.download_wheels:
+        parser.error("--wheelhouse and --download-wheels require --verify-python")
+    if args.verify_node:
+        from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION
+        args.verify_image = args.verify_image or NODE_IMAGE
+        if not (args.npm_releases or args.allow_npm) or bool(args.npm_archive_cache) == args.download_npm_archives:
+            parser.error("--verify-node requires npm metadata and either --npm-archive-cache or --download-npm-archives")
+        if args.download_npm_archives and not args.allow_npm:
+            parser.error("--download-npm-archives requires --allow-npm")
+        if args.npm_archive_cache and args.npm_archive_cache.resolve().is_relative_to(args.root.resolve()):
+            parser.error("Keep the npm archive cache outside the application checkout")
+        if args.omit_dev:
+            parser.error("Built-in Node verification requires development dependencies")
+        for field, value in (("node_version", NODE_VERSION), ("target_os", "linux"),
+                             ("target_cpu", "x64"), ("libc", "glibc")):
+            if getattr(args, field) not in (None, value):
+                parser.error(f"Built-in Node verification requires --{field.replace('_', '-')} {value}")
+            setattr(args, field, value)
+    elif args.download_npm_archives:
+        parser.error("--download-npm-archives requires --verify-node")
+    if args.search_alternatives and not (args.allow_pypi or args.allow_npm):
+        parser.error("--search-alternatives requires --allow-pypi or --allow-npm")
+    args.candidate_search = CandidateSearch() if args.search_alternatives else None
+    py_review = (args.python_reviewed_targets, args.python_entrypoint, args.python_wheel_cache)
+    if args.python_coverage or args.python_coverage_root:
+        if not (args.python_coverage and args.python_coverage_root and all(py_review)):
+            parser.error("--python-coverage and --python-coverage-root require a complete Python reviewed-target setup")
+        if args.apply or args.verify_image or args.github_draft or args.base_root or args.project_directory:
+            parser.error("Use --python-coverage in a dedicated read-only scan of one revision")
+    if any(py_review):
+        if not all(py_review):
+            parser.error("Provide --python-reviewed-targets, --python-entrypoint and --python-wheel-cache together")
+        from scripts.python_reviewed import validate_entries
+        try:
+            args.python_entrypoint = validate_entries(args.python_entrypoint)
+        except ValueError as exc:
+            parser.error(str(exc))
+    review = (args.npm_reviewed_targets, args.npm_entry_file, args.npm_archive_cache)
+    if args.npm_coverage or args.npm_coverage_root:
+        if not (args.npm_coverage and args.npm_coverage_root and all(review)):
+            parser.error("--npm-coverage and --npm-coverage-root require a complete npm reviewed-target setup")
+        if (args.apply or args.verify_image or args.github_draft or args.base_root or args.project_directory
+                or args.python_coverage or args.python_coverage_root):
+            parser.error("Use --npm-coverage in a dedicated read-only scan of one revision")
+    if any(review[:2]) or args.npm_archive_cache and not args.verify_node:
+        if not all(review):
+            parser.error("Provide --npm-reviewed-targets, --npm-entry-file and --npm-archive-cache together")
+        from scripts.node_entrypoints import validate_entry_files
+        try:
+            args.npm_entry_file = validate_entry_files(args.npm_entry_file)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm):
+        parser.error("--offline cannot contact OSV, npm or PyPI")
+    if args.offline and args.allow_cargo:
+        parser.error("--offline is incompatible with --allow-cargo")
+    if (args.cargo_releases or args.allow_cargo) and (args.verify_python or args.verify_node):
+        parser.error("Use a dedicated --verify-image for Cargo checks")
+    if args.github_draft and (not args.verify_image or args.offline or args.omit_dev or args.base_root):
+        parser.error("--github-draft requires --verify-image and a full online default-branch scan")
+    if args.project_directory is not None:
+        _select_component(parser, args)
+    elif args.scan_directory is not None:
+        args.project_directory = args.scan_directory
+        _scope_root(parser, args)
+    if (args.apply or args.verify_image) and not (args.go_proxy or args.allow_go or args.nuget_feed or args.maven_repo
+                                                 or args.mitigation_rule
+                                                 or args.releases or args.allow_pypi or args.npm_releases
+                                                 or args.allow_npm or args.cargo_releases or args.allow_cargo):
+        parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")
+    if not 1 <= args.verify_timeout <= 3600:
+        parser.error("Expected --verify-timeout between 1 and 3600")
+    if args.new_only and not args.base_root:
+        parser.error("--new-only requires --base-root")
+    if args.fail_on_supply_chain and not args.base_root:
+        parser.error("--fail-on-supply-chain requires --base-root")
+    if args.base_root:
+        base, head = args.base_root.resolve(), args.root.resolve()
+        if head.is_relative_to(base):
+            parser.error("The base checkout must not contain the scanned checkout")
+    if not re.fullmatch(r"[1-9]\.[0-9]{1,2}(?:\.[0-9]{1,3})?", args.python_version):
+        parser.error("Expected a numeric Python version")
+    try:
+        root = args.root.absolute()
+        output = (args.output or (Path.cwd() / ".depreach-ci" / uuid.uuid4().hex)).absolute()
+        check_path(output, allow_missing=True)
+        output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        if args.allow_go:
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory(prefix="depreach-modules-") as directory:
+                work = Path(directory).absolute()
+                check_path(work)
+                if any(work.resolve().is_relative_to(p.resolve()) for p in (root, output)):
+                    raise ValueError("Go downloads require an external temporary directory")
+                args.download_directory = work
+                return _run(args, root, output)
+        return _run(args, root, output)
+    except (ValueError, OSError) as exc:
+        print(f"DepReach could not write a new CI artifact directory ({type(exc).__name__})", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -465,6 +465,9 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
+    if package.type == "conan":
+        # A third-party SBOM cannot establish ConanCenter provenance.
+        return None
     if package.type == "hex":
         from scripts.osv import public_hex_purl
         if not public_hex_purl(package._replace(version=version), row["purl"], component_version=True):

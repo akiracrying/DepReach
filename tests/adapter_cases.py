@@ -1,0 +1,109 @@
+"""Offline adapter controls selected by exact pytest node ID.
+
+The case kind labels the input. The expected value describes the guarded
+result for the named target, which may be one of several findings in a scan.
+A negative input can still require an abstention.
+"""
+
+_PYTHON = "tests/test_ci_python_review.py::"
+_PYTHON_GAP = _PYTHON + "test_unconfirmed_path_keeps_the_match_and_never_promotes_a_verdict"
+_NPM = "tests/test_ci_node_evidence.py::"
+_NPM_GAP = _NPM + "test_failed_capture_preserves_published_match_but_never_invents_a_path"
+_GO = "tests/test_ci_go_calls.py::test_go_calls_do_not_reclassify_inventory_or_close_risks"
+_JVM = "tests/test_ci_jvm_calls.py::"
+_DOTNET = "tests/test_ci_dotnet_calls.py::"
+_IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
+_RUST = "tests/test_ci_rust_calls.py::"
+_FEATURE = _RUST + "test_approved_feature_selects_the_right_version_even_with_identical_sources"
+_PHP = "tests/test_ci_php_calls.py::"
+_PSR4 = _PHP + "test_review_does_not_change_findings_or_policy"
+_RUBY = "tests/test_ci_ruby_calls.py::"
+_GEM = _RUBY + "test_reviewed_ruby_gem_path_keeps_lock_policy"
+
+
+CASES = {
+    "python": {
+        "positive": (_PYTHON + "test_reviewed_application_path_through_two_wheels_preserves_policy[high-TEST-1]",
+                     "reviewed_static_path", "The application calls a reviewed function through two pinned wheels."),
+        "negative": (_PYTHON_GAP + "[unused_import]", "unknown",
+                     "The entry imports a forwarding function without invoking it."),
+        "uncertain": (_PYTHON_GAP + "[missing_wheel]", "unknown",
+                      "The trusted cache lacks a wheel needed to verify the path."),
+        "excluded": (_PYTHON_GAP + "[other_advisory]", "unsupported",
+                     "The target belongs to a different advisory."),
+    },
+    "npm": {
+        "positive": (_NPM + "test_fresh_archives_bind_static_evidence_without_changing_policy",
+                     "reviewed_static_path", "A CommonJS entry calls the reviewed export from a verified archive."),
+        "negative": (_NPM_GAP + "[uninvoked]", "unknown",
+                     "Only an uncalled helper references the target function."),
+        "uncertain": (_NPM_GAP + "[missing]", "unknown",
+                      "The selected package archive is missing."),
+        "excluded": (_NPM + "test_invalid_catalog_rejected_before_provider_or_project_execution", "rejected",
+                     "An invalid target catalog prevents the review from starting."),
+    },
+    "go": {
+        "positive": (_GO + "[transitive-reachable-1]", "reachable",
+                     "The selected main calls a reviewed function through a helper package."),
+        "negative": (_GO + "[blank-no_path_found-1]", "no_path_found",
+                     "The package is imported without a modeled call from main."),
+        "uncertain": (_GO + "[interface-unknown-3]", "unknown",
+                      "An interface dispatch leaves the callee unresolved."),
+        "excluded": (_GO + "[other-unsupported-3]", "unsupported",
+                     "The review names an unrelated advisory."),
+    },
+    "jvm": {
+        "positive": (_JVM + "test_exact_static_call_and_fresh_watch", "reachable",
+                     "A decoded static invocation matches the reviewed owner, method and descriptor."),
+        "negative": ("tests/test_adapter_controls.py::test_jvm_same_name_different_descriptor", "no_path_found",
+                     "The same class and method name resolve to the long overload instead of the reviewed int one."),
+        "uncertain": (_JVM + "test_doubtful_dispatch_never_creates_a_witness[virtual-virtual_dispatch]", "unknown",
+                      "A virtual invocation leaves the selected implementation unresolved."),
+        "excluded": (_JVM + "test_unreviewed_advisory_remains_unsupported", "unsupported",
+                     "The method review does not cover the matched advisory."),
+    },
+    "dotnet": {
+        "positive": (
+            _DOTNET + "test_witness_only_names_the_selected_target_with_the_same_version_across_frameworks[net8.0]",
+            "reachable", "Only the selected .NET 8 target receives the managed call witness.",
+        ),
+        "negative": (_IL + "[disconnected-no_path_found]", "no_path_found",
+                     "The entry has no outgoing calls and reflection occurs only in a disconnected method."),
+        "uncertain": (_IL + "[indirect-unknown]", "unknown",
+                      "An indirect IL call leaves the target undetermined."),
+        "excluded": (_IL + "[unreviewed-unsupported]", "unsupported",
+                     "The IL review names an unrelated advisory."),
+    },
+    "rust": {
+        "positive": (_FEATURE + "[True]", "reachable",
+                     "The enabled feature routes calls through a renamed dependency to codec 1.0.0."),
+        "negative": (_FEATURE + "[False]", "no_path_found",
+                     "With the feature disabled, only codec 2.0.0 receives the call despite identical source bytes."),
+        "uncertain": (_RUST + "test_unresolved_macro_makes_a_negative_inconclusive", "unknown",
+                      "A macro hides the call in the selected crate."),
+        "excluded": (
+            _RUST + "test_review_drift_rejects_the_scan_before_exporting_any_call_evidence[source]",
+            "rejected", "The binary source bytes no longer match their approval.",
+        ),
+    },
+    "php": {
+        "positive": (_PSR4 + "[Decode::READ();-reachable]", "reachable",
+                     "A PSR-4 alias and case-insensitive method lookup lead to a transitive package."),
+        "negative": (_PSR4 + "[if (false) { Decode::read(); }-no_path_found]", "no_path_found",
+                     "Only an inactive branch invokes the reviewed method."),
+        "uncertain": (_PSR4 + "[include $location;-unknown]", "unknown",
+                      "An include expression selects a file dynamically."),
+        "excluded": (_PHP + "test_unknown_review_id_cannot_be_borrowed", "unsupported",
+                     "A matching package cannot borrow a different advisory's method review."),
+    },
+    "ruby": {
+        "positive": (_GEM + "[::Codec.decode-reachable]", "reachable",
+                     "An absolute constant resolves to the reviewed singleton method in a transitive gem."),
+        "negative": (_GEM + "[Codec.skip-no_path_found]", "no_path_found",
+                     "The bridge calls another method on the same module."),
+        "uncertain": (_GEM + "[Codec.send(:decode)-unknown]", "unknown",
+                      "Dynamic dispatch through send leaves the receiver's call path uncertain."),
+        "excluded": (_RUBY + "test_binding_failure_does_not_export_call_evidence[ambiguous]", "rejected",
+                     "The lock declares more than one platform."),
+    },
+}

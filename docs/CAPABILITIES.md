@@ -1,0 +1,219 @@
+# DepReach capabilities
+
+Development CLI capabilities. A dependency path does not establish a function call. Static calls alone cannot establish runtime behavior or exploitability.
+
+Use `depreach capabilities ID` for one entry. Use `--calls` for reviewed call adapters.
+Repair support varies by input. A proposed change still needs verification.
+
+See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limitations.
+
+| ID | Input | Dependency paths | Call review | Repair |
+| --- | --- | --- | --- | --- |
+| python | [Python pins](PYTHON_REACHABILITY.md) · `requirements.txt`, `requirements-*.txt` | Exact pins. A sibling requirements.in and release metadata can bind roots for requirements.txt. | Direct synchronous functions from an explicit application entry | Eligible pin replacements and selected wheel hash updates |
+| npm | [JavaScript and TypeScript with npm](NPM.md) · `package-lock.json`, `npm-shrinkwrap.json` | Lock v2/v3 installation paths with package.json, parents, peer and platform constraints | Direct and constructor calls to reviewed JavaScript targets from an entry file | Selected lock updates with compatible ranges and checked dependency edges |
+| go | [Go build](GO_CALLS.md) · `go-deps.json` | Package import paths for one build and module selection | Direct functions and supported concrete methods from main | Unavailable |
+| jvm | [JVM with Maven](JVM_CALLS.md) · `maven-deps.json` | Maven dependency tree with separate package occurrences | Selected Java main to reviewed JVM method descriptors | Unavailable |
+| dotnet | [.NET restore](DOTNET_CALLS.md) · `project.assets.json` | NuGet assets by framework and runtime target | Explicit managed Main to approved assembly methods | Unavailable |
+| rust | [Rust with Cargo](RUST_CALLS.md) · `Cargo.lock` | Lock v3/v4 edges. Approved filtered metadata adds aliases and dependency scopes. | Direct functions from main in single-file crates with approved compiler features | Separate version and checksum update with Cargo.toml and matching index data |
+| php | [PHP with Composer](PHP_CALLS.md) · `composer.lock` | Recorded package edges. A consistent composer.json can bind direct dependencies. | Static PSR-4 calls from a reviewed public method | Unavailable |
+| ruby | [Ruby with Bundler](RUBY_CALLS.md) · `Gemfile.lock` | Declared roots and recorded gem dependencies | Explicit singleton methods in reviewed classes or modules | Unavailable |
+| uv | [Python with uv](AUTOFIX.md) · `uv.lock` | Recorded edges, groups and extras with pyproject.toml | Unavailable | Targeted offline update with a trusted uv executable, cache and release snapshot |
+| poetry | [Python with Poetry](CI.md) · `poetry.lock` | Versioned entries by group and marker | Unavailable | Unavailable |
+| pipenv | [Python with Pipenv](CI.md) · `Pipfile.lock` | Exact index pins by group and marker | Unavailable | Unavailable |
+| pip-inspect | [Installed Python environment](CI.md) · `pip-inspect.json` | Requested roots and dependencies evaluated against the exported environment | Unavailable | Unavailable |
+| pnpm | [JavaScript with pnpm](AUTOFIX.md) · `pnpm-lock.yaml` | Lock v9 importers, versioned snapshots and peer contexts | Unavailable | One shared version in an eligible single-project lock with package.json |
+| yarn | [JavaScript with Yarn](CI.md) · `yarn.lock` | Classic or modern resolutions with package.json for direct dependencies | Unavailable | Unavailable |
+| bun | [JavaScript with Bun](CI.md) · `bun.lock` | Text lock v1 with separate registry copies and recorded parent paths | Unavailable | Unavailable |
+| gomod | [Go module declarations](AUTOFIX.md) · `go.mod` | Direct requirements and recorded indirect versions | Unavailable | One eligible requirement with go.sum and approved module data |
+| maven | [Maven declarations](AUTOFIX.md) · `pom.xml` | Direct dependencies, simple local properties and managed versions | Unavailable | Single patch update in a supported JAR tree with a trusted local Maven repository |
+| gradle | [Gradle](CI.md) · `gradle.lockfile` | Locked Maven coordinates by configuration | Unavailable | Unavailable |
+| nuget | [NuGet lock](AUTOFIX.md) · `packages.lock.json` | Direct and transitive lock edges by target | Unavailable | One .NET 8 C# patch update with a v1 lock and trusted local NuGet feed |
+| msbuild | [NuGet project references](CI.md) · `*.csproj`, `*.fsproj`, `*.vbproj` | Unconditional direct PackageReference entries with exact bracketed versions | Unavailable | Unavailable |
+| packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
+| pub | [Dart and Flutter](CI.md) · `pubspec.lock` | Hosted pub.dev packages with direct main and development roots | Unavailable | Unavailable |
+| swift | [Swift Package Manager](CI.md) · `Package.resolved` | Formats 1 to 3 with exact GitHub HTTPS release pins | Unavailable | Unavailable |
+| spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
+| cyclonedx | [CycloneDX](CI.md) · `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Versioned package URLs and recorded dependency references | Unavailable | Unavailable |
+| sbom | [SBOM format detection](CI.md) · `sbom.json`, `*.sbom.json`, `bom.json` | SPDX or CycloneDX paths according to the document format | Unavailable | Unavailable |
+
+## Requirements and limits
+
+### python
+
+Approved wheels and Python source
+
+Flat pins do not establish parents. Dynamic binding and hashed pins limit call review.
+
+Review options · `--python-entrypoint` `--python-reviewed-targets` `--python-wheel-cache`
+
+### npm
+
+Verified npm tarballs and the selected application sources
+
+Shrinkwrap takes precedence. TypeScript compilation and dynamic dispatch are outside the call model.
+
+Python extra · `depreach[node]`
+
+Review options · `--npm-entry-file` `--npm-reviewed-targets` `--npm-archive-cache`
+
+### go
+
+Go 1.24+ producer with matching target, tags and typed capture
+
+Interface calls and initialization remain limited. The typed capture excludes cgo.
+
+Review options · `--go-calls` `--go-reviewed-targets`
+
+### jvm
+
+Java 8 to 21 target and approved classpath JARs
+
+Reflection and unresolved dispatch can leave gaps. A Gradle lock cannot select this classpath.
+
+Review options · `--jvm-jars` `--jvm-reviewed-targets`
+
+### dotnet
+
+.NET 8 SDK capture from matching runtime DLLs
+
+Only one selected target is reviewed. Indirect calls can leave gaps.
+
+Review options · `--dotnet-il` `--dotnet-reviewed-targets`
+
+### rust
+
+Single local root, crates.io selection and approved Rust sources
+
+Metadata features can be a union. Macro expansion and implicit dispatch can leave gaps.
+
+Python extra · `depreach[rust]`
+
+Review options · `--cargo-metadata` `--cargo-build` `--rust-reviewed-targets` `--rust-sources`
+
+### php
+
+Production PSR-4 mapping, approved class files and source revisions
+
+Dynamic loading, inheritance and platform requirements can leave gaps.
+
+Python extra · `depreach[php]`
+
+Review options · `--php-sources` `--php-reviewed-targets`
+
+### ruby
+
+One pure Ruby platform, RubyGems.org releases and approved definitions
+
+Multiple platforms block review. Dynamic dispatch and runtime patches can change the result.
+
+Python extra · `depreach[ruby]`
+
+Review options · `--ruby-sources` `--ruby-reviewed-targets`
+
+### uv
+
+Selected Python marker environment
+
+Unresolved markers and ambiguous versions can leave gaps.
+
+### poetry
+
+Static input only
+
+No parent edges. Optional dependencies may be inactive.
+
+### pipenv
+
+Static input only
+
+No parent edges. Local and VCS entries remain unresolved.
+
+### pip-inspect
+
+Saved pip inspect report
+
+A package without established root evidence can remain unconnected.
+
+### pnpm
+
+Static input only
+
+Unresolved workspace references and peers can leave gaps.
+
+### yarn
+
+Static input only
+
+Local sources and unresolved peers can leave gaps.
+
+### bun
+
+Static input only
+
+Binary bun.lockb is unsupported.
+
+### gomod
+
+Static input only
+
+Minimum versions do not select a build. A standalone go.sum cannot establish a graph.
+
+### maven
+
+Static input only
+
+Parent inheritance, imported BOMs and mediation can change the selected versions.
+
+### gradle
+
+Static input only
+
+The lock provides no parent graph or runtime classpath.
+
+### nuget
+
+Static input only
+
+Inventory does not validate all version ranges or identify loaded DLLs.
+
+### msbuild
+
+Static input only
+
+No MSBuild evaluation. A sibling packages.lock.json takes precedence.
+
+### packages-config
+
+Static input only
+
+No parent edges. Listed packages can be transitive.
+
+### pub
+
+Static input only
+
+Transitive parents and non-hosted sources remain unverified.
+
+### swift
+
+Static input only
+
+No parent edges. Branch-only pins and other hosts remain unresolved.
+
+### spdx
+
+SPDX 2.2 or 2.3 JSON, including GitHub exports
+
+Containment does not establish a dependency edge. External references are not followed.
+
+### cyclonedx
+
+CycloneDX JSON
+
+Missing component references or an unknown root leave gaps.
+
+### sbom
+
+SPDX or CycloneDX JSON
+
+Conflicting formats are rejected. An export alone cannot establish call paths.

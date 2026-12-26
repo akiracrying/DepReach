@@ -1,0 +1,158 @@
+"""Static call evidence is distinct from Go package selection and runtime risk."""
+import json
+
+import pytest
+
+from scripts import build_calls, ci, ci_html, watch
+from tests.test_ci import read, write
+from tests.test_ci_go_list import _APP, _HELPER, _API, _CODEC, _SECRET, _advisory, offline
+from tests.test_go_capture import _fixture, _seal
+
+
+pytestmark = pytest.mark.usefixtures("offline")
+
+
+def _save(root, records, calls, review, *, advisory=None):
+    raw, _, _, _ = _seal(records, calls, review)
+    inventory = root / "inventory"
+    inventory.mkdir()
+    (inventory / "go-deps.json").write_bytes(raw)
+    (root / "calls.json").write_bytes(json.dumps(calls).encode())
+    targets = write(root / "review.json", review)
+    db = write(root / "osv.json", [advisory or _advisory()])
+    return [str(inventory), "--offline", "--advisories", str(db), "--go-calls", str(root / "calls.json"),
+            "--go-reviewed-targets", str(targets), "-o", str(root / "report")]
+
+
+@pytest.mark.parametrize("case,status,expected", [
+    ("transitive", "reachable", 1), ("blank", "no_path_found", 1), ("interface", "unknown", 3),
+    ("alias", "reachable", 1), ("mixed", "reachable", 3), ("other", "unsupported", 3),
+    ("unrelated", "no_path_found", 1),
+])
+def test_go_calls_do_not_reclassify_inventory_or_close_risks(tmp_path, case, status, expected):
+    records, calls, review = _fixture()
+    advisory = _advisory()
+    advisory["affected"][0]["ecosystem_specific"] = {"imports": [{"path": _CODEC}]}
+    main, helper, _, _ = calls["functions"]
+    if case in {"blank", "interface", "unrelated"}:
+        main["calls"] = []
+    if case == "unrelated":
+        helper["gaps"] = ["reflection"]
+    if case in {"interface", "mixed"}:
+        main["gaps"] = ["interface_dispatch"]
+    if case in {"other", "alias"}:
+        review["targets"][0]["advisory"] = "CVE-2025-12345"
+        if case == "alias":
+            advisory["aliases"] = ["CVE-2025-12345"]
+    argv = _save(tmp_path, records, calls, review, advisory=advisory)
+    assert ci.main([*argv, "--fail-on", "any", "--require-complete"]) == expected
+    out = tmp_path / "report"
+    summary = read(out / "summary.json")
+    assert summary["policy"]["triggered"] and summary["exit_code"] == expected
+    project, = summary["projects"]
+    analysis = project["go_calls"]
+    assert analysis["counts"] == {status: 1} and analysis["build"] == review["build"]
+    assert analysis["calls_sha256"] == review["calls_sha256"] and analysis["runtime_proven"] is False
+    assert "Go static call review" in (out / "summary.md").read_text(encoding="utf-8")
+    finding, = read(out / "findings.json")
+    assert read(out / project["artifacts"] / "findings.json") == [finding]
+    risk, = read(out / project["artifacts"] / "open-risks.json")
+    assert risk["status"] == "open"
+    assert finding["go_package_evidence"]["status"] == "imported"
+    assert finding["go_package_evidence"]["calls_evaluated"] is False
+    assert finding["reachability"]["is_reachable"] is None
+    data = finding["go_call_evidence"]
+    assert data["status"] == status and data["calls_evaluated"] is (status != "unsupported")
+    assert data["is_reachable"] is {"reachable": True, "no_path_found": False}.get(status)
+    assert data["runtime_proven"] is False
+    result, = read(out / "results.sarif")["runs"][0]["results"]
+    assert result["properties"]["go_call_evidence"] == data and "codeFlows" not in result
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert "Go static call review" in page and "Calls and platform conditions were not assessed" not in page
+    assert "linux/amd64" in page and "Tags prod" in page
+    for path in out.rglob("*"):
+        if path.is_file():
+            assert _SECRET.encode() not in path.read_bytes()
+    if status == "reachable":
+        witness, = data["witnesses"]
+        assert witness["advisory"] == review["targets"][0]["advisory"]
+        assert witness["component_ref"] == "go-import:" + _CODEC
+        assert [node["package"] for node in witness["steps"]] == [_APP, _HELPER, _API, _CODEC]
+        assert [node["call_line"] for node in witness["steps"]] == [4, 4, 4, None]
+        assert "Writer.Encode" in page
+    else:
+        assert data["witnesses"] == [] and "Writer.Encode" not in page
+    if case == "transitive":
+        fresh = tmp_path / "watch"
+        assert watch.main([str(out), "--offline", "--advisories", str(tmp_path / "osv.json"), "-o", str(fresh)]) == 0
+        row, = read(fresh / "findings.json")
+        assert "go_call_evidence" not in row
+        assert "go_calls" not in read(fresh / "summary.json")["projects"][0]
+
+
+@pytest.mark.parametrize("case", ["digest", "inventory", "duplicate", "inside", "second", "conflict", "late"])
+def test_go_call_rejections_do_not_publish_a_witness(tmp_path, case, monkeypatch):
+    advisory = _advisory()
+    if case == "conflict":
+        advisory["affected"][0]["ecosystem_specific"] = {"imports": [{"path": "example.org/leaf/other"}]}
+    args = _save(tmp_path, *_fixture(), advisory=advisory)
+    calls = tmp_path / "calls.json"
+    inventory = tmp_path / "inventory"
+    if case == "digest":
+        calls.write_bytes(calls.read_bytes() + b" ")
+    elif case == "inventory":
+        path = inventory / "go-deps.json"
+        path.write_bytes(path.read_bytes() + b" ")
+    elif case == "duplicate":
+        catalog = tmp_path / "review.json"
+        catalog.write_bytes(b'{"schema_version":1,' + catalog.read_bytes()[1:])
+    elif case == "inside":
+        copy = inventory / "calls.json"
+        copy.write_bytes(calls.read_bytes())
+        args[args.index(str(calls))] = str(copy)
+    elif case == "second":
+        (inventory / "go.mod").write_bytes(b"module example.org/app\n")
+    elif case == "late":
+        original = ci._matches
+
+        def changed(*a, **kw):
+            calls.write_bytes(calls.read_bytes() + b" ")
+            return original(*a, **kw)
+
+        monkeypatch.setattr(ci, "_matches", changed)
+    assert ci.main(args) == 4
+    out = tmp_path / "report"
+    assert read(out / "summary.json")["errors"]
+    for path in out.rglob("*"):
+        if path.is_file():
+            assert b"Writer.Encode" not in path.read_bytes()
+
+
+@pytest.mark.parametrize("extra", [
+    ["--go-calls", "a"], ["--go-reviewed-targets", "a"],
+    ["--go-calls", "a", "--go-calls", "b", "--go-reviewed-targets", "c"],
+    ["--go-calls", "a", "--go-reviewed-targets", "b", "--apply"],
+    ["--go-calls", "a", "--go-reviewed-targets", "b", "--base-root", "c"],
+])
+def test_dedicated_call_review(tmp_path, extra):
+    with pytest.raises(SystemExit) as exc:
+        ci.main([str(tmp_path), "-o", str(tmp_path / "out"), *extra])
+    assert exc.value.code == 2 and not (tmp_path / "out").exists()
+
+
+def test_escape_rendered_symbols():
+    data = build_calls.evidence([{"component_ref": "x", "advisory": "A", "steps": [
+        {"package": "<img>", "symbol": "<script>", "line": 1, "call_line": None}]}], [], reviewed=True)
+    html = ci_html._go_calls(data)
+    assert "&lt;img&gt;" in html and "&lt;script&gt;" in html and "<script>" not in html
+
+
+def test_bounded_walk_reports_limits_and_ignores_recursive_back_edges():
+    def outgoing(n):
+        return [(n, 1), (n + 1, 2)], []
+
+    for option in ("depth", "node", "edge"):
+        previous, gaps = build_calls.walk(0, outgoing, **{option + "_limit": 2})
+        assert list(build_calls.trace(previous, 1)) == [(0, 2), (1, None)]
+        assert gaps == {"call_" + option + "_limit"} and 3 not in previous
+        assert build_calls.evidence([], gaps, reviewed=True)["is_reachable"] is None

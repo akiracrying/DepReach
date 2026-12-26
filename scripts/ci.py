@@ -116,6 +116,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                                    inventory_complete=inventory["completeness"] == "complete")
     if args.signals is not None:
         args.signals.enrich(rows)
+    if args.go_calls:
+        go_summary = args.go_review.attach(inventory, rows)
     review = None
     test_evidence = None
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
@@ -165,6 +167,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
     if inventory["provider"] == "npm" and inventory["reasons"]:
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
+    if args.go_calls:
+        summary["go_calls"] = go_summary
     if args.reachability_dir:
         summary["entrypoint_discovery"] = {"mode": "automatic", "count": len(
             args.python_entrypoint or args.npm_entry_file)}
@@ -206,7 +210,8 @@ def _sarif(rows, *, directory=None):
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
-        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence"):
+        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
+                      "go_call_evidence"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -306,7 +311,8 @@ def _summarize(report, rows, args, *, diff=None):
     scanned = [p for p in report["projects"] if p["status"] == "scanned"]
     gaps = (bool(report["skipped"]) or not scanned or
             any(p["lookup_issues"] or p["completeness"] != "complete"
-                or p.get("static_evidence", {}).get("status") == "incomplete" for p in scanned))
+                or p.get("static_evidence", {}).get("status") == "incomplete"
+                or p.get("go_calls", {}).get("status") == "incomplete" for p in scanned))
     chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
     risk_incomplete = kev_triggered = False
     if getattr(args, "signals", None) is not None:
@@ -358,7 +364,8 @@ def _markdown(report):
     for project in report.get("projects", []):
         if project.get("entrypoint_discovery"):
             lines += ["", "Automatic entry point discovery · 1 candidate"]
-        for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence")):
+        for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence"),
+                             ("go_calls", "Go static call review")):
             if evidence := project.get(field):
                 status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
                 lines += ["", f"{label} · **{status}**"]
@@ -508,6 +515,13 @@ def _run(args, root, output):
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
+        if args.go_calls:
+            from scripts.go_call_review import Review
+            stage = "go_calls"
+            if inputs != [root / "go-deps.json"] or report["skipped"]:
+                raise ValueError("Go call review requires a single go-deps.json at the root")
+            args.go_review = Review(inputs[0], args.go_calls, args.go_reviewed_targets, output)
+            stage = "discovery"
         if args.autofix_profile:
             stage = "autofix_profile"
             _confirm_profile(root, args, inputs, report["skipped"])
@@ -898,6 +912,17 @@ def _scope_root(parser, args):
     args.root = args.workspace / args.project_directory
 
 
+def _build_review(parser, args, pair):
+    allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
+               "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", *pair}
+    names = " and ".join("--" + key.replace("_", "-") for key in pair)
+    if (any(len(getattr(args, name) or []) != 1 for name in pair)
+            or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
+        parser.error(f"Provide {names} once each in a dedicated read-only scan of one build")
+    for name in pair:
+        setattr(args, name, getattr(args, name)[0])
+
+
 def _configure_evidence(parser, args):
     from scripts.evidence_bundle import load, load_directory
     from scripts.review_provenance import configure, InvalidReceipt
@@ -1007,6 +1032,9 @@ def main(argv=None):
     parser.add_argument("--uv-binary", type=Path, help="Absolute path to a trusted uv executable for offline resolution")
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
+    parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
+    parser.add_argument("--go-reviewed-targets", type=Path, action="append",
+                        help="External Go review with approved capture digest and exact function targets")
     parser.add_argument("--allow-go", action="store_true",
                         help="With --verify-go, send selected Go module names and versions to the public Go proxy "
                              "and checksum service in a separate container. Use only for public dependencies.")
@@ -1079,6 +1107,8 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.go_calls or args.go_reviewed_targets:
+        _build_review(parser, args, ("go_calls", "go_reviewed_targets"))
     if args.verify_go:
         from scripts.isolated_tests import GO_IMAGE
         if not (args.go_proxy and args.go_releases) and not args.allow_go:

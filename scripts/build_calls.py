@@ -1,0 +1,107 @@
+"""Read approved build artifacts and search only explicitly modeled call edges."""
+from collections import deque
+import hashlib
+import json
+from pathlib import Path
+
+from scripts.ci_data import _unique
+from scripts.discovery import check_path, declaration_bytes
+from scripts.reachability_result import reachability_value
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Invalid reviewed build input")
+
+
+def _invalid(_):
+    raise ValueError("Invalid number")
+
+
+class Inputs:
+    """Capture one snapshot of each bounded input and detect later changes."""
+
+    def __init__(self, root, output):
+        self.excluded = (root.resolve(), output.resolve())
+        self.states = {}
+
+    @staticmethod
+    def _identity(path):
+        check_path(path)
+        s = path.lstat()
+        require(s.st_nlink == 1)
+        return s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns
+
+    def capture(self, path: Path, limit=16 * 1024 * 1024, *, inventory=False):
+        require(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
+        path = path.absolute()
+        before = self._identity(path)
+        require(path not in self.states and (inventory or not any(
+            path.resolve().is_relative_to(root) for root in self.excluded)))
+        raw = declaration_bytes(path, limit)
+        require(before == self._identity(path))
+        self.states[path] = before
+        return raw, hashlib.sha256(raw).hexdigest()
+
+    def document(self, path, limit=16 * 1024 * 1024):
+        raw, digest = self.capture(path, limit)
+        require(raw.count(b"[") + raw.count(b"{") <= 300_000 and raw.count(b",") <= 1_000_000)
+        try:
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                              parse_float=_invalid, parse_constant=_invalid)
+        except (RecursionError, OverflowError, ValueError):
+            raise ValueError("Invalid reviewed build document") from None
+        require(type(data) is dict)
+        return data, digest
+
+    def confirm(self):
+        for path, state in self.states.items():
+            require(self._identity(path) == state)
+
+
+def walk(entry, outgoing, *, depth_limit=64, node_limit=20000, edge_limit=100000):
+    """Keep the first shortest path. Only reachable callers can add gaps."""
+    previous = {entry: (None, None)}
+    queue = deque([(entry, 0)])
+    reasons = set()
+    edges = 0
+    while queue:
+        caller, depth = queue.popleft()
+        calls, gaps = outgoing(caller)
+        reasons.update(gaps)
+        for callee, site in calls:
+            edges += 1
+            if edges > edge_limit:
+                return previous, reasons | {"call_edge_limit"}
+            if callee in previous:
+                continue
+            if depth >= depth_limit:
+                reasons.add("call_depth_limit")
+            elif len(previous) >= node_limit:
+                reasons.add("call_node_limit")
+            else:
+                previous[callee] = caller, site
+                queue.append((callee, depth + 1))
+    return previous, reasons
+
+
+def trace(previous, target):
+    """Return pairs of declaration and outgoing call site, ending at the target."""
+    steps = []
+    node, site = target, None
+    while node is not None:
+        steps.append((node, site))
+        node, site = previous[node]
+    return reversed(steps)
+
+
+def evidence(witnesses, reasons, *, reviewed):
+    if not reviewed:
+        status = "unsupported"
+    elif witnesses:
+        status = "reachable"
+    else:
+        status = "unknown" if reasons else "no_path_found"
+    return {"status": status, "is_reachable": reachability_value({"status": status}),
+            "calls_evaluated": reviewed, "runtime_proven": False,
+            "reasons": sorted(set(reasons)), "witnesses": witnesses}

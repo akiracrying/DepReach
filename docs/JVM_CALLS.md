@@ -106,8 +106,9 @@ the inventory verdict, close an open risk or establish runtime conditions.
   branches where applicable. A path is a static possibility.
 - Reflection, interface dispatch, unresolved virtual methods, dynamic
   calls, native bodies, exception handlers and missing call targets
-  can leave gaps. An entered class with an initializer is flagged.
-  Implicit initialization through fields or superclasses, general
+  can leave gaps. An entered class with an initializer and a static field
+  access both flag potential initialization. Implicit calls from initializers,
+  superclass initialization, general
   inheritance, framework entry points, module resolution, stack verification
   and custom class loading remain outside the model.
 - Use ordinary ZIP storage or DEFLATE. Nested JARs, ZIP64, multi-release

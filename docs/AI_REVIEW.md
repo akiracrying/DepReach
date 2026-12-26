@@ -12,7 +12,62 @@ For a single Python or npm project, preview the
 `depreach init . --reachability --ai-preview --ai-scope reachability`.
 The scanner selects the entry point deterministically. The optional
 preview shows the evidence a model could receive. It never calls a model
-or asks one to find a function. Candidate ranking is [planned](ROADMAP.md).
+or asks one to find a function.
+
+## Compare review priorities
+
+Use the development build to compare a local review queue with an optional
+model suggestion. Start from a trusted, unchanged CI run containing
+[reviewed paths and optional test observations](#review-paths-and-test-observations).
+Give each output a new path outside that run.
+
+```bash
+depreach rank reports/checked --catalog approved/reviewed.json \
+  --provider openai --model MODEL_ID --limit 12 --dry-run \
+  -o reports/priority.json --html reports/priority.html
+```
+
+The default is an offline preview. Inspect the request under **Inspect the
+outbound request**. To compare a live response, explicitly pass `--live`
+instead of `--dry-run`, supply a model identifier and the provider credential,
+and choose fresh output names. The same three providers as `explain` are
+available. Use a trusted job with a fixed checkout and no untrusted code.
+
+Without `--catalog` the queue contains recorded witnesses. For one root
+project, the exact catalog used for the scan can also add unconfirmed
+combinations of recorded entry, affected installation and reviewed target.
+These are questions for the reviewer. An unmatched copy cannot borrow a
+static path or V8 observation from its sibling. A Python test observation
+can exist independently of a path. No code, archives or checkout paths
+are opened to discover additional calls.
+
+* The first 1–32 eligible records in report order form the window (default
+  12, witnesses first within each finding). Check `omitted` before drawing
+  conclusions. Only this window is sorted. Witnesses precede unconfirmed
+  pairs. Test observations, gaps, duplicate copies, shorter paths and
+  stable local indices break ties.
+* The local JSON retains one-based indices, binding hashes, the scan exit
+  code, policy, model, input fingerprint and both orders. The provider
+  sees a fresh batch ID, disposable candidate and evidence IDs, language,
+  path and test categories, depth capped at 64 and flags for gaps and
+  duplicate installations. Package names, advisories, file and function
+  names, source text, local hashes and indices stay out of the request.
+* Live review requires at least two candidates and allows one attempt.
+  Defaults cap serialized input at 24,000 characters, output and total
+  output reservation at 1,024 tokens each. `--timeout` defaults to 30
+  seconds for socket reads and accepting a result. A late reply is ignored.
+  Use a job timeout for a hard wall-clock limit. Reservations and elapsed
+  milliseconds are local measurements. Enforce currency caps at the provider.
+* A valid suggestion must cite every pair exactly once in the current
+  batch and select one allowed next check. Abstention, refusal, malformed
+  replies and timeouts preserve the baseline. Changed validated inputs
+  invalidate the comparison. The command returns 0 for a written report,
+  2 for invalid arguments and 4 for invalid saved data or output failures.
+  Continue to gate the pipeline on the original scan.
+
+`positions_changed` measures disagreement. It cannot establish accuracy,
+runtime reachability, exploitation or a verified repair. The offline tests
+use simulated replies. Benefits on real review queues remain unmeasured.
 
 ## Explain an update from a CI run
 

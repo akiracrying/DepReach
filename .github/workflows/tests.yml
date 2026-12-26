@@ -826,6 +826,21 @@ jobs:
           assert identity["manifest_sha256"] == os.environ["DIGEST"]
           assert identity["revision"] == os.environ["GITHUB_SHA"]
           PY
+          python -I -m depreach rank "$REPORT" --dry-run \
+            --catalog "$RUNNER_TEMP/depreach-reviewed/reviewed.json" \
+            --output "$RUNNER_TEMP/priority.json" --html "$RUNNER_TEMP/priority.html"
+          python -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          base = Path(os.environ["RUNNER_TEMP"])
+          data = json.loads((base / "priority.json").read_bytes())
+          assert data["status"] == "preview" and data["requests"] == 0
+          assert data["baseline_order"] == data["proposed_order"] == ["c1"]
+          assert data["candidates"][0]["features"]["test_status"] == "observed"
+          assert "node_modules" not in json.dumps(data["body"])
+          assert "Review priority" in (base / "priority.html").read_text()
+          PY
+          python -m tests.evidence_example check "$REPORT" --with-preview
 
   watch_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

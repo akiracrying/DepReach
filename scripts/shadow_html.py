@@ -1,0 +1,102 @@
+"""Offline comparison of baseline and advisory review priorities."""
+import base64
+import hashlib
+from html import escape
+import json
+
+
+_STYLE = """
+:root{color-scheme:light;--text:#142f48;--muted:#516579;--line:#d6e0e5;--green:#00675e}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);background:#f4f6f7;font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+header{background:#10273d;color:white;border-top:4px solid #7ae2c8}
+.wrap,main{max-width:1120px;margin:auto;padding:30px}
+h1,h2,p,dl,dd,pre{margin:0}h1{font-size:clamp(29px,4vw,43px);line-height:1.15;letter-spacing:-.03em}
+header p{max-width:74ch;color:#cfdee8;margin-top:12px}
+h2{font-size:22px;margin:26px 0 7px;letter-spacing:-.025em}
+.tag,dt{font-weight:680;letter-spacing:.07em;text-transform:uppercase;font-size:12px}
+.tag{color:#8ce5cb;margin-bottom:12px}
+dl,.panel,details{border:1px solid var(--line);border-radius:14px;background:white}
+dl{display:grid;grid-template-columns:repeat(4,1fr);padding:19px;gap:14px}
+dd{font-size:22px;font-weight:650}dt,p,small{color:var(--muted)}
+small{display:block;font-size:13px;font-weight:400}
+.panel,details{margin-top:16px;padding:18px}
+.item{display:grid;grid-template-columns:1fr 1.65fr 1.25fr 1fr;gap:14px;padding:18px 0;align-items:center}
+.item+.item{border-top:1px solid var(--line)}.item:first-child{padding-top:0}.item:last-child{padding-bottom:0}
+b{color:var(--green)}strong{display:block}code,pre{font:14px/1.5 ui-monospace,monospace}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef3f6;padding:14px;border-radius:8px;margin-top:12px}
+summary{cursor:pointer;font-weight:650}summary:focus-visible{outline:3px solid #00675e;outline-offset:4px}
+footer{padding-top:22px;font-size:14px;color:var(--muted)}
+@media(max-width:710px){dl,.item{grid-template-columns:1fr 1fr}.wrap,main{padding:18px}dd{font-size:19px}}
+@media(max-width:390px){.item{grid-template-columns:1fr}}
+"""
+
+
+def _text(value):
+    return escape(str(value))
+
+
+def render(report):
+    digest = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
+    csp = f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
+    parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
+             f'<meta http-equiv="Content-Security-Policy" content="{csp}">',
+             '<meta name="viewport" content="width=device-width,initial-scale=1">',
+             f'<title>DepReach · Review priority</title><style>{_STYLE}</style></head><body>',
+             '<header><div class="wrap"><div class="tag">DepReach · Advisory comparison</div>',
+             '<h1>Review priority</h1>',
+             '<p>Compare the order of entry points and reviewed targets. A suggestion cannot change a finding, '
+             'close a risk or authorize a repair.</p></div></header><main><dl>']
+    for label, value in (("Status", report["status"]), ("Candidates", len(report["candidates"])),
+                         ("Positions changed", report["positions_changed"]), ("Scan exit code", report["scan_exit_code"])):
+        parts.append(f'<div><dt>{label}</dt><dd>{_text(value)}</dd></div>')
+    messages = {
+        "completed": "The proposed order passed local validation. The original scan remains unchanged.",
+        "preview": "Offline preview. No request was sent. The baseline order is shown below.",
+        "skipped": "No request was sent. The baseline is unchanged.",
+        "abstained": "The model abstained. The baseline is unchanged.",
+        "error": "The model result was unavailable or invalid. The baseline is unchanged.",
+    }
+    parts.append(f'<section class="panel"><p>{messages[report["status"]]}</p>')
+    if "reason" in report:
+        parts.append(f'<p>Reason · <code>{_text(report["reason"])}</code></p>')
+    if "next_check" in report:
+        parts.append(f'<p>Suggested next check · {_text(report["next_check"].replace("_", " "))}</p>')
+    parts.append('</section><h2>Review queue</h2>'
+                 '<p>Positions refer to the current candidate set. Project and finding numbers start at 1. '
+                 'Each installation has its own evidence.</p>')
+    index = {row["id"]: row for row in report["candidates"]}
+    ranks = {item: i for i, item in enumerate(report["baseline_order"], 1)}
+    if index:
+        parts.append('<div class="panel">')
+    for rank, key in enumerate(report["proposed_order"], 1):
+        item = index[key]
+        flags = item["features"]
+        witness = item["witness_index"]
+        detail = f'Witness {_text(witness)}' if witness else "No recorded path"
+        target = _text(item["target_index"]) if item["target_index"] is not None else "from witness"
+        place = f"Suggested #{rank}" if report["status"] == "completed" else f"#{rank}"
+        parts.append(f'<article class="item"><div><b>{place}</b><small>Baseline #{ranks[key]} · {_text(key)}</small></div>'
+                     f'<div><strong>Project {_text(item["project_index"])} · Finding {_text(item["finding_index"])}</strong>'
+                     f'<small>Entry {_text(item["entry_index"])} · Copy {_text(item["instance_index"])} · '
+                     f'Target {target}</small></div><div><strong>{detail}</strong>'
+                     f'<small>{_text(flags["language"])} · {_text(flags["path_status"])}</small></div>'
+                     f'<div><strong>Test evidence</strong><small>{_text(flags["test_status"].replace("_", " "))}'
+                     f' · {_text(item["evidence_id"])}</small></div></article>')
+    if index:
+        parts.append('</div>')
+    else:
+        parts.append('<p class="panel">No eligible reviewed targets. Check the original report and catalog.</p>')
+    if report["omitted"]:
+        parts.append('<h2>Outside this comparison</h2><ul>')
+        for reason, count in sorted(report["omitted"].items()):
+            parts.append(f'<li>{_text(reason.replace("_", " "))} · {_text(count)}</li>')
+        parts.append('</ul>')
+    if "body" in report:
+        body = _text(json.dumps(report["body"], indent=2))
+        parts.append(f'<details><summary>Inspect the outbound request</summary><pre>{body}</pre></details>')
+    parts.append(f'<footer>{_text(report["provider"])} · {_text(report["model"])} · '
+                 f'Requests {_text(report["requests"])} · Reserved output tokens {_text(report["reserved_output_tokens"])}'
+                 f' · {_text(report["elapsed_ms"])} ms<br>Policy · {_text(report["policy"])} · '
+                 'Runtime conditions remain unverified.</footer></main></body></html>')
+    return "".join(parts)

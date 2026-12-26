@@ -110,7 +110,7 @@ jobs:
           test -x "$DEPREACH_CONAN_BINARY"
           "$DEPREACH_CONAN_BINARY" --version
           python -m pytest tests/test_conan_native.py -q -rs
-      - name: Compare Hex locks with native Elixir serialization and version ordering
+      - name: Compare Hex locks with native Erlang and Elixir serialization and version ordering
         if: matrix.python == '3.11'
         run: |
           set -euo pipefail
@@ -119,7 +119,9 @@ jobs:
           export DEPREACH_ELIXIR_BINARY=/usr/bin/elixir
           test -x "$DEPREACH_ELIXIR_BINARY"
           "$DEPREACH_ELIXIR_BINARY" --version
-          python -m pytest tests/test_hex_native.py -q -rs
+          export DEPREACH_ERL_BINARY=/usr/bin/erl
+          test -x "$DEPREACH_ERL_BINARY"
+          python -m pytest tests/test_hex_native.py tests/test_rebar_native.py -q -rs
       - name: Compare SwiftPM package paths with an offline local diamond
         if: matrix.python == '3.11'
         run: |
@@ -357,6 +359,7 @@ jobs:
           from scripts import ci_profile, checked_modules, checked_wheels, gradle_build, gradle_graph, isolated_tests
           from scripts import dart_review, dart_tokens, dart_units
           from scripts import swift_review, swift_sil
+          from scripts import rebar_build, rebar_lock
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
               assert checker.read_bytes()

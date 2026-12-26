@@ -114,6 +114,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
     if args.conan_graph:
         bom, inventory, paths, data = args.conan_capture.scan()
+    elif args.rebar_build:
+        bom, inventory, paths, data = args.rebar_capture.scan()
     elif args.maven_repo:
         bom, inventory, paths, data = args.paired_update.inventory(path)
     else:
@@ -164,7 +166,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
-    defer_findings = args.gradle_graph or args.dart_calls or args.swift_sil
+    defer_findings = args.gradle_graph or args.dart_calls or args.swift_sil or args.rebar_build
     if not defer_findings:
         write_json(directory / "findings.json", rows)
     write_json(directory / "plan.json", plan)
@@ -201,6 +203,10 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     if args.conan_graph:
         args.conan_capture.inputs.confirm()
         summary["conan_build"] = args.conan_capture.build
+    if args.rebar_build:
+        args.rebar_capture.inputs.confirm()
+        summary["rebar_build"] = args.rebar_capture.build
+        write_json(directory / "findings.json", rows)
     if args.selection:
         if defer_findings:
             # Delay publication of the selected build evidence until the final
@@ -231,7 +237,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             summary["test_evidence"] = args.python_review.test_evidence
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
-    for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files"):
+    for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files", "rebar_counts"):
         if key in inventory:
             summary[key] = inventory[key]
     if workspace_paths and inventory["provider"] == "pnpm":
@@ -404,6 +410,12 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if counts := project.get("rebar_counts"):
+            selected = project.get("rebar_build", {}).get("selected", 0)
+            lines += ["", f"Rebar3 · {counts['pins']} pins · {counts['packages']} package entries · "
+                      f"{selected} approved public Hex instances"]
+            if not selected:
+                lines.append("Registry identity missing. No Rebar3 names were sent to public advisory services.")
         if build := project.get("conan_build"):
             lines += ["", f"Conan selection · {build['host']} host packages · {build['build']} build packages"]
         if build := project.get("gradle_build"):
@@ -585,6 +597,13 @@ def _run(args, root, output):
             if inputs != [root / "conan.lock"] or report["skipped"]:
                 raise ValueError("Conan selection requires one root conan.lock")
             args.conan_capture = Selection(inputs[0], args.conan_graph, args.conan_build, output)
+            stage = "discovery"
+        elif args.rebar_build:
+            from scripts.rebar_build import Selection
+            stage = "rebar_build"
+            if inputs != [root / "rebar.lock"] or report["skipped"]:
+                raise ValueError("Rebar3 approval requires one root rebar.lock")
+            args.rebar_capture = Selection(inputs[0], args.rebar_build, output)
             stage = "discovery"
         elif args.gradle_graph:
             from scripts.gradle_build import Selection
@@ -1179,6 +1198,8 @@ def main(argv=None):
                         help="External Conan 2 graph info JSON for one root conan.lock")
     parser.add_argument("--conan-build", type=Path, action="append",
                         help="External approval binding the lock, graph and public ConanCenter recipe revisions")
+    parser.add_argument("--rebar-build", type=Path, action="append",
+                        help="External approval of public Hex applications and optional edges for one rebar.lock")
     parser.add_argument("--gradle-graph", type=Path, action="append",
                         help="External Gradle runtimeClasspath export from a trusted root build")
     parser.add_argument("--gradle-build", type=Path, action="append",
@@ -1303,6 +1324,8 @@ def main(argv=None):
         args.npm_typescript = args.npm_typescript[0]
     if args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
+    if args.rebar_build:
+        _build_review(parser, args, ("rebar_build",))
     if args.gradle_graph or args.gradle_build:
         fields = ("gradle_graph", "gradle_build")
         if args.jvm_jars or args.jvm_reviewed_targets:

@@ -27,6 +27,7 @@ PROVIDERS = {
     "bom.json": "cyclonedx", "sbom.json": "cyclonedx", "cyclonedx.json": "cyclonedx",
     "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
     "mix.lock": "hex",
+    "rebar.lock": "rebar",
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -158,6 +159,14 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
         elif provider == "cargo":
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
+        if provider == "rebar":
+            # The serialized package tuple omits the repository. No public
+            # coordinate is authorized by the lock or its hashes alone.
+            from scripts.rebar_lock import read_rebar
+            counts = read_rebar(inventory, data)
+            result = inventory.export(raw)
+            result["depreach"]["rebar_counts"] = counts
+            return result
         if provider in ("maven-tree", "nuget-assets"):
             if provider == "maven-tree":
                 from scripts.maven_tree import project

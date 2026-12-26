@@ -25,7 +25,7 @@ _MAX_FILE = 32 * 1024 * 1024
 _MAX_BYTES = 256 * 1024 * 1024
 _MAX_PROJECTS = 5_000
 _MAX_OCCURRENCES = 20_000
-_ARTIFACT = re.compile(r"(?:summary|findings)\.json|project-[0-9]{4}/(?:open-risks|sbom|proposal)\.json")
+_ARTIFACT = re.compile(r"(?:summary|findings)\.json|project-[0-9]{4}/(?:open-risks|sbom|proposal|findings)\.json")
 _EXIT = {"scanned": 0, "observed": 0, "policy_failed": 1, "incomplete": 3}
 
 

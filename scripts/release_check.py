@@ -128,6 +128,7 @@ _RUNTIME_FILES = {
     "scripts/hex_lock.py",
     "scripts/rebar_lock.py", "scripts/rebar_build.py",
     "scripts/renv_lock.py", "scripts/renv_version.py", "scripts/renv_build.py",
+    "scripts/julia_build.py", "scripts/julia_version.py", "scripts/julia_manifest.py", "scripts/snapshot_graph.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",
     "scripts/vcpkg_status.py", "scripts/vcpkg_build.py",
     "scripts/vcpkg_osv.py",

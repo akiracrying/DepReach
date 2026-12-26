@@ -20,6 +20,7 @@ NPM = {"npm-shrinkwrap.json", "package-lock.json"}
 MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock", "bun.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
              "conanfile.py": {"conan.lock"}, "conanfile.txt": {"conan.lock"},
              "requirements.in": {"requirements.txt"},
+             "Project.toml": {"Manifest.toml"},
              "Cargo.toml": {"Cargo.lock"}, "Pipfile": {"Pipfile.lock"},
              "composer.json": {"composer.lock"}, "Gemfile": {"Gemfile.lock"},
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
@@ -80,6 +81,13 @@ def _reader(name):
     return None
 
 
+def julia_alternate(name):
+    # A checkout created on a case-sensitive filesystem can later run on Windows.
+    folded = name.casefold()
+    return folded in ("juliaproject.toml", "juliamanifest.toml") or bool(
+        re.fullmatch(r"(?:julia)?manifest-v.*\.toml", folded))
+
+
 def discover(root: Path, *, skip=(), conan=False, vcpkg=False):
     inputs, gaps = [], []
     check_path(root)
@@ -125,6 +133,8 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False):
                 gap(path, "conan_approved_graph_required")
             elif name == "vcpkg.json" and not vcpkg:
                 gap(path, "vcpkg_approved_status_required")
+            elif julia_alternate(name):
+                gap(path, "julia_alternate_environment")
             elif name in MANIFESTS and not MANIFESTS[name].intersection(files):
                 if name == "pyproject.toml" and tool_configuration_only(path):
                     continue
@@ -148,7 +158,7 @@ class DependencyPaths:
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
-        if provider in ("hex", "renv"):
+        if provider in ("hex", "renv", "julia"):
             # Retain known package parents even outside the approved application roots.
             for parent, children in edges.items():
                 if parent in self.components:
@@ -192,7 +202,7 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
-            if self.provider in ("hex", "renv") and ref in self.parents:
+            if self.provider in ("hex", "renv", "julia") and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
                     {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]

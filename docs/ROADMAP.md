@@ -45,7 +45,7 @@ The CI summary retains `depreach.ci` schema version 1. Automatic discovery adds 
 
 Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The latter two have `is_reachable: null`. A bounded negative result covers only the modeled scope. A CI inventory finding can retain `unsupported` while `reviewed_static_evidence` records a witness and `test_evidence` records a test observation.
 
-[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. The new entry selection covers a narrower set of layouts. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go call review](GO_CALLS.md) connects a selected main to reviewed functions and concrete methods. Maven and NuGet dependency paths are the next inputs for call analysis.
+[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. The new entry selection covers a narrower set of layouts. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go call review](GO_CALLS.md) connects a selected main to reviewed functions and concrete methods. [JVM review](JVM_CALLS.md) checks exact overloads on a selected Maven classpath. NuGet target selection is the next input for call analysis.
 
 ## Delivery sequence after this sprint
 

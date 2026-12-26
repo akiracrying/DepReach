@@ -97,6 +97,12 @@ jobs:
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py -q -rs
+      - name: Trace compiled JVM calls for a selected Maven classpath
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_JAVAC_BINARY="$(command -v javac)"
+          test -x "$DEPREACH_JAVAC_BINARY"
+          python -m pytest tests/test_jvm_calls_native.py -q -rs
       - name: Compare root declarations and constraints with Composer libraries offline
         if: matrix.python == '3.11'
         run: |

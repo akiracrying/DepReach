@@ -1,0 +1,120 @@
+# Review JVM bytecode calls from a Maven build
+
+Use the development CLI to check whether a static call chain from a
+selected Java main reaches a reviewed overload in an affected JAR.
+The scanner reads class files in memory. It never loads a class, launches
+Java or resolves dependencies.
+
+## Collect trusted inputs
+
+1. Save a successful [Maven dependency tree](CI.md#maven-and-nuget-build-exports)
+   as the only root input in `inventory/maven-deps.json`. Use the same
+   revision and build profile as the application.
+2. Stage the application JAR and selected dependency JARs in a separate
+   directory. Use ordinary unshaded classpath JARs and simple unique
+   filenames. List the complete selected classpath in the approval.
+   Unlisted files are ignored. A Gradle lockfile alone cannot bind a
+   runtime classpath to these Maven occurrences.
+3. Review the export, package identities, classpath, hashes and advisory
+   mapping independently. Keep the approval outside the inventory and
+   under trusted control. An untrusted change to both the approval and
+   artifacts defeats the identity check. The scanner cannot infer which
+   archives a production launcher actually chose.
+
+Use `sha256sum inventory/maven-deps.json jars/*.jar` on Linux. Record
+lowercase hex digests of the exact files. Replace the illustrative fields
+below with approved values in `approved/jvm.json`. Use JVM internal class
+names and full method descriptors including return types. `(I)V` takes
+one integer and returns void. `(Ljava/lang/String;)V` is a different
+overload even if it has the same method name.
+
+```json
+{
+  "format": "depreach.jvm.review",
+  "schema_version": 1,
+  "input_sha256": "<Maven export SHA-256>",
+  "java": 17,
+  "entry": {
+    "file": "app.jar",
+    "sha256": "<application JAR SHA-256>",
+    "owner": "sample/Transit",
+    "name": "main",
+    "descriptor": "([Ljava/lang/String;)V"
+  },
+  "classpath": [
+    {
+      "purl": "pkg:maven/org.example/gateway@2.0.0",
+      "file": "gateway.jar",
+      "sha256": "<gateway JAR SHA-256>"
+    },
+    {
+      "purl": "pkg:maven/org.example/codec@1.2.3",
+      "file": "codec.jar",
+      "sha256": "<codec JAR SHA-256>"
+    }
+  ],
+  "targets": [
+    {
+      "purl": "pkg:maven/org.example/codec@1.2.3",
+      "advisory": "TEST-JAVA",
+      "owner": "sample/Codec",
+      "name": "encode",
+      "descriptor": "(I)V"
+    }
+  ]
+}
+```
+
+## Run the review
+
+```bash
+depreach ci inventory --offline --advisories approved/osv.json \
+  --jvm-jars jars --jvm-reviewed-targets approved/jvm.json \
+  --fail-on high -o reports/jvm
+```
+
+Open **JVM static call review** in `index.html`. The same finding in
+JSON and SARIF includes `jvm_call_evidence`. Inspect each method, the
+outgoing opcode, its zero-based bytecode offset in the method and the
+owning JAR digest. The final step names the reviewed declaration. No
+source line is inferred from a bytecode offset. The report can disclose
+internal class names, descriptors and hashes. Store it privately.
+
+| Status | What the review established |
+| --- | --- |
+| reachable | The modeled bytecode contains a path to at least one approved method. Check remaining gaps. |
+| no_path_found | No path was found in the selected graph and no encountered gap prevented the search. |
+| unknown | No path was established and a call, initializer, handler or search limit left uncertainty. |
+| unsupported | This finding has no reviewed target on the selected classpath. |
+
+The Maven inventory remains partial because export filters are unverified.
+`--require-complete` therefore still returns 3. Static paths never change
+the inventory verdict, close an open risk or establish runtime conditions.
+`watch` checks saved versions. Run a fresh review for bytecode changes.
+
+## Supported scope
+
+- Target Java 8–21. Start from a declared public static main. Bind each
+  selected dependency to one resolved PURL and its complete chain of
+  selected compile or runtime ancestors. Reject conflicting versions,
+  ambiguous occurrences, classifiers, unapproved artifacts, duplicate
+  class owners, stale exports and invalid descriptors with scan error 4.
+- Follow exact static calls, constructors and supported special calls.
+  Virtual calls require a final method, final declaring class or an
+  eligible private method. Check the owner kind, signature and supported
+  access rules. Follow ordinary instruction successors, including both
+  branches where applicable. A path is a static possibility.
+- Reflection, interface dispatch, unresolved virtual methods, dynamic
+  calls, native bodies, exception handlers and missing call targets
+  can leave gaps. An entered class with an initializer is flagged.
+  Implicit initialization through fields or superclasses, general
+  inheritance, framework entry points, module resolution, stack verification
+  and custom class loading remain outside the model.
+- Use ordinary ZIP storage or DEFLATE. Nested JARs, ZIP64, multi-release
+  archives and manifest classpath overrides are unsupported. Each JAR is
+  limited to 16 MiB, 64 MiB expanded, 8,192 entries and 4,096 classes.
+  A class is limited to 2 MiB. The selected set has a 64 MiB input cap,
+  up to 128 dependencies, 8,192 classes, 100,000 methods and 400,000 calls.
+  The review catalog accepts 256 targets within 1 MiB. Traversal stops at
+  20,000 visited methods, 100,000 edges or 64 calls per path. The report
+  retains up to eight witnesses per finding.

@@ -23,6 +23,8 @@ def test_native_gradle_uses_a_verified_distribution_and_isolated_cache():
     assert 'mktemp -d "$RUNNER_TEMP/' in script
     assert 'export GRADLE_USER_HOME="$tools/home"' in script
     assert 'export DEPREACH_GRADLE_BINARY="$tools/gradle-9.3.1/bin/gradle"' in script
+    assert 'export DEPREACH_JAVAC_BINARY="$JAVA_HOME/bin/javac"' in script
+    assert "tests/test_jvm_gradle_native.py" in script and "tests/test_shadow_gradle.py" in script
     assert "archive=gradle-9.3.1-bin.zip" in script and f"digest={_DIGEST}" in script
     assert "download services.gradle.org || download downloads.gradle.org" in script
     assert script.index("sha256sum --strict -c -") < script.index("unzip -q") < script.index("python -m pytest")

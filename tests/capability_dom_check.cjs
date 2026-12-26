@@ -43,7 +43,8 @@ function search(query) {
 assert.equal(visible().length, all.length);
 byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));
-assert(!visible().some(el => el.dataset.id === 'gradle'));
+assert(visible().some(el => el.dataset.id === 'gradle' && el.textContent.includes('--jvm-jars')));
+assert(!visible().some(el => el.dataset.id === 'yarn'));
 byId('repair').click();
 assert(visible().some(el => el.dataset.id === 'python'));
 assert(visible().every(el => el.dataset.repair === 'yes' && el.dataset.calls === 'yes'));

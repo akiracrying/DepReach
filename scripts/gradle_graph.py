@@ -26,7 +26,7 @@ def _module(group, name):
                 for part in (group, name)))
 
 
-def _runtime(bom):
+def runtime(bom):
     """Match exact versions and configurations. A test-only copy may share its PURL."""
     rows = bom["components"]
     require(type(rows) is list and len(rows) <= _MAX_COMPONENTS)
@@ -146,7 +146,7 @@ def select(graph: dict, bom: dict) -> dict:
         require(type(gaps) is list and len(gaps) <= len(_GAPS)
                 and all(gap in _GAPS for gap in gaps) and gaps == sorted(set(gaps)))
         reasons = set(gaps)
-        packages = _packages(graph, _runtime(bom), reasons)
+        packages = _packages(graph, runtime(bom), reasons)
         edges, constraints = _edges(graph["edges"], packages, reasons)
         result = {"status": "incomplete" if reasons else "analyzed", "configuration": _CONFIGURATION,
                   "gradle": graph["gradle"], "packages": list(packages.values()), "edges": edges,

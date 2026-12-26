@@ -12,8 +12,10 @@ same preview by artifact ID, checks both payloads before installation and
 compares Python and npm results. Preview artifacts have a seven-day
 retention request. No package registry receives a preview.
 
-The separate [Linux x86-64 kit](PREVIEW.md#linux-x86-64-offline-installation)
-includes all optional parser wheels. The `linux_preview` job parses
+The [Linux x86-64 and ARM64 kits](PREVIEW.md#linux-offline-installation)
+include all optional parser wheels. Native Ubuntu jobs use the same
+verified DepReach wheel. The ARM64 builder rejects the authenticated
+x86-64 kit before preparing its own archive. Each clean installation parses
 JavaScript, TypeScript, TSX, PHP, Ruby and Rust examples with the installed
 kit on a fresh Ubuntu runner. It also checks rejection of
 an altered ZIP. Use the [build guide](PREVIEW.md) for installation and the

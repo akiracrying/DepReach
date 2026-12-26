@@ -9,19 +9,32 @@ preview](#choose-a-build) suits other platforms. Both use the same DepReach
 wheel. The workflow requests seven days of retention. A preview does not
 create a tag, a GitHub Release or a package registry entry.
 
-## Linux x86-64 offline installation
+## Linux offline installation
+
+The workflow builds two kits from the same checked universal wheel. Each
+uses binary dependencies resolved on its own architecture. The ARM64 build
+also checks that the authenticated x86-64 archive fails before installation.
+
+| Linux machine (`uname -m`) | Builder | Clean install | Actions artifact |
+|---|---|---|---|
+| `x86_64` | `distribution` | `linux_preview` | `depreach-offline-linux-x86_64-COMMIT-ATTEMPT` |
+| `aarch64` (ARM64) | `arm_distribution` | `linux_arm_preview` | `depreach-offline-linux-aarch64-COMMIT-ATTEMPT` |
+
+These are previews for matching glibc environments. Neither kit targets
+Alpine Linux or macOS. Check the [GitHub runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+when choosing an Ubuntu runner.
 
 1. Choose a successful [Tests run](https://github.com/akiracrying/DepReach/actions/workflows/tests.yml)
-   for a trusted commit. Confirm that `distribution` and `linux_preview`
-   passed. The second job downloads the exact upload by ID, checks that
+   for a trusted commit. Confirm that the builder and clean installation
+   for your architecture both passed. The second job downloads the exact upload by ID, checks that
    a changed ZIP fails before creating a virtual environment and installs
    the original archive on a fresh Ubuntu runner.
-2. Read **Verified Linux offline kit** in the run summary. Record the full
+2. Read **Verified Linux offline kit** for your architecture in the run summary. Record the full
    commit, artifact ID, SHA-256 of `portable.zip`, exact CPython patch
-   version, ABI, platform and glibc version. Use a matching Linux x86-64
+   version, ABI, platform and glibc version. Use a matching Linux
    machine with `venv` and `ensurepip`. The installer checks all these
    platform fields, including the exact glibc version.
-3. Download `depreach-offline-linux-x86_64-COMMIT-ATTEMPT` with that ID.
+3. Download the matching artifact from the table with that ID.
    Extract the outer Actions download into an empty private folder. Keep
    the inner `portable.zip` intact. Its digest comes from the trusted run
    summary. The digest of the outer download is different.

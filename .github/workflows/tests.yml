@@ -100,6 +100,16 @@ jobs:
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs
+      - name: Compare Conan host and build paths against a local cache
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/conan-env"
+          "$RUNNER_TEMP/conan-env/bin/python" -m pip install 'conan==2.36.0'
+          export DEPREACH_CONAN_BINARY="$RUNNER_TEMP/conan-env/bin/conan"
+          test -x "$DEPREACH_CONAN_BINARY"
+          "$DEPREACH_CONAN_BINARY" --version
+          python -m pytest tests/test_conan_native.py -q -rs
       - name: Compare Hex locks with native Elixir serialization and version ordering
         if: matrix.python == '3.11'
         run: |

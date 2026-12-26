@@ -26,6 +26,7 @@ PROVIDERS = {
     "maven-deps.json": "maven-tree", "project.assets.json": "nuget-assets",
     "bom.json": "cyclonedx", "sbom.json": "cyclonedx", "cyclonedx.json": "cyclonedx",
     "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
+    "mix.lock": "hex",
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -464,6 +465,10 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
+    if package.type == "hex":
+        from scripts.osv import public_hex_purl
+        if not public_hex_purl(package._replace(version=version), row["purl"], component_version=True):
+            return None
     if package.type in ("pub", "swift"):
         from scripts.osv import mobile_coordinate
         if not mobile_coordinate(package._replace(version=version)):
@@ -550,11 +555,16 @@ def _pub(inv, data):
     read_pub(inv, data)
 
 
+def _hex(inv, data):
+    from scripts.hex_lock import read_hex
+    read_hex(inv, data)
+
+
 def _swift(inv, data):
     from scripts.swift_lock import read_swift
     read_swift(inv, data)
 
 
-_READERS = {"pub": _pub, "swift": _swift,
+_READERS = {"pub": _pub, "swift": _swift, "hex": _hex,
             "cargo": _cargo, "composer": _composer, "nuget": _nuget, "spdx": _spdx,
             "gomod": _gomod, "gradle": _gradle, "bundler": _bundler, "cyclonedx": _cyclonedx}

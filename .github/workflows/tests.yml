@@ -100,6 +100,16 @@ jobs:
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs
+      - name: Compare Hex locks with native Elixir serialization and version ordering
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends elixir
+          export DEPREACH_ELIXIR_BINARY=/usr/bin/elixir
+          test -x "$DEPREACH_ELIXIR_BINARY"
+          "$DEPREACH_ELIXIR_BINARY" --version
+          python -m pytest tests/test_hex_native.py -q -rs
       - name: Compare SwiftPM package paths with an offline local diamond
         if: matrix.python == '3.11'
         run: |

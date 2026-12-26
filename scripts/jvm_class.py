@@ -284,6 +284,9 @@ def _decode(code, pool, result):
             ends = True
         elif 0xb2 <= op <= 0xb5:
             pool.get(code.number(), 9)
+            if op in (0xb2, 0xb3):
+                # getstatic and putstatic may run an implicit class initializer.
+                evidence[pos] = "class_initialization"
         elif 0xb6 <= op <= 0xba:
             evidence[pos] = _invoke(code, pool, pos, op)
         elif op in (0xbb, 0xbd, 0xc0, 0xc1):

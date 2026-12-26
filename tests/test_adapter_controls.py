@@ -1,4 +1,4 @@
-"""Compiler-independent JVM controls using the same decoded classes as the CI tests."""
+"""Exercise call reviews using authored inputs without installing compilers."""
 from pathlib import Path
 
 import pytest
@@ -42,5 +42,25 @@ def test_gradle_runtime_review(tmp_path, offline, mode, status):
         test, runtime = row["gradle_build_evidence"]["instances"]
         assert test["status"] == "other_configuration" and runtime["status"] == "selected"
         assert witness["component_ref"] == runtime["component_ref"]
+    else:
+        assert not evidence["witnesses"]
+
+
+@pytest.mark.parametrize("mode,status", [
+    ("transitive", "reachable"), ("unused", "no_path_found"), ("unresolved", "unknown"), ("other", "unsupported"),
+])
+def test_dart_application_review(tmp_path, offline, mode, status):
+    from tests.test_ci_dart_calls import _prepare as prepare_dart
+
+    args = prepare_dart(tmp_path, mode=mode)
+    assert ci.main(args) == 1
+    row, = read(Path(args[-1]) / "findings.json")
+    evidence = row["dart_call_evidence"]
+    assert evidence["status"] == status and evidence["runtime_proven"] is False
+    assert evidence["is_reachable"] is {"reachable": True, "no_path_found": False}.get(status)
+    if status == "reachable":
+        witness, = evidence["witnesses"]
+        assert witness["component_ref"] == row["pub_build_evidence"]["component_ref"]
+        assert len(witness["steps"]) == 3 and witness["steps"][-1]["purl"] == row["purl"]
     else:
         assert not evidence["witnesses"]

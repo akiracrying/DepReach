@@ -30,6 +30,21 @@ def _reachable(graph):
     return walk(_MAIN, lambda key: (graph[key]["calls"], graph[key]["gaps"]))
 
 
+@pytest.mark.parametrize("body", ["loop {}", "stop();", "panic!()", "inner();"])
+def test_cannot_infer_a_later_call_after_an_unresolved_continuation(body):
+    source = ("fn main() { stop(); old::decode(); } fn inner() { loop {} } "
+              "fn stop() { " + body + " }")
+    reached, gaps = _reachable(_app(source))
+    assert ("root", "stop") in reached and _TARGET not in reached
+    assert "rust_uncertain_completion" in gaps
+
+
+def test_following_call_survives_nested_returning_helpers():
+    source = "fn main() { ready(); old::decode(); } fn ready() { ok(); ok(); } fn ok() {}"
+    reached, gaps = _reachable(_app(source))
+    assert _TARGET in reached and not gaps
+
+
 @pytest.mark.parametrize("features,chosen,line", [(["fast"], _OLD, 4), ([], _NEW, 6)])
 def test_only_the_enabled_definition_calls_the_selected_version(features, chosen, line):
     graph = rust_calls.analyze({

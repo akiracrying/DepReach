@@ -1,5 +1,5 @@
 """Read approved build artifacts and search only explicitly modeled call edges."""
-from collections import deque
+from collections import defaultdict, deque
 import hashlib
 import json
 import math
@@ -64,6 +64,32 @@ class Inputs:
     def confirm(self):
         for path, state in self.states.items():
             require(self._identity(path) == state)
+
+
+def bound_continuations(result, reason):
+    """A later call needs each earlier call to return along the modeled path."""
+    callers, waiting, ready = defaultdict(list), {}, deque()
+    for symbol, row in result.items():
+        waiting[symbol] = len(row["calls"])
+        if not waiting[symbol] and not row["gaps"]:
+            ready.append(symbol)
+        for target, _ in row["calls"]:
+            callers[target].append(symbol)
+    finished = set()
+    while ready:
+        target = ready.popleft()
+        finished.add(target)
+        for caller in callers[target]:
+            waiting[caller] -= 1
+            if not waiting[caller] and not result[caller]["gaps"]:
+                ready.append(caller)
+    for row in result.values():
+        for index, (target, _) in enumerate(row["calls"]):
+            if target not in finished and index + 1 < len(row["calls"]):
+                del row["calls"][index + 1:]
+                if not row["gaps"]:
+                    row["gaps"].append(reason)
+                break
 
 
 def walk(entry, outgoing, *, depth_limit=64, node_limit=20000, edge_limit=100000):

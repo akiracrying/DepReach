@@ -9,7 +9,7 @@ import re
 import unicodedata
 import warnings
 
-from scripts.build_calls import require
+from scripts.build_calls import bound_continuations, require
 
 
 _INERT = {"allow", "deny", "warn", "forbid", "inline", "cold", "must_use", "doc", "deprecated"}
@@ -339,4 +339,5 @@ def analyze(crates):
     for key, func in functions.items():
         body = _Body(func, functions)
         result[key] = {"line": func.node.start_point.row + 1, "calls": body.calls, "gaps": sorted(body.gaps)}
+    bound_continuations(result, "rust_uncertain_completion")
     return result

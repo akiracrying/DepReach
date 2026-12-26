@@ -124,6 +124,8 @@ def detect_project_type(src_dir):
         project_types.append("go")
     if find_files(src_dir, "Cargo.lock", quick=True):
         project_types.append("rust")
+    if find_files(src_dir, "renv.lock", quick=True):
+        project_types.append("r")
     if find_files(src_dir, "composer.json", quick=True):
         project_types.append("php")
     if find_files(src_dir, ".csproj", quick=True):

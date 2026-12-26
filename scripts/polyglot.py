@@ -28,6 +28,7 @@ PROVIDERS = {
     "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
     "mix.lock": "hex",
     "rebar.lock": "rebar",
+    "renv.lock": "renv",
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -149,7 +150,7 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
         raise ValueError("Dependency inventory exceeds 16 MiB")
     data = raw.decode("utf-8-sig")
     try:
-        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift", "maven-tree", "nuget-assets"):
+        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift", "maven-tree", "nuget-assets", "renv"):
             data = _object(json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_constant))
             if provider == "cyclonedx" and (path.name in {"sbom.json", "bom.json"} or path.name.endswith(".sbom.json")):
                 if "spdxVersion" in data or "sbom" in data:
@@ -159,6 +160,11 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
         elif provider == "cargo":
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
+        if provider == "renv":
+            from scripts.renv_build import project
+            result, metadata, _ = project(inventory, data, raw)
+            result["depreach"] = metadata
+            return result
         if provider == "rebar":
             # The serialized package tuple omits the repository. No public
             # coordinate is authorized by the lock or its hashes alone.
@@ -485,6 +491,10 @@ def _cdx_package(row):
     if package.type in ("conan", "vcpkg"):
         # A third-party SBOM cannot establish the public registry or rule out overlays.
         return None
+    if package.type == "cran":
+        from scripts.osv import public_cran_purl
+        if not public_cran_purl(package._replace(version=version), row["purl"], component_version=True):
+            return None
     if package.type == "hex":
         from scripts.osv import public_hex_purl
         if not public_hex_purl(package._replace(version=version), row["purl"], component_version=True):

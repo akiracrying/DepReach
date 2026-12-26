@@ -44,6 +44,7 @@ _REQUIRED_MODULES = (
     "swift_review", "swift_sil",
     "hex_lock",
     "rebar_lock", "rebar_build",
+    "renv_lock", "renv_version", "renv_build",
     "conan_build", "conan_graph",
     "vcpkg_status", "vcpkg_build",
     "vcpkg_osv",

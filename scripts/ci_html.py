@@ -926,6 +926,11 @@ def write_report(output, summary, rows, *, watch=None, supply=None, diff=None):
              f'<small>{_text(source.get("source","unknown").upper())} · {_text(source.get("mode"))}</small></div></header>',
              f'<main><div class="title"><h1>{title}</h1>',
              f'<div class="bar">{_tag(summary["status"])} {_tag(summary["coverage"])}</div></div>']
+    if not recheck and summary.get("evidence_provenance"):
+        receipt = summary["evidence_provenance"]
+        parts.append(f'<p>Approved evidence verified · Build <code>{_text(receipt["run_id"])}</code> · '
+                     f'Revision <code>{_text(receipt["revision"])}</code>. '
+                     'Input hashes match the approval. Runtime conditions remain unverified.</p>')
     if summary.get("project_directory"):
         parts.append(f'<p>Project scope · <code>{_text(summary["project_directory"])}</code>. '
                      'This report covers one service only.</p>')

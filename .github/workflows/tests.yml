@@ -478,7 +478,7 @@ jobs:
           retention-days: 7
 
   linux_preview:
-    if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    if: &preview_push github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
     needs: distribution
     runs-on: ubuntu-latest
     permissions:
@@ -487,21 +487,23 @@ jobs:
       KIT_ID: ${{ needs.distribution.outputs.linux-id }}
       KIT_SHA256: ${{ needs.distribution.outputs.linux-sha256 }}
       KIT_PYTHON: ${{ needs.distribution.outputs.linux-python }}
-    steps:
+      KIT_MACHINE: x86_64
+    steps: &verify_linux_kit
       - name: Require an exact upload, digest and Python patch version
         run: |
           [[ "$KIT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
           [[ "$KIT_SHA256" =~ ^[a-f0-9]{64}$ ]]
           [[ "$KIT_PYTHON" =~ ^3\.11\.[0-9]+$ ]]
+          test "$(uname -m)" = "$KIT_MACHINE"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: ${{ needs.distribution.outputs.linux-python }}
+          python-version: ${{ env.KIT_PYTHON }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          artifact-ids: ${{ needs.distribution.outputs.linux-id }}
+          artifact-ids: ${{ env.KIT_ID }}
           merge-multiple: 'true'
           path: ${{ runner.temp }}/offline-kit
       - name: Reject a changed ZIP and install the exact offline kit
@@ -532,15 +534,104 @@ jobs:
           import os
           from scripts.offline_install import platform_id
           target = platform_id()
-          assert target["platform"] == "linux-x86_64" and target["machine"] == "x86_64"
+          machine = os.environ["KIT_MACHINE"]
+          assert target["platform"] == "linux-" + machine and target["machine"] == machine
           assert target["implementation"] == "cpython" and target["python"] == os.environ["KIT_PYTHON"]
-          print("## Verified Linux offline kit\n")
+          print("## Verified Linux offline kit", machine, "\n")
           print("Commit", os.environ["GITHUB_SHA"], "\n")
           print("Artifact ID", os.environ["KIT_ID"], "\n")
           print("SHA-256 of `portable.zip`", os.environ["KIT_SHA256"], "\n")
           print("Required platform", target["platform"], target["runtime"], "\n")
           print("Required CPython", target["python"], "ABI", target["abi"])
           PY
+
+  arm_distribution:
+    if: *preview_push
+    needs: distribution
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      PREVIEW_ID: ${{ needs.distribution.outputs.preview-id }}
+      CHECKSUM: ${{ needs.distribution.outputs.preview-checksums }}
+      X86_ID: ${{ needs.distribution.outputs.linux-id }}
+      X86_SHA256: ${{ needs.distribution.outputs.linux-sha256 }}
+      KIT_PYTHON: ${{ needs.distribution.outputs.linux-python }}
+    outputs:
+      linux-id: ${{ steps.save-arm.outputs.artifact-id }}
+      linux-sha256: ${{ steps.build-arm.outputs.sha256 }}
+    steps:
+      - name: Require exact preview and x86-64 artifact identities
+        run: |
+          [[ "$PREVIEW_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          [[ "$X86_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          [[ "$PREVIEW_ID" != "$X86_ID" ]]
+          [[ "$CHECKSUM" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$X86_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$KIT_PYTHON" =~ ^3\.11\.[0-9]+$ ]]
+          test "$(uname -m)" = aarch64
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.KIT_PYTHON }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ env.X86_ID }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/x86
+      - name: Reject the authenticated x86-64 kit before creating any environment
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          status=0
+          python -I -S "$GITHUB_WORKSPACE/scripts/offline_install.py" --archive x86/portable.zip \
+            --sha256 "$X86_SHA256" --venv "$RUNNER_TEMP/foreign" 2> rejection.log || status=$?
+          test "$status" -eq 1
+          grep -Fx platform_mismatch rejection.log
+          test ! -e "$RUNNER_TEMP/foreign"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ env.PREVIEW_ID }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/preview
+      - name: Resolve native binaries for the verified universal wheel
+        id: build-arm
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          python -I -S "$GITHUB_WORKSPACE/scripts/check_preview.py" "$RUNNER_TEMP/preview" \
+            --commit "$GITHUB_SHA" --sha256 "$CHECKSUM" > verified.json
+          wheel="$RUNNER_TEMP/preview/$(python -I -S -c 'import json; print(json.load(open("verified.json"))["wheel"])')"
+          python -m venv builder
+          builder/bin/python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node,php,ruby,rust]"
+          builder/bin/python -I -m pip install --no-index --only-binary=:all: --find-links wheels "$wheel"
+          builder/bin/python -I -m scripts.offline_bundle --all-parsers --wheelhouse wheels --archive portable.zip > archive.json
+          archive="$(python -I -S -c 'import json; print(json.load(open("archive.json"))["archive_sha256"])')"
+          python -I -S "$GITHUB_WORKSPACE/scripts/offline_install.py" --archive portable.zip --sha256 "$archive" --check
+          echo "sha256=$archive" >> "$GITHUB_OUTPUT"
+      - name: Save the checked Linux ARM64 offline kit for seven days
+        id: save-arm
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-offline-linux-aarch64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  linux_arm_preview:
+    if: *preview_push
+    needs: [distribution, arm_distribution]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      KIT_ID: ${{ needs.arm_distribution.outputs.linux-id }}
+      KIT_SHA256: ${{ needs.arm_distribution.outputs.linux-sha256 }}
+      KIT_PYTHON: ${{ needs.distribution.outputs.linux-python }}
+      KIT_MACHINE: aarch64
+    steps: *verify_linux_kit
 
   windows_preview:
     if: github.event_name == 'push' && github.repository == 'akiracrying/DepReach' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

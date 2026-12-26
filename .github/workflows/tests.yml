@@ -100,6 +100,21 @@ jobs:
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs
+      - name: Compare Dart package paths with an offline pub selection
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          url=https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+          digest=a3adc63537fd9b84a3cc53bd3efff002f9360afb73ca9da6c43e1295e1b1051c
+          (
+            cd "$RUNNER_TEMP"
+            curl --fail --silent --show-error --retry 3 --max-time 180 "$url" -o dart.zip
+            echo "$digest  dart.zip" | sha256sum --strict -c -
+            unzip -q dart.zip
+          )
+          export DEPREACH_DART_BINARY="$RUNNER_TEMP/dart-sdk/bin/dart"
+          test -x "$DEPREACH_DART_BINARY"
+          python -m pytest tests/test_pub_native.py -q -rs
       - name: Compare filtered Cargo selections against an offline vendor directory
         if: matrix.python == '3.11'
         run: |

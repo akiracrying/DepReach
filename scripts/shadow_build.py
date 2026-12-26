@@ -65,7 +65,7 @@ def _row(language, stats, row, paths, package_type):
     _check(pkg.type == package_type and row["package"] == package_key(pkg)[1]
            and pkg.version and pkg.version == row["installed_version"]
            and not pkg.subpath and not pkg.qualifiers)
-    _check(("cargo_build_evidence" in row) == (language == "rust")
+    _check({k for k in row if k.endswith("_build_evidence")} == ({"cargo_build_evidence"} if language == "rust" else set())
            and ("go_package_evidence" not in row or language == "go"))
     refs = row["component_refs"]
     _check(refs and refs == sorted(set(refs)))
@@ -116,7 +116,7 @@ def validate(summary, rows, boms):
     project, = summary["projects"]
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
-           and ("cargo_build" in project) == (language == "rust")
+           and {k for k in project if k.endswith("_build")} == ({"cargo_build"} if language == "rust" else set())
            and ("composer_graph" in project) == (language == "php")
            and evidence == ({language + "_call_evidence"} if rows else set()))
     _policy(language, summary, project, rows)

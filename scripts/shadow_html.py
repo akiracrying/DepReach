@@ -62,7 +62,9 @@ def render(report):
         parts.append(f'<p>Reason · <code>{_text(report["reason"])}</code></p>')
     if "next_check" in report:
         parts.append(f'<p>Suggested next check · {_text(report["next_check"].replace("_", " "))}</p>')
-    parts.append('</section><h2>Review queue</h2>'
+    parts.append('<p>Provider inputs are limited to disposable IDs, the adapter, path and test categories, '
+                 'depth, duplicate installations and gaps. Names, file paths and source stay local.</p>'
+                 '</section><h2>Review queue</h2>'
                  '<p>Positions refer to the current candidate set. Project and finding numbers start at 1. '
                  'Each installation has its own evidence.</p>')
     index = {row["id"]: row for row in report["candidates"]}
@@ -74,13 +76,22 @@ def render(report):
         flags = item["features"]
         witness = item["witness_index"]
         detail = f'Witness {_text(witness)}' if witness else "No recorded path"
+        context = []
+        if witness:
+            depth = flags["depth"]
+            context.append(f'{_text(depth)}{"+" if depth == 64 else ""} steps')
+        if flags["gaps"]:
+            context.append("Evidence gaps")
+        if flags["duplicates"]:
+            context.append("Multiple installations")
+        notes = f'<small>{" · ".join(context)}</small>' if context else ""
         target = _text(item["target_index"]) if item["target_index"] is not None else "from witness"
         place = f"Suggested #{rank}" if report["status"] == "completed" else f"#{rank}"
         parts.append(f'<article class="item"><div><b>{place}</b><small>Baseline #{ranks[key]} · {_text(key)}</small></div>'
                      f'<div><strong>Project {_text(item["project_index"])} · Finding {_text(item["finding_index"])}</strong>'
                      f'<small>Entry {_text(item["entry_index"])} · Copy {_text(item["instance_index"])} · '
                      f'Target {target}</small></div><div><strong>{detail}</strong>'
-                     f'<small>{_text(flags["language"])} · {_text(flags["path_status"])}</small></div>'
+                     f'<small>{_text(flags["language"])} · {_text(flags["path_status"])}</small>{notes}</div>'
                      f'<div><strong>Test evidence</strong><small>{_text(flags["test_status"].replace("_", " "))}'
                      f' · {_text(item["evidence_id"])}</small></div></article>')
     if index:

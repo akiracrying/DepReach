@@ -8,7 +8,7 @@ from pathlib import Path
 
 from packageurl import PackageURL
 
-from scripts import node_reviewed, python_reviewed, reach_explain
+from scripts import node_reviewed, python_reviewed, reach_explain, shadow_build
 from scripts.reach_explain import _check
 from scripts.review_catalog import _ID, _text
 
@@ -157,6 +157,34 @@ def _collect(summary, rows, summary_digest, limit, catalog):
     return summary["exit_code"], candidates, dict(omitted)
 
 
+def _build_candidates(summary, rows, summary_digest, limit, language):
+    """Only recorded, version-bound witnesses are eligible for build adapters."""
+    project, = summary["projects"]
+    stats = project[language + "_calls"]
+    candidates, omitted = [], Counter()
+    for index, row in enumerate(rows, 1):
+        data = row[language + "_call_evidence"]
+        if not data["witnesses"]:
+            reason = "unreviewed_finding" if data["status"] == "unsupported" else "unconfirmed_target"
+            omitted[reason] += 1
+            continue
+        refs = row["component_refs"]
+        for number, witness in enumerate(data["witnesses"], 1):
+            if len(candidates) >= limit:
+                omitted["limit"] += 1
+                continue
+            ref = witness["component_ref"]
+            binding = [summary_digest, language, stats["review_sha256"], row["fingerprint"], ref, witness]
+            flags = {"language": language, "path_status": "witnessed", "test_status": "absent",
+                     "depth": min(64, len(witness["steps"])), "duplicates": len(refs) > 1,
+                     "gaps": bool(data["reasons"] or project["completeness"] != "complete"
+                                  or project["lookup_issues"])}
+            candidates.append({"project_index": 1, "finding_index": index, "entry_index": 1,
+                               "instance_index": refs.index(ref) + 1, "target_index": None,
+                               "witness_index": number, "binding_sha256": _digest(binding), "features": flags})
+    return summary["exit_code"], candidates, dict(omitted)
+
+
 def collect(root: Path, limit: int, *, catalog: Path | None = None) -> tuple[int, list[dict], dict[str, int]]:
     """Read one trusted saved run. Never reopen checkout files or run a target."""
     try:
@@ -164,7 +192,11 @@ def collect(root: Path, limit: int, *, catalog: Path | None = None) -> tuple[int
         for path in (root, catalog):
             if path is not None:
                 _check(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
-        summary, rows, summary_digest = reach_explain._packets(root.absolute(), limit, return_records=True)
+        summary, rows, summary_digest, boms = reach_explain._packets(root.absolute(), limit, return_records=True)
+        language = shadow_build.validate(summary, rows, boms)
+        if language:
+            _check(catalog is None)
+            return _build_candidates(summary, rows, summary_digest, limit, language)
         targets = _catalog(summary, catalog.absolute()) if catalog is not None else None
         return _collect(summary, rows, summary_digest, limit, targets)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,

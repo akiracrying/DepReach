@@ -7,9 +7,9 @@ A path to a **patch-associated function** helps prioritize review. Exploitabilit
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://pypi.org/project/depreach/)
 
-## CI and verified updates in this development checkout
+## CI and verified updates
 
-[Linux quick start](docs/START.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
+[Linux quick start](docs/START.md) · [0.3.0 release notes](docs/releases/v0.3.0.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
 
 Generated GitHub Actions workflows run on Ubuntu. Start with the
 [tested wheel or private npm preview](docs/PREVIEW.md) from a successful
@@ -160,7 +160,7 @@ the same unittest, pytest or node:test suite before and after the change.
 For [hashed Python requirements](docs/AUTOFIX.md#update-a-python-pin-and-its-wheel-hash),
 the version and SHA-256 change together after both sets of wheels pass verification.
 Draft PR delivery needs a separate trusted workflow.
-These commands require this source revision until a release includes them.
+These commands require DepReach 0.3.0 or a matching development build.
 See the [container instructions](docs/CONTAINER.md), [local npm package](docs/NPM_CLI.md)
 and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run).
 For reviewed Python or npm functions, [preview which checks to prioritize](docs/AI_REVIEW.md#review-paths-and-test-observations)

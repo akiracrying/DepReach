@@ -33,7 +33,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Unavailable | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Exact public Hex packages and required edges matched by application and package identity | Unavailable | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
-| swift | [Swift Package Manager](SWIFT_BUILD.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Unavailable | Unavailable |
+| swift | [Swift Package Manager](SWIFT_CALLS.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Direct Swift SIL calls from an approved entry to exact compiled symbols | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
 | cyclonedx | [CycloneDX](CI.md) · `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Versioned package URLs and recorded dependency references | Unavailable | Unavailable |
 | sbom | [SBOM format detection](CI.md) · `sbom.json`, `*.sbom.json`, `bom.json` | SPDX or CycloneDX paths according to the document format | Unavailable | Unavailable |
@@ -214,9 +214,11 @@ Review options · `--pub-deps` `--pub-build` `--dart-calls` `--dart-sources` `--
 
 ### swift
 
-Optional --swift-deps and --swift-build with observed checkout revisions
+Approved SwiftPM graph, observed checkout revisions and raw Swift compiler output
 
-A lock alone lacks parents. Branch-only pins and other hosts remain unresolved.
+A lock alone lacks parents. Branch-only pins, indirect calls and unselected modules leave gaps.
+
+Review options · `--swift-deps` `--swift-build` `--swift-sil` `--swift-reviewed-targets`
 
 ### spdx
 

@@ -64,3 +64,25 @@ def test_dart_application_review(tmp_path, offline, mode, status):
         assert len(witness["steps"]) == 3 and witness["steps"][-1]["purl"] == row["purl"]
     else:
         assert not evidence["witnesses"]
+
+
+@pytest.mark.parametrize("mode,status", [
+    ("transitive", "reachable"), ("unused", "no_path_found"), ("unresolved", "unknown"), ("other", "unsupported"),
+])
+def test_swift_compiler_review(tmp_path, offline, mode, status):
+    from tests.test_ci_swift_calls import _prepare as prepare_swift
+
+    args = prepare_swift(tmp_path, mode=mode)
+    assert ci.main(args) == 1
+    row, = read(Path(args[-1]) / "findings.json")
+    evidence = row["swift_call_evidence"]
+    assert evidence["status"] == status and evidence["runtime_proven"] is False
+    assert evidence["is_reachable"] is {"reachable": True, "no_path_found": False}.get(status)
+    if status == "reachable":
+        witness, = evidence["witnesses"]
+        package = row["swift_build_evidence"]["steps"][-1]
+        assert witness["revision"] == package["revision"]
+        assert witness["component_ref"] == package["ref"] == row["component_refs"][0]
+        assert len(witness["steps"]) == 3 and witness["steps"][-1]["purl"] == row["purl"]
+    else:
+        assert not evidence["witnesses"]

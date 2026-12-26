@@ -154,9 +154,10 @@ function run() {
   if (installed) {
     command = ['-I', '-B', '-S', '-c', bootstrap, wheel, manifest.sha256, manifest.version, ...args];
   } else {
-    const analysis = args[0] === 'ci' && args.some(arg => arg === '--npm-reviewed-targets'
-      || arg.startsWith('--npm-reviewed-targets='));
-    const requirement = analysis ? 'depreach[node] @ ' + pathToFileURL(wheel).href : wheel;
+    const reviewed = name => args[0] === 'ci' && args.some(arg =>
+      arg === '--' + name + '-reviewed-targets' || arg.startsWith('--' + name + '-reviewed-targets='));
+    const extra = reviewed('npm') ? 'node' : reviewed('rust') ? 'rust' : null;
+    const requirement = extra ? 'depreach[' + extra + '] @ ' + pathToFileURL(wheel).href : wheel;
     const options = ['tool', 'run', '--isolated', '--no-build', '--no-python-downloads', '--no-config',
                      '--no-env-file', '--python', '3.11', '--from', requirement];
     if (offline) options.push('--offline');

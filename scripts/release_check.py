@@ -118,6 +118,7 @@ _RUNTIME_FILES = {
     "scripts/review_catalog.py", "scripts/pub_lock.py", "scripts/swift_lock.py",
     "scripts/cargo_registry.py", "scripts/cargo_fix.py", "scripts/python_pin_graph.py",
     "scripts/cargo_graph.py", "scripts/cargo_build.py",
+    "scripts/rust_calls.py", "scripts/rust_inputs.py", "scripts/rust_review.py",
     "scripts/doctor_sources.py", "scripts/doctor.py",
     "scripts/uv_contract.py", "scripts/uv_fix.py", "scripts/uv_resolver.py",
     "scripts/offline_install.py", "scripts/offline_bundle.py", "scripts/wheelhouse.py", "scripts/release_check.py",

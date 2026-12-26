@@ -90,5 +90,7 @@ dependencies and an unambiguous resolved graph. Workspace members, Git
 dependencies, missing nodes, inconsistent version bindings, stale inputs
 and unsupported graph shapes fail the dedicated scan. Run ordinary
 `depreach ci` without either option for broader lockfile inventory.
+With approved compiler features and source hashes, add a
+[static Rust call review](RUST_CALLS.md).
 Use the separate [Cargo update workflow](AUTOFIX.md#cargo-lock-updates)
 to review a proposed repair.

@@ -82,6 +82,8 @@ For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
 from an explicit `Main` using a capture of the application's IL.
 For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full
 lockfile and see renamed crates, feature lists and build or test paths.
+With approved source and per-crate compiler features, [trace Rust calls](docs/RUST_CALLS.md)
+from `main` to an advisory-specific function.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

@@ -101,6 +101,9 @@ forms. It cannot reconstruct arbitrary macro expansion, trait dispatch,
 callbacks, compiler optimizations or platform predicates. Unsupported
 configuration can reject the review. Unresolved expressions on a visited
 path produce gaps. An unrelated unvisited helper cannot establish a call.
+An earlier helper with no established return path can block a later
+call. The analyzer also stops at a value with an unresolved destructor,
+even when the real program might drop the value only at function exit.
 Search stops at 64 call edges of depth, 20,000 visited functions or
 100,000 inspected edges. Up to eight witnesses are retained per finding.
 

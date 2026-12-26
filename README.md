@@ -36,7 +36,8 @@ For development, install this trusted checkout in a separate environment
 with `python -m pip install .`. Source installs require a reviewed
 `--action-sha` for GitHub workflow generation.
 For disconnected runners, prepare an [offline installation](docs/OFFLINE.md)
-or [transfer one verified ZIP](docs/OFFLINE.md#transfer-one-zip).
+or [transfer one verified ZIP](docs/OFFLINE.md#transfer-one-zip). Use
+`--all-parsers` to include JavaScript, TypeScript, PHP, Ruby and Rust grammars.
 The [local npm launcher](docs/NPM_CLI.md) can use that same environment.
 Try the complete offline example first, or scan a checkout directly.
 

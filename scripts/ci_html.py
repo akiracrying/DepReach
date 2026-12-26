@@ -360,6 +360,11 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          '<p>Policy covers the entire lockfile. Cargo may combine features across targets '
                          'and dependency kinds. Selection alone cannot establish execution.</p>')
             parts.append(_cargo_edges(build))
+        if calls := project.get("php_calls"):
+            parts.append(f'<p>PHP static calls · {_tag(calls["status"])} · '
+                         f'Entry <code>{_text(calls["entry"]["symbol"])}</code> · '
+                         f'{_text(calls["classes"])} reviewed classes · {_text(calls["visited"])} of '
+                         f'{_text(calls["methods"])} static methods visited</p>')
         if calls := project.get("rust_calls"):
             parts.append(f'<p>Rust static calls · {_tag(calls["status"])} · {_text(calls["target"])} · '
                          f'{len(calls["sources"])} crates · {_text(calls["visited"])} of '
@@ -555,20 +560,26 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
+    start = "the reviewed entry" if language == "PHP" else "main"
     message = {
-        "reachable": "A static path connects main to a reviewed function in this build.",
-        "no_path_found": "No path from main to a reviewed target was found within the selected call model.",
+        "reachable": f"A static path connects {start} to a reviewed function in this build.",
+        "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
         "unknown": "The selected call model could not resolve every relevant call.",
         "unsupported": "No reviewed target matches this package version and advisory.",
     }[data["status"]]
     parts = [f'<div class="label">{language} static call review</div>', _tag(data["status"]), f'<p>{message}</p>']
     for witness in data["witnesses"]:
         parts.append(f'<details class="reviewed-static"><summary>{_text(witness["advisory"])} · '
-                     f'{_text(witness["component_ref"])}</summary><ol>')
+                     f'{_text(witness["component_ref"])}</summary>')
+        if revision := witness.get("reference"):
+            parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
+        parts.append('<ol>')
         for node in witness["steps"]:
             site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
             if language == "Rust":
                 symbol = f'{_text(node["crate"])}::{_text(node["function"])}'
+            elif language == "PHP":
+                symbol = f'{_text(node["purl"])} · {_text(node["symbol"])}'
             else:
                 symbol = f'{_text(node["package"])}.{_text(node["symbol"])}'
             parts.append(f'<li><code>{symbol}</code> · '
@@ -576,7 +587,7 @@ def _source_calls(data, language):
         parts.append('</ol></details>')
     if data["reasons"]:
         parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
-    parts.append('<p class="sub">This review starts at main and excludes initialization. '
+    parts.append(f'<p class="sub">This review starts at {start} and excludes initialization. '
                  'Runtime conditions remain unverified. The finding stays open.</p>')
     return "".join(parts)
 
@@ -668,6 +679,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                         f'Metadata features · {_text(", ".join(pkg["features"]) or "none")}</p>')
         if not build["packages"]:
             body.append('<p>Only absent from this export. The locked version remains in scope for policy.</p>')
+    if php := row.get("php_call_evidence"):
+        body.append(_source_calls(php, "PHP"))
     if rust := row.get("rust_call_evidence"):
         body.append(_source_calls(rust, "Rust"))
     if dotnet := row.get("dotnet_call_evidence"):

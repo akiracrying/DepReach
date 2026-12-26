@@ -29,7 +29,7 @@ depreach --help
 
 Use a fresh virtual environment outside the application. This installation
 needs a trusted package index for dependencies. For disconnected runners
-see the [Linux x86-64 preview](PREVIEW.md#linux-x86-64-offline-installation)
+see the [Linux x86-64 and ARM64 previews](PREVIEW.md#linux-offline-installation)
 and [offline ZIP](OFFLINE.md#transfer-one-zip).
 For a Node launcher see the [private npm archive](NPM_CLI.md). These
 development features may differ from the published PyPI release.

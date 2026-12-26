@@ -143,7 +143,7 @@ def test_dedicated_call_review(tmp_path, extra):
 def test_escape_rendered_symbols():
     data = build_calls.evidence([{"component_ref": "x", "advisory": "A", "steps": [
         {"package": "<img>", "symbol": "<script>", "line": 1, "call_line": None}]}], [], reviewed=True)
-    html = ci_html._go_calls(data)
+    html = ci_html._source_calls(data, "Go")
     assert "&lt;img&gt;" in html and "&lt;script&gt;" in html and "<script>" not in html
 
 

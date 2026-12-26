@@ -360,6 +360,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          '<p>Policy covers the entire lockfile. Cargo may combine features across targets '
                          'and dependency kinds. Selection alone cannot establish execution.</p>')
             parts.append(_cargo_edges(build))
+        if calls := project.get("rust_calls"):
+            parts.append(f'<p>Rust static calls · {_tag(calls["status"])} · {_text(calls["target"])} · '
+                         f'{len(calls["sources"])} crates · {_text(calls["visited"])} of '
+                         f'{_text(calls["functions"])} functions visited</p>')
+            parts.append('<details><summary>Reviewed compiler features by crate</summary><ul>')
+            for crate, source in calls["sources"].items():
+                parts.append(f'<li><code>{_text(crate)}</code> · '
+                             f'{_text(", ".join(source["features"]) or "none")}</li>')
+            parts.append('</ul></details>')
         if calls := project.get("dotnet_calls"):
             parts.append(f'<p>.NET static calls · {_tag(calls["status"])} · {_text(calls["target"])} · '
                          f'{_text(calls["assemblies"])} assemblies · {_text(calls["visited"])} of '
@@ -545,20 +554,24 @@ def _go_scope(data, matches, *, reviewed=False):
     return " ".join(parts)
 
 
-def _go_calls(data):
+def _source_calls(data, language):
     message = {
         "reachable": "A static path connects main to a reviewed function in this build.",
         "no_path_found": "No path from main to a reviewed target was found within the selected call model.",
         "unknown": "The selected call model could not resolve every relevant call.",
         "unsupported": "No reviewed target matches this package version and advisory.",
     }[data["status"]]
-    parts = ['<div class="label">Go static call review</div>', _tag(data["status"]), f'<p>{message}</p>']
+    parts = [f'<div class="label">{language} static call review</div>', _tag(data["status"]), f'<p>{message}</p>']
     for witness in data["witnesses"]:
         parts.append(f'<details class="reviewed-static"><summary>{_text(witness["advisory"])} · '
                      f'{_text(witness["component_ref"])}</summary><ol>')
         for node in witness["steps"]:
             site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
-            parts.append(f'<li><code>{_text(node["package"])}.{_text(node["symbol"])}</code> · '
+            if language == "Rust":
+                symbol = f'{_text(node["crate"])}::{_text(node["function"])}'
+            else:
+                symbol = f'{_text(node["package"])}.{_text(node["symbol"])}'
+            parts.append(f'<li><code>{symbol}</code> · '
                          f'Defined at line {_text(node["line"])}{site}</li>')
         parts.append('</ol></details>')
     if data["reasons"]:
@@ -655,6 +668,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                         f'Metadata features · {_text(", ".join(pkg["features"]) or "none")}</p>')
         if not build["packages"]:
             body.append('<p>Only absent from this export. The locked version remains in scope for policy.</p>')
+    if rust := row.get("rust_call_evidence"):
+        body.append(_source_calls(rust, "Rust"))
     if dotnet := row.get("dotnet_call_evidence"):
         body.append(_dotnet_calls(dotnet))
     if jvm := row.get("jvm_call_evidence"):
@@ -664,7 +679,7 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
     matches = set()
     if is_go_list:
         if calls := row.get("go_call_evidence"):
-            body.append(_go_calls(calls))
+            body.append(_source_calls(calls, "Go"))
         body.append('<div class="label">Go package imports</div>')
         if imports := row.get("go_package_evidence"):
             matches = set(imports["imported_refs"])

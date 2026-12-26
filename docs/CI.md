@@ -885,6 +885,8 @@ one selected framework and optional runtime identifier.
 For Rust, [inspect the selected Cargo graph](CARGO_BUILD.md) with
 `--cargo-metadata` and `--cargo-build`. A filtered export adds target,
 features and dependency scopes while policy still covers the full lock.
+To [trace Rust calls](RUST_CALLS.md), also provide `--rust-reviewed-targets`
+and `--rust-sources` with the `rust` extra installed.
 
 Scan a trusted build's exported dependency data to see which direct
 requirement led to a matching version. DepReach discovers both filenames

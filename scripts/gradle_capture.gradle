@@ -1,0 +1,154 @@
+// Trusted producer only. The scanner never executes this script or the build.
+import groovy.json.JsonOutput
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ModuleComponentSelector
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+
+def modulePart = { value ->
+    value ==~ /[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}/ && !value.contains('..') && !value.endsWith('.')
+}
+
+def moduleCoordinate = { id ->
+    if (!(id instanceof ModuleComponentIdentifier)) return null
+    if (!modulePart(id.group) || !modulePart(id.module) || id.version.size() > 255 ||
+            !(id.version ==~ /(?!.*\.[xX](?:\.|-|$))[0-9][A-Za-z0-9]*(?:[._+-][A-Za-z0-9]+)*/)) return null
+    return [id.group, id.module, id.version].join(':')
+}
+
+// Preserve the requested selector separately from the actually selected module.
+def requestCoordinate = { selector ->
+    if (!(selector instanceof ModuleComponentSelector)) return null
+    if (!modulePart(selector.group) || !modulePart(selector.module)) return null
+    if (!(selector.version ==~ /[a-zA-Z0-9_.+\[\](), -]{0,255}/) || selector.version.trim() != selector.version) return null
+    return [selector.group, selector.module, selector.version].join(':')
+}
+
+def jarDigest = { artifact, cache, repositories ->
+    def id = artifact.id.componentIdentifier
+    def path = artifact.file.toPath()
+    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || path.toRealPath() != path) return null
+    def name = id.module + '-' + id.version + '.jar'
+    if (artifact.file.name != name || Files.size(path) > 512L * 1024 * 1024) return null
+    // Do not attribute transforms or custom layouts to a published artifact.
+    def local = Path.of(id.group.replace('.', '/'), id.module, id.version, name)
+    def cached = cache.resolve(id.group).resolve(id.module).resolve(id.version)
+    def published = repositories.any { it.resolve(local) == path }
+    def downloaded = path.parent.parent == cached && path.parent.fileName.toString() ==~ /[a-f0-9]{40}/
+    if (!published && !downloaded) return null
+    def digest = MessageDigest.getInstance('SHA-256')
+    Files.newInputStream(path).withCloseable { stream ->
+        byte[] buffer = new byte[65536]
+        int size
+        while ((size = stream.read(buffer)) != -1) digest.update(buffer, 0, size)
+    }
+    return digest.digest().encodeHex().toString()
+}
+
+def settingsRepositories
+gradle.settingsEvaluated { settings ->
+    settingsRepositories = settings.dependencyResolutionManagement.repositories
+}
+
+gradle.projectsEvaluated { build ->
+    def app = build.rootProject
+    app.tasks.register('depreachRuntimeGraph') {
+        doLast {
+            if (build.gradleVersion != '9.3.1' || !build.startParameter.offline ||
+                    build.startParameter.writeDependencyLocks || app.allprojects.size() != 1 ||
+                    !build.includedBuilds.empty ||
+                    !Files.isRegularFile(app.projectDir.toPath().resolve('gradle.lockfile'), LinkOption.NOFOLLOW_LINKS)) {
+                throw new GradleException('Use one offline Gradle 9.3.1 project with existing locks')
+            }
+            def output = Path.of(build.startParameter.projectProperties.getOrDefault('depreachOutput', ''))
+            if (!output.absolute || output != output.normalize() || output.parent == null ||
+                    output.parent.toRealPath() != output.parent || output.startsWith(app.projectDir.toPath().toRealPath()) ||
+                    Files.exists(output, LinkOption.NOFOLLOW_LINKS)) {
+                throw new GradleException('Choose a new absolute file outside the project')
+            }
+            def incoming = app.configurations.getByName('runtimeClasspath').incoming
+            def result = incoming.resolutionResult
+            def pending = new ArrayDeque()
+            pending.add([result.rootComponent.get(), result.rootVariant.get(), 'root'])
+            def components = new TreeSet()
+            def edges = new LinkedHashSet()
+            def gaps = new TreeSet()
+            while (!pending.empty) {
+                def (component, variant, parent) = pending.remove()
+                component.getDependenciesForVariant(variant).each { dep ->
+                    def requested = requestCoordinate(dep.requested)
+                    if (requested == null) gaps.add('unsupported_selector')
+                    def target = null
+                    if (!(dep instanceof ResolvedDependencyResult)) {
+                        gaps.add('unresolved_dependency')
+                    } else {
+                        def selected = dep.selected
+                        target = moduleCoordinate(selected.id)
+                        if (target == null) {
+                            gaps.add('unsupported_component')
+                        } else if (selected.variants.size() != 1 || selected.variants[0].externalVariant.present) {
+                            gaps.add('ambiguous_variant')
+                            target = null
+                        } else if (!dep.constraint && components.add(target)) {
+                            pending.add([selected, selected.variants[0], target])
+                        }
+                    }
+                    edges.add([from: parent, requested: requested, to: target, constraint: dep.constraint])
+                    if (components.size() > 20000 || edges.size() > 50000) {
+                        throw new GradleException('Runtime graph exceeds capture limits')
+                    }
+                }
+            }
+            // Constraints can refer to an otherwise unmodeled component.
+            edges.removeIf { it.constraint && it.to != null && !components.contains(it.to) }
+            def view = incoming.artifactView { lenient = true }.artifacts
+            def cache = build.gradleUserHomeDir.toPath().resolve('caches/modules-2/files-2.1')
+            def repositories = new HashSet()
+            [app.repositories, settingsRepositories].each { container ->
+                container.withType(MavenArtifactRepository).each { repository ->
+                    def location = repository.url
+                    if (location.scheme == 'file' && !location.authority) {
+                        repositories.add(Path.of(location).normalize())
+                    }
+                }
+            }
+            def byModule = new LinkedHashMap()
+            // Use the resolved file collection's order rather than sorting modules.
+            def byFile = view.artifacts.groupBy { it.file }
+            def counts = view.artifacts.countBy { it.id.componentIdentifier }
+            view.artifactFiles.files.each { file ->
+                def matches = byFile[file]
+                if (matches == null || matches.size() != 1) {
+                    gaps.add('ambiguous_artifact')
+                    return
+                }
+                def artifact = matches[0]
+                def key = moduleCoordinate(artifact.id.componentIdentifier)
+                if (key == null || !components.contains(key)) {
+                    gaps.add('unsupported_artifact')
+                } else if (counts[artifact.id.componentIdentifier] != 1) {
+                    gaps.add('ambiguous_artifact')
+                } else {
+                    def digest = jarDigest(artifact, cache, repositories)
+                    if (digest == null) gaps.add('unsupported_artifact')
+                    byModule[key] = digest
+                }
+            }
+            if (!view.failures.empty) gaps.add('unsupported_artifact')
+            def artifacts = byModule.findAll { key, hash -> hash != null }.collect { key, hash ->
+                [id: key, sha256: hash]
+            }
+            def graph = [format: 'depreach.gradle.runtime', schema: 1, gradle: build.gradleVersion,
+                         configuration: 'runtimeClasspath', components: components, edges: edges,
+                         artifacts: artifacts, gaps: gaps]
+            def raw = JsonOutput.toJson(graph).getBytes('UTF-8')
+            if (raw.size() > 16 * 1024 * 1024) throw new GradleException('Runtime graph exceeds capture limits')
+            Files.write(output, raw, StandardOpenOption.CREATE_NEW)
+        }
+    }
+}

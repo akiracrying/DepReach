@@ -173,6 +173,18 @@ empty=annotationProcessor
     assert {"gradle_version_unmodeled", "dev_scope_not_distinguishable"}.issubset(bom["depreach"]["reasons"])
 
 
+@pytest.mark.parametrize("line", [
+    "empty=runtimeClasspath", "empty=compile,compile", "empty=compile,", "empty=\nempty=compile",
+    "empty=setting=other",
+])
+def test_gradle_empty_configurations_must_be_disjoint_and_unique(tmp_path, line):
+    module = "org.demo:lib:1.0=runtimeClasspath"
+    for data in (f"{module}\n{line}", f"{line}\n{module}"):
+        with pytest.raises(ValueError):
+            read(tmp_path, "gradle.lockfile", data)
+    assert purls(read(tmp_path, "gradle.lockfile", module + "\nempty=")) == ["pkg:maven/org.demo/lib@1.0"]
+
+
 def test_bundler_explicit_edges_and_platform_ambiguity(tmp_path):
     bom = read(tmp_path, "Gemfile.lock", """GIT
   remote: https://secret.invalid/src

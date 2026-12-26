@@ -32,6 +32,7 @@ _REQUIRED_MODULES = (
     "go_scope", "go_osv",
     "build_calls", "go_call_review", "go_capture",
     "jvm_review", "jvm_jars", "jvm_class",
+    "dotnet_review", "dotnet_capture",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",
@@ -51,6 +52,8 @@ FILES = {
     "scripts/check_node.cjs": b"// synthetic", "scripts/check_pnpm.cjs": b"// synthetic",
     "scripts/check_go.go": b"package main\n",
     "scripts/go_calls.go": b"package main\n",
+    "scripts/il_capture.cs": b"class Capture {}\n",
+    "scripts/il_capture.csproj.in": b"<Project />\n",
     "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
 }
 ARGS = ["--tag", TAG, "--sha", SHA, "--main-sha", SHA]
@@ -212,7 +215,8 @@ def test_required_runtime_covers_unconditional_local_imports():
     assert not local - required
 
 
-@pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES] + ["check_go.go", "go_calls.go"])
+@pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES]
+                         + ["check_go.go", "go_calls.go", "il_capture.cs", "il_capture.csproj.in"])
 def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, filename):
     monkeypatch.delitem(FILES, f"scripts/{filename}")
     wheel(tmp_path)

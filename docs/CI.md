@@ -878,6 +878,10 @@ The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)
 with `--jvm-jars` and `--jvm-reviewed-targets` for one Maven export.
 The inventory steps below work without JARs.
 
+For one NuGet restore, [review managed calls](DOTNET_CALLS.md) with
+`--dotnet-il` and `--dotnet-reviewed-targets`. The call result names
+one selected framework and optional runtime identifier.
+
 Scan a trusted build's exported dependency data to see which direct
 requirement led to a matching version. DepReach discovers both filenames
 automatically. It reads JSON locally and never invokes Maven, MSBuild or

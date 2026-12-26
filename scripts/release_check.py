@@ -129,6 +129,7 @@ _RUNTIME_FILES = {
     "scripts/go_scope.py", "scripts/go_osv.py",
     "scripts/build_calls.py", "scripts/go_call_review.py", "scripts/go_capture.py", "scripts/go_calls.go",
     "scripts/jvm_review.py", "scripts/jvm_jars.py", "scripts/jvm_class.py",
+    "scripts/dotnet_review.py", "scripts/dotnet_capture.py", "scripts/il_capture.cs", "scripts/il_capture.csproj.in",
     "scripts/go_download.py", "scripts/go_downloads.py", "scripts/go_profile.py",
     "scripts/github_go.py", "scripts/github_pr.py",
     "scripts/composer_graph.py", "scripts/composer_projection.py",
@@ -149,7 +150,7 @@ _RUNTIME_FILES = {
 def _source_hashes(files):
     _require(_RUNTIME_FILES <= files.keys(), "Distribution is missing runtime files")
     return {path: hashlib.sha256(data).hexdigest() for path, data in files.items()
-            if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs|go)", path)}
+            if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs|go|cs|csproj\.in)", path)}
 
 
 def _wheel(data, version):

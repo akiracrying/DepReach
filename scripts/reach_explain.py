@@ -345,10 +345,10 @@ def _project(project, rows, bom):
         _same(project["test_evidence"], expected)
 
 
-def _packets(root, limit):
+def _packets(root, limit, *, return_records=False):
     budget = fleet_sources.Budget()
     reader = fleet_sources._Reader(root, budget)
-    summary, _ = reader(root / "summary.json")
+    summary, summary_digest = reader(root / "summary.json")
     fleet_sources._preflight(summary, budget)
     _check(not ({"inventory_reused", "unconfirmed", "delivery", "verification", "inventory_precedes_update"}
                 & summary.keys()) and not summary["applied"])
@@ -377,6 +377,9 @@ def _packets(root, limit):
                 result.append((number, index, packet))
     _check(start == len(rows))
     reader.confirm()
+    if return_records:
+        # Local projections can reuse these exact records after all validation.
+        return summary, rows, summary_digest
     return summary["exit_code"], result, omitted
 
 

@@ -1,0 +1,172 @@
+"""Project validated saved evidence onto local, anonymous ranking candidates."""
+from collections import Counter, defaultdict
+from dataclasses import asdict
+import hashlib
+from itertools import product
+import json
+from pathlib import Path
+
+from packageurl import PackageURL
+
+from scripts import node_reviewed, python_reviewed, reach_explain
+from scripts.reach_explain import _check
+from scripts.review_catalog import _ID, _text
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _catalog(summary, path):
+    """Keep 1-based positions in the original document, including unrelated targets."""
+    project, = summary["projects"]
+    _check("/" not in project["manifest"] and not summary["skipped"] and "static_evidence" in project)
+    npm = project["provider"] == "npm"
+    catalog = node_reviewed.load_reviewed(path) if npm else python_reviewed.load_catalog(path)
+    _check(catalog.sha256 == project["static_evidence"]["catalog_sha256"])
+    index = defaultdict(dict)
+    for number, item in enumerate(catalog.targets, 1):
+        if npm:
+            target = asdict(item)
+        else:
+            target = dict(item, wheel_sha256=catalog.wheels[item["purl"]][1])
+            del target["reference"]
+        index[target["purl"], target["advisory"]][number] = target
+    return index
+
+
+def _targets(row, catalog, npm):
+    ids = {row["cve"], *row.get("aliases", [])}
+    _check(len(row.get("aliases", [])) <= 128 and all(_text(v, 192, _ID) for v in ids))
+    if not npm:
+        pkg = PackageURL.from_string(row["purl"])
+        _check(row["component_refs"] == [f"python:{pkg.name}@{pkg.version}"])
+    if catalog is None:
+        return {}
+    targets = {i: t for name in ids for i, t in catalog.get((row["purl"], name), {}).items()}
+    _check(targets)
+    if row["reviewed_static_evidence"]["witnesses"]:
+        _check(len({t["advisory"] for t in targets.values()}) == 1)
+    test = row.get("test_evidence", {})
+    if not npm and test.get("status") in ("body_line_reported", "not_observed"):
+        # A coverage.py observation can exist independently of a static path.
+        target, = targets.values()
+        module = target["relative_file"][:-3].removesuffix("/__init__").replace("/", ".")
+        _check(target["qualified_name"].rpartition(".")[0] == module
+               and test["definition_line"] == target["line"]
+               and all(test[k] == target[k] for k in ("qualified_name", "module_source_sha256", "wheel_sha256")))
+    return dict(sorted(targets.items()))
+
+
+def _witness_target(path, npm):
+    end = path["steps"][-1]["target"]
+    target = {key: end[key] for key in ("purl", "relative_file", "module_source_sha256")}
+    target["advisory"] = path["advisory"]
+    if npm:
+        target.update({k: end[k] for k in ("qualified_name", "start_byte", "source_sha256")})
+    else:
+        target.update(qualified_name=end["symbol"], line=path["definition_line"], wheel_sha256=path["wheel_sha256"])
+    return target
+
+
+def _observation(test, path, npm):
+    if test is None:
+        return "absent", None
+    if not npm:
+        state = {"body_line_reported": "observed", "not_observed": "not_observed"}
+        return state.get(test["status"], "unknown"), test
+    # Never use the finding-level V8 status. A sibling installation may be the
+    # only one with a positive count, even for byte-identical functions.
+    if path:
+        target = path["steps"][-1]["target"]
+        fields = ("relative_file", "qualified_name", "module_source_sha256", "source_sha256", "start_byte", "end_byte")
+        for item in test["instances"]:
+            if item["component_ref"] == path["component_ref"] and all(item.get(k) == target[k] for k in fields):
+                state = {"function_count_reported": "observed", "not_observed": "not_observed"}
+                return state.get(item["status"], "unknown"), item
+    return "unknown", None
+
+
+def _combinations(paths, entries, refs, targets, npm, slots):
+    seen = set()
+    # Validate every witness against the supplied catalog, even beyond the
+    # presentation limit. The saved-run reader already checks path uniqueness.
+    for witness, path in enumerate(paths, 1):
+        target = _witness_target(path, npm)
+        position = None
+        if targets:
+            position, = (i for i, item in targets.items() if item == target)
+            key = path["entry"], path["component_ref"], position
+            _check(key not in seen)
+            seen.add(key)
+        if slots:
+            yield path["entry"], path["component_ref"], position, target, witness, path
+            slots -= 1
+    if slots and targets:
+        for entry, ref, position in product(entries, refs, targets):
+            if (entry, ref, position) not in seen:
+                yield entry, ref, position, targets[position], None, None
+                slots -= 1
+                if not slots:
+                    break
+
+
+def _collect(summary, rows, summary_digest, limit, catalog):
+    candidates, omitted = [], Counter()
+    records = iter(rows)
+    for number, project in enumerate(summary["projects"], 1):
+        npm = project["provider"] == "npm"
+        stats = project.get("static_evidence")
+        for index in range(1, project["findings"] + 1):
+            row = next(records)
+            review = row.get("reviewed_static_evidence")
+            if not review or review["status"] == "unsupported":
+                omitted["unreviewed_finding"] += 1
+                continue
+            targets = _targets(row, catalog, npm)
+            paths = review["witnesses"]
+            if not paths and not targets:
+                omitted["unconfirmed_target"] += 1
+                continue
+            entries = {name: i for i, name in enumerate(stats["entries"], 1)}
+            refs = {ref: i for i, ref in enumerate(row["component_refs"], 1)}
+            test = row.get("test_evidence")
+            slots = limit - len(candidates)
+            total = len(entries) * len(refs) * len(targets) if targets else len(paths)
+            if total > slots:
+                omitted["limit"] += total - slots
+            pairs = _combinations(paths, entries, refs, targets, npm, slots)
+            for entry, ref, target_index, target, witness_index, path in pairs:
+                status, observation = _observation(test, path, npm)
+                features = {
+                    "language": "javascript" if npm else "python",
+                    "path_status": "witnessed" if path else "unconfirmed",
+                    "test_status": status, "depth": min(64, len(path["steps"])) if path else 0,
+                    "duplicates": len(refs) > 1,
+                    "gaps": bool(not path or review["reasons"] or stats["reasons"] or status == "unknown"
+                                 or project["completeness"] != "complete" or project["lookup_issues"]),
+                }
+                binding = [summary_digest, project["manifest"], project["input_sha256"], stats.get("input_sha256"),
+                           stats["catalog_sha256"], row["purl"], row["cve"], sorted(row.get("aliases", [])),
+                           entry, ref, target, path, test and test["report_sha256"], observation]
+                candidates.append({"project_index": number, "finding_index": index, "entry_index": entries[entry],
+                                   "instance_index": refs[ref], "target_index": target_index,
+                                   "witness_index": witness_index, "binding_sha256": _digest(binding),
+                                   "features": features})
+
+    return summary["exit_code"], candidates, dict(omitted)
+
+
+def collect(root: Path, limit: int, *, catalog: Path | None = None) -> tuple[int, list[dict], dict[str, int]]:
+    """Read one trusted saved run. Never reopen checkout files or run a target."""
+    try:
+        _check(type(limit) is int and 1 <= limit <= 32)
+        for path in (root, catalog):
+            if path is not None:
+                _check(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
+        summary, rows, summary_digest = reach_explain._packets(root.absolute(), limit, return_records=True)
+        targets = _catalog(summary, catalog.absolute()) if catalog is not None else None
+        return _collect(summary, rows, summary_digest, limit, targets)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
+            OverflowError):
+        raise ValueError("invalid_reachability_evidence") from None

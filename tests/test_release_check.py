@@ -38,6 +38,7 @@ _REQUIRED_MODULES = (
     "pub_build", "pub_graph",
     "swift_build", "swift_graph",
     "hex_lock",
+    "conan_build", "conan_graph",
     "rust_calls", "rust_inputs", "rust_review",
     "php_calls", "php_inputs", "php_review",
     "class_review", "ruby_calls", "ruby_inputs", "ruby_review",

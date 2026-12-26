@@ -4,6 +4,12 @@
 
 Use this queue for current scheduling. The archive retains all 137 earlier tickets, their owners and status at `ab47e11`. Review means locally verified and pending integration. Done requires merge evidence. A successful CI run does not mean that a release is available.
 
+## Integration and release
+
+| ID | Status | Owner | Acceptance |
+| --- | --- | --- | --- |
+| REL-02 | Active | Coordinator + dep_release + dep_qa | Review the combined changes on `codex/product-roadmap` for v0.3.0. Require green PR and main checks, release notes, clean installation and an unused version. Verify registry digests independently after authorized publication. |
+
 ## Combined sprint 2–3
 
 Implementation branch `codex/product-roadmap` builds on the unmerged Sprint 1 work. Test branch `codex/ci-sprint-02-03` is reserved for hosted checks. The coordinator owns integration and the final decision. See the [acceptance cases](ROADMAP.md#combined-sprint-23).

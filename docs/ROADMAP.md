@@ -71,6 +71,10 @@ The development CLI supports an offline preview and one opt-in comparison for re
 
 ## Adoption and release criteria
 
+Use the [capability matrix](CAPABILITIES.md) to select inputs and the
+[authored adapter checks](ADAPTER_CHECKS.md) to track regressions per
+language. Keep these checks separate from the independent pilot.
+
 Start read-only in 3–5 approved projects with independently labeled cases. Report errors, correct conclusions, unknowns, unsupported inputs and skipped cases with denominators per language. Compare cold and warm runs, time to first useful report and p95 duration. Compare attempted, rejected, verified, drafted, accepted and reverted repairs, including remaining affected copies.
 
 A real draft pilot must demonstrate repeat-run deduplication, rejection of a stale base, read-only fork behavior and recovery from a failing test. Require zero false closures in the regression set. The [delivery process](DELIVERY.md) separates branch checks, integration, release tags, PyPI, npm and digest-pinned container availability. Verify each channel independently before recommending it.

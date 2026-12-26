@@ -603,6 +603,7 @@ scripts, download package sources or generate a target catalog.
 ```
 reviewed.json   reviewed advisory targets for the package versions
 archives/       matching Python wheels or npm tarballs
+typescript.json optional Node 24 profile, incompatible with coverage
 coverage.json   optional coverage.py JSON or raw V8 JSON from one test run
 installed/      required with coverage.json, omitted without it
 ```
@@ -620,6 +621,7 @@ depreach ci . --offline --advisories /trusted/advisories.json \
 | --- | --- | --- |
 | Pinned `requirements.txt` | One `[project.scripts]` entry such as `launch = "app:main"` in a script-only `pyproject.toml` with optional project name and version. Otherwise use a synchronous `main` callable without required arguments in exactly one `app.py` or `main.py` in the root or `src/`. | Several scripts, ambiguous module names, unsupported script guards or a callable requiring arguments. |
 | `package-lock.json` or `npm-shrinkwrap.json` with `package.json` | A single local JS, CJS or MJS entry from `main` or `bin`. Without those declarations, exactly one of `index.js`, `main.js`, `main.cjs` and `main.mjs`. | Conditional exports, `module`, a start script or competing entry points. |
+| Same npm inputs with `typescript.json` in the trusted directory | One `.cts`, `.mts` or `.ts` entry from `main` or `bin`. Without those declarations, one root file named `index` or `main` with one of those extensions. | Mixed JS and TS defaults or a `.ts` file lacking an explicit module type in the nearest package.json. |
 
 Use [explicit entries](#attach-reviewed-evidence) for other supported layouts.
 An extra service, an unsupported package manifest or a missing catalog can
@@ -627,6 +629,32 @@ block the review. Run inventory separately for a multi-project checkout.
 The CLI returns 2 for invalid configuration or ambiguous discovery and 4
 for failed scans such as a malformed catalog. Inspect the error stage in
 `summary.json` when present. A valid review can still have unknown results.
+
+#### Select a TypeScript entry in a trusted build
+
+For applications using [Node 24 type stripping](NPM.md#typescript-entries-under-node-24),
+prepare `reviewed.json` and `archives/` as usual. Put this small file
+beside them in the trusted directory **before sealing**. Leave out
+`coverage.json` and `installed/`.
+
+```bash
+REVIEW="$RUNNER_TEMP/depreach-reviewed"
+printf '%s\n' '{"schema_version":1,"typescript_profile":"node24-strip"}' > "$REVIEW/typescript.json"
+```
+
+The application cannot select this profile with a file in its own checkout.
+Use the [seal and verify commands](#seal-a-review-artifact) below with an
+exact Node 24 target. The schema 2 receipt binds the marker bytes, the
+profile and the original source files. A change to the entry, marker or
+approved Node version requires a new approval. JavaScript and Python builds
+without the marker keep schema 1.
+
+The [generated GitHub job](#generate-a-read-only-github-job) reads the profile
+from the approved upload. Use a reviewed Action revision with support for
+this profile. Check `evidence_provenance.typescript_profile` and
+`projects[0].static_evidence.typescript_profile` for `node24-strip` in
+`summary.json`. The verifier checks the original build inputs. The scanner
+can still return `unknown` for unsupported code.
 
 #### Seal a review artifact
 
@@ -637,7 +665,7 @@ build status. An existing `provenance.json` always requires approval.
 
 1. In a trusted build, select the exact commit and prepare a fresh directory
    outside the application. Include only the reviewed catalog, archives and
-   optional coverage pair listed above. Catalog references identify the
+   optional coverage pair or TypeScript marker listed above. Catalog references identify the
    reviewed advisory mappings. The command never fetches references, turns
    candidate symbols into reviewed targets or executes package code.
 2. Provide every selected Python pin and its matching wheel in the catalog.
@@ -790,8 +818,26 @@ may leave observations unknown.
 }
 ```
 
-Omit the whole `coverage` object for static analysis alone. Paths other than
-entry points are relative to the descriptor's directory. Keep every resource
+Omit the whole `coverage` object for static analysis alone. For an explicit
+TypeScript entry, use a schema 2 npm descriptor outside a sealed directory.
+The profile belongs in the descriptor. Do not mix it with coverage, separate
+entry flags or `--npm-typescript`. This local review has no verified build
+status. Use [the protected marker](#select-a-typescript-entry-in-a-trusted-build)
+and `--reachability-dir` when verifying an approved artifact.
+
+```json
+{
+  "schema_version": 2,
+  "ecosystem": "npm",
+  "typescript_profile": "node24-strip",
+  "entrypoints": ["main.cts"],
+  "targets": "reviewed.json",
+  "archives": "archives"
+}
+```
+
+Paths other than entry points are relative to the descriptor's directory.
+Keep every resource
 outside both the application checkout and the scan output. Use simple ASCII
 names with letters, digits, dot, underscore or hyphen and forward slashes.
 Links, parent traversal, duplicate fields and descriptors over 64 KiB are rejected.

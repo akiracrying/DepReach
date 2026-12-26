@@ -3,12 +3,16 @@ import os
 from pathlib import Path
 import re
 import stat
+import unicodedata
 
 from scripts.discovery import check_path, redirected
 from scripts.review_catalog import read_catalog
 
 
 _LIMIT = 64 * 1024
+_MARKER = "typescript.json"
+_PROFILE = "node24-strip"
+_MAX_DIRECTORY_ENTRIES = 50_000
 _FIELDS = {"schema_version", "ecosystem", "targets", "archives", "entrypoints"}
 _SEGMENT = re.compile(r"[A-Za-z0-9._-]{1,120}")
 _DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", re.I)
@@ -61,21 +65,88 @@ def _excluded(root, output):
     return root.resolve(strict=True), output.resolve(strict=False)
 
 
+def _stable_json(config, limit):
+    before = config.lstat()
+    data, raw = read_catalog(config, max_bytes=limit)
+    after = config.lstat()
+    _require(os.path.samestat(before, after) and len(raw) == before.st_size == after.st_size
+             and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns
+             and after.st_nlink == 1)
+    return data, raw
+
+
+def _reserved_names(directory, budget=None):
+    # Detect aliases even on case-sensitive runners before a capture is
+    # transported to a filesystem with different filename semantics.
+    check_path(directory)
+    before = directory.lstat()
+    _require(stat.S_ISDIR(before.st_mode) and not redirected(before))
+    names = set()
+    receipt_alias = False
+    if budget is None:
+        budget = iter(range(_MAX_DIRECTORY_ENTRIES))
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            _require(next(budget, None) is not None)
+            name = unicodedata.normalize("NFKC", entry.name).casefold().rstrip(" .")
+            if name == _MARKER:
+                _require(entry.name == _MARKER)
+            if name == "provenance.json" and entry.name != name:
+                receipt_alias = True
+            if name in {_MARKER, "provenance.json", "coverage.json", "installed"}:
+                names.add(name)
+    after = directory.lstat()
+    _require(os.path.samestat(before, after) and before.st_mtime_ns == after.st_mtime_ns)
+    _require(_MARKER not in names or not receipt_alias)
+    return names
+
+
+def read_typescript_marker(directory: Path, excluded=()) -> tuple[str, bytes] | None:
+    """Validate an explicit opt-in and retain the original bytes for approval."""
+    names = _reserved_names(directory)
+    if _MARKER not in names:
+        return None
+    _require(not names.intersection({"coverage.json", "installed"}))
+    marker = _checked(directory / _MARKER, excluded)
+    data, raw = _stable_json(marker, 4096)
+    _require(type(data) is dict and data.keys() == {"schema_version", "typescript_profile"}
+             and type(data["schema_version"]) is int and data["schema_version"] == 1
+             and data["typescript_profile"] == _PROFILE)
+    return _PROFILE, raw
+
+
+def _unsealed(base, resources):
+    # A descriptor can name inputs in a nested upload. Do not let moving
+    # the descriptor above the capture bypass an existing approval.
+    checked = set()
+    budget = iter(range(_MAX_DIRECTORY_ENTRIES))
+    for path in resources:
+        directory = path.parent
+        while directory not in checked:
+            _require("provenance.json" not in _reserved_names(directory, budget))
+            checked.add(directory)
+            if directory == base:
+                break
+            directory = directory.parent
+
+
 def _load(path, root, output):
     _require(path.is_absolute() and path.suffix == ".json" and _segment(path.name))
     excluded = _excluded(root, output)
     config = _checked(_absolute(path), excluded)
-    before = config.lstat()
-    data, raw = read_catalog(config, max_bytes=_LIMIT)
-    after = config.lstat()
-    _require(os.path.samestat(before, after) and len(raw) == before.st_size == after.st_size
-             and before.st_mtime_ns == after.st_mtime_ns and after.st_nlink == 1)
-    _require(type(data) is dict and data.keys() in (_FIELDS, _FIELDS | {"coverage"})
-             and type(data["schema_version"]) is int and data["schema_version"] == 1
+    data, _ = _stable_json(config, _LIMIT)
+    _require(type(data) is dict and _FIELDS <= data.keys() and type(data["schema_version"]) is int
              and data["ecosystem"] in ("npm", "pypi")
              and type(data["entrypoints"]) is list and data["entrypoints"])
+    if data["schema_version"] == 1:
+        _require(data.keys() in (_FIELDS, _FIELDS | {"coverage"}))
+    else:
+        _require(data["schema_version"] == 2 and data.keys() == _FIELDS | {"typescript_profile"})
 
-    return _expand(data, config.parent, excluded, {config.name.lower()})
+    result = _expand(data, config.parent, excluded, {config.name.lower()})
+    if data["schema_version"] == 2:
+        _unsealed(config.parent, [result["npm_reviewed_targets"], result["npm_archive_cache"]])
+    return result
 
 
 def _expand(data, base, excluded, seen):
@@ -104,6 +175,11 @@ def _expand(data, base, excluded, seen):
         archives: resource(data["archives"], directory=True),
         entries: normalized,
     }
+    if "typescript_profile" in data:
+        from scripts.node_reviewed import typescript_entry
+        _require(prefix == "npm" and data["typescript_profile"] == _PROFILE and "coverage" not in data
+                 and all(typescript_entry(name) for name in normalized))
+        result["npm_typescript"] = _PROFILE
     if "coverage" in data:
         coverage = data["coverage"]
         _require(type(coverage) is dict and coverage.keys() == {"report", "root"})
@@ -135,8 +211,12 @@ def load_directory(path: Path, root: Path, output: Path) -> dict:
         if python == node:
             raise ValueError("ambiguous_root_project")
         ecosystem = "pypi" if python else "npm"
+        marker = read_typescript_marker(base, excluded)
+        profile = marker[0] if marker else None
         data = {"ecosystem": ecosystem, "targets": "reviewed.json", "archives": "archives",
-                "entrypoints": discover(root, ecosystem)}
+                "entrypoints": discover(root, ecosystem, typescript=profile)}
+        if profile:
+            data["typescript_profile"] = profile
         if _present(base / "coverage.json") or _present(base / "installed"):
             data["coverage"] = {"report": "coverage.json", "root": "installed"}
         return _expand(data, base, excluded, set())

@@ -351,6 +351,10 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if calls := project.get("dotnet_calls"):
+            parts.append(f'<p>.NET static calls · {_tag(calls["status"])} · {_text(calls["target"])} · '
+                         f'{_text(calls["assemblies"])} assemblies · {_text(calls["visited"])} of '
+                         f'{_text(calls["methods"])} methods visited</p>')
         if calls := project.get("jvm_calls"):
             parts.append(f'<p>JVM static calls · {_tag(calls["status"])} · Java {_text(calls["java"])} · '
                          f'{_text(calls["dependencies"])} dependency JARs · {_text(calls["classes"])} classes · '
@@ -578,6 +582,31 @@ def _jvm_calls(data):
     return "".join(parts)
 
 
+def _dotnet_calls(data):
+    message = {
+        "reachable": "A static IL path connects the application entry to the reviewed method.",
+        "no_path_found": "The selected call graph contains no path to a reviewed method from this entry.",
+        "unknown": "A gap in the modeled calls prevents a conclusion.",
+        "unsupported": "No reviewed method matches this version and advisory on the selected target.",
+    }[data["status"]]
+    parts = ['<div class="label">.NET static call review</div>', _tag(data["status"]),
+             f'<p>NuGet target · <code>{_text(data["target"])}</code></p><p>{message}</p>']
+    for witness in data["witnesses"]:
+        parts.append(f'<details class="reviewed-static"><summary>{_text(witness["advisory"])} · '
+                     f'{len(witness["steps"])} methods</summary><ol>')
+        for node in witness["steps"]:
+            site = f' · {_text(node["opcode"])} at IL_{node["offset"]:04x}' if node["opcode"] else ""
+            parts.append(f'<li><code>{_text(node["owner"])}.{_text(node["name"])} '
+                         f'{_text(node["signature"], 2048)}</code>{site}<br>'
+                         f'<span class="sub">MVID {_text(node["mvid"])} · Token 0x{node["token"]:08x}</span></li>')
+        parts.append('</ol></details>')
+    if data["reasons"]:
+        parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
+    parts.append('<p class="sub">Only the selected runtime assets were reviewed. '
+                 'Other targets and runtime conditions remain unverified. The finding stays open.</p>')
+    return "".join(parts)
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
@@ -593,6 +622,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if dotnet := row.get("dotnet_call_evidence"):
+        body.append(_dotnet_calls(dotnet))
     if jvm := row.get("jvm_call_evidence"):
         body.append(_jvm_calls(jvm))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")

@@ -24,6 +24,7 @@ _APPS = {
     "Dynamic": "Sink sink = new Codec(); sink.accept(7);",
     "Reflect": 'Codec.class.getDeclaredMethod("ping").invoke(null);',
     "Lambda": "Runnable action = () -> Codec.encode(7); action.run();",
+    "Field": "int value = Trigger.value;",
 }
 
 
@@ -47,6 +48,7 @@ def _compile(root):
         "Sink": "public interface Sink { void accept(int value); }",
         "Gateway": "public class Gateway { public static void forward() { sample.Codec.encode(7); } }",
         "Init": "public class Init { static { Codec.encode(7); } public static void main(String[] args) {} }",
+        "Trigger": "public class Trigger { static int value; static { Codec.encode(7); } }",
     }
     for name, body in _APPS.items():
         sources[name] = (f"public class {name} {{ public static void main(String[] args) throws Exception {{ "
@@ -90,9 +92,10 @@ def _prepare(root, classes, entry, name="encode", descriptor="(I)V"):
                 jar.writestr(key, classes[key])
         return {"file": file, "sha256": _digest(path)}
 
+    application = (entry, "Trigger") if entry == "Field" else (entry,)
     approval = {
         "format": "depreach.jvm.review", "schema_version": 1, "input_sha256": _digest(export), "java": 17,
-        "entry": {**archive("app.jar", entry), "owner": "sample/" + entry, "name": "main", "descriptor": _MAIN},
+        "entry": {**archive("app.jar", *application), "owner": "sample/" + entry, "name": "main", "descriptor": _MAIN},
         "classpath": [
             {**archive("gateway.jar", "Gateway"), "purl": _JAVA_PARENT},
             {**archive("codec.jar", "Codec", "Sink"), "purl": _JAVA_LEAF},
@@ -116,8 +119,9 @@ def _prepare(root, classes, entry, name="encode", descriptor="(I)V"):
     ("Reflect", "ping", "()V", "unknown", "reflection"),
     ("Lambda", "encode", "(I)V", "unknown", "invokedynamic"),
     ("Init", "encode", "(I)V", "unknown", "class_initialization"),
+    ("Field", "encode", "(I)V", "unknown", "class_initialization"),
 ], ids=["transitive", "wrong_overload", "exact_overload", "final", "virtual", "interface", "reflection",
-        "lambda", "initializer"])
+        "lambda", "initializer", "static-field"])
 def test_selected_jvm_calls(classes, tmp_path, monkeypatch, offline, entry, name, descriptor, status, reason):
     argv, review = _prepare(tmp_path, classes, entry, name, descriptor)
     monkeypatch.setattr("os.system", lambda *args: pytest.fail("JVM review must never launch target code"))

@@ -45,7 +45,7 @@ The CI summary retains `depreach.ci` schema version 1. Automatic discovery adds 
 
 Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The latter two have `is_reachable: null`. A bounded negative result covers only the modeled scope. A CI inventory finding can retain `unsupported` while `reviewed_static_evidence` records a witness and `test_evidence` records a test observation.
 
-[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. The new entry selection covers a narrower set of layouts. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go call review](GO_CALLS.md) connects a selected main to reviewed functions and concrete methods. [JVM review](JVM_CALLS.md) checks exact overloads on a selected Maven classpath. NuGet target selection is the next input for call analysis.
+[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. The new entry selection covers a narrower set of layouts. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go call review](GO_CALLS.md) connects a selected main to reviewed functions and concrete methods. [JVM review](JVM_CALLS.md) checks exact overloads on a selected Maven classpath. [Managed IL review](DOTNET_CALLS.md) binds a path to one NuGet target and its runtime assets.
 
 ## Delivery sequence after this sprint
 
@@ -56,6 +56,8 @@ Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The lat
 | 3 | GO-04 · Model supported Go functions and methods for the selected build, platform and tags. | Distinguish an unused import, a direct call, a transitive call and unresolved interface dispatch. |
 | 4 | JVM-02 and DOTNET-02 · Connect Maven or Gradle build outputs to JVM bytecode, then NuGet target resolution to .NET IL. | Overloads and target frameworks retain distinct identities. Reflection, unresolved dispatch and missing artifacts remain explicit gaps. |
 | 5 | Expand adapters and delivery from pilot data. Prioritize Rust, PHP, Ruby and Linux ARM64 independently. | Publish a capability matrix by feature, fixtures, error counts, supported runtime and platform. |
+
+The [adapter queue](BACKLOG.md#next-language-adapters) starts with Cargo metadata and selected Rust calls, followed by Composer and Bundler. Use synthetic fixtures for engineering checks until approved pilot projects and independent labels are available. Measure each adapter separately.
 
 ### Optional AI in shadow mode
 

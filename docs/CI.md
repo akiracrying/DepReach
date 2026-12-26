@@ -885,6 +885,9 @@ extra to parse the approved definitions without loading the gems.
 
 The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)
 with `--jvm-jars` and `--jvm-reviewed-targets` for one Maven export.
+For Java, Kotlin and Scala use the compiled main and target descriptors.
+The [compiler examples](JVM_CALLS.md#kotlin-and-scala) explain forwarders,
+synthetic bridges and the limits of default argument analysis.
 The inventory steps below work without JARs.
 
 For one NuGet restore, [review managed calls](DOTNET_CALLS.md) with

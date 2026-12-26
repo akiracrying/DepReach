@@ -80,11 +80,12 @@ local module proxy and download receipts, [prepare and test a Go update](docs/AU
 to a direct or indirect requirement. The built-in
 [`--verify-go` profile](docs/AUTOFIX.md#built-in-go-checks) checks module
 selection and compares passing test suites in two offline containers.
-For Java and .NET, keep [Maven and NuGet exports](docs/CI.md#maven-and-nuget-build-exports)
+For JVM and .NET projects, keep [Maven and NuGet exports](docs/CI.md#maven-and-nuget-build-exports)
 from a trusted build in the scan directory. Follow the dependency path to
 the affected version and see its Maven scope or .NET target.
-With a selected classpath, [trace JVM calls](docs/JVM_CALLS.md) to a reviewed
-method descriptor and distinguish overloads, interface calls and reflection.
+With a selected classpath, [trace Java, Kotlin and Scala bytecode](docs/JVM_CALLS.md)
+to a reviewed method descriptor. Inspect synthetic methods, bridges and
+default argument helpers alongside overloads and unresolved dispatch.
 For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
 from an explicit `Main` using a capture of the application's IL.
 For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full

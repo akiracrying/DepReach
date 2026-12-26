@@ -119,9 +119,11 @@ jobs:
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
-          export DEPREACH_JAVAC_BINARY="$(command -v javac)"
+          export DEPREACH_JAVAC_BINARY="$(realpath "$(command -v javac)")"
           test -x "$DEPREACH_JAVAC_BINARY"
-          python -m pytest tests/test_jvm_calls_native.py -q -rs
+          export DEPREACH_JVM_TOOLCHAIN="$RUNNER_TEMP/jvm-tools"
+          python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
+          python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py -q -rs
       - name: Compare root declarations and constraints with Composer libraries offline
         if: matrix.python == '3.11'
         run: |

@@ -20,7 +20,8 @@ def test_container_source_is_allowlisted_and_runtime_is_unprivileged():
     assert rules == ["**", "!pyproject.toml", "!README.md", "!LICENSE", "!MANIFEST.in", "!depreach.py",
                      "!scripts/", "scripts/**", "!scripts/*.py", "!scripts/npm_cli.cjs",
                      "!scripts/check_node.cjs", "!scripts/check_pnpm.cjs", "!scripts/check_go.go",
-                     "!scripts/go_calls.go", "!scripts/il_capture.cs", "!scripts/il_capture.csproj.in",
+                     "!scripts/go_calls.go", "!scripts/gradle_capture.gradle",
+                     "!scripts/il_capture.cs", "!scripts/il_capture.csproj.in",
                      "!scripts/vulnerability_models.json"]
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"^FROM python:3\.11-slim-bookworm@sha256:[a-f0-9]{64} AS base$", text, re.M)
@@ -29,6 +30,8 @@ def test_container_source_is_allowlisted_and_runtime_is_unprivileged():
             "scripts/check_go.go scripts/go_calls.go scripts/vulnerability_models.json ./scripts/") in text
     assert "pip check" in text
     assert "'.[node,rust,php,ruby]'" in text
+    assert "COPY scripts/gradle_capture.gradle ./scripts/" in text
+    assert 'files("scripts").joinpath("gradle_capture.gradle").read_bytes()' in text
     assert "COPY scripts/il_capture.cs scripts/il_capture.csproj.in ./scripts/" in text
     assert "COPY . " not in text and "ADD " not in text
     runtime = text.split("FROM base AS runtime\n")[1]

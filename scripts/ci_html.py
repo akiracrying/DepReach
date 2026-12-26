@@ -384,6 +384,11 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>JVM static calls · {_tag(calls["status"])} · Java {_text(calls["java"])} · '
                          f'{_text(calls["dependencies"])} dependency JARs · {_text(calls["classes"])} classes · '
                          f'{_text(calls["visited"])} methods visited</p>')
+            if flags := jvm_method_summary(calls):
+                parts.append(f'<p>Visited JVM methods · {_text(flags)}</p>')
+                if "default_argument_helper" in calls["method_flag_counts"]:
+                    parts.append('<p>Default argument helpers can contain conditional calls. '
+                                 'The scanner does not evaluate argument masks.</p>')
         if calls := project.get("go_calls"):
             build = calls["build"]
             parts.append(f'<p>Go static calls · {_tag(calls["status"])} · {_text(build["go_version"])} · '
@@ -595,6 +600,15 @@ def _source_calls(data, language):
     return "".join(parts)
 
 
+_JVM_FLAGS = {"bridge": "bridge", "synthetic": "synthetic", "default_argument_helper": "default argument helper"}
+
+
+def jvm_method_summary(calls):
+    counts = calls.get("method_flag_counts", {})
+    return " · ".join(f"{label} {counts[key]}" for key, label in _JVM_FLAGS.items()
+                      if type(counts.get(key)) is int and counts[key] > 0)
+
+
 def _jvm_calls(data):
     message = {
         "reachable": "A static bytecode path connects main to the reviewed method descriptor.",
@@ -608,8 +622,10 @@ def _jvm_calls(data):
                      f'{len(witness["steps"])} methods</summary><ol>')
         for node in witness["steps"]:
             site = f' · {_text(node["opcode"])} at byte {_text(node["offset"])}' if node["opcode"] else ""
+            labels = "".join(f' <span class="tag">{label}</span>' for key, label in _JVM_FLAGS.items()
+                             if key in node.get("method_flags", ()))
             parts.append(f'<li><code>{_text(node["owner"])}.{_text(node["name"])}'
-                         f'{_text(node["descriptor"], 2048)}</code>{site}</li>')
+                         f'{_text(node["descriptor"], 2048)}</code>{labels}{site}</li>')
         parts.append('</ol></details>')
     if data["reasons"]:
         parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')

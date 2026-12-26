@@ -355,6 +355,16 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Conan selection · {build["host"]} host packages · {build["build"]} build packages</p>'
                          '<p>Both contexts count toward policy. The graph identifies selected binaries. '
                          'Their contents and runtime use remain unverified.</p>')
+        if build := project.get("gradle_build"):
+            changes = Counter(e["selection"] for e in build["edges"])
+            parts.append(f'<p>Gradle runtimeClasspath · {_tag(build["status"])} · '
+                         f'{len(build["packages"])} modules · {len(build["edges"])} dependency edges</p>'
+                         f'<p>{changes["version_changed"]} version changes · '
+                         f'{changes["substituted"]} module substitutions · '
+                         f'{build["constraints"]} constraints excluded from paths</p>'
+                         '<p>Policy covers every locked configuration. A selected JAR alone cannot prove runtime use.</p>')
+            if build["reasons"]:
+                parts.append(f'<p>Selection gaps · {_text(", ".join(build["reasons"]))}</p>')
         if build := project.get("swift_build"):
             parts.append(f'<p>SwiftPM selection · {len(build["packages"])} pinned revisions · '
                          f'{len(build["edges"])} package edges</p>'
@@ -707,6 +717,23 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if build := row.get("gradle_build_evidence"):
+        body.append('<div class="label">Gradle runtimeClasspath</div>')
+        for item in build["instances"]:
+            if item["status"] == "other_configuration":
+                body.append('<p>Locked for other configurations only. Still included in policy.</p>')
+            elif item["status"] == "unknown":
+                body.append('<p>Locked for runtimeClasspath. The approved export could not confirm a path.</p>')
+            else:
+                body.append('<ol>')
+                for step in item["steps"]:
+                    labels = ", ".join(label.replace("_", " ") for label in step["selection"])
+                    body.append(f'<li><code>{_text(step["purl"], 768)}</code> · {_text(labels)}</li>')
+                body.append('</ol>')
+                if item["jar_sha256"]:
+                    body.append(f'<p>Selected JAR SHA-256 · <code>{_text(item["jar_sha256"])}</code></p>')
+                else:
+                    body.append('<p>JAR identity unavailable.</p>')
     if build := row.get("swift_build_evidence"):
         body.append('<div class="label">SwiftPM selection</div><ol>')
         for step in build["steps"]:

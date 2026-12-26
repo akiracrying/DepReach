@@ -33,7 +33,8 @@ _BUILD_REVIEWS = (
 )
 _STATIC_SUMMARIES = ("static_evidence", "rust_calls", *(name + "_calls" for name, *_ in _BUILD_REVIEWS))
 _SARIF_FIELDS = ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                 "pub_build_evidence", "swift_build_evidence", "cargo_build_evidence", "rust_call_evidence",
+                 "pub_build_evidence", "swift_build_evidence", "gradle_build_evidence",
+                 "cargo_build_evidence", "rust_call_evidence",
                  *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
 
 
@@ -161,7 +162,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
-    write_json(directory / "findings.json", rows)
+    if not args.gradle_graph:
+        write_json(directory / "findings.json", rows)
     write_json(directory / "plan.json", plan)
     write_json(directory / "open-risks.json", risks)
     try:
@@ -197,6 +199,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         args.conan_capture.inputs.confirm()
         summary["conan_build"] = args.conan_capture.build
     if args.selection:
+        if args.gradle_graph:
+            # Delay publication of the classpath evidence until the final
+            # input check, including the project-level copy of each finding.
+            args.selection.confirm()
+            write_json(directory / "findings.json", rows)
         summary[args.selection_field] = selection_summary
         if args.rust_reviewed_targets:
             summary["rust_calls"] = rust_summary
@@ -394,6 +401,9 @@ def _markdown(report):
     for project in report.get("projects", []):
         if build := project.get("conan_build"):
             lines += ["", f"Conan selection · {build['host']} host packages · {build['build']} build packages"]
+        if build := project.get("gradle_build"):
+            lines += ["", f"Gradle runtimeClasspath · {build['status']} · {len(build['packages'])} modules · "
+                      f"{len(build['edges'])} dependency edges · Full lockfile policy retained"]
         if build := project.get("swift_build"):
             lines += ["", f"SwiftPM selection · {len(build['packages'])} pinned revisions · "
                       f"{len(build['edges'])} package edges · Full lockfile policy retained"]
@@ -570,6 +580,13 @@ def _run(args, root, output):
             if inputs != [root / "conan.lock"] or report["skipped"]:
                 raise ValueError("Conan selection requires one root conan.lock")
             args.conan_capture = Selection(inputs[0], args.conan_graph, args.conan_build, output)
+            stage = "discovery"
+        elif args.gradle_graph:
+            from scripts.gradle_build import Selection
+            stage = args.selection_field = "gradle_build"
+            if inputs != [root / "gradle.lockfile"] or report["skipped"]:
+                raise ValueError("Gradle selection requires one root gradle.lockfile")
+            args.selection = Selection(inputs[0], args.gradle_graph, args.gradle_build, output)
             stage = "discovery"
         elif args.swift_deps:
             from scripts.swift_build import Selection
@@ -1139,6 +1156,10 @@ def main(argv=None):
                         help="External Conan 2 graph info JSON for one root conan.lock")
     parser.add_argument("--conan-build", type=Path, action="append",
                         help="External approval binding the lock, graph and public ConanCenter recipe revisions")
+    parser.add_argument("--gradle-graph", type=Path, action="append",
+                        help="External Gradle runtimeClasspath export from a trusted root build")
+    parser.add_argument("--gradle-build", type=Path, action="append",
+                        help="External approval binding the Gradle lock, declarations and runtime graph")
     parser.add_argument("--swift-deps", type=Path, action="append",
                         help="External swift package show-dependencies --format json tree")
     parser.add_argument("--swift-build", type=Path, action="append",
@@ -1249,6 +1270,8 @@ def main(argv=None):
         args.npm_typescript = args.npm_typescript[0]
     if args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
+    if args.gradle_graph or args.gradle_build:
+        _build_review(parser, args, ("gradle_graph", "gradle_build"))
     if args.swift_deps or args.swift_build:
         _build_review(parser, args, ("swift_deps", "swift_build"))
     if args.pub_deps or args.pub_build:

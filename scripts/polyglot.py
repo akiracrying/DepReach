@@ -335,18 +335,24 @@ def _gomod(inv, text):
 def _gradle(inv, text):
     inv.reasons.add("gradle_dependency_graph_unknown")
     seen = set()
+    empty, populated = None, set()
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         coordinate, sep, values = line.partition("=")
         if coordinate == "empty" and sep:
+            names = values.split(",") if values else []
+            if empty is not None or len(names) != len(set(names)) or not all(_ID.fullmatch(n) for n in names):
+                raise ValueError("Invalid Gradle empty configurations")
+            empty = set(names)
             continue
         fields = coordinate.split(":")
         configs = values.split(",")
         if (not sep or len(fields) != 3 or not all(_ID.fullmatch(f) for f in fields[:2])
                 or not all(_ID.fullmatch(config) for config in configs)):
             raise ValueError("Invalid Gradle dependency lock entry")
+        populated.update(configs)
         group, name, version = fields
         if not _VERSION.fullmatch(version):
             inv.reasons.add("gradle_version_unmodeled")
@@ -358,6 +364,8 @@ def _gradle(inv, text):
             seen.add(identity)
         inv.add(PackageURL(type="maven", namespace=group, name=name, version=version),
                 configurations=values)
+    if empty and empty.intersection(populated):
+        raise ValueError("Conflicting Gradle empty configuration")
 
 
 def _bundler(inv, text):

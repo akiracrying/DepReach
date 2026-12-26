@@ -338,7 +338,12 @@ def _assessment(value, packet, key):
     return {"status": "completed", "opinion": value}
 
 
-def _ask(provider, body, packet, timeout):
+def _reject_constant(_):
+    raise ValueError("invalid_provider_response")
+
+
+def _send(provider, body, packet, timeout, assess):
+    """Send one bounded request and validate both JSON layers before assessment."""
     url, variable = ai_review.PROVIDERS[provider]
     key = os.environ.get(variable)
     if not key:
@@ -359,15 +364,20 @@ def _ask(provider, body, packet, timeout):
                     raw.extend(chunk)
                     if len(raw) > ai_review.MAX_RESPONSE_BYTES:
                         return {"status": "error", "reason": "response_size_limit"}
-        content = ai_review._response_text(provider, json.loads(raw, object_pairs_hook=_unique))
-        return _assessment(json.loads(content, object_pairs_hook=_unique), packet, key)
-    except requests.RequestException:
+        payload = json.loads(raw, object_pairs_hook=_unique, parse_constant=_reject_constant)
+        content = ai_review._response_text(provider, payload)
+        return assess(json.loads(content, object_pairs_hook=_unique, parse_constant=_reject_constant), packet, key)
+    except (requests.RequestException, OSError):
         return {"status": "error", "reason": "provider_unavailable"}
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
         known = ("invalid_explanation", "invalid_evidence_ids", "invalid_next_steps", "provider_refusal",
                  "incomplete_provider_response")
         reason = str(exc)
         return {"status": "error", "reason": reason if reason in known else "invalid_provider_response"}
+
+
+def _ask(provider, body, packet, timeout):
+    return _send(provider, body, packet, timeout, _assessment)
 
 
 def _explain(args, exit_code, packets, omitted):

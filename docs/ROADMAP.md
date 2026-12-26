@@ -18,7 +18,7 @@ Sprints 2 and 3 share one acceptance review. The development branch builds on th
 | LINUX-02 | Retrieve the [offline Linux x86-64 kit](PREVIEW.md#linux-x86-64-offline-installation) for a qualifying build and check its SHA-256. Test a clean install in another Ubuntu job with the matching CPython and platform. Keep Windows compatibility checks. | A modified ZIP must fail before an environment is installed. A platform mismatch requires a compatible build. |
 | REACH-03 | Use [automatic entry point discovery](CI.md#discover-a-call-entry-point) for a single Python or npm project and an approved artifact. Generate an isolated read-only GitHub job and preview the optional AI request. | Ambiguous entry points must stop automatic selection. An import alone cannot establish a call. A stale test capture must stay inconclusive. |
 
-The scanner can infer an entry without a hand-written bundle descriptor. A trusted build or reviewer still supplies the version-specific target catalog and archives. A trusted producer can [seal the inputs](CI.md#seal-a-review-artifact) with the build identity. The generated job restores a selected artifact and requires an independently approved digest. The current model integration explains existing evidence. It does not create graph edges, select targets or override a scanner decision.
+The scanner can infer an entry without a hand-written bundle descriptor. A trusted build or reviewer still supplies the version-specific target catalog and archives. A trusted producer can [seal the inputs](CI.md#seal-a-review-artifact) with the build identity. The generated job restores a selected artifact and requires an independently approved digest. The optional model integration explains existing evidence and [compares review priorities](AI_REVIEW.md#compare-review-priorities) for locally enumerated candidates. It does not create graph edges, select targets or override a scanner decision.
 
 ## How a change travels through CI
 
@@ -58,6 +58,8 @@ Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The lat
 | 5 | Expand adapters and delivery from pilot data. Prioritize Rust, PHP, Ruby and Linux ARM64 independently. | Publish a capability matrix by feature, fixtures, error counts, supported runtime and platform. |
 
 ### Optional AI in shadow mode
+
+The development CLI supports an offline preview and one opt-in comparison for reviewed Python and npm evidence. Measure reviewer time, provider cost and acceptance on a held-out pilot before changing prioritization defaults.
 
 1. Enumerate bounded candidate IDs locally from approved metadata, existing entry points and versioned symbols. Treat every input as untrusted.
 2. Default to no model. Preview the exact outgoing fields. Use opaque IDs and structured features for ranking. Semantic source review needs a separately approved local model or an explicit source-sharing policy.

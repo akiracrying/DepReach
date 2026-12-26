@@ -351,6 +351,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if build := project.get("cargo_build"):
+            root = build["root"]
+            parts.append(f'<p>Cargo selection · <code>{_text(build["target"])}</code> · '
+                         f'{len(build["packages"])} packages · {len(build["edges"])} dependency edges</p>'
+                         f'<p>Root · {_text(root["name"])} {_text(root["version"])} · '
+                         f'Metadata features · {_text(", ".join(root["features"]) or "none")}</p>'
+                         '<p>Policy covers the entire lockfile. Cargo may combine features across targets '
+                         'and dependency kinds. Selection alone cannot establish execution.</p>')
+            parts.append(_cargo_edges(build))
         if calls := project.get("dotnet_calls"):
             parts.append(f'<p>.NET static calls · {_tag(calls["status"])} · {_text(calls["target"])} · '
                          f'{_text(calls["assemblies"])} assemblies · {_text(calls["visited"])} of '
@@ -607,6 +616,22 @@ def _dotnet_calls(data):
     return "".join(parts)
 
 
+def _cargo_edges(build):
+    names = {pkg["ref"]: pkg["purl"] for pkg in build["packages"]}
+    names["depreach:root"] = build["root"]["name"]
+    edges = build["edges"]
+    parts = ['<details><summary>Declared Cargo edges</summary>'
+             '<p>Target predicates are shown as supplied. Mixed conditional scopes can remain unknown.</p><ol>']
+    for edge in edges[:100]:
+        target = f' · <code>{_text(edge["target"])}</code>' if edge["target"] else ""
+        parts.append(f'<li>{_text(names[edge["from"]])} → {_text(names[edge["to"]])} '
+                     f'as <code>{_text(edge["alias"])}</code> · {_text(edge["kind"])}{target}</li>')
+    parts.append('</ol>')
+    if len(edges) > 100:
+        parts.append('<p>Showing the first 100 edges. See summary.json for the full selection.</p>')
+    return "".join(parts) + "</details>"
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
@@ -622,6 +647,14 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if build := row.get("cargo_build_evidence"):
+        body.append(f'<div class="label">Cargo selection</div><p>{_tag(build["status"])} · '
+                    f'<code>{_text(build["target"])}</code></p>')
+        for pkg in build["packages"]:
+            body.append(f'<p>Scopes · {_text(", ".join(pkg["scopes"]))} · '
+                        f'Metadata features · {_text(", ".join(pkg["features"]) or "none")}</p>')
+        if not build["packages"]:
+            body.append('<p>Only absent from this export. The locked version remains in scope for policy.</p>')
     if dotnet := row.get("dotnet_call_evidence"):
         body.append(_dotnet_calls(dotnet))
     if jvm := row.get("jvm_call_evidence"):

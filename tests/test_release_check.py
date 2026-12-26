@@ -33,6 +33,7 @@ _REQUIRED_MODULES = (
     "build_calls", "go_call_review", "go_capture",
     "jvm_review", "jvm_jars", "jvm_class",
     "dotnet_review", "dotnet_capture",
+    "cargo_graph", "cargo_build",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",

@@ -85,9 +85,9 @@ def _python_path(path, packages):
     _check(previous["purl"] == path["purl"])
 
 
-def _node_path(path, by_ref):
+def _node_path(path, by_ref, *, typescript=False):
     """Recheck the recorded chain and installation IDs. No parser or package import."""
-    _check(path.keys() == _WITNESS and js._module(path["entry"]))
+    _check(path.keys() == _WITNESS and (js.typescript_entry(path["entry"]) if typescript else js._module(path["entry"])))
     previous, seen = None, set()
     for step in path["steps"]:
         caller, target = step["caller"], step["target"]
@@ -102,7 +102,9 @@ def _node_path(path, by_ref):
                    and previous["start_byte"] <= step["start_byte"] < step["end_byte"] <= previous["end_byte"]
                    and step["line"] >= previous["line"])
         for node in (caller, target):
-            _check(js._module(node["relative_file"]) and node["instance_ref"] == instance_ref(node["instance"]))
+            _check(js._module(node["relative_file"])
+                   or (typescript and node["instance"] == "" and js.typescript_entry(node["relative_file"])))
+            _check(node["instance_ref"] == instance_ref(node["instance"]))
             _hash(node["module_source_sha256"])
         if target["instance"] == "":
             _check(target["purl"] is None)
@@ -131,6 +133,10 @@ def _review(row, project, by_ref, packages, npm, identities):
            and bool(paths) == (state == "reviewed_static_path"))
     _reasons(record["reasons"])
     fields = _STATIC if npm else _STATIC | {"scope"}
+    if "typescript_profile" in stats:
+        _check(npm and record["typescript_profile"] == stats["typescript_profile"]
+               and (not paths or stats["typescript_modules"] > 0))
+        fields = fields | {"typescript_profile"}
     if not npm:
         _check(record["scope"] == stats["scope"])
     if paths or "input_sha256" in record:
@@ -157,7 +163,7 @@ def _review(row, project, by_ref, packages, npm, identities):
         ids.add(path["advisory"])
         witnessed.add(path["component_ref"])
         if npm:
-            key = _node_path(path, by_ref)
+            key = _node_path(path, by_ref, typescript="typescript_profile" in stats)
             _check(key not in seen)
             seen.add(key)
         else:
@@ -271,6 +277,12 @@ def _review_stats(project, npm):
     _check(type(entries) is list and entries and entries == (
         validate_entry_files(entries) if npm else py.validate_entries(entries)))
     keys = {"catalog_sha256", "entries", "scope", "runtime_proven", "status", "reasons", "counts"}
+    if "typescript_profile" in review:
+        _check(npm and review["typescript_profile"] == "node24-strip" and "test_evidence" not in project
+               and all(js.typescript_entry(entry) for entry in entries))
+        _int(review["typescript_modules"], maximum=20_000)
+        _check("input_sha256" in review or review["typescript_modules"] == 0)
+        keys.update(("typescript_profile", "typescript_modules"))
     if not npm:
         _check(review["inventory_sha256"] == project["input_sha256"])
         keys.add("inventory_sha256")
@@ -283,6 +295,11 @@ def _review_stats(project, npm):
             _hash(review["archives_sha256"])
             _int(review["entrypoint_candidates"], maximum=js.MAX_PATHS)
             _check(type(review["parser_versions"]) is dict and review["parser_versions"])
+            if "typescript_profile" in review:
+                parsers = review["parser_versions"]
+                _check(parsers.keys() == {"tree-sitter", "tree-sitter-javascript", "tree-sitter-typescript"}
+                       and all(_text(value, 128, re.compile(r"[0-9][0-9A-Za-z.+_-]*"))
+                               for value in parsers.values()))
         else:
             keys.update(("app_sha256", "wheels"))
             _hash(review["app_sha256"])
@@ -332,6 +349,12 @@ def _project(project, rows, bom):
             tests[test["status"]] += 1
         yield None if state == "unsupported" else _packet(row, npm, observations)
     _same(project["static_evidence"]["counts"], counts)
+    if "typescript_profile" in project["static_evidence"]:
+        stats = project["static_evidence"]
+        modules = {key[2] for key in identities if key[0] == "module" and js.typescript_entry(key[2])}
+        if stats["status"] == "analyzed":
+            modules.update(stats["entries"])
+        _check(len(modules) <= stats["typescript_modules"])
     if shared:
         incomplete = targets["unknown"] or tests["unsupported"] or tests["unknown"]
         status = "incomplete" if incomplete else "analyzed" if rows else "not_applicable"
@@ -357,6 +380,10 @@ def _packets(root, limit, *, return_records=False):
     result, omitted, start, catalogs = [], Counter(), 0, {}
     for number, project in enumerate(summary["projects"], 1):
         review = project.get("static_evidence")
+        if review and "typescript_profile" in review:
+            _check(len(summary["projects"]) == 1 and not summary["skipped"] and summary["include_dev"]
+                   and project["manifest"] in NPM and (summary["node_version"] is None
+                   or js.typescript_version(summary["node_version"])))
         identity = (review["catalog_sha256"], review["entries"]) if review is not None else None
         _check(catalogs.setdefault(project["provider"], identity) == identity)
         manifest = project["manifest"]

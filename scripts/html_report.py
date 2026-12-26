@@ -170,6 +170,9 @@ def _reviewed_static_html(finding):
     ecosystem = "Python" if evidence.get("scope") == "reviewed_python_static_paths" else "npm"
     body = [f'<details class="reviewed-static"><summary>Reviewed {ecosystem} evidence · {label}</summary>',
             '<p>Runtime reachability and exploit conditions were not assessed.</p>']
+    if evidence.get("typescript_profile") == "node24-strip":
+        body.append('<p>First-party TypeScript · Node 24 type stripping. '
+                    'Locations refer to the original source. Compiler transforms are outside this review.</p>')
     if chain:
         body.append(chain)
         body.append(f'<p>Additional recorded paths · {len(witnesses) - 1}</p>')

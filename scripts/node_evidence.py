@@ -38,14 +38,20 @@ def bind_capture(report, inventory, sources, analysis):
         (module["instance"], module["relative_file"]): module["source_sha256"]
         for module in analysis["modules"] if module["instance"] in trusted and module["parse_complete"]
     }
+    if analysis.get("typescript_profile") == "node24-strip":
+        report["_verified_typescript"] = frozenset(
+            name for name in analysis["typescript_modules"] if ("", name) in report["_verified_modules"]
+        )
 
 
-def attach(findings, inventory, report, catalog):
+def attach(findings, inventory, report, catalog, *, typescript=None):
     """Keep the original advisory verdict and policy independent of source witnesses."""
     counts = Counter()
     budget = 4 * 1024 * 1024
     for row in findings:
         evidence = reviewed_paths(row, inventory, report, catalog)
+        if typescript:
+            evidence["typescript_profile"] = typescript
         size = len(json.dumps(evidence))
         if size > budget:
             evidence.update(witnesses=[], status="unknown", reasons=["reviewed_scan_evidence_limit"])
@@ -56,7 +62,7 @@ def attach(findings, inventory, report, catalog):
     return dict(counts)
 
 
-def review_ci(findings, inventory, catalog, entries, cache, exclude_root):
+def review_ci(findings, inventory, catalog, entries, cache, exclude_root, *, typescript=None):
     """Use a private throwaway source directory. Never fetch, install or retain archives in CI."""
     from scripts.node_imports import audit_node_imports
     from scripts.npm_sources import prepare_npm_sources
@@ -64,9 +70,11 @@ def review_ci(findings, inventory, catalog, entries, cache, exclude_root):
     report = {}
     stats = {"catalog_sha256": catalog.sha256, "entries": entries, "scope": "reviewed_js_static_paths",
              "runtime_proven": False, "status": "not_applicable", "reasons": []}
+    if typescript:
+        stats.update(typescript_profile=typescript, typescript_modules=0)
     candidates = {t.purl for t in catalog.targets}
     if not any(row["purl"] in candidates for row in findings):
-        stats["counts"] = attach(findings, inventory, report, catalog)
+        stats["counts"] = attach(findings, inventory, report, catalog, typescript=typescript)
         return stats
     if len(inventory["instances"]) > 256:
         stats.update(status="incomplete", reasons=["reviewed_instance_limit"])
@@ -84,7 +92,12 @@ def review_ci(findings, inventory, catalog, entries, cache, exclude_root):
                 reasons = {issue["reason"] for issue in sources["issues"]}
                 if sources["complete"]:
                     result = audit_node_imports(inv, sources, temp / "audit", entry_files=entries,
-                                                capture_entrypoints=report)
+                                                capture_entrypoints=report, typescript=typescript)
+                    if typescript:
+                        verified = report["_verified_typescript"]
+                        stats["typescript_modules"] = len(verified)
+                        if set(entries) - verified:
+                            reasons.add("typescript_entry_unconfirmed")
                     stats.update(input_sha256=result["input_sha256"], parser_versions=result["parser_versions"])
                     reasons.update(report["reasons"])
                     stats["entrypoint_candidates"] = len(report["paths"])
@@ -96,5 +109,5 @@ def review_ci(findings, inventory, catalog, entries, cache, exclude_root):
         except (ValueError, KeyError, TypeError, ImportError, OSError, RuntimeError, RecursionError):
             report = {}
             stats.update(status="incomplete", reasons=["static_analysis_unavailable"])
-    stats["counts"] = attach(findings, inventory, report, catalog)
+    stats["counts"] = attach(findings, inventory, report, catalog, typescript=typescript)
     return stats

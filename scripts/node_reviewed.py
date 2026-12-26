@@ -57,6 +57,22 @@ def _module(value):
             and "node_modules" not in value.lower().split("/"))
 
 
+def typescript_entry(value):
+    return (_relative(value) and value.endswith((".ts", ".cts", ".mts"))
+            and value.rsplit("/", 1)[-1].rsplit(".", 1)[0].strip(".") != ""
+            and not value.lower().endswith((".d.ts", ".d.cts", ".d.mts"))
+            and "node_modules" not in value.lower().split("/"))
+
+
+def typescript_version(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"24(?:\.(?:0|[1-9][0-9]{0,5})){2}", value))
+
+
+def _verified_module(report, location, file):
+    return (_module(file) or (location == "" and typescript_entry(file)
+            and file in report.get("_verified_typescript", ())))
+
+
 def _package(purl):
     if not _text(purl, 512) or not purl.startswith("pkg:npm/"):
         return None
@@ -147,7 +163,7 @@ def _span(row):
 
 def _chain(path, report, index):
     entry, steps = path["entry"], path["steps"]
-    if (not _module(entry) or entry not in report["resolved"] or entry not in report["requested"]
+    if (not _verified_module(report, "", entry) or entry not in report["resolved"] or entry not in report["requested"]
             or not isinstance(steps, list) or not 1 <= len(steps) <= MAX_DEPTH):
         raise _Gap("invalid_entrypoint_path")
     verified = report["_verified_modules"]
@@ -166,7 +182,8 @@ def _chain(path, report, index):
               or step["line"] < previous["line"]):
             raise _Gap("caller_chain_mismatch")
         for node in (caller, target):
-            if (not isinstance(node["instance"], str) or not _module(node["relative_file"])
+            if (not isinstance(node["instance"], str)
+                    or not _verified_module(report, node["instance"], node["relative_file"])
                     or not _text(node["module_source_sha256"], 64, _SHA)
                     or verified.get((node["instance"], node["relative_file"])) != node["module_source_sha256"]):
                 raise _Gap("module_capture_mismatch")

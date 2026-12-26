@@ -167,6 +167,9 @@ and [optional AI explanations](docs/AI_REVIEW.md#explain-an-update-from-a-ci-run
 For reviewed Python or npm functions, [preview which checks to prioritize](docs/AI_REVIEW.md#review-paths-and-test-observations)
 using static paths and test observations. The model receives only categories
 and counts when live review is enabled.
+The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
+with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
+The default preview is offline and keeps the original CI result intact.
 
 ## Features
 

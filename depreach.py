@@ -396,6 +396,9 @@ def run(
 
 def main():
     """CLI entry point for installed and module invocations."""
+    if sys.argv[1:2] == ["rank"]:
+        from scripts.shadow import main as rank
+        return rank(sys.argv[2:])
     if sys.argv[1:2] == ["evidence"]:
         from scripts.review_provenance import main as evidence
         return evidence(sys.argv[2:])
@@ -438,6 +441,7 @@ def main():
         epilog="""Other commands (use --help with each command for options)
   depreach ci [ROOT]             Discover projects and check dependency versions
   depreach evidence --help       Seal or verify reviewed inputs for an approved build
+  depreach rank RUN --help       Compare review priorities for recorded calls and targets
   depreach doctor [ROOT]         Check local scan inputs and the automatic test profile
   depreach init [ROOT]           Generate a pinned GitHub or GitLab pipeline
   depreach demo -o DIR          Try the offline update and monitoring example

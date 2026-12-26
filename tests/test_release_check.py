@@ -27,6 +27,7 @@ METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "reach_entrypoints", "build_paths", "build_diff",
     "review_files", "review_provenance",
+    "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
     "go_scope", "go_osv",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",

@@ -22,8 +22,9 @@ instead. Review the YAML before adding `--write`.
 For a single pinned Python or npm project with reviewed source archives,
 preview [automatic entry point discovery](docs/CI.md#discover-a-call-entry-point)
 with `depreach init . --reachability --ai-preview --ai-scope reachability`.
-The read-only job reports static paths and optional test observations. The
-preview uses no model or key.
+The read-only job verifies a [sealed build artifact](docs/CI.md#seal-a-review-artifact)
+and reports static paths and optional test observations. The preview uses
+no model or key.
 
 For development, install this trusted checkout in a separate environment
 with `python -m pip install .`. Source installs require a reviewed

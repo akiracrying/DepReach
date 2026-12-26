@@ -622,6 +622,79 @@ The CLI returns 2 for invalid configuration or ambiguous discovery and 4
 for failed scans such as a malformed catalog. Inspect the error stage in
 `summary.json` when present. A valid review can still have unknown results.
 
+#### Seal a review artifact
+
+The generated job requires an artifact from a trusted build and a separately
+approved SHA-256 digest. The local `--reachability-dir` command also accepts
+an unsealed directory for manual analysis. Unsealed inputs have no verified
+build status. An existing `provenance.json` always requires approval.
+
+1. In a trusted build, select the exact commit and prepare a fresh directory
+   outside the application. Include only the reviewed catalog, archives and
+   optional coverage pair listed above. Catalog references identify the
+   reviewed advisory mappings. The command never fetches references, turns
+   candidate symbols into reviewed targets or executes package code.
+2. Provide every selected Python pin and its matching wheel in the catalog.
+   For npm, provide the matching registry tarballs in the [archive cache
+   layout](NPM.md). Repeated installations of the same archive share one
+   file but retain separate instance IDs. Workspace, bundled and unsupported
+   registry sources require a different review. Avoid secrets, unrelated
+   files and filesystem links. Keep only the installed files needed for
+   coverage and preserve their relative paths.
+3. Use trusted build metadata. For example, on an Ubuntu GitHub runner
+   where the npm build target is Node 24.22.3, Linux x64 and glibc, run
+
+```bash
+set -eu
+REVIEW="$RUNNER_TEMP/depreach-reviewed"
+depreach evidence seal "$GITHUB_WORKSPACE" --reachability-dir "$REVIEW" \
+  --repository "$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+  --target-os linux --target-cpu x64 --libc glibc --node-version 24.22.3
+```
+
+For Python, replace the four npm options on the last line with
+`--python-version 3.11.18` for that target or omit them to use the build
+interpreter. The effective Python marker environment must match on the
+consumer. Keep the runner image and interpreter consistent across jobs.
+For non-Linux npm builds omit `--libc`.
+
+The command writes `provenance.json` exclusively and prints its
+`manifest_sha256`. Keep this digest with the approval record **outside**
+the artifact. Upload the entire directory from the trusted build, preserving
+every approved file including required hidden files. Inspect the staged
+contents before enabling hidden file uploads. Do not copy a digest from a
+downloaded artifact into the approval record.
+
+The receipt binds repository, commit, run ID, target, inventory and
+installation identities, selected entry, first-party sources and module
+lookup names, catalog, archives and optional test inputs. Each tree allows
+50,000 visited entries, 20,000 bound files, 64 MiB per read file and
+512 MiB total. The digest offers integrity relative to the approval. The
+operator must still verify the producer and the selected checkout. A
+matching digest cannot authenticate the build system on its own.
+
+To check a restore, set `BUILD_RUN` and `APPROVED_SHA256` from the
+independent record and `REVIEW` to the restored directory. The consumer
+uses the original build run ID even when it runs in a later workflow.
+
+```bash
+depreach evidence verify "$GITHUB_WORKSPACE" --reachability-dir "$REVIEW" \
+  --repository "$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" \
+  --run-id "$BUILD_RUN" --sha256 "$APPROVED_SHA256"
+depreach ci "$GITHUB_WORKSPACE" --reachability-dir "$REVIEW" \
+  --evidence-repository "$GITHUB_REPOSITORY" --evidence-revision "$GITHUB_SHA" \
+  --evidence-run-id "$BUILD_RUN" --evidence-sha256 "$APPROVED_SHA256" \
+  --offline --advisories /trusted/advisories.json -o "$RUNNER_TEMP/review-report"
+```
+
+Use a fresh output directory outside the project. Without `-o`, approved
+scans use a new temporary directory. Explicit target overrides must agree
+with the sealed target. A malformed receipt or mismatched approval stops
+the CLI with code 2 before scanning. Input changes detected during analysis
+fail the scan with code 4. Check `evidence_provenance.status` in
+`summary.json` for `verified`. A verified input can still yield unknown
+call or test evidence. Keep builds immutable during review.
+
 #### Generate a read-only GitHub job
 
 ```bash
@@ -641,11 +714,13 @@ manual and scheduled review jobs require the default branch.
    Verify its workflow, commit, dependency versions, target platform and
    reviewed inputs before approval. Anyone with access to that artifact
    may see its sources and test data. Never use a PR-provided artifact.
-2. Set repository variables `DEPREACH_EVIDENCE_RUN_ID` and
-   `DEPREACH_EVIDENCE_ARTIFACT_ID` to the approved numeric IDs. Refresh
-   both after rebuilding or expiration. IDs select an upload. They cannot
-   prove that the build matches the current revision. Setup does not
-   generate an upload, change repository settings or choose a latest run.
+2. [Seal the review](#seal-a-review-artifact). Set repository variables
+   `DEPREACH_EVIDENCE_RUN_ID` and `DEPREACH_EVIDENCE_ARTIFACT_ID` to the
+   approved numeric IDs and `DEPREACH_EVIDENCE_SHA256` to the approved
+   digest of `provenance.json`. Refresh all three after rebuilding or
+   expiration. The generated job obtains the repository and current commit
+   from GitHub. Regenerate older workflows in a clean location and compare
+   the YAML before replacing them. Setup never changes repository settings.
 3. Use relative coverage.py paths. For V8 collect the test under
    `$RUNNER_TEMP/depreach-reviewed/installed` on a runner with the **same
    absolute path** as the consumer. GitHub restores the artifact to

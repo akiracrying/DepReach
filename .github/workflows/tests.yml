@@ -647,10 +647,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      capture: ${{ steps.save-capture.outputs.artifact-id }}
+      digest: ${{ steps.seal.outputs.digest }}
+      findings: ${{ steps.seal.outputs.findings }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          path: .cache/depreach
+          # Keep the tool outside the synthetic application's Node source capture.
+          path: .cache/venv/depreach
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -660,20 +665,24 @@ jobs:
           node-version: '24.22.3'
           package-manager-cache: false
       - name: Collect V8 counters from a synthetic module outside the checkout
-        working-directory: .cache/depreach
+        working-directory: .cache/venv/depreach
         run: |
           python -m pip install '.[dev,node]'
           export DEPREACH_COVERAGE_NODE_BINARY="$(command -v node)"
           python -m tests.evidence_example prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/depreach-reviewed"
       - id: reviewed
-        uses: ./.cache/depreach
+        uses: ./.cache/venv/depreach
         with:
           reviewed-evidence: ${{ runner.temp }}/depreach-reviewed/bundle.json
           advisories: ${{ runner.temp }}/depreach-reviewed/advisories.json
+          target-os: linux
+          target-cpu: x64
+          libc: glibc
+          node-version: '24.22.3'
           ai-mode: preview
           ai-scope: reachability
       - name: Check the recorded count, retained finding and report privacy
-        working-directory: .cache/depreach
+        working-directory: .cache/venv/depreach
         env:
           REPORT: ${{ steps.reviewed.outputs.report-path }}
           STATUS: ${{ steps.reviewed.outputs.exit-code }}
@@ -685,38 +694,30 @@ jobs:
       - name: Prepare conventional inputs without a descriptor
         run: |
           python -I - <<'PY'
-          import json, os, shutil
+          import json, os
           from pathlib import Path
           review = Path(os.environ["RUNNER_TEMP"]) / "depreach-reviewed"
-          previous = json.loads((review / "bundle.json").read_bytes())
-          shutil.copyfile(review / previous["coverage"]["report"], review / "coverage.json")
-          review.rename(review.with_name("capture"))
+          original = review.rename(review.with_name("capture"))
+          review.mkdir()
+          previous = json.loads((original / "bundle.json").read_bytes())
+          (original / previous["coverage"]["report"]).rename(review / "coverage.json")
+          for name in ("reviewed.json", "archives", "installed"):
+              (original / name).rename(review / name)
           PY
-      - id: save-capture
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: synthetic-evidence-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/capture/reviewed.json
-            ${{ runner.temp }}/capture/archives
-            ${{ runner.temp }}/capture/coverage.json
-            ${{ runner.temp }}/capture/installed
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          artifact-ids: ${{ steps.save-capture.outputs.artifact-id }}
-          merge-multiple: 'true'
-          path: ${{ runner.temp }}/depreach-reviewed
       - id: inferred
-        uses: ./.cache/depreach
+        uses: ./.cache/venv/depreach
         with:
           reachability-dir: ${{ runner.temp }}/depreach-reviewed
           advisories: ${{ runner.temp }}/capture/advisories.json
+          target-os: linux
+          target-cpu: x64
+          libc: glibc
+          node-version: '24.22.3'
           ai-mode: preview
           ai-scope: reachability
       - name: Compare inferred and declared entry points against real V8 counts
-        working-directory: .cache/depreach
+        id: seal
+        working-directory: .cache/venv/depreach
         env:
           REPORT: ${{ steps.inferred.outputs.report-path }}
           BASELINE: ${{ steps.reviewed.outputs.report-path }}
@@ -726,6 +727,105 @@ jobs:
           python -m tests.evidence_example check "$REPORT" --with-preview
           cmp "$REPORT/findings.json" "$BASELINE/findings.json"
           grep -q 'Automatic entry point discovery' "$REPORT/index.html"
+          python -I -m depreach evidence seal "$GITHUB_WORKSPACE" \
+            --reachability-dir "$RUNNER_TEMP/depreach-reviewed" \
+            --repository "$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --target-os linux --target-cpu x64 --libc glibc --node-version 24.22.3
+          echo "digest=$(sha256sum "$RUNNER_TEMP/depreach-reviewed/provenance.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "findings=$(sha256sum "$BASELINE/findings.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: save-capture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/depreach-reviewed
+          if-no-files-found: error
+          retention-days: 1
+
+  evidence_restore:
+    if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))
+    needs: evidence_smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CAPTURE: ${{ needs.evidence_smoke.outputs.capture }}
+      DIGEST: ${{ needs.evidence_smoke.outputs.digest }}
+      FINDINGS: ${{ needs.evidence_smoke.outputs.findings }}
+    steps:
+      - name: Require an exact upload and independent digests
+        run: |
+          [[ "$CAPTURE" =~ ^[1-9][0-9]{0,15}$ ]]
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ && "$FINDINGS" =~ ^[a-f0-9]{64}$ ]]
+          test ! -e "$RUNNER_TEMP/depreach-reviewed"
+          test ! -L "$RUNNER_TEMP/depreach-reviewed"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: .cache/venv/depreach
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Recreate the authored application and advisory snapshot independently
+        working-directory: .cache/venv/depreach
+        run: |
+          python -m pip install '.[dev,node]'
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from tests.test_node_coverage_smoke import _project
+          _project(Path(os.environ["GITHUB_WORKSPACE"]), Path(os.environ["RUNNER_TEMP"]) / "fixture")
+          PY
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.evidence_smoke.outputs.capture }}
+          merge-multiple: 'true'
+          path: ${{ runner.temp }}/depreach-reviewed
+      - name: Reject a different revision before producing a report
+        run: |
+          stale=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          if [[ "$stale" == "$GITHUB_SHA" ]]; then stale=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; fi
+          status=0
+          python -I -m depreach ci "$GITHUB_WORKSPACE" --offline --advisories "$RUNNER_TEMP/fixture/advisories.json" \
+            --reachability-dir "$RUNNER_TEMP/depreach-reviewed" --evidence-sha256 "$DIGEST" \
+            --evidence-repository "$GITHUB_REPOSITORY" --evidence-revision "$stale" --evidence-run-id "$GITHUB_RUN_ID" \
+            --target-os linux --target-cpu x64 --libc glibc --node-version 24.22.3 \
+            -o "$RUNNER_TEMP/stale" 2> "$RUNNER_TEMP/rejection.log" || status=$?
+          test "$status" = 2
+          grep -Fq evidence_identity_mismatch "$RUNNER_TEMP/rejection.log"
+          test ! -e "$RUNNER_TEMP/stale"
+      - id: restored
+        uses: ./.cache/venv/depreach
+        with:
+          reachability-dir: ${{ runner.temp }}/depreach-reviewed
+          evidence-sha256: ${{ needs.evidence_smoke.outputs.digest }}
+          evidence-run-id: ${{ github.run_id }}
+          advisories: ${{ runner.temp }}/fixture/advisories.json
+          target-os: linux
+          target-cpu: x64
+          libc: glibc
+          node-version: '24.22.3'
+          ai-mode: preview
+          ai-scope: reachability
+      - name: Verify the build identity and original V8 observations on a fresh runner
+        working-directory: .cache/venv/depreach
+        env:
+          REPORT: ${{ steps.restored.outputs.report-path }}
+          STATUS: ${{ steps.restored.outputs.exit-code }}
+          AI: ${{ steps.restored.outputs.ai-status }}
+        run: |
+          test "$STATUS" = 0
+          test "$AI" = preview
+          python -m tests.evidence_example check "$REPORT" --with-preview
+          echo "$FINDINGS  $REPORT/findings.json" | sha256sum --strict -c -
+          python -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ["REPORT"])
+          identity = json.loads((report / "summary.json").read_bytes())["evidence_provenance"]
+          assert identity["status"] == "verified"
+          assert identity["manifest_sha256"] == os.environ["DIGEST"]
+          assert identity["revision"] == os.environ["GITHUB_SHA"]
+          PY
 
   watch_smoke:
     if: github.event_name == 'push' && (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-'))

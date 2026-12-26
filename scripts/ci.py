@@ -127,6 +127,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             test_evidence = correlate(rows, data, args.reviewed_catalog, args.v8, args.npm_coverage_root)
     if inventory["provider"] == "pinned_requirements" and args.python_reviewed_targets:
         review = args.python_review.attach(path, inventory, bom, data, rows)
+    if getattr(args, "approved_evidence", None):
+        from scripts.review_files import check_stable
+        check_stable(args.review_input_identities)
     if provider.info.get("update") == "failed":
         gaps.append("database_refresh_failed")
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
@@ -361,6 +364,8 @@ def _markdown(report):
                 lines += ["", f"{label} · **{status}**"]
     if report.get("project_directory"):
         lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]
+    if report.get("evidence_provenance"):
+        lines += ["", "Approved evidence · **verified** · Build identity and input hashes match the approval."]
     if report.get("autofix_profile"):
         lines += ["", f"Automatic checker profile · {report['autofix_profile']}"]
     if supply := report.get("supply_chain"):
@@ -595,6 +600,17 @@ def _run(args, root, output):
             if args.paired_update:
                 releases[args.paired_update.ecosystem] = args.paired_update.releases
             rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
+            if getattr(args, "approved_evidence", None):
+                from scripts.review_provenance import confirm
+                stage = "evidence_provenance"
+                try:
+                    verified = confirm(args, root, output)
+                except (ValueError, OSError, RuntimeError):
+                    rows.clear()
+                    report["projects"].clear()
+                    raise
+                if not report["errors"]:
+                    report["evidence_provenance"] = verified
             if args.paired_update:
                 proposals.extend(args.paired_update.proposals)
         if args.scan_directory:
@@ -884,24 +900,36 @@ def _scope_root(parser, args):
 
 def _configure_evidence(parser, args):
     from scripts.evidence_bundle import load, load_directory
+    from scripts.review_provenance import configure, InvalidReceipt
 
     allowed = {
         "root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
         "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
         "python_version", "target_os", "target_cpu", "node_version", "libc", "reviewed_evidence", "reachability_dir",
+        "evidence_repository", "evidence_revision", "evidence_run_id", "evidence_sha256",
     }
     if (len(args.reviewed_evidence or []) + len(args.reachability_dir or []) != 1
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
         parser.error("Choose one --reviewed-evidence or --reachability-dir in a dedicated read-only scan of one revision")
     if args.output is None:
-        args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
+        if args.evidence_sha256:
+            from tempfile import gettempdir
+            # Node can resolve JSON from previous in-tree reports on a later scan.
+            args.output = Path(gettempdir()) / ("depreach-" + uuid.uuid4().hex)
+        else:
+            args.output = Path.cwd() / ".depreach-ci" / uuid.uuid4().hex
     try:
+        if args.evidence_sha256 and args.output.absolute().resolve().is_relative_to(args.root.absolute().resolve()):
+            parser.error("Choose a fresh report directory outside the project for approved evidence")
         if args.reachability_dir:
             args.reachability_dir = args.reachability_dir[0]
             fields = load_directory(args.reachability_dir, args.root.absolute(), args.output.absolute())
+            configure(args, fields)
         else:
             args.reviewed_evidence = args.reviewed_evidence[0]
             fields = load(args.reviewed_evidence, args.root.absolute(), args.output.absolute())
+    except InvalidReceipt as exc:
+        parser.error(f"Cannot verify approved evidence ({exc}). Check the selected build and approved digest.")
     except ValueError as exc:
         if args.reachability_dir:
             parser.error(f"Cannot prepare automatic reachability ({exc}). Check the trusted directory or supply "
@@ -960,6 +988,7 @@ def _validate_scan_directory(parser, args):
 
 
 def main(argv=None):
+    from scripts.review_provenance import add_arguments, validate_arguments
     parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
@@ -1027,6 +1056,7 @@ def main(argv=None):
                         help="External absolute JSON file with reviewed targets, archives and optional test evidence")
     parser.add_argument("--reachability-dir", type=Path, action="append",
                         help="Infer entry points using an external directory with reviewed.json and archives/")
+    add_arguments(parser)
     parser.add_argument("--python-coverage", type=Path, help="External coverage.py JSON report from a trusted test run")
     parser.add_argument("--python-coverage-root", type=Path, help="External installed package tree for the same run")
     parser.add_argument("--python-reviewed-targets", type=Path, help="Trusted, version-specific Python review catalog")
@@ -1048,6 +1078,7 @@ def main(argv=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    validate_arguments(parser, args)
     if args.verify_go:
         from scripts.isolated_tests import GO_IMAGE
         if not (args.go_proxy and args.go_releases) and not args.allow_go:

@@ -1290,6 +1290,12 @@ jobs:
           export DEPREACH_COVERAGE_NODE_BINARY="$(command -v node)"
           test -x "$DEPREACH_COVERAGE_NODE_BINARY"
           python -m pytest tests/test_node_coverage_smoke.py -q -rs
+      - name: Compare TypeScript projections with native Node type stripping
+        if: matrix.node == '24.22.3'
+        run: |
+          export DEPREACH_TYPESCRIPT_NODE_BINARY="$(command -v node)"
+          test -x "$DEPREACH_TYPESCRIPT_NODE_BINARY"
+          python -m pytest tests/test_typescript_native.py tests/test_ci_typescript.py -q -rs
       - name: Check test discovery and suite comparison on the pinned Node runtime
         if: matrix.node == '24.22.3'
         run: python -m pytest tests/test_check_node.py -q -rs

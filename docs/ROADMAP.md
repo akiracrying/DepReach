@@ -45,7 +45,7 @@ The CI summary retains `depreach.ci` schema version 1. Automatic discovery adds 
 
 Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The latter two have `is_reachable: null`. A bounded negative result covers only the modeled scope. A CI inventory finding can retain `unsupported` while `reviewed_static_evidence` records a witness and `test_evidence` records a test observation.
 
-[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. The new entry selection covers a narrower set of layouts. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go call review](GO_CALLS.md) connects a selected main to reviewed functions and concrete methods. [JVM review](JVM_CALLS.md) checks exact overloads on a selected Maven classpath. [Managed IL review](DOTNET_CALLS.md) binds a path to one NuGet target and its runtime assets.
+[Python](PYTHON_REACHABILITY.md) and [JavaScript](NPM.md) have reusable source readers, target mapping and call analysis. For [first-party TypeScript](NPM.md#typescript-entries-under-node-24), a Node 24 profile follows supported calls into reviewed npm functions. Full TypeScript compilation, framework dispatch and dynamic calls remain limited. [Go call review](GO_CALLS.md) connects a selected main to reviewed functions and concrete methods. [JVM review](JVM_CALLS.md) checks exact overloads on a selected Maven classpath. [Managed IL review](DOTNET_CALLS.md) binds a path to one NuGet target and its runtime assets.
 
 ## Delivery sequence after this sprint
 
@@ -59,7 +59,7 @@ Keep `reachable`, `no_path_found`, `unknown` and `unsupported` distinct. The lat
 
 The [adapter queue](BACKLOG.md#next-language-adapters) includes a [selected Cargo graph](CARGO_BUILD.md) and [reviewed Rust calls](RUST_CALLS.md), followed by [PHP static calls](PHP_CALLS.md) and [Ruby singleton methods](RUBY_CALLS.md). The [JVM checks](JVM_CALLS.md#kotlin-and-scala) also cover Kotlin and Scala bytecode. The [Dart build export](PUB_BUILD.md) supplies main and development paths. The [SwiftPM graph](SWIFT_BUILD.md) binds package edges to observed checkout revisions. [Hex locks](HEX_LOCK.md) preserve required package parents. [Conan graphs](CONAN_BUILD.md) separate host and build packages for C and C++. Keep feature unions separate from compiler configuration. Use synthetic fixtures for engineering checks until approved pilot projects and independent labels are available. Measure each adapter separately.
 
-The [next language work](BACKLOG.md#next-call-analysis-and-ecosystem-work) starts with first-party TypeScript under Node 24. Then connect Gradle selections to JVM call analysis, add compiler-backed Dart and Swift evidence, and extend Erlang and C++ inventory. Each adapter needs a positive example, an unused or mismatched dependency, an uncertainty case and an independent native or export check. Extend optional ranking only after the underlying evidence can be checked locally.
+The [next language work](BACKLOG.md#next-call-analysis-and-ecosystem-work) extends the Node 24 profile to sealed CI inputs. Then connect Gradle selections to JVM call analysis, add compiler-backed Dart and Swift evidence, and extend Erlang and C++ inventory. Each adapter needs a positive example, an unused or mismatched dependency, an uncertainty case and an independent native or export check. Extend optional ranking only after the underlying evidence can be checked locally.
 
 ### Optional AI in shadow mode
 

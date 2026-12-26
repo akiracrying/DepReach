@@ -9,7 +9,7 @@ import importlib.metadata
 import json
 from pathlib import Path, PurePosixPath
 
-from scripts.node_resolution import NodeResolver, ResolutionError
+from scripts.node_resolution import NodeResolver, ResolutionError, TYPESCRIPT_EXTENSIONS
 from scripts.javascript_syntax import EXTENSIONS, parse_javascript
 from scripts.javascript_bindings import JavaScriptBindings
 
@@ -26,13 +26,41 @@ def _in_scope(relative, include_tests):
     return True
 
 
+def _syntax(path, raw, project_types):
+    if project_types:
+        from scripts.typescript_strip import project
+        try:
+            return project(path, raw), None
+        except ValueError:
+            # Keep syntax evidence for a rejected file, but never lower it
+            # as JavaScript or let a caller reach a function through it.
+            return parse_javascript(path, raw), 'typescript_projection_unsupported'
+    return parse_javascript(path, raw), None
+
+
+def _typescript_binding_conflict(bindings):
+    # Tree-sitter accepts some redeclarations and reserved binding names
+    # that the native loader rejects before any calls are made.
+    scopes = {id(s): s for s in bindings.node_scopes.values()}
+    reserved = {'await', 'yield', 'let', 'enum', 'eval', 'arguments', 'implements',
+                'interface', 'package', 'private', 'protected', 'public', 'static'}
+    for scope in scopes.values():
+        for name, declarations in scope.bindings.items():
+            if name in reserved or len(declarations) > 1:
+                return True
+            if (scope.kind == 'function_body' and declarations[0]['kind'] == 'lexical'
+                    and name in scope.parent.bindings):
+                return True
+    return False
+
+
 def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), include_tests=False,
-                       resolve_symbols=False, entry_files=(), capture_entrypoints=None):
+                       resolve_symbols=False, entry_files=(), capture_entrypoints=None, typescript=None):
     if entry_files:
         from scripts.node_entrypoints import validate_entry_files
         entry_files = validate_entry_files(entry_files)
         resolve_symbols = True
-    resolver = NodeResolver(inventory, source_context, conditions=conditions)
+    resolver = NodeResolver(inventory, source_context, conditions=conditions, typescript=typescript)
     destination = Path(output_dir).resolve()
     destination.mkdir(parents=True, exist_ok=False)
     records_path = destination / 'imports.jsonl'
@@ -62,11 +90,25 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
                 if len(modules) >= MAX_MODULES:
                     omitted_modules += 1
                     continue
+                try:
+                    module_format = resolver._file(virtual)['module_format']
+                    format_issue = None
+                except ResolutionError as exc:
+                    module_format, format_issue = 'unsupported', exc.reason
+                suffix = PurePosixPath(relative).suffix.lower()
+                application_ts = typescript and not canonical and suffix in TYPESCRIPT_EXTENSIONS
+                project_types = application_ts and module_format in {'esm', 'commonjs'}
+                if application_ts and not project_types and not format_issue:
+                    format_issue = ('typescript_explicit_package_type_required'
+                                    if relative.endswith('.ts') and not relative.lower().endswith('.d.ts')
+                                    else 'typescript_source_unsupported')
                 key = (root, relative)
                 if key not in parsed:
-                    syntax = parse_javascript(Path(root, relative), template['contents'][relative])
+                    syntax, projection_issue = _syntax(Path(root, relative), template['contents'][relative], project_types)
                     facts = syntax.facts()
                     bindings = JavaScriptBindings(syntax, facts)
+                    if project_types and not projection_issue and _typescript_binding_conflict(bindings):
+                        projection_issue = 'typescript_binding_conflict'
                     references = list(facts['imports'])
                     references.extend({'kind':'esm_reexport','owner':e['owner'],'specifier':e.get('source'),
                         'type_only':e.get('type_only',False), 'line':e['line'], 'column':e['column'],
@@ -83,14 +125,12 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
                     profiles = {profile:bindings.module_profile(profile) for profile in ('commonjs','esm','javascript_auto','unsupported')}
                     del bindings, syntax
                     parsed[key] = {'references':references, 'profiles':profiles, 'parse_complete':facts['parse_complete'],
+                                   'projection_issue':projection_issue,
                                    'issues':facts['issues'], 'runtime_source':facts['runtime_source'],
                                    'source_sha256':facts['source_sha256']}
                 facts = parsed[key]
-                try:
-                    module_format = resolver._file(virtual)['module_format']
-                    format_issue = None
-                except ResolutionError as exc:
-                    module_format, format_issue = 'unsupported', exc.reason
+                if facts['projection_issue']:
+                    module_format, format_issue = 'unsupported', facts['projection_issue']
                 profile_key = module_format if module_format in facts['profiles'] else 'unsupported'
                 profile, profile_reason = facts['profiles'][profile_key]
                 modules.append({'instance':canonical,'relative_file':relative, 'source_sha256':facts['source_sha256'],
@@ -118,8 +158,11 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
                         'kind':kind,'specifier':ref.get('specifier'),'mode':mode,
                         'binding_resolution':binding,'resolution_is_invocation':False,'module_lookup':resolution}
                     if binding_evidence is not None: record['binding_evidence'] = binding_evidence
-                    if PurePosixPath(relative).suffix.lower() in {'.ts','.tsx','.mts','.cts','.jsx'}:
-                        record['runtime_boundary'] = 'compiler_or_typescript_runtime_profile_not_modeled'
+                    if project_types and profile in {'esm', 'commonjs'}:
+                        record['typescript_profile'] = typescript
+                    elif suffix in TYPESCRIPT_EXTENSIONS or suffix == '.jsx':
+                        record['runtime_boundary'] = (format_issue if application_ts and format_issue
+                                                      else 'compiler_or_typescript_runtime_profile_not_modeled')
                     total_records += 1
                     counts[resolution['status']] += 1
                     if resolution.get('reason'): reasons[resolution['reason']] += 1
@@ -136,13 +179,18 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
     engines = ['node_imports.py','node_resolution.py','javascript_syntax.py','javascript_bindings.py','javascript_values.py','node_symbols.py']
     if entry_files:
         engines.append('node_entrypoints.py')
+    if typescript:
+        engines.append('typescript_strip.py')
     for name in engines:
         engine.update(name.encode()+b'\0'+Path(__file__).with_name(name).read_bytes().replace(b'\r\n',b'\n')+b'\0')
     parser_versions = {name:importlib.metadata.version(name) for name in ('tree-sitter','tree-sitter-javascript','tree-sitter-typescript')}
-    fingerprint = hashlib.sha256(json.dumps([inventory.get('input_sha256'),captures,engine.hexdigest(),parser_versions,
-        sorted(resolver.conditions),resolver.target_os,include_tests,resolve_symbols,entry_files,'node-imports-v5'],sort_keys=True).encode()).hexdigest()
+    fingerprint_inputs = [inventory.get('input_sha256'),captures,engine.hexdigest(),parser_versions,
+                          sorted(resolver.conditions),resolver.target_os,include_tests,resolve_symbols,entry_files,'node-imports-v5']
+    if typescript:
+        fingerprint_inputs.append(typescript)
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_inputs,sort_keys=True).encode()).hexdigest()
     complete = not issues and not (counts['unresolved'] or counts['unsupported']) and source_context.get('complete',False) and inventory.get('tree_complete',True)
-    summary = {'schema_version':1,'analyzer_version':'node-imports-v5','profile':'node22_24_default',
+    summary = {'schema_version':1,'analyzer_version':'node-imports-v5','profile':typescript or 'node22_24_default',
         'engine_source_sha256':engine.hexdigest(),'parser_versions':parser_versions,
         'target_os':resolver.target_os,'conditions':sorted(resolver.conditions),'input_sha256':fingerprint,
         'source_captures':captures, 'sources_complete':source_context.get('complete',False),
@@ -164,6 +212,11 @@ def audit_node_imports(inventory, source_context, output_dir, *, conditions=(), 
                   'shadowed_commonjs_candidates':binding_counts['shadowed_commonjs_identifier'],
                   'unverified_commonjs_candidates':binding_counts['unresolved_commonjs_binding'],
                   'omitted_modules':omitted_modules,'omitted_records':omitted_records}}
+    if typescript:
+        summary['typescript_profile'] = typescript
+        summary['typescript_modules'] = sorted(
+            m['relative_file'] for m in modules if not m['instance'] and m['binding_profile'] in {'esm', 'commonjs'}
+            and PurePosixPath(m['relative_file']).suffix in TYPESCRIPT_EXTENSIONS)
     if resolve_symbols:
         from scripts.node_symbols import audit_node_symbols
         symbols = audit_node_symbols(resolver, modules, symbol_templates, destination/'symbols', entry_files=entry_files,

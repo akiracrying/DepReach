@@ -11,7 +11,7 @@ _DOCUMENT = "SPDXRef-DOCUMENT"
 _MAX_PACKAGES = 50_000
 _MAX_RELATIONSHIPS = 100_000
 _MAX_REFS = 128
-_TYPES = {"cargo", "composer", "gem", "golang", "maven", "npm", "nuget", "pypi", "pub", "swift"}
+_TYPES = {"cargo", "composer", "gem", "golang", "hex", "maven", "npm", "nuget", "pypi", "pub", "swift"}
 _PREFIXES = {"golang": "go", "gem": "rubygems", "cargo": "crates.io", "composer": "packagist"}
 
 

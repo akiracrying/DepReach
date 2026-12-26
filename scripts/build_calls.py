@@ -2,6 +2,7 @@
 from collections import deque
 import hashlib
 import json
+import math
 from pathlib import Path
 
 from scripts.ci_data import _unique
@@ -16,6 +17,12 @@ def require(ok):
 
 def _invalid(_):
     raise ValueError("Invalid number")
+
+
+def _finite(value):
+    number = float(value)
+    require(math.isfinite(number))
+    return number
 
 
 class Inputs:
@@ -43,12 +50,12 @@ class Inputs:
         self.states[path] = before
         return raw, hashlib.sha256(raw).hexdigest()
 
-    def document(self, path, limit=16 * 1024 * 1024, *, inventory=False):
+    def document(self, path, limit=16 * 1024 * 1024, *, inventory=False, allow_floats=False):
         raw, digest = self.capture(path, limit, inventory=inventory)
         require(raw.count(b"[") + raw.count(b"{") <= 300_000 and raw.count(b",") <= 1_000_000)
         try:
             data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
-                              parse_float=_invalid, parse_constant=_invalid)
+                              parse_float=_finite if allow_floats else _invalid, parse_constant=_invalid)
         except (RecursionError, OverflowError, ValueError):
             raise ValueError("Invalid reviewed build document") from None
         require(type(data) is dict)

@@ -14,6 +14,19 @@ _LINUX = _JOBS["linux_preview"]
 _DIST = _JOBS["distribution"]
 
 
+def test_offline_preview_uses_and_exercises_every_optional_grammar():
+    from scripts.offline_install import PARSER_EXTRAS
+
+    stage, = (s["run"] for s in _DIST["steps"] if "scripts.offline_bundle" in s.get("run", ""))
+    assert f'"$wheel[{",".join(PARSER_EXTRAS)}]"' in stage
+    assert stage.count("scripts.offline_bundle --all-parsers") == 2
+    smoke = ' -I "$GITHUB_WORKSPACE/tests/check_parser_kit.py"'
+    check, = (s["run"] for s in _DIST["steps"] if s.get("id") == "offline-check")
+    assert '"$DEPREACH_PYTHON"' + smoke in check
+    verify = _LINUX["steps"][-1]["run"]
+    assert '"$scanner"' + smoke in verify and "depreach capabilities --calls" in verify
+
+
 def test_preview_is_explicitly_limited_to_trusted_test_pushes_and_has_no_publish_job():
     gate = _PREVIEW["if"]
     assert _PREVIEW["runs-on"] == "windows-latest" and _PREVIEW["needs"] == "distribution"

@@ -10,14 +10,28 @@ The example uses a POSIX shell and a single verified development wheel in
 
 ```bash
 wheel="$(realpath dist/*.whl)"
-python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node]"
-python -I -m scripts.offline_bundle --node --wheelhouse wheels \
+python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node,php,ruby,rust]"
+python -I -m scripts.offline_bundle --all-parsers --wheelhouse wheels \
   --output portable > receipt.json
 ```
 
 `pip download` is the only step here that needs package index access.
 See the [pip download reference](https://pip.pypa.io/en/stable/cli/pip_download/).
-For an inventory-only environment omit both `[node]` and `--node`.
+Choose the same profile when downloading and bundling wheels.
+
+| Profile | Wheel argument | Builder option | Manifest |
+|---|---|---|---|
+| Base scanner | `"$wheel"` | Omit both flags | 1, `node: false` |
+| JavaScript and TypeScript parsers | `"$wheel[node]"` | `--node` | 1, `node: true` |
+| All optional parsers | `"$wheel[node,php,ruby,rust]"` | `--all-parsers` | 2, ordered `extras` |
+
+Use the matching installer from the same commit for the new manifest.
+The complete kit adds PHP, Ruby and Rust parsing to the Node profile.
+Run `depreach capabilities --calls` for [adapter prerequisites](CAPABILITIES.md).
+The command describes support and limits. It does not check the installed
+grammars. Source archives, reviewed targets, build exports and SDKs are
+separate inputs. A working parser alone cannot establish a call path.
+
 Always start with an empty wheel directory. The builder checks tags, versions,
 active requirements including extras and the complete dependency graph.
 It refuses source archives, duplicate versions, missing packages and
@@ -38,7 +52,7 @@ The same approved wheel bytes and platform produce identical ZIP bytes.
 An existing archive is never overwritten.
 
 ```bash
-python -I -m scripts.offline_bundle --node --wheelhouse wheels \
+python -I -m scripts.offline_bundle --all-parsers --wheelhouse wheels \
   --archive depreach.zip > archive.json
 ```
 

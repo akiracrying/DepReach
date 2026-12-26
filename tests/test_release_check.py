@@ -29,6 +29,7 @@ _REQUIRED_MODULES = (
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
     "shadow_build", "shadow_bytecode", "shadow_source",
+    "shadow_dart", "shadow_swift",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
     "go_scope", "go_osv",
     "build_calls", "go_call_review", "go_capture",

@@ -92,6 +92,8 @@ depreach rank reports/checked --dry-run --limit 12 \
 | [Rust](RUST_CALLS.md) | `rust` | Selected crate, lock edges, compiler features and source identity |
 | [PHP](PHP_CALLS.md) | `php` | Runtime Composer packages, class identities and source revisions |
 | [Ruby](RUBY_CALLS.md) | `ruby` | Selected gem, platform, class and singleton method |
+| [Dart](DART_CALLS.md) | `dart` | Hosted Pub versions, main and development paths, source digests, UTF-16 offsets and call edges |
+| [Swift](SWIFT_CALLS.md) | `swift` | SwiftPM checkout revisions, module ownership, SIL digests, symbols and direct calls |
 
 Use `project_index`, `finding_index` and `witness_index` to find the original
 steps under `<adapter>_call_evidence.witnesses` in the project findings.
@@ -110,6 +112,44 @@ still covers every finding and witness. DepReach checks consistency with
 the saved SBOM and original policy. It cannot authenticate a rewritten
 report or prove that the build actually ran. Verify artifact provenance
 before ranking. No application checkout or model key is needed for preview.
+
+For Dart and Swift, a transitive path can be missing from the plain lock
+and still appear in the approved build. DepReach checks each build path
+against the selected graph, then checks the recorded call steps and the
+target installation. The original lock assessment stays visible. A
+development-only Pub package, a different Swift revision or an indirect
+call without a witness cannot supply a candidate.
+
+### Compare priorities offline
+
+From a development checkout, choose a fresh directory and run
+
+```sh
+python -m tests.rank_matrix --output reports/rank-controls
+```
+
+Read `summary.md` for the comparison table and `summary.json` for the
+individual cases and denominators. Each of 12 profiles has a two-candidate
+example and a fallback. The assigned review task asks for either the short
+or the long path first. A valid order can still prioritize the wrong case.
+
+| Outcome | Expected in the fixed set |
+| --- | ---: |
+| Orders compared | 12 |
+| Baseline first choice matches the assignment | 6 of 12 |
+| Scripted first choice matches the assignment | 6 of 12 |
+| Valid but incorrect first choice | 6 of 12 |
+| Explicit abstentions | 3 |
+| Rejected replies | 3 |
+| Simulated technical errors | 4 |
+| Intentional skips for zero or one candidate | 2 |
+
+These are regression controls. The 24 scenarios supply anonymous synthetic
+candidates and scripted responses to the ranking command. They exercise
+ordering, validation and fallback without a model, keys or network access.
+They cannot estimate model quality. Separate end-to-end tests build reports
+from authored fixtures and check the exact outgoing fields and original CI
+result. A pilot needs independent labels and real reviewer outcomes.
 
 ## Explain an update from a CI run
 

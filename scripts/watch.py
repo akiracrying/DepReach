@@ -135,6 +135,11 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     # of their installation references (other scans can include workspaces).
     node = scoped and project["provider"] in ("npm", "pnpm")
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
+    pub_calls = project["provider"] == "pub" and "dart_calls" in project
+    swift_calls = project["provider"] == "swift" and "swift_calls" in project
+    if pub_calls or swift_calls:
+        _require(type(bom["version"]) is int and bom["version"] == 1
+                 and root == {"type": "application", "bom-ref": _ROOT, "name": "project"})
     bun = project["provider"] == "bun"
     conan = project["provider"] == "conan"
     vcpkg = project["provider"] == "vcpkg"
@@ -246,6 +251,13 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
         if conan or gradle or rebar or vcpkg:
             kept["properties"] = component["properties"]
+        if pub_calls or swift_calls:
+            prop, = component["properties"]
+            key = "scope" if pub_calls else "source"
+            choices = ("main", "dev", "transitive") if pub_calls else ("github.com",)
+            _require(prop.keys() == {"name", "value"} and prop["name"] == "depreach:" + key
+                     and prop["value"] in choices)
+            kept["properties"] = [prop]
         if assets:
             targets[ref], kept["properties"] = _nuget_target(component, pkg)
         if composer and "composer_graph" in project:

@@ -44,8 +44,12 @@ def test_refresh_does_not_transfer_an_application_call_path_to_new_advisories(tm
     row, = read(refresh / "findings.json")
     assert evidence not in row and "pub_build_evidence" not in row and "swift_build_evidence" not in row
     assert row["reachability"]["is_reachable"] is None
+    _, candidates, omitted = shadow_candidates.collect(original, 10)
+    candidate, = candidates
+    assert candidate["features"]["language"] == language
+    assert candidate["features"]["path_status"] == "witnessed" and not omitted
     with pytest.raises(ValueError, match="invalid_reachability_evidence"):
-        shadow_candidates.collect(original, 10)
+        shadow_candidates.collect(refresh, 10)
     assert before == {path: path.read_bytes() for path in original.rglob("*") if path.is_file()}
 
 

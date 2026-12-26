@@ -15,6 +15,54 @@ from tests.test_offline_bundle import _sha, wheels
 from tests.test_wheelhouse import _wheel
 
 
+def _parsers(directory, *, omit=None):
+    headers = []
+    for extra, grammars in (("node", ("javascript", "typescript")), ("php", ("php",)),
+                            ("ruby", ("ruby",)), ("rust", ("rust",))):
+        headers.append(f"Provides-Extra: {extra}")
+        for grammar in grammars:
+            if grammar != omit:
+                _wheel(directory, f"tree-sitter-{grammar}", dependencies=("tree-sitter",))
+                headers.append(f'Requires-Dist: tree-sitter-{grammar}; extra == "{extra}"')
+    _wheel(directory, "tree-sitter")
+    artifacts.wheel(directory, metadata=artifacts.METADATA.rstrip() + b"\n" + "\n".join(headers).encode() + b"\n\n",
+                    extra={"scripts/offline_install.py": Path(install.__file__).read_bytes()})
+
+
+def test_all_parsers_have_one_canonical_profile_for_directory_and_archive(wheels, tmp_path, capsys):
+    _parsers(wheels)
+    directory, archive = tmp_path / "all", tmp_path / "all.zip"
+    args = ["--wheelhouse", str(wheels), "--all-parsers"]
+    assert bundle.main([*args, "--output", str(directory)]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert expected["wheels"] == 7 and "node" not in expected
+    doc = json.loads((directory / "manifest.json").read_bytes())
+    assert doc["schema_version"] == 2 and "node" not in doc
+    assert doc["extras"] == expected["extras"] == ["node", "php", "ruby", "rust"]
+    assert bundle.main([*args, "--archive", str(archive)]) == 0
+    assert json.loads(capsys.readouterr().out) == {**expected, "archive_sha256": _sha(archive)}
+    assert install.main(["--archive", str(archive), "--sha256", _sha(archive), "--check"]) == 0
+
+
+def test_incomplete_grammar_metadata_cannot_claim_all_parsers(wheels, tmp_path):
+    _parsers(wheels, omit="typescript")
+    target = tmp_path / "incomplete"
+    with pytest.raises(ValueError, match="missing_parser_wheel"):
+        bundle.build(wheels, target, all_parsers=True)
+    assert not target.exists()
+
+
+def test_conflicting_parser_options_rejected_before_output(wheels, tmp_path):
+    target = tmp_path / "unused" / "kit.zip"
+    with pytest.raises(SystemExit) as exc:
+        bundle.main(["--wheelhouse", str(wheels), "--archive", str(target), "--node", "--all-parsers"])
+    assert exc.value.code == 2
+    for invalid in ({"node": True, "all_parsers": True}, {"all_parsers": 1}, {"all_parsers": None}):
+        with pytest.raises(ValueError, match="invalid_destination_or_profile"):
+            bundle.build_archive(wheels, target, **invalid)
+    assert not target.parent.exists()
+
+
 @pytest.mark.parametrize("node", [False, True])
 def test_stable_exact_zip_roundtrips_with_the_standalone_reader(wheels, tmp_path, capsys, node):
     if node:

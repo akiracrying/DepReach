@@ -531,7 +531,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
 | `pubspec.lock` | Dart and Flutter [hosted packages](https://raw.githubusercontent.com/dart-lang/pub/master/lib/src/source/hosted.dart) on pub.dev and its legacy host. Direct main and dev pins link to the root. Use an [approved Dart graph](PUB_BUILD.md) for transitive parents and separate main and dev paths |
-| `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps |
+| `Package.resolved` | [SwiftPM formats 1–3](https://raw.githubusercontent.com/swiftlang/swift-package-manager/main/Sources/PackageGraph/ResolvedPackagesStore.swift) with exact release pins from GitHub HTTPS repositories. Branches without a release, other sources and missing parent edges leave gaps. Add [SwiftPM selection evidence](SWIFT_BUILD.md) to trace pinned packages |
 | `packages.lock.json`, `gradle.lockfile` | NuGet and Maven package identities where recorded. A single NuGet v1 lock can opt into [offline patch updates](AUTOFIX.md#nuget-patch-updates-for-net-8) |
 | `maven-deps.json` | [Maven dependency tree](#maven-and-nuget-build-exports) with one path per recorded occurrence |
 | `project.assets.json` | [NuGet restore graph](#maven-and-nuget-build-exports) with separate targets for each framework and runtime |

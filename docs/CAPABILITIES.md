@@ -31,7 +31,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | msbuild | [NuGet project references](CI.md) · `*.csproj`, `*.fsproj`, `*.vbproj` | Unconditional direct PackageReference entries with exact bracketed versions | Unavailable | Unavailable |
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
 | pub | [Dart and Flutter](PUB_BUILD.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Unavailable | Unavailable |
-| swift | [Swift Package Manager](CI.md) · `Package.resolved` | Formats 1 to 3 with exact GitHub HTTPS release pins | Unavailable | Unavailable |
+| swift | [Swift Package Manager](SWIFT_BUILD.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Unavailable | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
 | cyclonedx | [CycloneDX](CI.md) · `cyclonedx.json`, `*.cdx.json`, `*.cyclonedx.json` | Versioned package URLs and recorded dependency references | Unavailable | Unavailable |
 | sbom | [SBOM format detection](CI.md) · `sbom.json`, `*.sbom.json`, `bom.json` | SPDX or CycloneDX paths according to the document format | Unavailable | Unavailable |
@@ -196,9 +196,9 @@ A lock alone lacks transitive parents. Local, Git and SDK nodes are opaque.
 
 ### swift
 
-Static input only
+Optional --swift-deps and --swift-build with observed checkout revisions
 
-No parent edges. Branch-only pins and other hosts remain unresolved.
+A lock alone lacks parents. Branch-only pins and other hosts remain unresolved.
 
 ### spdx
 

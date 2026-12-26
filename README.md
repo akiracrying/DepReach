@@ -89,6 +89,8 @@ selection and compares passing test suites in two offline containers.
 For JVM and .NET projects, keep [Maven and NuGet exports](docs/CI.md#maven-and-nuget-build-exports)
 from a trusted build in the scan directory. Follow the dependency path to
 the affected version and see its Maven scope or .NET target.
+For Gradle, [trace the selected runtime classpath](docs/GRADLE_BUILD.md)
+and distinguish transitive version changes from test-only dependencies.
 With a selected classpath, [trace Java, Kotlin and Scala bytecode](docs/JVM_CALLS.md)
 to a reviewed method descriptor. Inspect synthetic methods, bridges and
 default argument helpers alongside overloads and unresolved dispatch.

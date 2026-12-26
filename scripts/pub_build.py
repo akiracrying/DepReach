@@ -20,7 +20,7 @@ class Selection:
     def __init__(self, path, deps, approval, output):
         self.override = path.with_name("pubspec_overrides.yaml")
         self.inputs = Inputs(path.parent, output)
-        self._confirm()
+        self.confirm()
         raw, self.digest = self.inputs.capture(path, inventory=True)
         project, manifest_digest = self.inputs.capture(path.with_name("pubspec.yaml"), 1 << 20, inventory=True)
         self.deps, deps_digest = self.inputs.document(deps)
@@ -31,9 +31,9 @@ class Selection:
         self.build = dict(build, build_sha256=receipt_digest)
         self.lock = pub_lock._parse(raw.decode("utf-8-sig"))
         self.manifest = _manifest(project)
-        self._confirm()
+        self.confirm()
 
-    def _confirm(self):
+    def confirm(self):
         try:
             self.override.lstat()
         except FileNotFoundError:
@@ -44,7 +44,7 @@ class Selection:
     def bind(self, bom, inventory):
         require(inventory["provider"] == "pub" and inventory["input_sha256"] == self.digest)
         self.build.update(pub_graph.select(self.lock, self.manifest, self.deps, bom))
-        self._confirm()
+        self.confirm()
 
     def attach(self, rows):
         packages = {p["ref"]: p for p in self.build["packages"]}
@@ -66,5 +66,5 @@ class Selection:
                 paths.append({"scope": scope, "steps": steps[::-1]})
             require(paths)
             row["pub_build_evidence"] = {"status": "selected", "component_ref": ref, "paths": paths}
-        self._confirm()
+        self.confirm()
         return self.build

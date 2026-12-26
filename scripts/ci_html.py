@@ -351,6 +351,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if counts := project.get("renv_counts"):
+            roots = project.get("renv_build", {}).get("roots", [])
+            parts.append(f'<p>R · renv · {_text(counts["public"])} of {_text(counts["packages"])} records '
+                         f'attributed to CRAN · {_text(counts["edges"])} required links · '
+                         f'{_text(counts["missing_edges"])} missing links · {_text(counts["optional"])} optional</p>')
+            if roots:
+                parts.append(f'<p>{len(roots)} approved roots. Installed files and runtime use remain unverified.</p>')
+            else:
+                parts.append('<p>Direct dependencies are unknown. Use <code>--renv-build</code> to approve roots.</p>')
         if counts := project.get("rebar_counts"):
             parts.append(f'<p>Rebar3 · {counts["pins"]} pins · {counts["packages"]} package entries · '
                          f'{counts["other"]} other sources · {counts["direct"]} level-zero pins</p>')
@@ -850,7 +859,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             listing = ", ".join(_text(item["purl"], 400) for item in parents)
             if omitted := path.get("omitted_locked_parents"):
                 listing += f' and {_text(omitted)} more'
-            context = f'<strong>Recorded parents in mix.lock</strong><br>{listing}<br>'
+            lock = "renv.lock" if row["purl"].startswith("pkg:cran/") else "mix.lock"
+            context = f'<strong>Recorded parents in {lock}</strong><br>{listing}<br>'
         if matched:
             context = '<strong>Matched OSV package</strong><br>'
         elif target := path.get("target"):

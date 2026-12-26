@@ -351,6 +351,12 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if calls := project.get("go_calls"):
+            build = calls["build"]
+            parts.append(f'<p>Go static calls · {_tag(calls["status"])} · {_text(build["go_version"])} · '
+                         f'{_text(build["goos"])}/{_text(build["goarch"])} · CGO off · '
+                         f'Tags {_text(", ".join(build["tags"]) or "none")} · '
+                         f'{_text(calls["visited"])} of {_text(calls["functions"])} functions visited</p>')
         if evidence := project.get("test_evidence"):
             counts = evidence["counts"]
             node = evidence["scope"] == "node_v8_function_ranges"
@@ -491,7 +497,7 @@ def _test_evidence(data):
             ' This does not establish a production call path or the advisory conditions.</p>')
 
 
-def _go_scope(data, matches):
+def _go_scope(data, matches, *, reviewed=False):
     status = data["status"]
     message = {
         "imported": "A root import chain includes a package listed by OSV.",
@@ -513,9 +519,36 @@ def _go_scope(data, matches):
         parts.append(f'<p>OSV packages for this version · {names}{more}</p>')
     if data["reasons"]:
         parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
-    parts.append('<p class="sub">Calls and platform conditions were not assessed. '
-                 'Runtime reachability remains unknown. The finding stays open.</p>')
+    if reviewed:
+        parts.append('<p class="sub">This comparison covers package imports. '
+                     'The separate call review uses the approved build and target catalog.</p>')
+    else:
+        parts.append('<p class="sub">Calls and platform conditions were not assessed. '
+                     'Runtime reachability remains unknown. The finding stays open.</p>')
     return " ".join(parts)
+
+
+def _go_calls(data):
+    message = {
+        "reachable": "A static path connects main to a reviewed function in this build.",
+        "no_path_found": "No path from main to a reviewed target was found within the selected call model.",
+        "unknown": "The selected call model could not resolve every relevant call.",
+        "unsupported": "No reviewed target matches this package version and advisory.",
+    }[data["status"]]
+    parts = ['<div class="label">Go static call review</div>', _tag(data["status"]), f'<p>{message}</p>']
+    for witness in data["witnesses"]:
+        parts.append(f'<details class="reviewed-static"><summary>{_text(witness["advisory"])} · '
+                     f'{_text(witness["component_ref"])}</summary><ol>')
+        for node in witness["steps"]:
+            site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
+            parts.append(f'<li><code>{_text(node["package"])}.{_text(node["symbol"])}</code> · '
+                         f'Defined at line {_text(node["line"])}{site}</li>')
+        parts.append('</ol></details>')
+    if data["reasons"]:
+        parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')
+    parts.append('<p class="sub">This review starts at main and excludes initialization. '
+                 'Runtime conditions remain unverified. The finding stays open.</p>')
+    return "".join(parts)
 
 
 def _finding(row, risk, proposal, applied, *, recheck=False):
@@ -537,13 +570,15 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
     paths = row.get("installation_paths", row.get("dependency_paths", []))
     matches = set()
     if is_go_list:
+        if calls := row.get("go_call_evidence"):
+            body.append(_go_calls(calls))
         body.append('<div class="label">Go package imports</div>')
         if imports := row.get("go_package_evidence"):
             matches = set(imports["imported_refs"])
-            body.append(_go_scope(imports, matches))
+            body.append(_go_scope(imports, matches, reviewed=bool(calls)))
             if matches:
                 paths = sorted(paths, key=lambda path: path["component_ref"] not in matches)
-        else:
+        elif not calls:
             body.append('<p>These imports lead to a module version listed in an advisory. '
                         'Calls to affected functions were not assessed.</p>')
     else:

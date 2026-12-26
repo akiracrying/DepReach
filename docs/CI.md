@@ -975,6 +975,11 @@ execution or safety. The finding, policy and open risk stay at module
 level. Without import metadata there is no package comparison. A
 `go.mod` declaration alone cannot provide this evidence.
 
+For a selected executable, the development CLI supports an additional
+[typed Go call review](GO_CALLS.md). Supply `--go-calls` and
+`--go-reviewed-targets` together in a read-only scan of a single export.
+Only that separate review can report a path from main to an approved Go function.
+
 On a recheck, `watch` reconstructs the paths from the saved SBOM and uses
 the current bulletin. Refresh the original export when the build changes.
 

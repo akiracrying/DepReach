@@ -30,6 +30,7 @@ _REQUIRED_MODULES = (
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
     "go_scope", "go_osv",
+    "build_calls", "go_call_review", "go_capture",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",
@@ -48,6 +49,7 @@ FILES = {
     "scripts/vulnerability_models.json": b"[]",
     "scripts/check_node.cjs": b"// synthetic", "scripts/check_pnpm.cjs": b"// synthetic",
     "scripts/check_go.go": b"package main\n",
+    "scripts/go_calls.go": b"package main\n",
     "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
 }
 ARGS = ["--tag", TAG, "--sha", SHA, "--main-sha", SHA]
@@ -209,7 +211,7 @@ def test_required_runtime_covers_unconditional_local_imports():
     assert not local - required
 
 
-@pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES] + ["check_go.go"])
+@pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES] + ["check_go.go", "go_calls.go"])
 def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, filename):
     monkeypatch.delitem(FILES, f"scripts/{filename}")
     wheel(tmp_path)

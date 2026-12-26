@@ -938,6 +938,8 @@ extra to parse the approved definitions without loading the gems.
 
 The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)
 with `--jvm-jars` and `--jvm-reviewed-targets` for one Maven export.
+For [Gradle runtime calls](JVM_CALLS.md#use-a-gradle-runtime-classpath), add both
+Gradle flags and approve the ordered classpath with a schema 2 JVM review.
 For Java, Kotlin and Scala use the compiled main and target descriptors.
 The [compiler examples](JVM_CALLS.md#kotlin-and-scala) explain forwarders,
 synthetic bridges and the limits of default argument analysis.

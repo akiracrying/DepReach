@@ -42,7 +42,7 @@ or native compiler. The native comparison steps are separate.
 
 ## Authored baseline
 
-The initial local run used CPython 3.11 on Windows. The table counts one
+The local run used CPython 3.11 on Windows. The table counts one
 expectation per input class and adapter. Each row has a positive path, a
 negative input, an uncertain case and an excluded case.
 
@@ -51,12 +51,13 @@ negative input, an uncertain case and an excluded case.
 | Python | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | npm | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | Go | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| JVM | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| JVM with Maven | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| JVM with Gradle | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | .NET | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Rust | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | PHP | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Ruby | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **32** | **14** | **10** | **8** | **0** | **0** | **0** |
+| **Total** | **36** | **16** | **11** | **9** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -72,7 +73,9 @@ negative input, an uncertain case and an excluded case.
   policy, provenance or an export.
 
 These are selected regression controls. They cannot estimate production
-precision, recall or runtime coverage. The JVM controls use synthetic
-decoded classes. Independent native checks compare real compiler output
+precision, recall or runtime coverage. The Maven controls use synthetic
+decoded classes. The Gradle controls use authored class files and an
+approved runtime selection with a second copy in tests.
+Independent native checks compare real compiler output
 or interpreter traces on authored fixtures. See the [roadmap](ROADMAP.md)
 for independent application labels and release criteria.

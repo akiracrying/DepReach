@@ -1,9 +1,12 @@
-# Review JVM bytecode calls from a Maven build
+# Review JVM bytecode calls from Maven or Gradle
 
 Use the development CLI to check whether a static call chain from a
 selected JVM main reaches a reviewed overload in an affected JAR.
 The scanner reads class files in memory. It never loads a class, launches
 Java or resolves dependencies.
+
+Use the Maven procedure below for a dependency tree export. For
+`gradle.lockfile`, use [the Gradle procedure](#use-a-gradle-runtime-classpath).
 
 ## Collect trusted inputs
 
@@ -65,7 +68,49 @@ overload even if it has the same method name.
 }
 ```
 
-## Run the review
+## Use a Gradle runtime classpath
+
+Start with a [protected runtimeClasspath export and build receipt](GRADLE_BUILD.md).
+Stage the application JAR and exact selected dependency JARs outside the
+project. Use the same entry, target and classpath fields as in the catalog
+above. Change the following top-level fields for the Gradle catalog.
+
+| Field | Value |
+| --- | --- |
+| `schema_version` | Integer `2` |
+| `input_sha256` | SHA-256 of the original `gradle.lockfile` |
+| `gradle_build_sha256` | SHA-256 of the approved `build.json` bytes |
+| `classpath` | One entry per selected dependency in the order of `graph.json` artifacts, with the exact selected Maven PURL, staged filename and JAR SHA-256 |
+
+Use lowercase hexadecimal digests. The entry JAR stays separate from
+`classpath`. Approve its bytes independently, along with the exact
+application revision, Java target and method mapping.
+
+```bash
+depreach ci source --offline --advisories approved/osv.json \
+  --gradle-graph approved/graph.json --gradle-build approved/build.json \
+  --jvm-jars jars --jvm-reviewed-targets approved/gradle-jvm.json \
+  --fail-on high -o reports/gradle-jvm
+```
+
+The scanner rejects missing, additional, reordered or changed classpath
+entries and incomplete runtime selections, even if the snapshot has no
+matching advisory. A schema 1 Maven review cannot authorize a Gradle scan.
+Use the two Gradle flags alone to inspect incomplete package evidence.
+
+For a matched method, follow `jvm_call_evidence.witnesses[].component_ref`
+to the corresponding `gradle_build_evidence.instances[]` entry. A test
+copy with the same PURL can have a different reference. A different
+version used only in tests remains in the advisory gate. The static review
+does not establish the absence of calls in that test configuration.
+
+`projects[0].jvm_calls` records the scope `gradle_main_static_v1`, the
+approved build digest and separate hashes of the ordered classpath and
+saved JVM findings. [Offline ranking](AI_REVIEW.md#rank-build-witnesses)
+rechecks the recorded paths and hashes. The trusted build and original
+inputs remain necessary to independently verify the analysis.
+
+## Run the Maven review
 
 ```bash
 depreach ci inventory --offline --advisories approved/osv.json \

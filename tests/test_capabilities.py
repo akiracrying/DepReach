@@ -48,7 +48,7 @@ def test_plain_output_distinguishes_selected_builds_from_repair_inputs(capsys):
     assert "depreach[ruby]" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("argv", [["gradle", "--calls"], ["absent"], ["--format", "xml"]])
+@pytest.mark.parametrize("argv", [["yarn", "--calls"], ["absent"], ["--format", "xml"]])
 def test_bad_filter_does_not_emit_a_successful_empty_report(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         capabilities.main(argv)

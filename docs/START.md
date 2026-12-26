@@ -139,7 +139,7 @@ depreach init . --reachability --ai-preview --ai-scope reachability
 
 The scanner picks one entry point and reads an approved artifact containing
 reviewed targets and package archives. Optional test coverage must match
-the selected installation. [Prepare the artifact and select its IDs](CI.md#discover-a-call-entry-point)
+the selected installation. [Seal the artifact and approve its digest and IDs](CI.md#seal-a-review-artifact)
 before running the job. The preview needs no model key. Use
 `--autopilot --reachability` to include this job with the other workflows.
 

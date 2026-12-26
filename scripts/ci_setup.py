@@ -359,16 +359,19 @@ def _reachability_workflow(args):
     if args.daily:
         events["schedule"] = [{"cron": "47 5 * * *"}]
     directory = "${{ runner.temp }}/depreach-reviewed"
-    inputs = {"reachability-dir": directory, "fail-on": args.fail_on, **_scan_inputs(args)}
-    if args.ai_preview and args.ai_scope != "dependencies":
-        inputs.update({"ai-mode": "preview", "ai-scope": "reachability"})
     run_id = "${{ vars.DEPREACH_EVIDENCE_RUN_ID }}"
     artifact_id = "${{ vars.DEPREACH_EVIDENCE_ARTIFACT_ID }}"
+    digest = "${{ vars.DEPREACH_EVIDENCE_SHA256 }}"
+    inputs = {"reachability-dir": directory, "evidence-run-id": run_id, "evidence-sha256": digest,
+              "fail-on": args.fail_on, **_scan_inputs(args)}
+    if args.ai_preview and args.ai_scope != "dependencies":
+        inputs.update({"ai-mode": "preview", "ai-scope": "reachability"})
     steps = [
-        {"name": "Require an approved evidence run and artifact",
-         "shell": "bash", "env": {"BUILD_RUN": run_id, "BUILD_ARTIFACT": artifact_id},
-         "run": '[[ "$BUILD_RUN" =~ ^[1-9][0-9]{0,15}$ && "$BUILD_ARTIFACT" =~ ^[1-9][0-9]{0,15}$ ]] || {\n'
-                '  echo "Set DEPREACH_EVIDENCE_RUN_ID and DEPREACH_EVIDENCE_ARTIFACT_ID to approved IDs." >&2\n'
+        {"name": "Require an approved evidence run, artifact and digest",
+         "shell": "bash", "env": {"BUILD_RUN": run_id, "BUILD_ARTIFACT": artifact_id, "BUILD_SHA256": digest},
+         "run": '[[ "$BUILD_RUN" =~ ^[1-9][0-9]{0,15}$ && "$BUILD_ARTIFACT" =~ ^[1-9][0-9]{0,15}$ &&\n'
+                '   "$BUILD_SHA256" =~ ^[a-f0-9]{64}$ ]] || {\n'
+                '  echo "Set DEPREACH_EVIDENCE_RUN_ID, DEPREACH_EVIDENCE_ARTIFACT_ID and DEPREACH_EVIDENCE_SHA256." >&2\n'
                 '  exit 1\n}\n'
                 'test ! -e "$RUNNER_TEMP/depreach-reviewed"\ntest ! -L "$RUNNER_TEMP/depreach-reviewed"\n'},
         {"uses": _CHECKOUT, "with": {"persist-credentials": False}},
@@ -391,7 +394,8 @@ def _reachability_workflow(args):
 def _workflows(args, root, included):
     if args.reachability:
         print("Reachability requires a single supported root project and an approved GitHub artifact. "
-              "Configure DEPREACH_EVIDENCE_RUN_ID and DEPREACH_EVIDENCE_ARTIFACT_ID before running.",
+              "Configure DEPREACH_EVIDENCE_RUN_ID, DEPREACH_EVIDENCE_ARTIFACT_ID and DEPREACH_EVIDENCE_SHA256 "
+              "before running.",
               file=sys.stderr)
         review = _reachability_workflow(args)
         if not args.autopilot:

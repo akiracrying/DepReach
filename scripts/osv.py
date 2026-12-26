@@ -12,7 +12,7 @@ from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
-              "vcpkg": "vcpkg",
+              "vcpkg": "vcpkg", "cran": "CRAN",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
@@ -65,8 +65,54 @@ def public_hex_purl(pkg, purl, *, component_version=False):
     return purl.replace("%2B", "+").replace("%2b", "+") == f"{base}@{pkg.version}"
 
 
+def cran_coordinate(pkg):
+    """Keep the original CRAN package name and version spelling for the query."""
+    from scripts.renv_version import key, valid_name
+
+    if pkg.type != "cran" or pkg.namespace or pkg.qualifiers or pkg.subpath or not valid_name(pkg.name):
+        return False
+    try:
+        key(pkg.version)
+    except ValueError:
+        return False
+    return True
+
+
+def public_cran_purl(pkg, purl, *, component_version=False):
+    """Reject registry overrides and paths even if parsing erased them."""
+    base = f"pkg:cran/{pkg.name}"
+    return cran_coordinate(pkg) and (purl == f"{base}@{pkg.version}" or (component_version and purl == base))
+
+
+def _cran_records(records, package, issues):
+    """A conflicting affected PURL must not supply a match, alias or fix."""
+    from scripts.renv_version import key
+
+    base = f"pkg:cran/{package.name}"
+    target = key(package.version)
+    for record, rows in records:
+        kept = []
+        for row in rows:
+            raw = row["package"].get("purl", base)
+            if raw == base:
+                kept.append(row)
+                continue
+            if isinstance(raw, str) and len(raw) <= 1024 and raw.startswith(base + "@"):
+                try:
+                    if key(raw[len(base) + 1:]) == target:
+                        kept.append(row)
+                        continue
+                except ValueError:
+                    pass
+            issues.add("osv_cran_scope_unresolved")
+        if kept:
+            yield record, kept
+
+
 def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "cran":
+        return public_cran_purl(pkg, purl)
     if pkg.type == "vcpkg":
         from scripts.vcpkg_osv import coordinate
         return coordinate(pkg, purl)
@@ -144,6 +190,8 @@ def _range(interval, ecosystem, version):
         from scripts.nuget_version import key as parse
     elif kind == "ECOSYSTEM" and ecosystem == "Hex":
         parse = _hex_version
+    elif kind == "ECOSYSTEM" and ecosystem == "CRAN":
+        from scripts.renv_version import key as parse
     elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
         parse = SemVer.parse
     else:
@@ -151,6 +199,12 @@ def _range(interval, ecosystem, version):
     def key(raw):
         if ecosystem == "ConanCenter" and len(raw) > 100:
             raise ValueError("Conan version outside supported bounds")
+        if ecosystem == "CRAN" and kind == "SEMVER":
+            # A hyphen is a numeric separator in R and a prerelease marker in SemVer.
+            from scripts.renv_version import key as cran_key
+            cran_key(raw)
+            if "-" in raw:
+                raise ValueError("Ambiguous CRAN version in SemVer range")
         return parse(raw.removeprefix("v") if ecosystem == "Go" else raw)
 
     target = key(version)
@@ -190,11 +244,15 @@ def _range(interval, ecosystem, version):
     return matched or (inside and applicable), fixes
 
 
-def _match(rows, package):
+def _match_rows(rows, package):
     ecosystem, _ = package_key(package)
     version = package.version
-    match, gaps, fixes = False, set(), set()
+    if ecosystem == "CRAN":
+        from scripts.renv_version import key as cran_key
+        cran_version = cran_key(version)
+    matching, gaps, fixes = [], set(), set()
     for row in rows:
+        match = False
         versions = row.get("versions", [])
         ranges = row.get("ranges", [])
         if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions) or not isinstance(ranges, list):
@@ -211,6 +269,11 @@ def _match(rows, package):
                     gaps.add("osv_invalid_version")
             elif ecosystem == "Go":
                 match |= value.removeprefix("v") == version.removeprefix("v")
+            elif ecosystem == "CRAN":
+                try:
+                    match |= cran_version == cran_key(value)
+                except ValueError:
+                    gaps.add("osv_invalid_version")
             elif ecosystem == "NuGet":
                 from scripts.nuget_version import key as nuget_key
                 try:
@@ -229,7 +292,14 @@ def _match(rows, package):
                 continue
             match |= applies
             fixes.update(candidates)
-    return match, gaps, fixes
+        if match:
+            matching.append(row)
+    return matching, gaps, fixes
+
+
+def _match(rows, package):
+    matching, gaps, fixes = _match_rows(rows, package)
+    return bool(matching), gaps, fixes
 
 
 def _groups(records):
@@ -314,15 +384,18 @@ class OsvIndex:
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
+        if package.type == "cran":
+            records = _cran_records(records, package, issues)
         for group in _groups(records):
             hits = []
             all_ids, fixes, evidence = set(), set(), []
             for record, rows in group:
                 all_ids.update([record["id"], *record.get("aliases", [])])
-                applies, gaps, hints = _match(rows, package)
-                # The OSV query omits the vcpkg triplet and packaging revision.
-                # A server hit cannot override local version evidence there.
-                if server_matched and package.type != "vcpkg":
+                matching, gaps, hints = _match_rows(rows, package)
+                applies = bool(matching)
+                # vcpkg queries omit triplet and port revision. CRAN requires
+                # numeric R ordering. Recheck both against the scoped details.
+                if server_matched and package.type not in ("vcpkg", "cran"):
                     if package.type == "conan":
                         # Keep the server finding, but disclose unverified Conan-specific ordering.
                         issues.update(gaps)
@@ -337,7 +410,9 @@ class OsvIndex:
                                  "matched": applies, "ranges": [r for row in rows for r in row.get("ranges", [])],
                                  "versions": [v for row in rows for v in row.get("versions", [])]})
                 if applies:
-                    hits.append((record, rows))
+                    # Preserve all scoped evidence above. Only CRAN rows matching
+                    # the installed version can contribute their own severity.
+                    hits.append((record, matching if package.type == "cran" else rows))
                     fixes.update(hints)
             if not hits:
                 continue

@@ -232,7 +232,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             summary["test_evidence"] = args.python_review.test_evidence
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
-    for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files", "rebar_counts"):
+    for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files", "rebar_counts",
+                "renv_counts", "renv_graph_sha256"):
         if key in inventory:
             summary[key] = inventory[key]
     if workspace_paths and inventory["provider"] == "pnpm":
@@ -405,6 +406,10 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if counts := project.get("renv_counts"):
+            roots = project.get("renv_build", {}).get("roots", [])
+            lines += ["", f"R · renv · {counts['public']} of {counts['packages']} records attributed to CRAN · "
+                      f"{counts['edges']} required links · {len(roots)} approved roots"]
         if counts := project.get("rebar_counts"):
             selected = project.get("rebar_build", {}).get("selected", 0)
             lines += ["", f"Rebar3 · {counts['pins']} pins · {counts['packages']} package entries · "
@@ -604,6 +609,13 @@ def _run(args, root, output):
             if inputs != [root / "vcpkg.json"] or report["skipped"]:
                 raise ValueError("vcpkg approval requires one root vcpkg.json")
             args.inventory_capture = Selection(inputs[0], args.vcpkg_status, args.vcpkg_build, output)
+            stage = "discovery"
+        elif args.renv_build:
+            from scripts.renv_build import Selection
+            stage = "renv_build"
+            if inputs != [root / "renv.lock"] or report["skipped"]:
+                raise ValueError("R root approval requires one renv.lock")
+            args.inventory_capture = Selection(inputs[0], args.renv_build, output)
             stage = "discovery"
         elif args.rebar_build:
             from scripts.rebar_build import Selection
@@ -1209,6 +1221,8 @@ def main(argv=None):
                         help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
     parser.add_argument("--vcpkg-build", type=Path, action="append",
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
+    parser.add_argument("--renv-build", type=Path, action="append",
+                        help="External approval of direct CRAN roots for one renv.lock")
     parser.add_argument("--rebar-build", type=Path, action="append",
                         help="External approval of public Hex applications and optional edges for one rebar.lock")
     parser.add_argument("--gradle-graph", type=Path, action="append",
@@ -1337,6 +1351,8 @@ def main(argv=None):
         _build_review(parser, args, ("conan_graph", "conan_build"))
     if args.vcpkg_status or args.vcpkg_build:
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
+    if args.renv_build:
+        _build_review(parser, args, ("renv_build",))
     if args.rebar_build:
         _build_review(parser, args, ("rebar_build",))
     if args.gradle_graph or args.gradle_build:

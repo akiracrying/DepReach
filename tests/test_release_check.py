@@ -31,6 +31,7 @@ _REQUIRED_MODULES = (
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
     "go_scope", "go_osv",
     "build_calls", "go_call_review", "go_capture",
+    "jvm_review", "jvm_jars", "jvm_class",
     "npm_bundle", "preview_bundle", "check_preview", "checked_go",
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",

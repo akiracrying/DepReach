@@ -37,6 +37,9 @@ jobs:
       - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
+      - name: Check reviewed call adapters on authored offline cases
+        if: matrix.python == '3.11'
+        run: python -m tests.adapter_matrix --output reports/adapter-matrix
       - name: Confirm preview archive compatibility with npm pack
         if: matrix.python == '3.11'
         run: |
@@ -1108,6 +1111,8 @@ jobs:
       - name: Check the offline CI overview
         run: |
           python -m pip install '.[dev]'
+          python -m depreach capabilities --format html -o reports/capabilities.html
+          node tests/capability_dom_check.cjs reports/capabilities.html
           python tests/test_ci_ui.py reports/ci-report-ui
           node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
           python -m tests.test_watch_report reports/watch-ui

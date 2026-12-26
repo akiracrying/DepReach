@@ -9,6 +9,12 @@ A path to a **patch-associated function** helps prioritize review. Exploitabilit
 
 ## CI and verified updates
 
+Compare [supported inputs and features](docs/CAPABILITIES.md) and
+[reproduce the offline controls](docs/ADAPTER_CHECKS.md). In a development
+installation, run `depreach capabilities --calls` for a short list or
+`depreach capabilities --format html -o capabilities.html` for a searchable
+offline guide. Neither command scans a checkout.
+
 [Linux quick start](docs/START.md) · [0.3.0 release notes](docs/releases/v0.3.0.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
 
 Generated GitHub Actions workflows run on Ubuntu. Start with the

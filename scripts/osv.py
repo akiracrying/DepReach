@@ -12,7 +12,7 @@ from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
-              "vcpkg": "vcpkg", "cran": "CRAN",
+              "vcpkg": "vcpkg", "cran": "CRAN", "julia": "Julia",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
@@ -84,27 +84,42 @@ def public_cran_purl(pkg, purl, *, component_version=False):
     return cran_coordinate(pkg) and (purl == f"{base}@{pkg.version}" or (component_version and purl == base))
 
 
-def _cran_records(records, package, issues):
-    """A conflicting affected PURL must not supply a match, alias or fix."""
-    from scripts.renv_version import key
+def public_julia_purl(pkg, purl):
+    """Keep the approved General UUID, rejecting any normalized-away source hints."""
+    from scripts.julia_version import key, valid_name, valid_uuid
 
-    base = f"pkg:cran/{package.name}"
-    target = key(package.version)
+    if (pkg.type != "julia" or pkg.namespace or pkg.subpath or not valid_name(pkg.name)
+            or pkg.qualifiers.keys() != {"uuid"} or not valid_uuid(pkg.qualifiers["uuid"])):
+        return False
+    try:
+        key(pkg.version)
+    except ValueError:
+        return False
+    return purl == pkg.to_string()
+
+
+def _registry_records(records, package, issues):
+    """A conflicting affected PURL must not supply a match, alias or fix."""
+    base = package._replace(version=None).to_string()
+    full = package.to_string()
+    if package.type == "cran":
+        from scripts.renv_version import key
+        target = key(package.version)
     for record, rows in records:
         kept = []
         for row in rows:
             raw = row["package"].get("purl", base)
-            if raw == base:
+            if raw == base or raw == full:
                 kept.append(row)
                 continue
-            if isinstance(raw, str) and len(raw) <= 1024 and raw.startswith(base + "@"):
+            if package.type == "cran" and isinstance(raw, str) and len(raw) <= 1024 and raw.startswith(base + "@"):
                 try:
                     if key(raw[len(base) + 1:]) == target:
                         kept.append(row)
                         continue
                 except ValueError:
                     pass
-            issues.add("osv_cran_scope_unresolved")
+            issues.add(f"osv_{package.type}_scope_unresolved")
         if kept:
             yield record, kept
 
@@ -113,6 +128,8 @@ def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
     if pkg.type == "cran":
         return public_cran_purl(pkg, purl)
+    if pkg.type == "julia":
+        return public_julia_purl(pkg, purl)
     if pkg.type == "vcpkg":
         from scripts.vcpkg_osv import coordinate
         return coordinate(pkg, purl)
@@ -192,6 +209,8 @@ def _range(interval, ecosystem, version):
         parse = _hex_version
     elif kind == "ECOSYSTEM" and ecosystem == "CRAN":
         from scripts.renv_version import key as parse
+    elif kind == "ECOSYSTEM" and ecosystem == "Julia":
+        from scripts.julia_version import key as parse
     elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
         parse = SemVer.parse
     else:
@@ -205,6 +224,12 @@ def _range(interval, ecosystem, version):
             cran_key(raw)
             if "-" in raw:
                 raise ValueError("Ambiguous CRAN version in SemVer range")
+        if ecosystem == "Julia" and kind == "SEMVER":
+            # Julia orders builds separately. SemVer drops that distinction.
+            from scripts.julia_version import key as julia_key
+            julia_key(raw)
+            if "+" in raw:
+                raise ValueError("Ambiguous Julia build in SemVer range")
         return parse(raw.removeprefix("v") if ecosystem == "Go" else raw)
 
     target = key(version)
@@ -248,8 +273,11 @@ def _match_rows(rows, package):
     ecosystem, _ = package_key(package)
     version = package.version
     if ecosystem == "CRAN":
-        from scripts.renv_version import key as cran_key
-        cran_version = cran_key(version)
+        from scripts.renv_version import key as version_key
+    elif ecosystem == "Julia":
+        from scripts.julia_version import key as version_key
+    if ecosystem in ("CRAN", "Julia"):
+        target = version_key(version)
     matching, gaps, fixes = [], set(), set()
     for row in rows:
         match = False
@@ -269,9 +297,9 @@ def _match_rows(rows, package):
                     gaps.add("osv_invalid_version")
             elif ecosystem == "Go":
                 match |= value.removeprefix("v") == version.removeprefix("v")
-            elif ecosystem == "CRAN":
+            elif ecosystem in ("CRAN", "Julia"):
                 try:
-                    match |= cran_version == cran_key(value)
+                    match |= target == version_key(value)
                 except ValueError:
                     gaps.add("osv_invalid_version")
             elif ecosystem == "NuGet":
@@ -384,8 +412,8 @@ class OsvIndex:
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
-        if package.type == "cran":
-            records = _cran_records(records, package, issues)
+        if package.type in ("cran", "julia"):
+            records = _registry_records(records, package, issues)
         for group in _groups(records):
             hits = []
             all_ids, fixes, evidence = set(), set(), []
@@ -393,9 +421,9 @@ class OsvIndex:
                 all_ids.update([record["id"], *record.get("aliases", [])])
                 matching, gaps, hints = _match_rows(rows, package)
                 applies = bool(matching)
-                # vcpkg queries omit triplet and port revision. CRAN requires
-                # numeric R ordering. Recheck both against the scoped details.
-                if server_matched and package.type not in ("vcpkg", "cran"):
+                # Recheck queries that omit installation scope or need
+                # ecosystem-specific ordering against the scoped details.
+                if server_matched and package.type not in ("vcpkg", "cran", "julia"):
                     if package.type == "conan":
                         # Keep the server finding, but disclose unverified Conan-specific ordering.
                         issues.update(gaps)
@@ -410,9 +438,9 @@ class OsvIndex:
                                  "matched": applies, "ranges": [r for row in rows for r in row.get("ranges", [])],
                                  "versions": [v for row in rows for v in row.get("versions", [])]})
                 if applies:
-                    # Preserve all scoped evidence above. Only CRAN rows matching
-                    # the installed version can contribute their own severity.
-                    hits.append((record, matching if package.type == "cran" else rows))
+                    # Preserve all scoped evidence above. For CRAN and Julia
+                    # only matching rows can contribute their own severity.
+                    hits.append((record, matching if package.type in ("cran", "julia") else rows))
                     fixes.update(hints)
             if not hits:
                 continue

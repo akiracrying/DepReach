@@ -157,13 +157,9 @@ class Review:
                 "offset": site[0] if site else None, "opcode": site[1] if site else None}
 
     def _assess(self, row, refs):
-        keys = {(row["purl"], a) for a in {row["cve"], *row.get("aliases", [])}}
-        matched = keys.intersection(self.targets)
-        if not matched:
+        key = build_calls.match(row, self.targets, self.used)
+        if not key:
             return build_calls.evidence([], ["no_reviewed_jvm_target"], reviewed=False)
-        require(len(matched) == 1 and not self.used.intersection(matched))
-        self.used.update(matched)
-        key, = matched
         ref = refs[key[0]]
         require(row["component_refs"] == [ref])
         witnesses, reasons = [], set(self.gaps)

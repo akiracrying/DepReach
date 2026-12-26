@@ -28,13 +28,9 @@ class Review:
                 "sha256": self.graph["sources"][key[0], node["file"]]}
 
     def _assess(self, row):
-        keys = {(row["purl"], name) for name in {row["cve"], *row.get("aliases", [])}}
-        matched = keys.intersection(self.targets)
-        if not matched:
+        key = build_calls.match(row, self.targets, self.used)
+        if not key:
             return build_calls.evidence([], ["no_reviewed_go_target"], reviewed=False)
-        require(len(matched) == 1 and not self.used.intersection(matched))
-        self.used.update(matched)
-        key, = matched
         connected = {p["component_ref"] for p in row["dependency_paths"]
                      if p["status"] == "resolved" and not p.get("truncated") and p["steps"]
                      and p["steps"][-1]["to"] == p["component_ref"]
@@ -57,7 +53,7 @@ class Review:
             witnesses.append({"advisory": t["advisory"], "component_ref": ref, "steps": steps})
         return build_calls.evidence(witnesses, reasons, reviewed=True)
 
-    def attach(self, inventory, rows):
+    def attach(self, inventory, rows, paths):
         require(inventory["provider"] == "go-list" and inventory["completeness"] == "complete"
                 and inventory["input_sha256"] == self.input_sha256)
         counts = Counter()

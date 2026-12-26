@@ -9,7 +9,7 @@ COPY scripts/*.py scripts/npm_cli.cjs scripts/check_node.cjs scripts/check_pnpm.
 COPY scripts/il_capture.cs scripts/il_capture.csproj.in ./scripts/
 RUN python -m venv /opt/depreach \
     && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$DEPREACH_VERSION" \
-        /opt/depreach/bin/python -m pip --disable-pip-version-check install --no-cache-dir '.[node,rust,php]' \
+        /opt/depreach/bin/python -m pip --disable-pip-version-check install --no-cache-dir '.[node,rust,php,ruby]' \
     && /opt/depreach/bin/python -m pip check \
     && /opt/depreach/bin/python -I -c 'from importlib.metadata import version; import sys; assert version("depreach") == sys.argv[1]' "$DEPREACH_VERSION"
 

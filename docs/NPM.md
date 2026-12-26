@@ -68,6 +68,10 @@ be skipped for an unsupported construct, including a conditional, regular
 expression, template literal or arithmetic expression. Use a separate scan
 for V8 coverage. Ordinary JavaScript scans do not enable type stripping.
 
+For CI across runners, [select the profile in a trusted build](CI.md#select-a-typescript-entry-in-a-trusted-build)
+and approve the receipt digest separately. For local inputs with explicit
+entries, see the [schema 2 descriptor](CI.md#attach-reviewed-evidence).
+
 ## Reviewed targets
 
 For static triage against a published advisory, use a protected catalog of

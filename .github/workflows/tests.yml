@@ -104,12 +104,13 @@ jobs:
           test -x "$DEPREACH_COMPOSER_BINARY"
           test -x /usr/bin/php
           python -m pytest tests/test_composer_native.py -q -rs
-      - name: Compare Go package imports with a local synthetic module proxy
+      - name: Compare Go package imports and typed calls with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |
           export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
           test -x "$DEPREACH_GO_SMOKE_BINARY"
-          python -m pytest tests/test_go_native.py -q -rs
+          go version
+          python -m pytest tests/test_go_native.py tests/test_go_calls_native.py -q -rs
       - name: Verify the offline uv resolver with a prepared cache and a synthetic advisory
         if: matrix.python == '3.11'
         run: |

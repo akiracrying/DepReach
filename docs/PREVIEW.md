@@ -3,7 +3,8 @@
 The [Tests workflow](../.github/workflows/tests.yml) prepares two separate
 downloads for a push to the default branch or a `codex/ci-` branch of
 `akiracrying/DepReach`. The Linux kit contains the scanner and its Python
-dependencies, including the Node parsers. The smaller [wheel and npm
+dependencies, including the JavaScript, TypeScript, PHP, Ruby and Rust
+parsers. The smaller [wheel and npm
 preview](#choose-a-build) suits other platforms. Both use the same DepReach
 wheel. The workflow requests seven days of retention. A preview does not
 create a tag, a GitHub Release or a package registry entry.

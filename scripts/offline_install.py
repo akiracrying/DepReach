@@ -33,7 +33,10 @@ _SHA = re.compile(r"[a-f0-9]{64}")
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _VERSION = re.compile(r"(?:[0-9]+!)?[0-9][A-Za-z0-9_.+]*")
 _TAG = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*")
-_KEYS = {"schema_version", "format", "platform", "node", "installer_sha256", "wheels"}
+PARSER_EXTRAS = ("node", "php", "ruby", "rust")
+_PARSER_WHEELS = {"tree-sitter", "tree-sitter-javascript", "tree-sitter-typescript",
+                  "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust"}
+_KEYS = {"schema_version", "format", "platform", "installer_sha256", "wheels"}
 _WHEEL_KEYS = {"name", "version", "filename", "sha256", "size"}
 
 
@@ -163,9 +166,13 @@ def _verify(root, digest):
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     except (ValueError, RecursionError):
         raise _Rejected("invalid_manifest") from None
-    _require(isinstance(doc, dict) and doc.keys() == _KEYS and type(doc["schema_version"]) is int
-             and doc["schema_version"] == 1 and doc["format"] == "depreach.offline"
-             and type(doc["node"]) is bool and isinstance(doc["installer_sha256"], str)
+    _require(isinstance(doc, dict) and type(doc.get("schema_version")) is int, "invalid_manifest")
+    if doc["schema_version"] == 1:
+        _require(doc.keys() == _KEYS | {"node"} and type(doc["node"]) is bool, "invalid_manifest")
+    else:
+        _require(doc["schema_version"] == 2 and doc.keys() == _KEYS | {"extras"}
+                 and doc["extras"] == list(PARSER_EXTRAS), "invalid_manifest")
+    _require(doc["format"] == "depreach.offline" and isinstance(doc["installer_sha256"], str)
              and _SHA.fullmatch(doc["installer_sha256"]) and isinstance(doc["wheels"], list)
              and 0 < len(doc["wheels"]) <= _MAX_WHEELS, "invalid_manifest")
     _verified(root / "install.py", doc["installer_sha256"])
@@ -178,6 +185,8 @@ def _verify(root, digest):
         total += row["size"]
         _require(total <= _MAX_TOTAL, "size_limit")
     _require(sum(row["name"] == "depreach" for row in rows) == 1, "missing_depreach")
+    if doc["schema_version"] == 2:
+        _require(_PARSER_WHEELS <= {row["name"] for row in rows}, "missing_parser_wheel")
     folder = root / "wheels"
     _exact(folder, (row["filename"] for row in rows))
     for row in rows:

@@ -13,8 +13,9 @@ compares Python and npm results. Preview artifacts have a seven-day
 retention request. No package registry receives a preview.
 
 The separate [Linux x86-64 kit](PREVIEW.md#linux-x86-64-offline-installation)
-includes the Node parsers and third-party wheels. The `linux_preview` job
-checks the exact artifact on a fresh Ubuntu runner and tests rejection of
+includes all optional parser wheels. The `linux_preview` job parses
+JavaScript, TypeScript, TSX, PHP, Ruby and Rust examples with the installed
+kit on a fresh Ubuntu runner. It also checks rejection of
 an altered ZIP. Use the [build guide](PREVIEW.md) for installation and the
 [offline guide](OFFLINE.md) for platform-specific wheel bundles. Match the
 interpreter, architecture and system libraries to the destination. Transfer
@@ -90,7 +91,7 @@ always identifies the accepted commit on `main`.
 | Reports | DOM tests with and without D3, manual narrow and wide views | Filters and evidence panels work. Untrusted input displays as text. |
 | AI | Mock transports and `--dry-run` | Ordinary tests send no provider requests. Model errors preserve the scanner verdict and exit code. Authorize and budget live checks separately. |
 | Distribution | Build a wheel from the sdist, check metadata strictly and install outside the repository without extras | `pip check`, both CLI help commands, `python -m scripts.npm_inventory --help` and model catalog loading succeed. Archives exclude development agent configuration. |
-| Release candidate | Repeat the checks, install with `[node]` and rescan fixed inputs using a recorded advisory snapshot | Version, commit, evidence and artifacts refer to the same candidate. |
+| Release candidate | Repeat the checks, install with `[node,php,ruby,rust]` and rescan fixed inputs using a recorded advisory snapshot | Version, commit, evidence and artifacts refer to the same candidate. |
 
 See the [local checks](../README.md#verification) and
 [engineering instructions](../AGENTS.md#checks). Use a new directory for

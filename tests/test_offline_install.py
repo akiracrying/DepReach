@@ -17,6 +17,8 @@ _PRIVATE = "private-fixture-content"
 _NAMES = {"depreach": "depreach-1.0-py3-none-any.whl",
           "some-dep": "Some_Dep-1.0-1-py2.py3-none-any.whl",
           "z-package": "z.package-1.0-cp311-abi3-win_amd64.whl"}
+_PARSERS = ("tree-sitter", "tree-sitter-javascript", "tree-sitter-typescript",
+            "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust")
 
 
 def _sha(data):
@@ -27,6 +29,19 @@ def _write(bundle, raw=None):
     data = raw if raw is not None else json.dumps(bundle.doc).encode()
     (bundle.root / "manifest.json").write_bytes(data)
     bundle.sha = _sha(data)
+
+
+def _all_parsers(bundle, missing=None):
+    del bundle.doc["node"]
+    bundle.doc.update(schema_version=2, extras=["node", "php", "ruby", "rust"])
+    for name in _PARSERS:
+        if name != missing:
+            raw = ("inert fixture for " + name).encode()
+            filename = name.replace("-", "_") + "-1.0-py3-none-any.whl"
+            (bundle.wheels / filename).write_bytes(raw)
+            bundle.rows.append(dict(name=name, version="1.0", filename=filename, size=len(raw), sha256=_sha(raw)))
+    bundle.rows.sort(key=lambda row: row["name"])
+    _write(bundle)
 
 
 @pytest.fixture
@@ -143,6 +158,35 @@ def test_check_reads_authenticated_bundle_without_installing(bundle, node, capsy
     assert capsys.readouterr().out == "verified\n"
     assert not list(bundle.target.parent.iterdir())
     assert before == {p: p.read_bytes() for p in bundle.root.rglob("*") if p.is_file()}
+
+
+def test_all_parsers_checks_and_installs_every_authenticated_wheel(bundle, capsys):
+    _all_parsers(bundle)
+    assert _call(bundle) == 0 and not bundle.calls
+    assert capsys.readouterr() == ("verified\n", "")
+    assert _call(bundle, "--venv", str(bundle.target)) == 0
+    assert capsys.readouterr() == ("installed\n", "")
+    assert len(bundle.calls) == 3
+
+
+@pytest.mark.parametrize("missing", _PARSERS)
+def test_all_parsers_requires_engine_and_each_grammar_even_with_matching_hashes(bundle, capsys, missing):
+    _all_parsers(bundle, missing)
+    _blocked(bundle, capsys, "missing_parser_wheel")
+
+
+@pytest.mark.parametrize("change", [
+    {"schema_version": 1}, {"schema_version": 2.0}, {"schema_version": 3}, {"node": True},
+    {"node": False}, {"extras": None}, {"extras": True}, {"extras": {}}, {"extras": []},
+    {"extras": "node,php,ruby,rust"}, {"extras": ["node", "php", "rust"]},
+    {"extras": ["node", "php", "ruby", "rust", "dev"]}, {"extras": ["node", "php", "ruby", "ruby"]},
+    {"extras": ["node", "ruby", "php", "rust"]}, {"extras": ["node", "php", "ruby", ["rust"]]},
+])
+def test_all_parsers_rejects_mixed_or_noncanonical_profiles(bundle, capsys, change):
+    _all_parsers(bundle)
+    bundle.doc.update(change)
+    _write(bundle)
+    _blocked(bundle, capsys, "invalid_manifest")
 
 
 def test_install_checks_every_staged_wheel_in_an_isolated_new_venv(bundle, capsys):

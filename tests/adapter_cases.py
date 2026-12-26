@@ -11,6 +11,7 @@ _NPM = "tests/test_ci_node_evidence.py::"
 _NPM_GAP = _NPM + "test_failed_capture_preserves_published_match_but_never_invents_a_path"
 _GO = "tests/test_ci_go_calls.py::test_go_calls_do_not_reclassify_inventory_or_close_risks"
 _JVM = "tests/test_ci_jvm_calls.py::"
+_GRADLE = "tests/test_adapter_controls.py::test_gradle_runtime_review"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
 _RUST = "tests/test_ci_rust_calls.py::"
@@ -51,6 +52,16 @@ CASES = {
                       "An interface dispatch leaves the callee unresolved."),
         "excluded": (_GO + "[other-unsupported-3]", "unsupported",
                      "The review names an unrelated advisory."),
+    },
+    "gradle": {
+        "positive": (_GRADLE + "[transitive-reachable]", "reachable",
+                     "A helper calls the selected runtime copy despite a second copy in tests."),
+        "negative": (_GRADLE + "[unused-no_path_found]", "no_path_found",
+                     "The approved main returns without calling the selected dependency."),
+        "uncertain": (_GRADLE + "[unresolved-unknown]", "unknown",
+                      "A missing method owner interrupts the static path."),
+        "excluded": (_GRADLE + "[other-unsupported]", "unsupported",
+                     "A reviewed target belongs to another advisory."),
     },
     "jvm": {
         "positive": (_JVM + "test_exact_static_call_and_fresh_watch", "reachable",

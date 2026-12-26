@@ -34,8 +34,15 @@ def _route(row, target, dependencies):
 class _JVM:
     target = None
 
-    def __init__(self, stats):
+    def __init__(self, stats, gradle):
         fields = _COMMON | {"java", "entry_sha256", "dependencies", "classes"}
+        if gradle is not None:
+            fields |= {"gradle_build_sha256", "classpath_sha256", "witness_sha256"}
+            _check(stats["scope"] == "gradle_main_static_v1")
+            for key in ("gradle_build_sha256", "classpath_sha256", "witness_sha256"):
+                _hash(stats[key])
+        else:
+            _check(stats["scope"] == "jvm_main_static_v1")
         _check(stats.keys() in (fields, fields | {"method_flag_counts"}))
         _int(stats["java"], 8, 21)
         self.limit = _int(stats["dependencies"], 1, 128) + 1
@@ -43,6 +50,11 @@ class _JVM:
         _check(jvm_class.valid_owner(stats["entry"]) and not stats["entry"].startswith(("java/", "jdk/", "sun/")))
         self.entry = (_hash(stats["entry_sha256"]), stats["entry"], *jvm_review._MAIN)
         self.owners, self.flags, self.targets = {}, {}, {}
+        self.archives = None
+        if gradle is not None:
+            self.targets = {pkg["ref"]: _hash(pkg["jar_sha256"]) for pkg in gradle.values()}
+            self.archives = {self.entry[0], *self.targets.values()}
+            _check(len(self.archives) == self.limit == len(gradle) + 1)
         self.counts = stats.get("method_flag_counts", {})
         if "method_flag_counts" in stats:
             _check(type(self.counts) is dict and self.counts and self.counts.keys() <= set(_FLAGS))
@@ -53,6 +65,7 @@ class _JVM:
         fields = _SITE | {"descriptor", "jar_sha256"}
         _check(step.keys() in (fields, fields | {"method_flags"}))
         digest = _hash(step["jar_sha256"])
+        _check(self.archives is None or digest in self.archives)
         owner, name, desc = jvm_review._identity(step)
         _check(not owner.startswith(("java/", "jdk/", "sun/")))
         _check(name != "<init>" or desc.endswith(")V"))
@@ -81,7 +94,12 @@ class _JVM:
             _check(caller["owner"] == callee["owner"])
 
     def finish(self, visited):
-        _check(len(self.owners) <= self.classes and len(set(self.owners.values())) <= self.limit)
+        used = set(self.owners.values())
+        _check(len(used) <= self.limit)
+        # Every selected JAR contributes at least one distinct class, even
+        # when none of its methods appear in a saved witness.
+        unseen_archives = len(self.archives - used) if self.archives is not None else 0
+        _check(len(self.owners) + unseen_archives <= self.classes)
         visible = Counter(flag for flags in self.flags.values() for flag in flags)
         unseen = visited - len(self.flags)
         _check(all(visible[f] <= self.counts.get(f, 0) <= visible[f] + unseen for f in _FLAGS))
@@ -131,9 +149,9 @@ class _IL:
         _check(len(self.mvids) <= self.limit and len(self.methods) <= visited)
 
 
-def _validate(language, stats, rows):
-    _check(language in ("jvm", "dotnet"))
-    graph = _JVM(stats) if language == "jvm" else _IL(stats)
+def _validate(language, stats, rows, gradle):
+    _check(language == "jvm" or (language == "dotnet" and gradle is None))
+    graph = _JVM(stats, gradle) if language == "jvm" else _IL(stats)
     # build_calls.walk keeps exactly one predecessor per visited method.
     # A shared prefix is valid. Two paths cannot disagree about a site or prefix.
     previous, edges, packages = {graph.entry: None}, {}, {}
@@ -146,7 +164,11 @@ def _validate(language, stats, rows):
             _check(not proof["witnesses"])
             continue
         minimum += max(1, len(proof["witnesses"]) + int("call_witness_limit" in proof["reasons"]))
-        ref = _route(row, graph.target, dependencies)
+        if gradle is not None:
+            ref = gradle[row["purl"]]["ref"]
+            _check(ref in row["component_refs"])
+        else:
+            ref = _route(row, graph.target, dependencies)
         seen = set()
         for witness in proof["witnesses"]:
             _check(witness.get("target") == graph.target and witness["component_ref"] == ref)
@@ -169,11 +191,13 @@ def _validate(language, stats, rows):
     _check(len(previous) <= stats["visited"] and 1 <= minimum <= 256)
     _check(len(dependencies) < graph.limit)
     graph.finish(stats["visited"])
+    if gradle is not None:
+        _check(stats["witness_sha256"] == jvm_review.witness_sha256(rows))
 
 
-def validate(language: str, stats: dict, rows: list[dict]) -> None:
+def validate(language: str, stats: dict, rows: list[dict], *, gradle=None) -> None:
     """Validate adapter-specific details of an already checked saved CI run."""
     try:
-        _validate(language, stats, rows)
+        _validate(language, stats, rows, gradle)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
         raise ValueError("invalid_reachability_evidence") from None

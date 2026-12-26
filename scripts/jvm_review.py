@@ -1,5 +1,7 @@
-"""Follow exact JVM method references on a selected, approved Maven classpath."""
+"""Follow exact JVM method references on an approved Maven or Gradle classpath."""
 from collections import Counter, defaultdict
+import hashlib
+import json
 from pathlib import PureWindowsPath
 import re
 
@@ -90,14 +92,33 @@ def _runtime_refs(paths, selected):
     return result
 
 
+def witness_sha256(rows):
+    """Bind the saved method evidence to the exact ordered finding and installation identities."""
+    digest = hashlib.sha256()
+    digest.update(b"[")
+    for index, row in enumerate(rows):
+        if index:
+            digest.update(b",")
+        record = [row["purl"], row["cve"], row["component_refs"], row["jvm_call_evidence"]]
+        digest.update(json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+    digest.update(b"]")
+    return digest.hexdigest()
+
+
 class Review:
-    def __init__(self, path, jars, catalog, output):
+    def __init__(self, path, jars, catalog, output, *, gradle=None):
         self.inputs = build_calls.Inputs(path.parent, output)
         _, self.input_sha256 = self.inputs.capture(path, inventory=True)
         doc, self.catalog_sha256 = self.inputs.document(catalog, 1024 * 1024)
-        require(_exact(doc, {"format", "schema_version", "input_sha256", "java", "entry", "classpath", "targets"})
+        self.gradle = gradle
+        fields = {"format", "schema_version", "input_sha256", "java", "entry", "classpath", "targets"}
+        if gradle is not None:
+            fields.add("gradle_build_sha256")
+            self.build_sha256 = gradle.build["build_sha256"]
+            require(doc.get("gradle_build_sha256") == self.build_sha256 and self.input_sha256 == gradle.digest)
+        require(_exact(doc, fields)
                 and doc["format"] == "depreach.jvm.review"
-                and type(doc["schema_version"]) is int and doc["schema_version"] == 1
+                and type(doc["schema_version"]) is int and doc["schema_version"] == (2 if gradle is not None else 1)
                 and doc["input_sha256"] == self.input_sha256
                 and type(doc["java"]) is int and 8 <= doc["java"] <= 21)
         entry = doc["entry"]
@@ -108,7 +129,7 @@ class Review:
         self.classes = {}
         self.digests = {}
         self.packages = {}
-        self.selected = set()
+        self.selected = {}
         self._load(jars, entry, doc["classpath"])
         method = self._method(self.entry)
         require(method and self.packages[self.entry[0]] is None and method.access & _STATIC
@@ -141,7 +162,6 @@ class Review:
                 require(_exact(item, {"purl", "file", "sha256"}) and _text(item["purl"], 2048)
                         and item["purl"].startswith("pkg:maven/") and item["purl"] not in self.selected)
                 purl = item["purl"]
-                self.selected.add(purl)
             name = item["file"]
             require(_text(name, 180, _FILE) and name.lower() not in names and not PureWindowsPath(name).is_reserved()
                     and _text(item["sha256"], 64, _SHA))
@@ -149,6 +169,8 @@ class Review:
             raw, digest = self.inputs.capture(jars / name, min(16 << 20, (64 << 20) - total))
             total += len(raw)
             require(digest == item["sha256"])
+            if purl is not None:
+                self.selected[purl] = digest
             classes = jvm_jars.read(raw, java=self.java)
             require(len(self.classes) + len(classes) <= 8192)
             for owner, cls in classes.items():
@@ -210,7 +232,8 @@ class Review:
         if not key:
             return build_calls.evidence([], ["no_reviewed_jvm_target"], reviewed=False)
         ref = refs[key[0]]
-        require(row["component_refs"] == [ref])
+        # A separate Gradle test configuration can carry a second copy of this exact PURL.
+        require(ref in row["component_refs"] if self.gradle is not None else row["component_refs"] == [ref])
         witnesses, reasons = [], set(self.gaps)
         for target in self.targets[key]:
             if target not in self.previous:
@@ -222,19 +245,49 @@ class Review:
             witnesses.append({"advisory": key[1], "component_ref": ref, "steps": steps})
         return build_calls.evidence(witnesses, reasons, reviewed=True)
 
+    def _gradle_refs(self, inventory, paths):
+        build = self.gradle.build
+        require(inventory["provider"] == "gradle" and inventory["include_dev"] is True
+                and inventory["reasons"] == ["gradle_dependency_graph_unknown"]
+                and build["configuration"] == "runtimeClasspath" and build["status"] == "analyzed"
+                and build["reasons"] == [] and build["lock_sha256"] == self.input_sha256)
+        # Compare the approved *ordered* binary list even if no advisory matched.
+        # A lock by itself includes other configurations and has no classpath order.
+        require([(p["purl"], p["jar_sha256"]) for p in build["packages"]] == list(self.selected.items()))
+        require(len({self.digests[self.entry[0]], *self.selected.values()}) == len(self.selected) + 1)
+        refs = {p["purl"]: p["ref"] for p in build["packages"]}
+        require(set(refs.values()) == self.gradle.runtime
+                and all(paths.components[ref]["purl"] == purl for purl, ref in refs.items()))
+        return refs
+
+    def confirm(self):
+        self.inputs.confirm()
+        if self.gradle is not None:
+            self.gradle.confirm()
+            require(self.gradle.build["build_sha256"] == self.build_sha256)
+
     def attach(self, inventory, rows, paths):
-        require(inventory["provider"] == "maven-tree" and inventory["input_sha256"] == self.input_sha256
-                and set(inventory["reasons"]) == {"maven_tree_coverage_not_verified"})
-        refs = _runtime_refs(paths, self.selected)
+        require(inventory["input_sha256"] == self.input_sha256)
+        if self.gradle is None:
+            require(inventory["provider"] == "maven-tree"
+                    and set(inventory["reasons"]) == {"maven_tree_coverage_not_verified"})
+            refs = _runtime_refs(paths, self.selected.keys())
+        else:
+            refs = self._gradle_refs(inventory, paths)
         counts = Counter()
         for row in rows:
             data = self._assess(row, refs)
             row["jvm_call_evidence"] = data
             counts[data["status"]] += 1
-        self.inputs.confirm()
+        self.confirm()
         incomplete = self.gaps or any(r["jvm_call_evidence"]["reasons"] for r in rows)
         flags = Counter(flag for labels in self.method_flags.values() for flag in labels)
-        return {"status": "incomplete" if incomplete else "analyzed", "scope": "jvm_main_static_v1",
+        profile = {"scope": "jvm_main_static_v1"}
+        if self.gradle is not None:
+            raw = json.dumps(list(self.selected.items()), separators=(",", ":")).encode()
+            profile = {"scope": "gradle_main_static_v1", "gradle_build_sha256": self.build_sha256,
+                       "classpath_sha256": hashlib.sha256(raw).hexdigest(), "witness_sha256": witness_sha256(rows)}
+        return {"status": "incomplete" if incomplete else "analyzed", **profile,
                 "entry": self.entry[0], "java": self.java, "review_sha256": self.catalog_sha256,
                 "entry_sha256": self.digests[self.entry[0]], "dependencies": len(self.selected),
                 "classes": len(self.classes), "visited": len(self.previous), "counts": dict(counts),

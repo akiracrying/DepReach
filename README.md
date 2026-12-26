@@ -78,6 +78,8 @@ from a trusted build in the scan directory. Follow the dependency path to
 the affected version and see its Maven scope or .NET target.
 With a selected classpath, [trace JVM calls](docs/JVM_CALLS.md) to a reviewed
 method descriptor and distinguish overloads, interface calls and reflection.
+For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
+from an explicit `Main` using a capture of the application's IL.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

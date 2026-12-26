@@ -32,14 +32,14 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert exc.value.code == 0
     flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
-        "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle",
+        "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
         assert set(row["review_flags"]) <= flags
         assert bool(row["review_flags"]) == bool(row["calls"])
         if row["calls"]:
-            adapter = "jvm" if key == "gradle" else key
+            adapter = {"gradle": "jvm", "pub": "dart"}.get(key, key)
             assert f"--{adapter}-reviewed-targets" in row["review_flags"]
         else:
             assert row["extra"] is None
@@ -62,8 +62,11 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert set(_INPUTS["gradle.lockfile"]["review_flags"]) == {
         "--gradle-graph", "--gradle-build", "--jvm-jars", "--jvm-reviewed-targets",
     }
+    assert set(_INPUTS["pubspec.lock"]["review_flags"]) == {
+        "--pub-deps", "--pub-build", "--dart-calls", "--dart-sources", "--dart-reviewed-targets",
+    }
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
-                 "pubspec.lock", "Package.resolved", "packages.config", "sbom.json"):
+                 "Package.resolved", "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):
         assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None

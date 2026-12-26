@@ -109,7 +109,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     options = _options(args)
     pypi = releases["pypi"]
     lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
-    if args.maven_repo:
+    if args.conan_graph:
+        bom, inventory, paths, data = args.conan_capture.scan()
+    elif args.maven_repo:
         bom, inventory, paths, data = args.paired_update.inventory(path)
     else:
         bom, inventory, paths, data = load_inventory(path, pin_lookup=lookup, capture_supply=bool(args.base_root),
@@ -191,6 +193,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.build_review:
         summary[args.build_field] = call_summary
+    if args.conan_graph:
+        args.conan_capture.inputs.confirm()
+        summary["conan_build"] = args.conan_capture.build
     if args.selection:
         summary[args.selection_field] = selection_summary
         if args.rust_reviewed_targets:
@@ -387,6 +392,8 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if build := project.get("conan_build"):
+            lines += ["", f"Conan selection · {build['host']} host packages · {build['build']} build packages"]
         if build := project.get("swift_build"):
             lines += ["", f"SwiftPM selection · {len(build['packages'])} pinned revisions · "
                       f"{len(build['edges'])} package edges · Full lockfile policy retained"]
@@ -553,9 +560,16 @@ def _run(args, root, output):
             args.supply_comparison = Comparison()
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
-        inputs, report["skipped"] = discover(root, skip=skip)
+        inputs, report["skipped"] = discover(root, skip=skip, conan=bool(args.conan_graph))
         args.selection = None
-        if args.swift_deps:
+        if args.conan_graph:
+            from scripts.conan_build import Selection
+            stage = "conan_build"
+            if inputs != [root / "conan.lock"] or report["skipped"]:
+                raise ValueError("Conan selection requires one root conan.lock")
+            args.conan_capture = Selection(inputs[0], args.conan_graph, args.conan_build, output)
+            stage = "discovery"
+        elif args.swift_deps:
             from scripts.swift_build import Selection
             stage = args.selection_field = "swift_build"
             if inputs != [root / "Package.resolved"] or report["skipped"]:
@@ -1119,6 +1133,10 @@ def main(argv=None):
                         help="External review binding Rust functions and compiler features to the Cargo selection")
     parser.add_argument("--rust-sources", type=Path, action="append",
                         help="External directory of approved Rust crate sources named by SHA-256")
+    parser.add_argument("--conan-graph", type=Path, action="append",
+                        help="External Conan 2 graph info JSON for one root conan.lock")
+    parser.add_argument("--conan-build", type=Path, action="append",
+                        help="External approval binding the lock, graph and public ConanCenter recipe revisions")
     parser.add_argument("--swift-deps", type=Path, action="append",
                         help="External swift package show-dependencies --format json tree")
     parser.add_argument("--swift-build", type=Path, action="append",
@@ -1210,6 +1228,8 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.conan_graph or args.conan_build:
+        _build_review(parser, args, ("conan_graph", "conan_build"))
     if args.swift_deps or args.swift_build:
         _build_review(parser, args, ("swift_deps", "swift_build"))
     if args.pub_deps or args.pub_build:

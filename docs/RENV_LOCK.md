@@ -59,7 +59,9 @@ package names. A stale digest or a private or missing root blocks analysis.
 For a required edge from `Gateway` to `Codec` the path then shows both
 packages. A second parent outside the approved graph cannot become an
 alternate path. Rechecks use the saved graph and validate the recorded
-versions and matches before advisory lookup.
+versions and matches before advisory lookup. Keep the per-project findings
+alongside the aggregate findings so both copies can be checked. These
+consistency checks assume a trusted report directory.
 
 The inventory remains partial even with approved roots. A snapshot cannot
 verify installed files, separate development dependencies or establish

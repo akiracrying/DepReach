@@ -38,9 +38,9 @@ def _record(path, name, version="1.0"):
                 sha256=hashlib.sha256(data).hexdigest())
 
 
-def _reject(directory, code=None, *, node=False):
+def _reject(directory, code=None, *, node=False, all_parsers=False):
     with pytest.raises(ValueError, match=rf"^{code or '[a-z0-9_]+'}$") as error:
-        wh.inspect_wheels(directory, node=node)
+        wh.inspect_wheels(directory, node=node, all_parsers=all_parsers)
     assert "private" not in str(error.value)
 
 
@@ -115,6 +115,47 @@ def test_node_is_explicit_dev_is_never_selected(tmp_path):
     _reject(tmp_path, "unexpected_wheel", node=True)
 
 
+def test_parser_profile_collects_exact_union_without_dev(tmp_path):
+    _wheel(tmp_path, provides=("node", "php", "ruby", "rust", "dev"), dependencies=(
+        'tree-sitter>=0.25; extra == "node"', 'tree-sitter-javascript; extra == "node"',
+        'tree-sitter-typescript; extra == "node"', 'tree-sitter-php; extra == "php"',
+        'tree-sitter-ruby; extra == "ruby"', 'tree-sitter-rust; extra == "rust"',
+        'tree-sitter<0.26; extra == "rust"', 'pytest; extra == "dev"',
+    ))
+    _wheel(tmp_path, "tree-sitter", "0.25.2")
+    for language in ("javascript", "typescript", "rust", "ruby"):
+        _wheel(tmp_path, "tree-sitter-" + language)
+    _reject(tmp_path, "missing_wheel_dependency", all_parsers=True)
+    _wheel(tmp_path, "tree-sitter-php")
+    assert [row["name"] for row in wh.inspect_wheels(tmp_path, all_parsers=True)] == [
+        "depreach", "tree-sitter", "tree-sitter-javascript", "tree-sitter-php",
+        "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-typescript",
+    ]
+    _reject(tmp_path, "unexpected_wheel", node=True)
+    _wheel(tmp_path, "pytest")
+    _reject(tmp_path, "unexpected_wheel", all_parsers=True)
+
+
+@pytest.mark.parametrize("missing", ["node", "php", "ruby", "rust"])
+def test_all_parsers_requires_every_declared_extra(tmp_path, missing):
+    _wheel(tmp_path, provides={"node", "php", "ruby", "rust"} - {missing})
+    _reject(tmp_path, "missing_wheel_extra", all_parsers=True)
+
+
+def test_parser_extras_must_agree_on_shared_dependency_version(tmp_path):
+    _wheel(tmp_path, provides=("node", "php", "ruby", "rust"), dependencies=(
+        'tree-sitter>=0.25; extra == "node"', 'tree-sitter<0.26; extra == "ruby"',
+    ))
+    _wheel(tmp_path, "tree-sitter", "0.26.0")
+    assert len(wh.inspect_wheels(tmp_path, node=True)) == 2
+    _reject(tmp_path, "wheel_version_conflict", all_parsers=True)
+
+
+@pytest.mark.parametrize("node,all_parsers", [(True, True), (1, False), (False, 1), (False, None)])
+def test_parser_profiles_are_exclusive_boolean_options(tmp_path, node, all_parsers):
+    _reject(tmp_path, "invalid_wheel_profile", node=node, all_parsers=all_parsers)
+
+
 def test_nested_extras_requested_after_first_visit_and_cycle(tmp_path):
     _wheel(tmp_path, dependencies=("cyclonedx-python-lib", "cyclonedx-bom"))
     _wheel(tmp_path, "cyclonedx-python-lib", provides=("validation", "json-validation"), dependencies=(
@@ -148,11 +189,14 @@ def test_other_parent_cannot_override_first_constraint(tmp_path):
     _reject(tmp_path, "wheel_version_conflict")
 
 
-@pytest.mark.parametrize("extra,node", [("dev", True), ("dev", False), ("node", False)])
-def test_cycles_cannot_select_another_root_profile(tmp_path, extra, node):
-    _wheel(tmp_path, dependencies=("parent",), provides=("node", "dev"))
+@pytest.mark.parametrize("extra,node,all_parsers", [
+    ("dev", True, False), ("dev", False, False), ("node", False, False),
+    ("php", True, False), ("dev", False, True),
+])
+def test_cycles_cannot_select_another_root_profile(tmp_path, extra, node, all_parsers):
+    _wheel(tmp_path, dependencies=("parent",), provides=("node", "php", "ruby", "rust", "dev"))
     _wheel(tmp_path, "parent", dependencies=(f"depreach[{extra}]",))
-    _reject(tmp_path, "unexpected_depreach_extra", node=node)
+    _reject(tmp_path, "unexpected_depreach_extra", node=node, all_parsers=all_parsers)
 
 
 def test_extra_must_be_declared_by_each_project(tmp_path):

@@ -7,7 +7,7 @@ import zipfile
 import pytest
 
 from scripts import offline_install as installer
-from tests.test_offline_install import _PRIVATE, _link, _sha, _write, bundle as bundle
+from tests.test_offline_install import _PRIVATE, _all_parsers, _link, _sha, _write, bundle as bundle
 
 
 def _members(bundle):
@@ -47,7 +47,10 @@ def _blocked(bundle, capsys, path, *, digest=None, reason=None):
         assert not bundle.target.exists() and not bundle.calls
 
 
-def test_check_and_install_only_use_authenticated_files_without_running_embedded_script(bundle, capsys):
+@pytest.mark.parametrize("all_parsers", [False, True])
+def test_check_and_install_only_use_authenticated_files_without_running_embedded_script(bundle, capsys, all_parsers):
+    if all_parsers:
+        _all_parsers(bundle)
     bundle.script.write_bytes(b'raise AssertionError("archive installer must not run")\n')
     bundle.doc["installer_sha256"] = _sha(bundle.script.read_bytes())
     _write(bundle)
@@ -63,6 +66,11 @@ def test_check_and_install_only_use_authenticated_files_without_running_embedded
     assert capsys.readouterr() == ("installed\n", "")
     assert len(bundle.calls) == 3 and not bundle.calls[0][1]["cwd"].exists()
     assert path.read_bytes() == before
+
+
+def test_archive_rejects_an_incomplete_parser_set_before_install(bundle, capsys):
+    _all_parsers(bundle, missing="tree-sitter-php")
+    _blocked(bundle, capsys, _archive(bundle), reason="missing_parser_wheel")
 
 
 def test_digest_gates_all_zip_parsing_even_when_manifest_digest_is_valid(bundle, monkeypatch, capsys):

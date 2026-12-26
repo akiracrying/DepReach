@@ -22,6 +22,8 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
+from scripts.offline_install import PARSER_EXTRAS
+
 
 _MAX_WHEELS = 256
 _MAX_WHEEL = 64 * 1024 * 1024
@@ -221,7 +223,7 @@ def _distribution(filename, raw, supported):
     return _Distribution(record, provides, dependencies)
 
 
-def _closure(packages, node):
+def _closure(packages, root_extras):
     _check("depreach" in packages, "missing_depreach")
     # Visit base requirements and each requested extra once. More than one
     # parent can activate different extras on a previously visited package.
@@ -231,15 +233,15 @@ def _closure(packages, node):
 
     def select(name, extra):
         if extra:
-            _check(name != "depreach" or node and extra == "node", "unexpected_depreach_extra")
+            _check(name != "depreach" or extra in root_extras, "unexpected_depreach_extra")
             _check(extra in packages[name].provides, "missing_wheel_extra")
         if (name, extra) not in scheduled:
             scheduled.add((name, extra))
             pending.append((name, extra))
 
     select("depreach", "")
-    if node:
-        select("depreach", "node")
+    for extra in root_extras:
+        select("depreach", extra)
     while pending:
         owner, extra = pending.popleft()
         for req in packages[owner].dependencies:
@@ -257,10 +259,12 @@ def _closure(packages, node):
     _check({name for name, _ in scheduled} == packages.keys(), "unexpected_wheel")
 
 
-def inspect_wheels(directory: Path, *, node: bool = False) -> list[dict]:
+def inspect_wheels(directory: Path, *, node: bool = False, all_parsers: bool = False) -> list[dict]:
     """Return one deterministic record per wheel or reject the entire set."""
     try:
-        _check(type(node) is bool, "invalid_wheel_profile")
+        _check(type(node) is bool and type(all_parsers) is bool and not (node and all_parsers),
+               "invalid_wheel_profile")
+        root_extras = PARSER_EXTRAS if all_parsers else ("node",) if node else ()
         supported = set(tags.sys_tags())
         packages = {}
         total = 0
@@ -271,7 +275,7 @@ def inspect_wheels(directory: Path, *, node: bool = False) -> list[dict]:
             total += len(distribution.dependencies)
             _check(total <= _MAX_REQUIREMENTS, "wheel_dependency_limit")
             packages[name] = distribution
-        _closure(packages, node)
+        _closure(packages, root_extras)
         return [packages[name].record for name in sorted(packages)]
     except _Rejected:
         raise

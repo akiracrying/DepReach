@@ -369,9 +369,9 @@ jobs:
         run: |
           source wheel-test/bin/activate
           wheel="$(realpath dist/*.whl)"
-          python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node]"
-          python -I -m scripts.offline_bundle --node --wheelhouse wheels --output portable > receipt.json
-          python -I -m scripts.offline_bundle --node --wheelhouse wheels --archive portable.zip > archive.json
+          python -I -m pip download --only-binary=:all: --dest wheels "$wheel[node,php,ruby,rust]"
+          python -I -m scripts.offline_bundle --all-parsers --wheelhouse wheels --output portable > receipt.json
+          python -I -m scripts.offline_bundle --all-parsers --wheelhouse wheels --archive portable.zip > archive.json
           python -I -m scripts.npm_bundle --wheel "$wheel" --output npm-preview
       - name: Check the offline installer and a local npm consumer without uv
         id: offline-check
@@ -382,6 +382,7 @@ jobs:
           import hashlib, json
           from pathlib import Path
           receipt = json.loads(Path("receipt.json").read_text())
+          assert receipt["extras"] == ["node", "php", "ruby", "rust"]
           assert hashlib.sha256(Path("portable/install.py").read_bytes()).hexdigest() == receipt["installer_sha256"]
           package = json.loads(Path("archive.json").read_text())
           assert package.pop("archive_sha256") == hashlib.sha256(Path("portable.zip").read_bytes()).hexdigest()
@@ -394,7 +395,7 @@ jobs:
             --sha256 "$archive" --venv "$RUNNER_TEMP/clean install"
           export DEPREACH_PYTHON="$RUNNER_TEMP/clean install/bin/python"
           "$DEPREACH_PYTHON" -I -m pip --disable-pip-version-check check
-          "$DEPREACH_PYTHON" -I -c 'import tree_sitter_javascript, tree_sitter_typescript'
+          "$DEPREACH_PYTHON" -I "$GITHUB_WORKSPACE/tests/check_parser_kit.py"
           (cd npm-preview && npm pack --offline --ignore-scripts)
           mkdir consumer
           cd consumer
@@ -520,6 +521,8 @@ jobs:
             --venv "$RUNNER_TEMP/scanner"
           scanner="$RUNNER_TEMP/scanner/bin/python"
           "$scanner" -I -m pip --disable-pip-version-check check
+          "$scanner" -I "$GITHUB_WORKSPACE/tests/check_parser_kit.py"
+          "$scanner" -I -m depreach capabilities --calls
           "$scanner" -I -m depreach demo --extended --ai-preview -o demo
           test -s demo/index.html
           mkdir sample

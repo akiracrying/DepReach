@@ -53,6 +53,7 @@ _REQUIRED_MODULES = (
     "osv", "osv_batch", "maven_tree", "maven_version", "nuget_assets", "nuget_version",
     "node_coverage", "node_test_evidence", "node_evidence", "node_entrypoints", "node_imports", "node_resolution",
     "node_symbols", "javascript_syntax", "javascript_bindings", "javascript_values",
+    "typescript_strip",
     "npm_inventory", "npm_constraints", "npm_paths", "npm_sources", "source_store",
 )
 FILES = {

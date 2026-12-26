@@ -22,7 +22,7 @@ _ECOSYSTEM = {
     "cargo": "cargo", "composer": "composer", "bundler": "gem", "nuget": "nuget", "nuget-assets": "nuget",
     "nuget-xml": "nuget", "gomod": "golang", "go-list": "golang", "gradle": "maven", "maven": "maven",
     "maven-tree": "maven", "maven-repository": "maven", "pub": "pub", "swift": "swift", "npm": "npm",
-    "hex": "hex", "conan": "conan",
+    "hex": "hex", "rebar": "hex", "conan": "conan", "vcpkg": "vcpkg",
     "pnpm": "npm", "yarn": "npm", "bun": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
     **dict.fromkeys(discovery.PYTHON, "pypi"),
 }
@@ -153,7 +153,7 @@ class _Hints:
                 _check(type(value) is str and len(value) <= 256)
         applies, _, candidates = _match([record], pkg)
         # A server match can legitimately have no reproducible local match.
-        _check(record["matched"] is (self.mode == "network" or applies))
+        _check(record["matched"] is ((self.mode == "network" and pkg.type != "vcpkg") or applies))
         return candidates if record["matched"] else ()
 
     def count(self, row, pkg):

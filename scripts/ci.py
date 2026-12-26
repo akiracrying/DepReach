@@ -112,10 +112,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     options = _options(args)
     pypi = releases["pypi"]
     lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
-    if args.conan_graph:
-        bom, inventory, paths, data = args.conan_capture.scan()
-    elif args.rebar_build:
-        bom, inventory, paths, data = args.rebar_capture.scan()
+    if args.inventory_capture:
+        bom, inventory, paths, data = args.inventory_capture.scan()
     elif args.maven_repo:
         bom, inventory, paths, data = args.paired_update.inventory(path)
     else:
@@ -166,7 +164,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
-    defer_findings = args.gradle_graph or args.dart_calls or args.swift_sil or args.rebar_build
+    defer_findings = args.gradle_graph or args.dart_calls or args.swift_sil or args.inventory_capture
     if not defer_findings:
         write_json(directory / "findings.json", rows)
     write_json(directory / "plan.json", plan)
@@ -200,12 +198,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.build_review:
         summary[args.build_field] = call_summary
-    if args.conan_graph:
-        args.conan_capture.inputs.confirm()
-        summary["conan_build"] = args.conan_capture.build
-    if args.rebar_build:
-        args.rebar_capture.inputs.confirm()
-        summary["rebar_build"] = args.rebar_capture.build
+    if args.inventory_capture:
+        args.inventory_capture.inputs.confirm()
+        summary[inventory["provider"] + "_build"] = args.inventory_capture.build
         write_json(directory / "findings.json", rows)
     if args.selection:
         if defer_findings:
@@ -416,6 +411,9 @@ def _markdown(report):
                       f"{selected} approved public Hex instances"]
             if not selected:
                 lines.append("Registry identity missing. No Rebar3 names were sent to public advisory services.")
+        if build := project.get("vcpkg_build"):
+            lines += ["", f"vcpkg · {build['selected']} of {build['installed']} installations approved · "
+                      f"{build['direct']} direct · {build['missing_edges']} missing links"]
         if build := project.get("conan_build"):
             lines += ["", f"Conan selection · {build['host']} host packages · {build['build']} build packages"]
         if build := project.get("gradle_build"):
@@ -589,21 +587,30 @@ def _run(args, root, output):
             args.supply_comparison = Comparison()
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
-        inputs, report["skipped"] = discover(root, skip=skip, conan=bool(args.conan_graph))
+        inputs, report["skipped"] = discover(root, skip=skip, conan=bool(args.conan_graph),
+                                            vcpkg=bool(args.vcpkg_status))
+        args.inventory_capture = None
         args.selection = None
         if args.conan_graph:
             from scripts.conan_build import Selection
             stage = "conan_build"
             if inputs != [root / "conan.lock"] or report["skipped"]:
                 raise ValueError("Conan selection requires one root conan.lock")
-            args.conan_capture = Selection(inputs[0], args.conan_graph, args.conan_build, output)
+            args.inventory_capture = Selection(inputs[0], args.conan_graph, args.conan_build, output)
+            stage = "discovery"
+        elif args.vcpkg_status:
+            from scripts.vcpkg_build import Selection
+            stage = "vcpkg_build"
+            if inputs != [root / "vcpkg.json"] or report["skipped"]:
+                raise ValueError("vcpkg approval requires one root vcpkg.json")
+            args.inventory_capture = Selection(inputs[0], args.vcpkg_status, args.vcpkg_build, output)
             stage = "discovery"
         elif args.rebar_build:
             from scripts.rebar_build import Selection
             stage = "rebar_build"
             if inputs != [root / "rebar.lock"] or report["skipped"]:
                 raise ValueError("Rebar3 approval requires one root rebar.lock")
-            args.rebar_capture = Selection(inputs[0], args.rebar_build, output)
+            args.inventory_capture = Selection(inputs[0], args.rebar_build, output)
             stage = "discovery"
         elif args.gradle_graph:
             from scripts.gradle_build import Selection
@@ -1198,6 +1205,10 @@ def main(argv=None):
                         help="External Conan 2 graph info JSON for one root conan.lock")
     parser.add_argument("--conan-build", type=Path, action="append",
                         help="External approval binding the lock, graph and public ConanCenter recipe revisions")
+    parser.add_argument("--vcpkg-status", type=Path, action="append",
+                        help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
+    parser.add_argument("--vcpkg-build", type=Path, action="append",
+                        help="External approval of Microsoft registry ports, triplets, features and direct roots")
     parser.add_argument("--rebar-build", type=Path, action="append",
                         help="External approval of public Hex applications and optional edges for one rebar.lock")
     parser.add_argument("--gradle-graph", type=Path, action="append",
@@ -1324,6 +1335,8 @@ def main(argv=None):
         args.npm_typescript = args.npm_typescript[0]
     if args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
+    if args.vcpkg_status or args.vcpkg_build:
+        _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
     if args.rebar_build:
         _build_review(parser, args, ("rebar_build",))
     if args.gradle_graph or args.gradle_build:

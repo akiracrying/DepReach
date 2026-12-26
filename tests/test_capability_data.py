@@ -70,8 +70,10 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     }
     assert _INPUTS["rebar.lock"] is not _INPUTS["mix.lock"]
     assert "--rebar-build" in _INPUTS["rebar.lock"]["runtime"]
+    assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
+    assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock", "mix.lock", "rebar.lock",
-                 "packages.config", "sbom.json"):
+                 "vcpkg.json", "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):
         assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None

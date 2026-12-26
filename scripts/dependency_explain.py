@@ -22,6 +22,7 @@ _ECOSYSTEM = {
     "cargo": "cargo", "composer": "composer", "bundler": "gem", "nuget": "nuget", "nuget-assets": "nuget",
     "nuget-xml": "nuget", "gomod": "golang", "go-list": "golang", "gradle": "maven", "maven": "maven",
     "maven-tree": "maven", "maven-repository": "maven", "pub": "pub", "swift": "swift", "npm": "npm",
+    "hex": "hex",
     "pnpm": "npm", "yarn": "npm", "bun": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
     **dict.fromkeys(discovery.PYTHON, "pypi"),
 }

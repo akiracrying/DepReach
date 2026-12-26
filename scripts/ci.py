@@ -118,6 +118,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         args.signals.enrich(rows)
     if args.go_calls:
         go_summary = args.go_review.attach(inventory, rows)
+    if args.jvm_jars:
+        jvm_summary = args.jvm_review.attach(inventory, rows, paths)
     review = None
     test_evidence = None
     if inventory["provider"] == "npm" and args.npm_reviewed_targets:
@@ -169,6 +171,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.go_calls:
         summary["go_calls"] = go_summary
+    if args.jvm_jars:
+        summary["jvm_calls"] = jvm_summary
     if args.reachability_dir:
         summary["entrypoint_discovery"] = {"mode": "automatic", "count": len(
             args.python_entrypoint or args.npm_entry_file)}
@@ -211,7 +215,7 @@ def _sarif(rows, *, directory=None):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
         for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                      "go_call_evidence"):
+                      "go_call_evidence", "jvm_call_evidence"):
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -311,8 +315,8 @@ def _summarize(report, rows, args, *, diff=None):
     scanned = [p for p in report["projects"] if p["status"] == "scanned"]
     gaps = (bool(report["skipped"]) or not scanned or
             any(p["lookup_issues"] or p["completeness"] != "complete"
-                or p.get("static_evidence", {}).get("status") == "incomplete"
-                or p.get("go_calls", {}).get("status") == "incomplete" for p in scanned))
+                or any(p.get(field, {}).get("status") == "incomplete"
+                       for field in ("static_evidence", "go_calls", "jvm_calls")) for p in scanned))
     chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
     risk_incomplete = kev_triggered = False
     if getattr(args, "signals", None) is not None:
@@ -365,7 +369,7 @@ def _markdown(report):
         if project.get("entrypoint_discovery"):
             lines += ["", "Automatic entry point discovery · 1 candidate"]
         for field, label in (("static_evidence", "Reviewed static evidence"), ("test_evidence", "Test evidence"),
-                             ("go_calls", "Go static call review")):
+                             ("go_calls", "Go static call review"), ("jvm_calls", "JVM static call review")):
             if evidence := project.get(field):
                 status = "analyzed" if evidence.get("status") == "analyzed" else "incomplete"
                 lines += ["", f"{label} · **{status}**"]
@@ -521,6 +525,13 @@ def _run(args, root, output):
             if inputs != [root / "go-deps.json"] or report["skipped"]:
                 raise ValueError("Go call review requires a single go-deps.json at the root")
             args.go_review = Review(inputs[0], args.go_calls, args.go_reviewed_targets, output)
+            stage = "discovery"
+        if args.jvm_jars:
+            from scripts.jvm_review import Review
+            stage = "jvm_calls"
+            if inputs != [root / "maven-deps.json"] or report["skipped"]:
+                raise ValueError("JVM call review requires a single maven-deps.json at the root")
+            args.jvm_review = Review(inputs[0], args.jvm_jars, args.jvm_reviewed_targets, output)
             stage = "discovery"
         if args.autofix_profile:
             stage = "autofix_profile"
@@ -1035,6 +1046,9 @@ def main(argv=None):
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
     parser.add_argument("--go-reviewed-targets", type=Path, action="append",
                         help="External Go review with approved capture digest and exact function targets")
+    parser.add_argument("--jvm-jars", type=Path, action="append", help="External directory of selected JVM archives")
+    parser.add_argument("--jvm-reviewed-targets", type=Path, action="append",
+                        help="External JVM review with Maven export and JAR digests, entry and target descriptors")
     parser.add_argument("--allow-go", action="store_true",
                         help="With --verify-go, send selected Go module names and versions to the public Go proxy "
                              "and checksum service in a separate container. Use only for public dependencies.")
@@ -1109,6 +1123,8 @@ def main(argv=None):
     validate_arguments(parser, args)
     if args.go_calls or args.go_reviewed_targets:
         _build_review(parser, args, ("go_calls", "go_reviewed_targets"))
+    if args.jvm_jars or args.jvm_reviewed_targets:
+        _build_review(parser, args, ("jvm_jars", "jvm_reviewed_targets"))
     if args.verify_go:
         from scripts.isolated_tests import GO_IMAGE
         if not (args.go_proxy and args.go_releases) and not args.allow_go:

@@ -42,6 +42,7 @@ _REQUIRED_MODULES = (
     "swift_build", "swift_graph",
     "swift_review", "swift_sil",
     "hex_lock",
+    "rebar_lock", "rebar_build",
     "conan_build", "conan_graph",
     "rust_calls", "rust_inputs", "rust_review",
     "php_calls", "php_inputs", "php_review",

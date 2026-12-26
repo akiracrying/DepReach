@@ -1,5 +1,6 @@
 """Guard the installation checks and separate preview artifacts from tagged releases."""
 from pathlib import Path
+import platform
 import subprocess
 import sys
 
@@ -102,11 +103,12 @@ def test_linux_archive_is_separate_and_only_the_checked_zip_can_reach_a_clean_ru
         "KIT_ID": "${{ needs.distribution.outputs.linux-id }}",
         "KIT_SHA256": "${{ needs.distribution.outputs.linux-sha256 }}",
         "KIT_PYTHON": "${{ needs.distribution.outputs.linux-python }}",
+        "KIT_MACHINE": "x86_64",
     }
-    assert python["with"]["python-version"] == _LINUX["env"]["KIT_PYTHON"]
+    assert python["with"]["python-version"] == "${{ env.KIT_PYTHON }}"
     assert download["uses"] == _PREVIEW["steps"][4]["uses"]
     assert download["with"] == {
-        "artifact-ids": _LINUX["env"]["KIT_ID"], "merge-multiple": "true", "path": "${{ runner.temp }}/offline-kit",
+        "artifact-ids": "${{ env.KIT_ID }}", "merge-multiple": "true", "path": "${{ runner.temp }}/offline-kit",
     }
     assert verify["working-directory"] == download["with"]["path"]
     code = verify["run"]
@@ -118,7 +120,7 @@ def test_linux_archive_is_separate_and_only_the_checked_zip_can_reach_a_clean_ru
         'grep -F "akiracrying/DepReach@$GITHUB_SHA"') < code.index("GITHUB_STEP_SUMMARY")
     summary = code.split("<<'PY'", 1)[1].split("\n", 1)[1].rsplit("\nPY", 1)[0]
     compile(summary, "linux-preview-summary", "exec")
-    for key in ("GITHUB_SHA", "KIT_ID", "KIT_SHA256", "python", "runtime", "abi", "machine", "platform"):
+    for key in ("GITHUB_SHA", "KIT_ID", "KIT_SHA256", "KIT_MACHINE", "python", "runtime", "abi", "machine", "platform"):
         assert f'["{key}"]' in summary
     assert "depreach-offline-linux-" not in (_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 
@@ -127,9 +129,70 @@ def test_linux_archive_is_separate_and_only_the_checked_zip_can_reach_a_clean_ru
 @pytest.mark.parametrize("override", [
     {}, {"KIT_ID": ""}, {"KIT_ID": "0"}, {"KIT_ID": "12,34"}, {"KIT_SHA256": "a" * 63},
     {"KIT_SHA256": "0" * 64 + "\n"}, {"KIT_PYTHON": "3.11"}, {"KIT_PYTHON": "3.11.x"},
+    {"KIT_MACHINE": "foreign"},
 ])
 def test_linux_preview_input_guard_stops_before_download(tmp_path, override):
-    env = {"KIT_ID": "123", "KIT_SHA256": "e" * 64, "KIT_PYTHON": "3.11.18", **override}
+    env = {"KIT_ID": "123", "KIT_SHA256": "e" * 64, "KIT_PYTHON": "3.11.18",
+           "KIT_MACHINE": platform.machine(), **override}
     result = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-e", "-c", _LINUX["steps"][0]["run"]],
+                            cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    assert (result.returncode == 0) == (not override)
+
+
+def test_arm64_installs_the_same_reviewed_wheel_and_rejects_the_x86_kit():
+    build, verify = _JOBS["arm_distribution"], _JOBS["linux_arm_preview"]
+    for job in build, verify:
+        assert job["runs-on"] == "ubuntu-24.04-arm" and job["if"] == _LINUX["if"]
+        assert job["permissions"] == {"contents": "read"}
+        assert not any(token in str(job) for token in ("secrets.", "continue-on-error", "id-token"))
+        assert job["env"]["KIT_PYTHON"] == _LINUX["env"]["KIT_PYTHON"]
+    assert build["needs"] == "distribution"
+    guard, checkout, python, x86, reject, preview, stage, upload = build["steps"]
+    assert checkout == _LINUX["steps"][1] and python == _LINUX["steps"][2]
+    assert all(f"${key}" in guard["run"] for key in build["env"])
+    assert build["env"]["X86_ID"] == _LINUX["env"]["KIT_ID"]
+    assert build["env"]["X86_SHA256"] == _LINUX["env"]["KIT_SHA256"]
+    assert build["env"]["PREVIEW_ID"] == "${{ needs.distribution.outputs.preview-id }}"
+    assert build["env"]["CHECKSUM"] == "${{ needs.distribution.outputs.preview-checksums }}"
+    assert x86["uses"] == preview["uses"] == _LINUX["steps"][3]["uses"]
+    assert x86["with"]["artifact-ids"] == "${{ env.X86_ID }}"
+    assert preview["with"]["artifact-ids"] == "${{ env.PREVIEW_ID }}"
+    failure = reject["run"]
+    assert failure.index('--sha256 "$X86_SHA256"') < failure.index("grep -Fx platform_mismatch") < failure.index(
+        'test ! -e "$RUNNER_TEMP/foreign"')
+    code = stage["run"]
+    assert code.index('check_preview.py') < code.index('--commit "$GITHUB_SHA" --sha256 "$CHECKSUM"') < code.index(
+        'pip download --only-binary=:all:') < code.index("pip install --no-index") < code.index(
+        "offline_bundle --all-parsers") < code.index("offline_install.py") < code.index("--check") < code.index(
+        "GITHUB_OUTPUT")
+    assert stage["id"] == "build-arm" and upload["id"] == "save-arm"
+    assert upload["uses"] == _DIST["steps"][-1]["uses"]
+    assert upload["with"] == {
+        "name": "depreach-offline-linux-aarch64-${{ github.sha }}-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/portable.zip", "if-no-files-found": "error", "retention-days": 7,
+    }
+    assert build["outputs"] == {"linux-id": "${{ steps.save-arm.outputs.artifact-id }}",
+                                "linux-sha256": "${{ steps.build-arm.outputs.sha256 }}"}
+    assert verify["needs"] == ["distribution", "arm_distribution"]
+    assert verify["env"] == {
+        "KIT_ID": "${{ needs.arm_distribution.outputs.linux-id }}",
+        "KIT_SHA256": "${{ needs.arm_distribution.outputs.linux-sha256 }}",
+        "KIT_PYTHON": _LINUX["env"]["KIT_PYTHON"], "KIT_MACHINE": "aarch64",
+    }
+    assert verify["steps"] == _LINUX["steps"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Replay the exact Bash step on Linux")
+@pytest.mark.parametrize("override", [
+    {}, {"PREVIEW_ID": "1,2"}, {"X86_ID": "123"}, {"PREVIEW_ID": "0"}, {"X86_ID": "12x"},
+    {"X86_SHA256": "a" * 63}, {"CHECKSUM": "a" * 64 + "\n"}, {"KIT_PYTHON": "3.11"},
+    {"MACHINE": "x86_64"},
+])
+def test_arm_builder_guard_stops_before_downloading_both_artifacts(tmp_path, override):
+    env = {"PREVIEW_ID": "123", "X86_ID": "456", "CHECKSUM": "1" * 64, "X86_SHA256": "e" * 64,
+           "KIT_PYTHON": "3.11.18", "MACHINE": "aarch64", **override}
+    # Run the gate on any Linux worker. Only the machine name is simulated.
+    code = 'uname() { test "$1" = -m && echo "$MACHINE"; }\n' + _JOBS["arm_distribution"]["steps"][0]["run"]
+    result = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-e", "-c", code],
                             cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     assert (result.returncode == 0) == (not override)

@@ -877,6 +877,10 @@ For a separate [PHP static call review](PHP_CALLS.md), provide
 The review binds class files to production PSR-4 declarations and exact
 source revisions. The full lock remains in scope for policy.
 
+For one pure Ruby Bundler selection, [review Ruby singleton methods](RUBY_CALLS.md)
+with `--ruby-reviewed-targets` and `--ruby-sources`. Install the `ruby`
+extra to parse the approved definitions without loading the gems.
+
 ### Maven and NuGet build exports
 
 The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)

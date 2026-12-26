@@ -120,6 +120,7 @@ _RUNTIME_FILES = {
     "scripts/cargo_graph.py", "scripts/cargo_build.py",
     "scripts/rust_calls.py", "scripts/rust_inputs.py", "scripts/rust_review.py",
     "scripts/php_calls.py", "scripts/php_inputs.py", "scripts/php_review.py",
+    "scripts/class_review.py", "scripts/ruby_calls.py", "scripts/ruby_inputs.py", "scripts/ruby_review.py",
     "scripts/doctor_sources.py", "scripts/doctor.py",
     "scripts/uv_contract.py", "scripts/uv_fix.py", "scripts/uv_resolver.py",
     "scripts/offline_install.py", "scripts/offline_bundle.py", "scripts/wheelhouse.py", "scripts/release_check.py",

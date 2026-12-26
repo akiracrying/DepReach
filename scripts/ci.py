@@ -1237,7 +1237,7 @@ def main(argv=None):
             parser.error("Supply --node-version once for a reviewed scan")
         args.node_version = args.node_version[-1]
     if args.npm_typescript:
-        from scripts.node_reviewed import typescript_entry, typescript_version
+        from scripts.node_reviewed import typescript_entry
         allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                    "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
                    "npm_typescript", "npm_entry_file", "npm_archive_cache", "npm_reviewed_targets",
@@ -1246,8 +1246,6 @@ def main(argv=None):
                 or not all(typescript_entry(name.removeprefix("./")) for name in args.npm_entry_file)
                 or any(k not in allowed and v != parser.get_default(k) for k, v in vars(args).items())):
             parser.error("Use --npm-typescript once with explicit .ts, .cts or .mts entries in a dedicated npm review")
-        if args.node_version is not None and not typescript_version(args.node_version):
-            parser.error("The node24-strip profile requires Node 24")
         args.npm_typescript = args.npm_typescript[0]
     if args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
@@ -1281,6 +1279,10 @@ def main(argv=None):
         args.verify_image = GO_IMAGE
     if args.reviewed_evidence or args.reachability_dir:
         _configure_evidence(parser, args)
+    if args.npm_typescript:
+        from scripts.node_reviewed import typescript_version
+        if args.node_version is not None and not typescript_version(args.node_version):
+            parser.error("The node24-strip profile requires Node 24")
     if args.autofix_profile:
         _validate_autofix_profile(parser, args)
     if args.scan_directory is not None:

@@ -35,7 +35,8 @@ no model or key.
 For a Node 24 app that runs TypeScript directly, [trace a typed entry to
 a reviewed npm function](docs/NPM.md#typescript-entries-under-node-24)
 with `--npm-typescript node24-strip --npm-entry-file main.cts`. The report
-points back to the original source lines.
+points back to the original source lines. A [trusted build marker](docs/CI.md#select-a-typescript-entry-in-a-trusted-build)
+enables the same profile in the generated Ubuntu job.
 
 For development, install this trusted checkout in a separate environment
 with `python -m pip install .`. Source installs require a reviewed

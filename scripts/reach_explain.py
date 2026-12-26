@@ -368,6 +368,42 @@ def _project(project, rows, bom):
         _same(project["test_evidence"], expected)
 
 
+def _typescript_review(summary, project, review):
+    """Check consistency only. A saved report cannot re-approve a build artifact."""
+    receipt = summary.get("evidence_provenance")
+    if not review or "typescript_profile" not in review:
+        _check(receipt is None or "typescript_profile" not in receipt)
+        return
+    _check(len(summary["projects"]) == 1 and not summary["skipped"] and summary["include_dev"]
+           and project["manifest"] in NPM and (summary["node_version"] is None
+           or js.typescript_version(summary["node_version"])))
+    _check("evidence_provenance" not in summary or type(receipt) is dict)
+    if "entrypoint_discovery" in project or receipt is not None:
+        _same(project["entrypoint_discovery"], {"mode": "automatic", "count": 1})
+        _check(len(review["entries"]) == 1)
+    if receipt is None:
+        return
+    from scripts.review_files import MAX_FILES
+    from scripts.review_provenance import _target
+    _check(receipt.keys() == {"status", "manifest_sha256", "revision", "run_id", "ecosystem", "target",
+                              "instances", "targets", "sources", "files", "coverage", "runtime_proven",
+                              "typescript_profile"})
+    _check(receipt["status"] == "verified" and receipt["ecosystem"] == "npm"
+           and receipt["typescript_profile"] == review["typescript_profile"]
+           and receipt["coverage"] is receipt["runtime_proven"] is False
+           and _int(receipt["instances"], 1) == project["instances"])
+    _hash(receipt["manifest_sha256"])
+    _check(re.fullmatch(r"[a-f0-9]{40}", receipt["revision"]) and receipt["revision"] != "0" * 40
+           and re.fullmatch(r"[1-9][0-9]{0,15}", receipt["run_id"]))
+    _int(receipt["targets"], 1, js.MAX_TARGETS)
+    # Sources include package.json and the lock. The artifact includes
+    # the marker and catalog plus at most one tarball per lock instance.
+    _int(receipt["sources"], max(3, review["typescript_modules"] + 2), MAX_FILES)
+    _int(receipt["files"], 3, min(MAX_FILES, receipt["instances"] + 2))
+    target = _target("npm", receipt["target"])
+    _same(target, {key: summary[key] for key in target})
+
+
 def _packets(root, limit, *, return_records=False):
     budget = fleet_sources.Budget()
     reader = fleet_sources._Reader(root, budget)
@@ -380,10 +416,7 @@ def _packets(root, limit, *, return_records=False):
     result, omitted, start, catalogs = [], Counter(), 0, {}
     for number, project in enumerate(summary["projects"], 1):
         review = project.get("static_evidence")
-        if review and "typescript_profile" in review:
-            _check(len(summary["projects"]) == 1 and not summary["skipped"] and summary["include_dev"]
-                   and project["manifest"] in NPM and (summary["node_version"] is None
-                   or js.typescript_version(summary["node_version"])))
+        _typescript_review(summary, project, review)
         identity = (review["catalog_sha256"], review["entries"]) if review is not None else None
         _check(catalogs.setdefault(project["provider"], identity) == identity)
         manifest = project["manifest"]

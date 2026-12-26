@@ -64,7 +64,7 @@ The [next language work](BACKLOG.md#next-call-analysis-and-ecosystem-work) evalu
 ### Additional languages and verification
 
 The [next registry and language work](BACKLOG.md#registry-identity-and-additional-languages)
-starts with R, Julia, Haskell and OCaml. Each needs exact registry identity,
+starts with [R snapshots](RENV_LOCK.md), Julia, Haskell and OCaml. Each needs exact registry identity,
 an independent version or export check and a report that distinguishes a
 missing parent from an unreachable function. A private mirror, a local
 checkout or a different registry with the same package name must never be

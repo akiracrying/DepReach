@@ -33,6 +33,7 @@ _REQUIRED_MODULES = (
     "go_scope", "go_osv",
     "build_calls", "go_call_review", "go_capture",
     "jvm_review", "jvm_jars", "jvm_class",
+    "gradle_build", "gradle_graph",
     "dotnet_review", "dotnet_capture",
     "cargo_graph", "cargo_build",
     "pub_build", "pub_graph",
@@ -63,6 +64,7 @@ FILES = {
     "scripts/check_node.cjs": b"// synthetic", "scripts/check_pnpm.cjs": b"// synthetic",
     "scripts/check_go.go": b"package main\n",
     "scripts/go_calls.go": b"package main\n",
+    "scripts/gradle_capture.gradle": b"// synthetic capture\n",
     "scripts/il_capture.cs": b"class Capture {}\n",
     "scripts/il_capture.csproj.in": b"<Project />\n",
     "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
@@ -227,7 +229,7 @@ def test_required_runtime_covers_unconditional_local_imports():
 
 
 @pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES]
-                         + ["check_go.go", "go_calls.go", "il_capture.cs", "il_capture.csproj.in"])
+                         + ["check_go.go", "go_calls.go", "gradle_capture.gradle", "il_capture.cs", "il_capture.csproj.in"])
 def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, filename):
     monkeypatch.delitem(FILES, f"scripts/{filename}")
     wheel(tmp_path)
@@ -308,6 +310,9 @@ def test_records_and_runtime_sources_are_cross_checked(dist):
     with pytest.raises(ValueError, match="Runtime files differ"):
         release_check.check_release(TAG, SHA, SHA, dist)
     wheel(dist, extra={"scripts/check_go.go": b"package main\n// different checker\n"})
+    with pytest.raises(ValueError, match="Runtime files differ"):
+        release_check.check_release(TAG, SHA, SHA, dist)
+    wheel(dist, extra={"scripts/gradle_capture.gradle": b"// changed capture\n"})
     with pytest.raises(ValueError, match="Runtime files differ"):
         release_check.check_release(TAG, SHA, SHA, dist)
 

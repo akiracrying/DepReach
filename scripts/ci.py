@@ -33,7 +33,7 @@ _BUILD_REVIEWS = (
 )
 _STATIC_SUMMARIES = ("static_evidence", "rust_calls", *(name + "_calls" for name, *_ in _BUILD_REVIEWS))
 _SARIF_FIELDS = ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                 "pub_build_evidence", "cargo_build_evidence", "rust_call_evidence",
+                 "pub_build_evidence", "swift_build_evidence", "cargo_build_evidence", "rust_call_evidence",
                  *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
 
 
@@ -387,6 +387,9 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if build := project.get("swift_build"):
+            lines += ["", f"SwiftPM selection · {len(build['packages'])} pinned revisions · "
+                      f"{len(build['edges'])} package edges · Full lockfile policy retained"]
         if build := project.get("pub_build"):
             lines += ["", f"Dart pub selection · {len(build['packages'])} packages · "
                       f"{len(build['edges'])} dependency edges · Full lockfile policy retained"]
@@ -552,14 +555,21 @@ def _run(args, root, output):
             skip.add(args.base_root.resolve())
         inputs, report["skipped"] = discover(root, skip=skip)
         args.selection = None
-        if args.pub_deps:
+        if args.swift_deps:
+            from scripts.swift_build import Selection
+            stage = args.selection_field = "swift_build"
+            if inputs != [root / "Package.resolved"] or report["skipped"]:
+                raise ValueError("SwiftPM selection requires one root Package.resolved")
+            args.selection = Selection(inputs[0], args.swift_deps, args.swift_build, output)
+            stage = "discovery"
+        elif args.pub_deps:
             from scripts.pub_build import Selection
             stage = args.selection_field = "pub_build"
             if inputs != [root / "pubspec.lock"] or report["skipped"]:
                 raise ValueError("Dart selection requires one root pubspec.lock")
             args.selection = Selection(inputs[0], args.pub_deps, args.pub_build, output)
             stage = "discovery"
-        if args.cargo_metadata:
+        elif args.cargo_metadata:
             from scripts.cargo_build import Selection
             stage = args.selection_field = "cargo_build"
             if inputs != [root / "Cargo.lock"] or report["skipped"]:
@@ -1109,6 +1119,10 @@ def main(argv=None):
                         help="External review binding Rust functions and compiler features to the Cargo selection")
     parser.add_argument("--rust-sources", type=Path, action="append",
                         help="External directory of approved Rust crate sources named by SHA-256")
+    parser.add_argument("--swift-deps", type=Path, action="append",
+                        help="External swift package show-dependencies --format json tree")
+    parser.add_argument("--swift-build", type=Path, action="append",
+                        help="External approval binding the SwiftPM manifest, lock, graph and checkout revisions")
     parser.add_argument("--pub-deps", type=Path, action="append",
                         help="External dart pub deps --json output for one pubspec.lock")
     parser.add_argument("--pub-build", type=Path, action="append",
@@ -1196,6 +1210,8 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.swift_deps or args.swift_build:
+        _build_review(parser, args, ("swift_deps", "swift_build"))
     if args.pub_deps or args.pub_build:
         _build_review(parser, args, ("pub_deps", "pub_build"))
     if args.rust_reviewed_targets or args.rust_sources:

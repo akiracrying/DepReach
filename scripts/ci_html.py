@@ -351,6 +351,11 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if build := project.get("swift_build"):
+            parts.append(f'<p>SwiftPM selection · {len(build["packages"])} pinned revisions · '
+                         f'{len(build["edges"])} package edges</p>'
+                         '<p>Policy covers the full lock inventory. Package paths cannot identify '
+                         'which modules the application imports or calls.</p>')
         if build := project.get("pub_build"):
             sources = Counter(p["source"] for p in build["packages"])
             labels = " · ".join(f"{n} {name}" for name, n in sorted(sources.items()))
@@ -698,6 +703,12 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if build := row.get("swift_build_evidence"):
+        body.append('<div class="label">SwiftPM selection</div><ol>')
+        for step in build["steps"]:
+            body.append(f'<li><code>{_text(step["purl"], 768)}</code> · '
+                        f'<code>{_text(step["revision"])}</code></li>')
+        body.append('</ol><p>Package path from the root with approved checkout revisions.</p>')
     if build := row.get("pub_build_evidence"):
         body.append('<div class="label">Dart pub selection</div>')
         for path in build["paths"]:

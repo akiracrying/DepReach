@@ -882,6 +882,10 @@ For one NuGet restore, [review managed calls](DOTNET_CALLS.md) with
 `--dotnet-il` and `--dotnet-reviewed-targets`. The call result names
 one selected framework and optional runtime identifier.
 
+For Rust, [inspect the selected Cargo graph](CARGO_BUILD.md) with
+`--cargo-metadata` and `--cargo-build`. A filtered export adds target,
+features and dependency scopes while policy still covers the full lock.
+
 Scan a trusted build's exported dependency data to see which direct
 requirement led to a matching version. DepReach discovers both filenames
 automatically. It reads JSON locally and never invokes Maven, MSBuild or

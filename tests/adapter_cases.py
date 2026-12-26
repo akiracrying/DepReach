@@ -13,6 +13,7 @@ _GO = "tests/test_ci_go_calls.py::test_go_calls_do_not_reclassify_inventory_or_c
 _JVM = "tests/test_ci_jvm_calls.py::"
 _GRADLE = "tests/test_adapter_controls.py::test_gradle_runtime_review"
 _DART = "tests/test_adapter_controls.py::test_dart_application_review"
+_SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
 _RUST = "tests/test_ci_rust_calls.py::"
@@ -53,6 +54,16 @@ CASES = {
                       "An interface dispatch leaves the callee unresolved."),
         "excluded": (_GO + "[other-unsupported-3]", "unsupported",
                      "The review names an unrelated advisory."),
+    },
+    "swift": {
+        "positive": (_SWIFT + "[transitive-reachable]", "reachable",
+                     "A helper in a direct dependency calls the reviewed Swift symbol."),
+        "negative": (_SWIFT + "[unused-no_path_found]", "no_path_found",
+                     "A different overload cannot establish a path to the reviewed declaration."),
+        "uncertain": (_SWIFT + "[unresolved-unknown]", "unknown",
+                      "A missing compiled function interrupts the Swift call path."),
+        "excluded": (_SWIFT + "[other-unsupported]", "unsupported",
+                     "The approved Swift symbol targets another advisory."),
     },
     "pub": {
         "positive": (_DART + "[transitive-reachable]", "reachable",

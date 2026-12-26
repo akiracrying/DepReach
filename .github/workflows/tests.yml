@@ -127,7 +127,8 @@ jobs:
           export DEPREACH_SWIFT_BINARY="$(command -v swift)"
           test -x "$DEPREACH_SWIFT_BINARY"
           "$DEPREACH_SWIFT_BINARY" --version
-          python -m pytest tests/test_swift_native.py -q -rs
+          test -x "$(dirname "$DEPREACH_SWIFT_BINARY")/swiftc"
+          python -m pytest tests/test_swift_native.py tests/test_swift_calls_native.py -q -rs
       - name: Compare Dart package paths and analyzer calls with an offline pub selection
         if: matrix.python == '3.11'
         run: |
@@ -355,6 +356,7 @@ jobs:
           from importlib.resources import files
           from scripts import ci_profile, checked_modules, checked_wheels, gradle_build, gradle_graph, isolated_tests
           from scripts import dart_review, dart_tokens, dart_units
+          from scripts import swift_review, swift_sil
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):
               assert checker.read_bytes()

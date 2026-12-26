@@ -45,6 +45,7 @@ byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));
 assert(visible().some(el => el.dataset.id === 'gradle' && el.textContent.includes('--jvm-jars')));
 assert(visible().some(el => el.dataset.id === 'pub' && el.textContent.includes('--dart-sources')));
+assert(visible().some(el => el.dataset.id === 'swift' && el.textContent.includes('--swift-sil')));
 assert(!visible().some(el => el.dataset.id === 'yarn'));
 byId('repair').click();
 assert(visible().some(el => el.dataset.id === 'python'));

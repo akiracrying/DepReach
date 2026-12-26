@@ -32,7 +32,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert exc.value.code == 0
     flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
-        "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub",
+        "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
@@ -65,8 +65,11 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert set(_INPUTS["pubspec.lock"]["review_flags"]) == {
         "--pub-deps", "--pub-build", "--dart-calls", "--dart-sources", "--dart-reviewed-targets",
     }
+    assert set(_INPUTS["Package.resolved"]["review_flags"]) == {
+        "--swift-deps", "--swift-build", "--swift-sil", "--swift-reviewed-targets",
+    }
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
-                 "Package.resolved", "packages.config", "sbom.json"):
+                 "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):
         assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None

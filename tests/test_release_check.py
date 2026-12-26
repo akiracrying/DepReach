@@ -37,6 +37,8 @@ _REQUIRED_MODULES = (
     "dotnet_review", "dotnet_capture",
     "cargo_graph", "cargo_build",
     "pub_build", "pub_graph",
+    "dart_review", "dart_units",
+    "dart_tokens",
     "swift_build", "swift_graph",
     "hex_lock",
     "conan_build", "conan_graph",

@@ -1,0 +1,10 @@
+name: depreach_dart_capture
+publish_to: none
+environment:
+  sdk: '>=3.14.0 <3.15.0'
+dependencies:
+  analyzer: 14.8.0
+  crypto: 3.0.7
+  path: 1.9.1
+  pub_semver: 2.2.1
+  yaml: 3.1.3

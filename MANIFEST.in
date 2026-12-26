@@ -7,6 +7,9 @@ include scripts/check_go.go
 include scripts/go_calls.go
 include scripts/gradle_capture.gradle
 include scripts/il_capture.cs scripts/il_capture.csproj.in
+include tools/dart_capture/pubspec.yaml tools/dart_capture/pubspec.lock
+recursive-include tools/dart_capture/bin *.dart
+recursive-include tools/dart_capture/lib *.dart
 recursive-include docs *.md
 recursive-include tests *.py *.json *.cjs *.mjs
 prune .agents

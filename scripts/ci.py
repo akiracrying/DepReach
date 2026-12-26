@@ -26,6 +26,7 @@ from scripts.scan_summary import atomic_output, write_json
 
 _BUILD_REVIEWS = (
     ("go", "go_calls", "go-deps.json", "Go static call review"),
+    ("dart", "dart_calls", "pubspec.lock", "Dart static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
     ("php", "php_sources", "composer.lock", "PHP static call review"),
@@ -162,7 +163,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
-    if not args.gradle_graph:
+    if not (args.gradle_graph or args.dart_calls):
         write_json(directory / "findings.json", rows)
     write_json(directory / "plan.json", plan)
     write_json(directory / "open-risks.json", risks)
@@ -199,8 +200,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         args.conan_capture.inputs.confirm()
         summary["conan_build"] = args.conan_capture.build
     if args.selection:
-        if args.gradle_graph:
-            # Delay publication of the classpath evidence until the final
+        if args.gradle_graph or args.dart_calls:
+            # Delay publication of the selected build evidence until the final
             # input check, including the project-level copy of each finding.
             args.selection.confirm()
             if args.build_review:
@@ -616,6 +617,12 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "dart":
+                from scripts.dart_review import Review
+                args.build_review = Review(inputs[0], args.dart_calls, args.dart_reviewed_targets,
+                                           args.dart_sources, output, pub=args.selection)
+                stage = "discovery"
+                continue
             if name == "jvm" and args.gradle_graph:
                 from scripts.jvm_review import Review
                 args.build_review = Review(inputs[0], args.jvm_jars, args.jvm_reviewed_targets,
@@ -1176,6 +1183,12 @@ def main(argv=None):
                         help="External dart pub deps --json output for one pubspec.lock")
     parser.add_argument("--pub-build", type=Path, action="append",
                         help="External approval binding pubspec.yaml, pubspec.lock and the Dart dependency export")
+    parser.add_argument("--dart-calls", type=Path, action="append",
+                        help="External Dart analyzer capture bound to --pub-build")
+    parser.add_argument("--dart-sources", type=Path, action="append",
+                        help="External directory of captured Dart source files named by SHA-256")
+    parser.add_argument("--dart-reviewed-targets", type=Path, action="append",
+                        help="External approval of Dart entry, capture and exact hosted function targets")
     parser.add_argument("--cargo-build", type=Path, action="append",
                         help="External approval binding the Cargo.lock and metadata digests to one target")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
@@ -1285,14 +1298,16 @@ def main(argv=None):
         _build_review(parser, args, fields)
     if args.swift_deps or args.swift_build:
         _build_review(parser, args, ("swift_deps", "swift_build"))
-    if args.pub_deps or args.pub_build:
+    if args.dart_calls or args.dart_sources or args.dart_reviewed_targets:
+        _build_review(parser, args, ("pub_deps", "pub_build", "dart_calls", "dart_sources", "dart_reviewed_targets"))
+    elif args.pub_deps or args.pub_build:
         _build_review(parser, args, ("pub_deps", "pub_build"))
     if args.rust_reviewed_targets or args.rust_sources:
         _build_review(parser, args, ("cargo_metadata", "cargo_build", "rust_reviewed_targets", "rust_sources"))
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name == "jvm" and args.gradle_graph:
+        if name == "dart" or (name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

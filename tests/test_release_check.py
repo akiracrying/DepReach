@@ -28,6 +28,7 @@ _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "reach_entrypoints", "build_paths", "build_diff",
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
+    "shadow_build", "shadow_bytecode", "shadow_source",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",
     "go_scope", "go_osv",
     "build_calls", "go_call_review", "go_capture",

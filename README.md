@@ -191,7 +191,9 @@ using static paths and test observations. The model receives only categories
 and counts when live review is enabled.
 The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
-The default preview is offline and keeps the original CI result intact.
+This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
+for Go, JVM, .NET, Rust, PHP and Ruby. The default preview is offline and
+keeps the original CI result intact.
 
 ## Features
 

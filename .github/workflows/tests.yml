@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - run: pip install -e '.[dev,node,rust]'
+      - run: pip install -e '.[dev,node,rust,php,ruby]'
       - name: Compare Bun dependency paths in an offline read-only checkout
         if: matrix.python == '3.11'
         env:
@@ -106,6 +106,13 @@ jobs:
           test -x "$DEPREACH_RUSTC_SMOKE_BINARY"
           python -c "import tree_sitter_rust"
           python -m pytest tests/test_cargo_native.py tests/test_rust_calls_native.py -q -rs
+      - name: Compare Ruby singleton calls with isolated authored programs
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_RUBY_SMOKE_BINARY="$(command -v ruby)"
+          test -x "$DEPREACH_RUBY_SMOKE_BINARY"
+          python -c "import tree_sitter_ruby"
+          python -m pytest tests/test_ruby_inputs.py tests/test_ruby_calls_native.py -q -rs
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
@@ -118,7 +125,9 @@ jobs:
           export DEPREACH_COMPOSER_BINARY="$(command -v composer)"
           test -x "$DEPREACH_COMPOSER_BINARY"
           test -x /usr/bin/php
-          python -m pytest tests/test_composer_native.py -q -rs
+          export DEPREACH_PHP_SMOKE_BINARY=/usr/bin/php
+          python -c "import tree_sitter_php"
+          python -m pytest tests/test_composer_native.py tests/test_php_calls_native.py -q -rs
       - name: Compare Go package imports and typed calls with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |

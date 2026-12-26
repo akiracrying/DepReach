@@ -28,7 +28,12 @@ _BUILD_REVIEWS = (
     ("go", "go_calls", "go-deps.json", "Go static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
+    ("php", "php_sources", "composer.lock", "PHP static call review"),
+    ("ruby", "ruby_sources", "Gemfile.lock", "Ruby singleton call review"),
 )
+_STATIC_SUMMARIES = ("static_evidence", "rust_calls", *(name + "_calls" for name, *_ in _BUILD_REVIEWS))
+_SARIF_FIELDS = ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
+                 "cargo_build_evidence", "rust_call_evidence", *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
 
 
 def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory_complete=False):
@@ -230,9 +235,7 @@ def _sarif(rows, *, directory=None):
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
-        for field in ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
-                      "go_call_evidence", "jvm_call_evidence", "dotnet_call_evidence", "cargo_build_evidence",
-                      "rust_call_evidence"):
+        for field in _SARIF_FIELDS:
             if field in row:
                 item["properties"][field] = row[field]
     return sarif
@@ -332,8 +335,7 @@ def _summarize(report, rows, args, *, diff=None):
     scanned = [p for p in report["projects"] if p["status"] == "scanned"]
     gaps = (bool(report["skipped"]) or not scanned or
             any(p["lookup_issues"] or p["completeness"] != "complete"
-                or any(p.get(field, {}).get("status") == "incomplete"
-                       for field in ("static_evidence", "go_calls", "jvm_calls", "dotnet_calls", "rust_calls"))
+                or any(p.get(field, {}).get("status") == "incomplete" for field in _STATIC_SUMMARIES)
                 for p in scanned))
     chosen = diff["new"] + diff["added_instances"] if args.new_only and diff is not None else rows
     risk_incomplete = kev_triggered = False
@@ -560,6 +562,10 @@ def _run(args, root, output):
                 from scripts.go_call_review import Review
             elif name == "jvm":
                 from scripts.jvm_review import Review
+            elif name == "php":
+                from scripts.php_review import Review
+            elif name == "ruby":
+                from scripts.ruby_review import Review
             else:
                 from scripts.dotnet_review import Review
             args.build_review = Review(inputs[0], getattr(args, option),
@@ -1076,6 +1082,14 @@ def main(argv=None):
     parser.add_argument("--uv-cache", type=Path, help="Absolute path to a prepared trusted uv cache outside the checkout")
     parser.add_argument("--go-proxy", type=Path, help="Absolute path to an approved local Go module proxy")
     parser.add_argument("--cargo-metadata", type=Path, action="append", help="External filtered Cargo metadata v1")
+    parser.add_argument("--ruby-reviewed-targets", type=Path, action="append",
+                        help="External Ruby singleton method review for a pure Ruby Bundler selection")
+    parser.add_argument("--ruby-sources", type=Path, action="append",
+                        help="External directory of approved Ruby class or module files named by SHA-256")
+    parser.add_argument("--php-reviewed-targets", type=Path, action="append",
+                        help="External PSR-4 class review with Composer revisions, entry and targets")
+    parser.add_argument("--php-sources", type=Path, action="append",
+                        help="External directory of approved PHP class files named by SHA-256")
     parser.add_argument("--rust-reviewed-targets", type=Path, action="append",
                         help="External review binding Rust functions and compiler features to the Cargo selection")
     parser.add_argument("--rust-sources", type=Path, action="append",
@@ -1165,17 +1179,21 @@ def main(argv=None):
     validate_arguments(parser, args)
     if args.rust_reviewed_targets or args.rust_sources:
         _build_review(parser, args, ("cargo_metadata", "cargo_build", "rust_reviewed_targets", "rust_sources"))
-        try:
-            import tree_sitter
-            import tree_sitter_rust
-        except ImportError:
-            parser.error("Rust source review requires the depreach[rust] extra")
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):
             _build_review(parser, args, (option, catalog))
+    for language in ("Rust", "PHP", "Ruby"):
+        extra = language.lower()
+        if getattr(args, extra + "_reviewed_targets"):
+            from importlib import import_module
+            try:
+                import_module("tree_sitter")
+                import_module("tree_sitter_" + extra)
+            except ImportError:
+                parser.error(f"{language} source review requires the depreach[{extra}] extra")
     if args.verify_go:
         from scripts.isolated_tests import GO_IMAGE
         if not (args.go_proxy and args.go_releases) and not args.allow_go:

@@ -84,6 +84,10 @@ For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full
 lockfile and see renamed crates, feature lists and build or test paths.
 With approved source and per-crate compiler features, [trace Rust calls](docs/RUST_CALLS.md)
 from `main` to an advisory-specific function.
+For Composer applications, [trace PHP static calls](docs/PHP_CALLS.md)
+through PSR-4 classes tied to reviewed package revisions.
+For Bundler projects, [trace Ruby singleton methods](docs/RUBY_CALLS.md)
+across approved versions on the pure Ruby platform.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

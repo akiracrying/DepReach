@@ -351,6 +351,10 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if build := project.get("conan_build"):
+            parts.append(f'<p>Conan selection · {build["host"]} host packages · {build["build"]} build packages</p>'
+                         '<p>Both contexts count toward policy. The graph identifies selected binaries. '
+                         'Their contents and runtime use remain unverified.</p>')
         if build := project.get("swift_build"):
             parts.append(f'<p>SwiftPM selection · {len(build["packages"])} pinned revisions · '
                          f'{len(build["edges"])} package edges</p>'
@@ -765,6 +769,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if conan := path.get("conan"):
+            label = "Build dependency" if conan["context"] == "build" else "Host dependency"
+            context = (f'<strong>{label}</strong> · Package ID <code>{_text(conan["package_id"])}</code><br>'
+                       f'Package revision <code>{_text(conan["package_revision"])}</code><br>'
+                       f'Recipe revision <code>{_text(conan["recipe_revision"])}</code><br>')
         if parents := path.get("locked_parents"):
             listing = ", ".join(_text(item["purl"], 400) for item in parents)
             if omitted := path.get("omitted_locked_parents"):

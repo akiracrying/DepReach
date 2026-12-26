@@ -136,6 +136,12 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     node = scoped and project["provider"] in ("npm", "pnpm")
     service_lock = scoped and (project["manifest"], project["provider"]) in _SERVICE_LOCKS
     bun = project["provider"] == "bun"
+    conan = project["provider"] == "conan"
+    _require(conan == (project.get("manifest", "").rsplit("/", 1)[-1] == "conan.lock")
+             and conan == ("conan_build" in project))
+    if conan:
+        from scripts import conan_build
+        _require(include_dev and project["instances"] <= 10_000)
     mix = project["provider"] == "hex"
     _require(mix == (project.get("manifest", "").rsplit("/", 1)[-1] == "mix.lock"))
     if mix:
@@ -178,13 +184,16 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _require(bun == ref.startswith("depreach:bun:"))
         refs.add(ref)
         if "purl" not in component:
-            _require(not (node or assets or go_build or service_lock or bun or mix)
+            _require(not (node or assets or go_build or service_lock or bun or mix or conan)
                      and "component_without_purl" in project["lookup_issues"])
             clean["components"].append({"type": "library", "bom-ref": ref, "name": "unresolved"})
             continue
         _text(component["name"])
         _text(component["version"])
-        pkg = _bun_package(component) if bun else _cdx_package(component)
+        if conan:
+            pkg = conan_build.package(component)
+        else:
+            pkg = _bun_package(component) if bun else _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
         if mix:
             _require(pkg.type == "hex" and ref == f"depreach:hex:{ordinal}")
@@ -212,6 +221,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
+        if conan:
+            kept["properties"] = component["properties"]
         if assets:
             targets[ref], kept["properties"] = _nuget_target(component, pkg)
         if composer and "composer_graph" in project:
@@ -225,7 +236,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         ref = _text(edge["ref"])
         children = _strings(edge["dependsOn"])
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
-        if service_lock or composer or bun or mix:
+        if service_lock or composer or bun or mix or conan:
             _require(_ROOT not in children and ref not in children)
         if mix:
             _require(ref != _ROOT)
@@ -237,6 +248,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         clean["dependencies"].append({"ref": ref, "dependsOn": children})
     if mix:
         _require(sum(len(e["dependsOn"]) for e in clean["dependencies"]) <= 50_000)
+    if conan:
+        conan_build.validate_saved(clean, project)
     if bun:
         _check_bun_graph(clean, project, include_dev)
         if scoped:
@@ -371,8 +384,12 @@ def _load(previous, *, read=None, include_imports=False):
         _require(project["sbom_sha256"] == checksum)
         boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary,
                                                   include_dev=summary["include_dev"])
-        if project["provider"] == "hex":
+        if project["provider"] in ("hex", "conan"):
             _require(summary["coverage"] == "partial")
+        if project["provider"] == "conan":
+            _require(len(summary["projects"]) == 1 and not summary["skipped"] and not summary["applied"]
+                     and not summary.get("inventory_precedes_update")
+                     and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
         if project.get("update") in ("proposed", "incomplete_constraints", "requires_wheel_validation"):
             # A CI proposal already disclosed this exact candidate in its report.
             proposal, _ = read(previous / directory / "proposal.json")
@@ -392,14 +409,14 @@ def _load(previous, *, read=None, include_imports=False):
     _require(isinstance(rows, list) and len(rows) == summary["findings"])
     findings = [_finding(row, packages) for row in rows]
     projects = {p["manifest"]: p for p in summary["projects"]}
-    go_paths, mix_paths = {}, {}
+    go_paths, inventory_paths = {}, {}
     for row, item in zip(rows, findings):
         name = item["manifest"]
         project = projects[name]
-        if project["provider"] == "hex":
-            if name not in mix_paths:
-                mix_paths[name] = DependencyPaths(boms[name], provider="hex")
-            expected = mix_paths[name].for_finding(item)
+        if project["provider"] in ("hex", "conan"):
+            if name not in inventory_paths:
+                inventory_paths[name] = DependencyPaths(boms[name], provider=project["provider"])
+            expected = inventory_paths[name].for_finding(item)
             _require(json.dumps(row["dependency_paths"], sort_keys=True) == json.dumps(expected, sort_keys=True))
         if "go_package_evidence" not in row:
             continue
@@ -553,6 +570,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
                                            "status", "completeness", "inventory_reasons", "instances", "packages")}
         if "composer_graph" in project:
             summary["composer_graph"] = project["composer_graph"]
+        if "conan_build" in project:
+            summary["conan_build"] = project["conan_build"]
         if project["provider"] == "bun":
             summary.update(bun_graph_sha256=project["bun_graph_sha256"], installed_tree_verified=False)
         summary.update(manifest_sha256=project.get("manifest_sha256"),

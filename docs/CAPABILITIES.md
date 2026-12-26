@@ -10,7 +10,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | ID | Input | Dependency paths | Call review | Repair |
 | --- | --- | --- | --- | --- |
 | python | [Python pins](PYTHON_REACHABILITY.md) · `requirements.txt`, `requirements-*.txt` | Exact pins. A sibling requirements.in and release metadata can bind roots for requirements.txt. | Direct synchronous functions from an explicit application entry | Eligible pin replacements and selected wheel hash updates |
-| npm | [JavaScript and TypeScript with npm](NPM.md) · `package-lock.json`, `npm-shrinkwrap.json` | Lock v2/v3 installation paths with package.json, parents, peer and platform constraints | Direct and constructor calls to reviewed JavaScript targets from an entry file | Selected lock updates with compatible ranges and checked dependency edges |
+| npm | [JavaScript and TypeScript with npm](NPM.md) · `package-lock.json`, `npm-shrinkwrap.json` | Lock v2/v3 installation paths with package.json, parents, peer and platform constraints | Direct and constructor calls to reviewed JavaScript targets, including supported Node 24 TypeScript entries | Selected lock updates with compatible ranges and checked dependency edges |
 | go | [Go build](GO_CALLS.md) · `go-deps.json` | Package import paths for one build and module selection | Direct functions and supported concrete methods from main | Unavailable |
 | jvm | [JVM with Maven](JVM_CALLS.md) · `maven-deps.json` | Maven dependency tree with separate package occurrences | Selected Java, Kotlin or Scala main to reviewed JVM method descriptors | Unavailable |
 | dotnet | [.NET restore](DOTNET_CALLS.md) · `project.assets.json` | NuGet assets by framework and runtime target | Explicit managed Main to approved assembly methods | Unavailable |
@@ -52,11 +52,11 @@ Review options · `--python-entrypoint` `--python-reviewed-targets` `--python-wh
 
 Verified npm tarballs and the selected application sources
 
-Shrinkwrap takes precedence. TypeScript compilation and dynamic dispatch are outside the call model.
+Shrinkwrap takes precedence. No TypeScript transforms, TSX, compiler aliases or dependency type stripping.
 
 Python extra · `depreach[node]`
 
-Review options · `--npm-entry-file` `--npm-reviewed-targets` `--npm-archive-cache`
+Review options · `--npm-entry-file` `--npm-reviewed-targets` `--npm-archive-cache` `--npm-typescript`
 
 ### go
 

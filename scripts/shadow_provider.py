@@ -23,6 +23,7 @@ def valid_features(flags):
     return (type(flags) is dict
             and flags.keys() == {"language", "path_status", "test_status", "depth", "duplicates", "gaps"}
             and (flags["language"] in ("python", "javascript") or
+                 (flags["language"] == "typescript" and flags["test_status"] == "absent") or
                  (flags["language"] in _BUILD_LANGUAGES and flags["path_status"] == "witnessed"
                   and flags["test_status"] == "absent" and type(flags["depth"]) is int and flags["depth"] >= 2))
             and flags["path_status"] in ("witnessed", "unconfirmed")

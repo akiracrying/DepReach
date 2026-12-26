@@ -21,6 +21,11 @@ model suggestion. Start from a trusted, unchanged CI run containing
 [reviewed paths and optional test observations](#review-paths-and-test-observations).
 Give each output a new path outside that run.
 
+A [Node 24 type-stripping review](NPM.md#typescript-entries-under-node-24)
+uses the same npm catalog. `rank` checks the recorded profile and first-party
+entry before emitting `language=typescript` and `test_status=absent`.
+The anonymous candidate omits file names, function names and source text.
+
 ```bash
 depreach rank reports/checked --catalog approved/reviewed.json \
   --provider openai --model MODEL_ID --limit 12 --dry-run \

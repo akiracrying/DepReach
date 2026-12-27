@@ -402,6 +402,14 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "purl_build" not in project:
                 parts.append('<p>Supply <code>--purl-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved versions.</p>')
+        if counts := project.get("carton_counts"):
+            parts.append(f'<p>Perl · Carton · {_text(counts["approved"])} of {_text(counts["distributions"])} '
+                         f'distributions approved · {_text(counts["provided"])} modules provided · '
+                         f'{_text(counts["requirements"])} requirements · {_text(counts["roots"])} roots · '
+                         f'{_text(counts["edges"])} links · {_text(counts["missing"])} unresolved requirements</p>')
+            if "carton_build" not in project:
+                parts.append('<p>Supply <code>--carton-build</code> and <code>--offline --purl-advisories</code> '
+                             'to check approved distributions.</p>')
         if counts := project.get("cocoapods_counts"):
             parts.append(f'<p>CocoaPods · {_text(counts["approved"])} of {_text(counts["specs"])} specs approved · '
                          f'{_text(counts["subspecs"])} subspecs · {_text(counts["external"])} external specs · '
@@ -1054,6 +1062,15 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
                        f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
+        if carton := path.get("carton"):
+            scope = "Approved root" if carton["root"] else "Selected distribution"
+            context = (f'<strong>Perl · Carton · {scope}</strong><br>'
+                       f'Archive path SHA-256 <code>{_text(carton["pathname_sha256"])}</code><br>')
+            for step in steps[:24]:
+                listing = ", ".join(_text(module, 256) for module in step["carton_modules"])
+                if omitted := step["omitted_modules"]:
+                    listing += f' and {_text(omitted)} more'
+                context += f'Modules · <code>{listing}</code> → <code>{_text(step["purl"], 400)}</code><br>'
         if pod := path.get("cocoapods"):
             scope = "Declared root" if pod["root"] else "Selected spec"
             context = (f'<strong>CocoaPods · {scope}</strong><br>'
@@ -1123,6 +1140,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 lock = "purl-inventory.json"
             elif "cocoapods" in path:
                 lock = "Podfile.lock"
+            elif "carton" in path:
+                lock = "cpanfile.snapshot"
             label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
             context += f'<strong>{label}</strong><br>{listing}<br>'
         if matched:

@@ -147,9 +147,11 @@ bytes even if a replacement preserves the file size and modification time.
 binary paths for each architecture. [Alpine exports](APK.md) preserve
 subpackage paths and check the approved origin in its release branch.
 Do not install packages or run scripts from scanned images.
-The [next milestones](BACKLOG.md#language-and-platform-coverage) check
-the KEV and EPSS snapshots behind saved reports and help prioritize
-unresolved reviews. Keep automatic writes limited to
+[Risk verification](CI.md#verify-saved-kev-and-epss-evidence) checks
+the original KEV and EPSS snapshots behind saved reports, including
+the effect of extra installations on a pull request gate.
+The [next milestones](BACKLOG.md#language-and-platform-coverage) help
+prioritize unresolved reviews. Keep automatic writes limited to
 package managers with an independently reproducible offline resolution.
 
 The [next language group](BACKLOG.md#additional-languages-and-dependency-paths)

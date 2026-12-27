@@ -108,8 +108,21 @@ def _catalog(summary, source, rows):
         purl_catalog.coordinate(purl)
 
     seen, checked = set(), set()
+    lua = project.get("lua_calls")
+    if "lua_calls" in project:
+        _require(provider == "luarocks" and type(lua) is dict and lua["scope"] == "lua_static_v1"
+                 and lua["runtime_proven"] is False and lua["lock_sha256"] == project["input_sha256"]
+                 and lua["luarocks_build_sha256"] == project["luarocks_build"]["build_sha256"])
     for row in rows:
         purl_catalog.validate_finding(row)
+        _require(("lua_call_evidence" in row) == (lua is not None))
+        if lua is not None:
+            proof = row["lua_call_evidence"]
+            status = proof["status"]
+            reach = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
+            _require(status in reach and proof["runtime_proven"] is False and proof["is_reachable"] is reach[status]
+                     and proof["calls_evaluated"] is (status != "unsupported")
+                     and type(proof["witnesses"]) is list and bool(proof["witnesses"]) == (status == "reachable"))
         _require(("risk" in row) == ("risk" in summary))
         key = row["purl"], _identifier(row["cve"])
         _require(row["manifest"] == project["manifest"] and row["purl"] in approved and key[1] and key not in seen)

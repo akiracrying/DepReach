@@ -132,6 +132,8 @@ def detect_project_type(src_dir):
         project_types.append("purl")
     if find_files(src_dir, "Podfile.lock", quick=True):
         project_types.append("cocoapods")
+    if find_files(src_dir, "cpanfile.snapshot", quick=True):
+        project_types.append("carton")
     if find_files(src_dir, "cabal-plan.json", quick=True):
         project_types.append("haskell")
     if find_files(src_dir, "Manifest.toml", quick=True):

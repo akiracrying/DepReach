@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
@@ -33,6 +34,14 @@ _PINS = {
          "b7822c4225243215f185925724a6edff92cf18777a136cc738276c4446fac76c"),
         ("org/scala-lang", "scala-reflect", "2.13.17", 3816847,
          "734533897bcfabe7a6e7fa09dbee165b257b0396e14e8a57c75111db8e04bb98"),
+    ),
+    "clojure": (
+        ("org/clojure", "clojure", "1.12.2", 4230423,
+         "a58bf807ecefecaea222b8b8b47e14368ee8e32cb4540b3ffefff8ca0953480d"),
+        ("org/clojure", "spec.alpha", "0.5.238", 636643,
+         "94cd99b6ea639641f37af4860a643b6ed399ee5a8be5d717cff0b663c8d75077"),
+        ("org/clojure", "core.specs.alpha", "0.4.74", 4306,
+         "eb73ac08cf49ba840c88ba67beef11336ca554333d9408808d78946e0feb9ddb"),
     ),
 }
 
@@ -91,9 +100,24 @@ def _jars(root, language):
 
 
 def _classpath(paths):
-    if any(not p.is_absolute() or os.pathsep in str(p) for p in paths):
+    if any(not p.is_absolute() or os.pathsep in str(p) or "*" in str(p) for p in paths):
         raise ValueError("Expected absolute JVM classpath entries")
     return os.pathsep.join(map(str, paths))
+
+
+def _compile(output, *args):
+    javac = Path(os.environ["DEPREACH_JAVAC_BINARY"])
+    if not javac.is_absolute() or not javac.is_file():
+        raise ValueError("Expected an absolute path to javac")
+    java = javac.resolve().with_name("java.exe" if os.name == "nt" else "java")
+    output.mkdir()
+    with TemporaryDirectory() as work:
+        env = {key: work for key in ("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR")}
+        env["PATH"] = str(Path(work) / "no-tools")
+        if os.name == "nt":
+            env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        subprocess.run([java, "-Dfile.encoding=UTF-8", f"-Duser.home={work}", f"-Djava.io.tmpdir={work}", *args],
+                       cwd=work, env=env, stdin=subprocess.DEVNULL, check=True, timeout=90)
 
 
 def compile_sources(language: str, source_dir: Path, output: Path, classpath: tuple[Path, ...] = ()) -> None:
@@ -102,10 +126,6 @@ def compile_sources(language: str, source_dir: Path, output: Path, classpath: tu
     files = sorted(source_dir.resolve().glob(suffix))
     if not files or any(p.is_symlink() or not p.is_file() for p in files):
         raise ValueError("Missing or invalid authored fixture")
-    javac = Path(os.environ["DEPREACH_JAVAC_BINARY"])
-    if not javac.is_absolute() or not javac.is_file():
-        raise ValueError("Expected an absolute path to javac")
-    java = javac.resolve().with_name("java.exe" if os.name == "nt" else "java")
     jars = _jars(Path(os.environ["DEPREACH_JVM_TOOLCHAIN"]), language)
     if language == "kotlin":
         library = jars["kotlin-stdlib"]
@@ -116,15 +136,26 @@ def compile_sources(language: str, source_dir: Path, output: Path, classpath: tu
         compiler = ["scala.tools.nsc.Main", "-release:17", "-encoding", "UTF-8"]
     sources = _classpath((library, *classpath))
     tools = _classpath(jars.values())
-    output.mkdir()
-    with TemporaryDirectory() as work:
-        env = {key: work for key in ("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR")}
-        env["PATH"] = str(Path(work) / "no-tools")
-        if os.name == "nt":
-            env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-        subprocess.run([java, "-Dfile.encoding=UTF-8", f"-Duser.home={work}", f"-Djava.io.tmpdir={work}",
-                        "-cp", tools, *compiler, "-classpath", sources, "-d", output.resolve(), *files],
-                       cwd=work, env=env, stdin=subprocess.DEVNULL, check=True, timeout=90)
+    _compile(output, "-cp", tools, *compiler, "-classpath", sources, "-d", output.resolve(), *files)
+
+
+def compile_clojure(source_dir: Path, output: Path, namespaces: tuple[str, ...],
+                    classpath: tuple[Path, ...] = (), *, direct: bool) -> None:
+    """AOT compilation evaluates namespace forms. Use only trusted, authored fixtures."""
+    if type(direct) is not bool or not namespaces or source_dir.is_symlink():
+        raise ValueError("Expected authored namespaces and an explicit linking mode")
+    root = source_dir.resolve()
+    for name in namespaces:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*", name):
+            raise ValueError("Invalid fixture namespace")
+        path = root.joinpath(*name.replace("-", "_").split(".")).with_suffix(".clj")
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("Missing or invalid authored fixture")
+    jars = _jars(Path(os.environ["DEPREACH_JVM_TOOLCHAIN"]), "clojure")
+    sources = _classpath((*jars.values(), root, *classpath))
+    _compile(output, f"-Dclojure.compile.path={output.resolve()}",
+             f"-Dclojure.compiler.direct-linking={str(direct).lower()}",
+             "-cp", sources, "clojure.lang.Compile", *namespaces)
 
 
 if __name__ == "__main__":

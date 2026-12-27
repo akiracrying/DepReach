@@ -949,6 +949,9 @@ Gradle flags and approve the ordered classpath with a schema 2 JVM review.
 For Java, Kotlin and Scala use the compiled main and target descriptors.
 The [compiler examples](JVM_CALLS.md#kotlin-and-scala) explain forwarders,
 synthetic bridges and the limits of default argument analysis.
+For [compiled Clojure](JVM_CALLS.md#compiled-clojure), use the same flags
+and preserve the exact linking mode in the approved build. A Var lookup
+or a namespace load alone leaves the target unresolved.
 The inventory steps below work without JARs.
 
 For one NuGet restore, [review managed calls](DOTNET_CALLS.md) with

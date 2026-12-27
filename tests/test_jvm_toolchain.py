@@ -15,6 +15,8 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "_PINS", {
         "kotlin": (("test", "kotlin-stdlib", "1", 3, digest),),
         "scala": (("test", "scala-library", "1", 3, digest),),
+        "clojure": tuple(("test", name, "1", 3, digest)
+                         for name in ("clojure", "spec.alpha", "core.specs.alpha")),
     })
 
     def download(url, timeout):
@@ -108,3 +110,63 @@ def test_offline_compilation_does_not_inherit_ambient_java_settings(tmp_path, mo
     assert compiler in args and target in args and src.resolve() in args and script not in args
     assert args[args.index("-classpath") + 1].split(os.pathsep)[-1] == str(api)
     assert out.is_dir()
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_clojure_aot_uses_only_pinned_tools_and_fixture_classes(tmp_path, monkeypatch, kit, direct):
+    ambient = ("CLASSPATH", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "CLJ_CONFIG", "CLJ_JVM_OPTS")
+    for key in ambient:
+        monkeypatch.setenv(key, "untrusted")
+    source, output, api = tmp_path / "source", tmp_path / "out", tmp_path / "api"
+    (source / "client").mkdir(parents=True)
+    (source / "client" / "test_app.clj").touch()
+    api.mkdir()
+    calls = []
+
+    def record(args, *, cwd, env, stdin, timeout, check):
+        assert not set(env).intersection(ambient)
+        assert Path(cwd).is_dir() and Path(cwd) != source
+        assert stdin == tools.subprocess.DEVNULL and check and timeout > 0
+        calls.append(args)
+
+    monkeypatch.setattr(tools.subprocess, "run", record)
+    tools.compile_clojure(source, output, ("client.test-app",), (api,), direct=direct)
+    args, = calls
+    assert args[-2:] == ["clojure.lang.Compile", "client.test-app"]
+    assert f"-Dclojure.compile.path={output.resolve()}" in args
+    assert f"-Dclojure.compiler.direct-linking={str(direct).lower()}" in args
+    assert output.is_dir()
+    cp = args[args.index("-cp") + 1].split(os.pathsep)
+    jars = ("clojure-1.jar", "spec.alpha-1.jar", "core.specs.alpha-1.jar")
+    assert cp == [*(str(kit / jar) for jar in jars), str(source.resolve()), str(api)]
+
+
+@pytest.mark.parametrize("damage", ["pin", "missing", "wildcard", "relative", "separator", "no_mode"])
+def test_clojure_rejects_unverified_toolchain_or_inputs_before_compilation(tmp_path, kit, damage):
+    source, output = tmp_path / "sample.clj", tmp_path / "out"
+    if damage != "missing":
+        source.touch()
+    if damage == "pin":
+        (kit / "spec.alpha-1.jar").write_bytes(b"bad")
+    cp = {"relative": (Path("api"),), "wildcard": (tmp_path / "*",),
+          "separator": (tmp_path / ("a" + os.pathsep + "b"),)}.get(damage, ())
+    with pytest.raises(ValueError):
+        tools.compile_clojure(tmp_path, output, ("sample",), cp, direct=None if damage == "no_mode" else False)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("names", [(), ("../sample",), ("@args",), ("-h",), ("a..b",), ("a/b",)])
+def test_clojure_requires_explicit_fixture_namespaces(tmp_path, kit, names):
+    with pytest.raises(ValueError):
+        tools.compile_clojure(tmp_path, tmp_path / "out", names, direct=True)
+
+
+def test_clojure_never_reuses_a_previous_build(tmp_path, kit):
+    (tmp_path / "sample.clj").touch()
+    output = tmp_path / "out"
+    output.mkdir()
+    stale = output / "sample.class"
+    stale.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        tools.compile_clojure(tmp_path, output, ("sample",), direct=False)
+    assert stale.read_bytes() == b"old"

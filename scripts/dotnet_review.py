@@ -18,6 +18,7 @@ class Review:
         self.graph = dotnet_capture.validate(assets, il, review, input_sha256=self.input_sha256,
                                              il_sha256=self.il_sha256)
         self.target = self.graph["target"]
+        self.scope = dotnet_capture.ENTRY_SCOPES[il["schema_version"]]
         self.refs = self.graph["refs"]
         assemblies = {data["sha256"]: name for name, data in self.graph["assemblies"].items()}
         self.packages = {assemblies[lib["sha256"]]: lib["purl"] for lib in review["libraries"]}
@@ -70,7 +71,7 @@ class Review:
             counts[data["status"]] += 1
         self.inputs.confirm()
         incomplete = self.gaps or any(row["dotnet_call_evidence"]["reasons"] for row in rows)
-        return {"status": "incomplete" if incomplete else "analyzed", "scope": "dotnet_entry_static_v1",
+        return {"status": "incomplete" if incomplete else "analyzed", "scope": self.scope,
                 "target": self.target, "entry": self._step(self.graph["entry"], None),
                 "il_sha256": self.il_sha256, "review_sha256": self.review_sha256,
                 "assemblies": len(self.graph["assemblies"]), "methods": len(self.graph["methods"]),

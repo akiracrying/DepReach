@@ -480,6 +480,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>.NET static calls · {_tag(calls["status"])} · {_text(calls["target"])} · '
                          f'{_text(calls["assemblies"])} assemblies · {_text(calls["visited"])} of '
                          f'{_text(calls["methods"])} methods visited</p>')
+            if entry := calls.get("entry"):
+                parts.append(f'<p>Managed entry · <code>{_text(entry["owner"])}.{_text(entry["name"])} '
+                             f'{_text(entry["signature"], 2048)}</code> · Token 0x{entry["token"]:08x}</p>')
         if calls := project.get("jvm_calls"):
             parts.append(f'<p>JVM static calls · {_tag(calls["status"])} · Java {_text(calls["java"])} · '
                          f'{_text(calls["dependencies"])} dependency JARs · {_text(calls["classes"])} classes · '

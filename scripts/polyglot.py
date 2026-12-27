@@ -21,7 +21,8 @@ except ImportError:  # Python 3.10
 
 SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
              "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json",
-             "cocoapods": "Podfile.lock", "carton": "cpanfile.snapshot", "luarocks": "luarocks.lock"}
+             "cocoapods": "Podfile.lock", "carton": "cpanfile.snapshot", "luarocks": "luarocks.lock",
+             "gleam": "manifest.toml"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
 LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks"})
 
@@ -43,6 +44,9 @@ def snapshot_module(provider):
     if provider == "deno":
         from scripts import deno_build
         return deno_build
+    if provider == "gleam":
+        from scripts import gleam_build
+        return gleam_build
     if provider == "purl":
         from scripts import purl_build
         return purl_build
@@ -197,7 +201,7 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
                     if "bomFormat" in data:
                         raise ValueError("Ambiguous SBOM format")
                     provider = "spdx"
-        elif provider in ("cargo", "julia"):
+        elif provider in ("cargo", "julia", "gleam"):
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
         if provider in SNAPSHOTS:

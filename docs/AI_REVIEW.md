@@ -7,6 +7,14 @@ The CI command `depreach explain` writes separate files. The legacy
 `depreach-review` interface appends `ai_reviews` to its output and has a
 different disclosure policy.
 
+Before preparing a review, `explain` and `rank` check the saved
+[advisory source](CI.md#recheck-without-a-checkout) and its active
+observations. A supply chain comparison also checks that the two revisions
+agree on their source and fit within one snapshot. Contradictions stop
+the review before the model request. The original scan remains unchanged.
+Protect the retained report separately. These checks do not fetch or
+authenticate an advisory database.
+
 For a single Python or npm project, preview the
 [generated review workflow](CI.md#generate-a-read-only-github-job) with
 `depreach init . --reachability --ai-preview --ai-scope reachability`.

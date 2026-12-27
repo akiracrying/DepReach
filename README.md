@@ -119,6 +119,8 @@ The finding stays open for rechecks. Configure a [watch policy](docs/CI.md#stop-
 to stop CI on a newly available candidate or an overdue mitigation.
 The [watch Action](docs/CI.md#watch-in-github-actions) rechecks a saved report
 without a project checkout. It uploads the next snapshot even when an event stops the job.
+When the original OSV JSON is available, the CLI can
+[replay it before a recheck](docs/CI.md#recheck-without-a-checkout) with `--previous-advisories`.
 Generate a [separate monitor](docs/CI.md#generate-a-monitor) with
 `depreach init . --watch new_advisory --daily`. It collects a new inventory
 on the first run of each revision and then reuses that revision's report.

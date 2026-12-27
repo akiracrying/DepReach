@@ -402,6 +402,16 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "purl_build" not in project:
                 parts.append('<p>Supply <code>--purl-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved versions.</p>')
+        if counts := project.get("luarocks_counts"):
+            parts.append(f'<p>Lua · LuaRocks · {_text(counts["approved"])} of {_text(counts["locked"])} entries approved · '
+                         f'{_text(counts["runtime"])} runtime · {_text(counts["build"])} build · '
+                         f'{_text(counts["test"])} test · {_text(counts["interpreter"])} interpreter entries · '
+                         f'{_text(counts["roots"])} roots · {_text(counts["edges"])} reviewed edges · '
+                         f'{_text(counts["missing"])} unresolved requirements · '
+                         f'{_text(counts["undeclared"])} missing dependency lists</p>')
+            if "luarocks_build" not in project:
+                parts.append('<p>Supply <code>--luarocks-build</code> and <code>--offline --purl-advisories</code> '
+                             'to check approved public releases. The lock alone does not establish parent links.</p>')
         if counts := project.get("carton_counts"):
             parts.append(f'<p>Perl · Carton · {_text(counts["approved"])} of {_text(counts["distributions"])} '
                          f'distributions approved · {_text(counts["provided"])} modules provided · '
@@ -1062,6 +1072,12 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
                        f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
+        if rock := path.get("luarocks"):
+            role = {"dependencies": "Runtime", "build_dependencies": "Build", "test_dependencies": "Test"}
+            scope = "Approved root" if rock["root"] else "Selected rock"
+            links = "Dependencies reviewed" if rock["dependencies_known"] else "Dependency list missing"
+            context = (f'<strong>LuaRocks · {_text(role[rock["scope"]])} · {scope}</strong><br>'
+                       f'{links}<br>')
         if carton := path.get("carton"):
             scope = "Approved root" if carton["root"] else "Selected distribution"
             context = (f'<strong>Perl · Carton · {scope}</strong><br>'
@@ -1142,7 +1158,12 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 lock = "Podfile.lock"
             elif "carton" in path:
                 lock = "cpanfile.snapshot"
-            label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
+            if "luarocks" in path:
+                label = "Parents from the LuaRocks approval"
+            elif "opam" in path:
+                label = "Approved switch parents"
+            else:
+                label = f"Recorded parents in {lock}"
             context += f'<strong>{label}</strong><br>{listing}<br>'
         if matched:
             context = '<strong>Matched OSV package</strong><br>'

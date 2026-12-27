@@ -163,6 +163,16 @@ jobs:
           sudo apt-get "${apt_options[@]}" update -qq
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             elixir r-base-core ghc cabal-install rsync bubblewrap ocaml libcompiler-libs-ocaml-dev
+      - name: Compare Alpine package versions with isolated apk-tools 3.0.9
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          export DEPREACH_APK_DOCKER=/usr/bin/docker
+          export DEPREACH_APK_IMAGE=alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
+          test -x "$DEPREACH_APK_DOCKER"
+          "$DEPREACH_APK_DOCKER" pull "$DEPREACH_APK_IMAGE"
+          python -m pytest tests/test_apk_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Debian versions and isolated status exports with dpkg
         if: matrix.python == '3.11'
         run: |
@@ -613,6 +623,7 @@ jobs:
           from scripts import ocaml_review, shadow_ocaml
           from scripts import opam_build, opam_switch, opam_version
           from scripts import deno_build, deno_lock
+          from scripts import alpine_version, apk_build, apk_installed
           from scripts import debian_version, dpkg_build, dpkg_status
           from scripts import gleam_build, gleam_manifest
           from scripts import purl_catalog, purl_build

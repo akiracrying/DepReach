@@ -43,6 +43,8 @@ function search(query) {
 assert.equal(visible().length, all.length);
 search('deno.lock --deno-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
+search('apk-installed --apk-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['apk']);
 search('dpkg-status --dpkg-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['dpkg']);
 search('manifest.toml --gleam-build');

@@ -42,6 +42,7 @@ function filter(q, key) {
 }
 assert.deepEqual(filter('   ComPoser.LoCk  ', 'path-transitive'), ['php']);
 assert.deepEqual(filter('composer.lock', 'path-unknown'), ['php']);
+assert.deepEqual(filter('apk-installed', 'advisory-withheld'), ['apk']);
 assert.deepEqual(filter('dpkg-status', 'advisory-withheld'), ['dpkg']);
 assert.deepEqual(filter('Manifest.toml', 'advisory-withheld').sort(), ['gleam', 'julia']);
 assert.deepEqual(filter('Gemfile.lock', 'call-unsupported'), ['ruby']);

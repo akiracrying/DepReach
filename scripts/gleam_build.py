@@ -6,7 +6,7 @@ from packageurl import PackageURL
 
 from scripts import gleam_manifest, polyglot, snapshot_graph
 from scripts.build_calls import Inputs, require
-from scripts.discovery import DependencyPaths, MAX_FILES, check_path, declaration_bytes
+from scripts.discovery import DependencyPaths, MAX_FILES, check_path
 from scripts.osv import public_hex_purl
 from scripts.review_catalog import _SHA, _exact, _text
 
@@ -51,15 +51,6 @@ def project(inv, doc, raw, *, declaration=None, approval=None):
 class _Environment(Inputs):
     """Distinguish Julia's Manifest.toml even on a case-insensitive filesystem."""
 
-    def __init__(self, root, output):
-        super().__init__(root, output)
-        self.digests = {}
-
-    def capture(self, path, *args, **kwargs):
-        raw, digest = super().capture(path, *args, **kwargs)
-        self.digests[path.absolute()] = digest
-        return raw, digest
-
     def confirm(self):
         root = self.excluded[0]
         check_path(root)
@@ -71,10 +62,6 @@ class _Environment(Inputs):
                     require(entry.name in required)
                     required.remove(entry.name)
         require(not required)
-        super().confirm()
-        # Windows ctime can retain the creation time after a same-size in-place edit.
-        for path, digest in self.digests.items():
-            require(hashlib.sha256(declaration_bytes(path)).hexdigest() == digest)
         super().confirm()
 
 

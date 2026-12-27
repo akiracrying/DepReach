@@ -56,6 +56,9 @@ class Review:
             witnesses.append({"advisory": key[1], "component_ref": ref, "target": self.target, "steps": steps})
         return build_calls.evidence(witnesses, reasons, reviewed=True)
 
+    def confirm(self):
+        self.inputs.confirm()
+
     def attach(self, inventory, rows, paths):
         require(inventory["provider"] == "nuget-assets" and inventory["input_sha256"] == self.input_sha256
                 and inventory["completeness"] == "complete")
@@ -69,7 +72,7 @@ class Review:
             data = self._assess(row)
             row["dotnet_call_evidence"] = dict(data, target=self.target)
             counts[data["status"]] += 1
-        self.inputs.confirm()
+        self.confirm()
         incomplete = self.gaps or any(row["dotnet_call_evidence"]["reasons"] for row in rows)
         return {"status": "incomplete" if incomplete else "analyzed", "scope": self.scope,
                 "target": self.target, "entry": self._step(self.graph["entry"], None),

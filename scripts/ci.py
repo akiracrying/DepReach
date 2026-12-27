@@ -182,9 +182,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
-    defer_findings = (args.gradle_graph or args.dart_calls or args.swift_sil or args.inventory_capture
-                      or args.github_actions)
-    if not defer_findings:
+    selected_build = args.build_review or args.selection or args.inventory_capture
+    if not selected_build and not args.github_actions:
         write_json(directory / "findings.json", rows)
     write_json(directory / "plan.json", plan)
     write_json(directory / "open-risks.json", risks)
@@ -220,20 +219,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     if args.build_review:
         summary[args.build_field] = call_summary
     if args.inventory_capture:
-        args.inventory_capture.inputs.confirm()
-        if args.build_review:
-            args.build_review.confirm()
         key = "mix" if inventory["provider"] == "hex" else inventory["provider"]
         summary[key + "_build"] = args.inventory_capture.build
-        write_json(directory / "findings.json", rows)
     if args.selection:
-        if defer_findings:
-            # Delay publication of the selected build evidence until the final
-            # input check, including the project-level copy of each finding.
-            args.selection.confirm()
-            if args.build_review:
-                args.build_review.confirm()
-            write_json(directory / "findings.json", rows)
         summary[args.selection_field] = selection_summary
         if args.rust_reviewed_targets:
             summary["rust_calls"] = rust_summary
@@ -267,6 +255,13 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             summary["unconfirmed_workspace_members"] = sorted(unconfirmed)
     if args.base_root and inventory["provider"] in ("npm", "pnpm"):
         args.supply_comparison.add(manifest, data, baseline=baseline)
+    if selected_build:
+        # A combined review confirms its selection too. Rust shares the Cargo input set.
+        if args.build_review or args.selection:
+            selected_build.confirm()
+        else:
+            selected_build.inputs.confirm()
+        write_json(directory / "findings.json", rows)
     return summary, rows, proposal
 
 

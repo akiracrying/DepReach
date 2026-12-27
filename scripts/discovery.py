@@ -4,6 +4,7 @@ import os
 import re
 import stat
 from collections import defaultdict, deque
+from contextlib import contextmanager
 from pathlib import Path
 
 from scripts import polyglot
@@ -301,20 +302,47 @@ class DependencyPaths:
         return [self.path(ref) for ref in finding["component_refs"]]
 
 
-def declaration_bytes(path, limit=16 * 1024 * 1024):
-    """Capture a bounded file without following any references inside it."""
+@contextmanager
+def _declaration_stream(path, limit, *, expected_file=None):
+    """Open one bounded regular file and check that its identity survived the open."""
     check_path(path)
     info = path.lstat()
+    if expected_file is not None and (info.st_nlink != 1 or (info.st_dev, info.st_ino) != expected_file):
+        raise ValueError("Dependency input changed")
     if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
         raise ValueError("Invalid dependency input")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
-        if not os.path.samestat(info, os.fstat(stream.fileno())):
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(info, opened) or (expected_file is not None and opened.st_nlink != 1):
             raise ValueError("Dependency input changed")
-        raw = stream.read(info.st_size + 1)
-    if len(raw) != info.st_size:
+        yield stream, info.st_size
+
+
+def declaration_bytes(path, limit=16 * 1024 * 1024):
+    """Capture a bounded file without following any references inside it."""
+    with _declaration_stream(path, limit) as (stream, size):
+        raw = stream.read(size + 1)
+    if len(raw) != size:
         raise ValueError("Dependency input changed")
     return raw
+
+
+def declaration_digest(path, expected_size, *, expected_file):
+    """Recheck exactly the captured byte count without allocating a second copy."""
+    digest = hashlib.sha256()
+    with _declaration_stream(path, expected_size, expected_file=expected_file) as (stream, remaining):
+        if remaining != expected_size:
+            raise ValueError("Dependency input changed")
+        while remaining:
+            chunk = stream.read(min(remaining, 256 * 1024))
+            if not chunk:
+                raise ValueError("Dependency input changed")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if stream.read(1):
+            raise ValueError("Dependency input changed")
+    return digest.hexdigest()
 
 
 def _composer_manifest(path):

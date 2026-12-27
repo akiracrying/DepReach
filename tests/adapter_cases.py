@@ -15,6 +15,7 @@ _GRADLE = "tests/test_adapter_controls.py::test_gradle_runtime_review"
 _DART = "tests/test_adapter_controls.py::test_dart_application_review"
 _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
+_R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
 _RUST = "tests/test_ci_rust_calls.py::"
@@ -65,6 +66,16 @@ CASES = {
                       "A dynamic apply leaves the module and function undetermined."),
         "excluded": (_ERLANG + "[other-unsupported]", "unsupported",
                      "A different advisory owns the function approval."),
+    },
+    "renv": {
+        "positive": (_R + "[transitive-reachable-None]", "reachable",
+                     "A direct namespace call reaches an exported function in a transitive CRAN package."),
+        "negative": (_R + "[unused-no_path_found-None]", "no_path_found",
+                     "The same gateway returns its argument without calling the codec."),
+        "uncertain": (_R + "[lazy-unknown-lazy_argument]", "unknown",
+                      "An expression passed as a lazy argument might never be evaluated."),
+        "excluded": (_R + "[unreviewed-unsupported-no_reviewed_r_target]", "unsupported",
+                     "The approval belongs to a different advisory."),
     },
     "swift": {
         "positive": (_SWIFT + "[transitive-reachable]", "reachable",

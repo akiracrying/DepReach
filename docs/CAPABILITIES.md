@@ -34,7 +34,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Unavailable | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Exact public Hex packages and required edges matched by application and package identity | Unavailable | Unavailable |
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Direct local and remote calls from an exported Erlang function to a reviewed module, function and arity | Unavailable |
-| renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Unavailable | Unavailable |
+| renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Direct R namespace and local calls to reviewed exported CRAN functions | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Unavailable | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Unavailable | Unavailable |
 | opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Unavailable | Unavailable |
@@ -226,9 +226,11 @@ Review options · `--rebar-build` `--erlang-beams` `--erlang-reviewed-targets`
 
 ### renv
 
-OSV data and optional --renv-build approval for direct dependencies. No R installation required.
+Optional --renv-build approval for direct dependencies. Calls require an external R 4.5 parse export.
 
-Private repositories, optional packages and unverified installations leave gaps.
+Lazy arguments, dynamic dispatch and missing namespace bindings can leave calls unresolved.
+
+Review options · `--renv-build` `--r-sources` `--r-calls` `--r-reviewed-targets`
 
 ### julia
 

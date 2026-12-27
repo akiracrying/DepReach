@@ -445,6 +445,10 @@ def _markdown(report):
         if counts := project.get("purl_counts"):
             lines += ["", f"Package URLs · {counts['approved']} of {counts['components']} components approved · "
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links"]
+        if counts := project.get("carton_counts"):
+            lines += ["", f"Perl · Carton · {counts['approved']} of {counts['distributions']} distributions approved · "
+                      f"{counts['provided']} modules provided · {counts['requirements']} requirements · "
+                      f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} unresolved requirements"]
         if counts := project.get("cocoapods_counts"):
             lines += ["", f"CocoaPods · {counts['approved']} of {counts['specs']} specs approved · "
                       f"{counts['subspecs']} subspecs · {counts['external']} external specs · "
@@ -1397,6 +1401,8 @@ def main(argv=None):
                         help="Approve exact public registry identities from one purl-inventory.json")
     parser.add_argument("--cocoapods-build", type=Path, action="append",
                         help="Approve public specs, subspecs and spec checksums from one Podfile.lock")
+    parser.add_argument("--carton-build", type=Path, action="append",
+                        help="Approve public CPAN distributions and module roots from one cpanfile.snapshot")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--opam-build", type=Path, action="append",

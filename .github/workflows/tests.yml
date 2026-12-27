@@ -281,6 +281,24 @@ jobs:
           export DEPREACH_COCOAPODS_LIB="$core/lib"
           python -m pytest tests/test_cocoapods_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+      - name: Compare Perl module requirements and Carton snapshots
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_PERL_BINARY="$(command -v perl)"
+          test -x "$DEPREACH_PERL_BINARY"
+          core="$RUNNER_TEMP/carton-core"
+          mkdir "$core"
+          curl --proto '=https' --fail --location --retry 3 --max-time 120 \
+            https://cpan.metacpan.org/authors/id/M/MI/MIYAGAWA/Carton-v1.0.35.tar.gz -o "$core/carton.tar.gz"
+          curl --proto '=https' --fail --location --retry 3 --max-time 120 \
+            https://cpan.metacpan.org/authors/id/D/DA/DAGOLDEN/Class-Tiny-1.008.tar.gz -o "$core/tiny.tar.gz"
+          echo "9c4558ca97cd08b69fdfb52b28c3ddc2043ef52f0627b90e53d05a4087344175  $core/carton.tar.gz" | sha256sum --strict -c -
+          echo "ee058a63912fa1fcb9a72498f56ca421a2056dc7f9f4b67837446d6421815615  $core/tiny.tar.gz" | sha256sum --strict -c -
+          tar -xzf "$core/carton.tar.gz" -C "$core" --strip-components=1 Carton-v1.0.35/lib
+          tar -xzf "$core/tiny.tar.gz" -C "$core" --strip-components=1 Class-Tiny-1.008/lib
+          export DEPREACH_CARTON_LIB="$core/lib"
+          python -m pytest tests/test_carton_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
@@ -540,6 +558,7 @@ jobs:
           from scripts import deno_build, deno_lock
           from scripts import purl_catalog, purl_build
           from scripts import cocoapods_lock, cocoapods_build
+          from scripts import carton_lock, carton_build
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

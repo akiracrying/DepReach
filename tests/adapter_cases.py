@@ -14,6 +14,7 @@ _JVM = "tests/test_ci_jvm_calls.py::"
 _GRADLE = "tests/test_adapter_controls.py::test_gradle_runtime_review"
 _DART = "tests/test_adapter_controls.py::test_dart_application_review"
 _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
+_ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
 _RUST = "tests/test_ci_rust_calls.py::"
@@ -54,6 +55,16 @@ CASES = {
                       "An interface dispatch leaves the callee unresolved."),
         "excluded": (_GO + "[other-unsupported-3]", "unsupported",
                      "The review names an unrelated advisory."),
+    },
+    "rebar": {
+        "positive": (_ERLANG + "[transitive-reachable]", "reachable",
+                     "Two BEAM tail calls reach the reviewed function in a transitive Hex application."),
+        "negative": (_ERLANG + "[unused-no_path_found]", "no_path_found",
+                     "The same gateway is installed but its caller returns immediately."),
+        "uncertain": (_ERLANG + "[dynamic-unknown]", "unknown",
+                      "A dynamic apply leaves the module and function undetermined."),
+        "excluded": (_ERLANG + "[other-unsupported]", "unsupported",
+                     "A different advisory owns the function approval."),
     },
     "swift": {
         "positive": (_SWIFT + "[transitive-reachable]", "reachable",

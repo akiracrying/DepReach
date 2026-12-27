@@ -50,7 +50,7 @@ skipped or incomplete test cannot earn credit for the expected behavior.
 | --- | --- |
 | Version | 47 recorded in locks or exports, 7 declared, 10 withheld, 4 rejected inputs |
 | Advisory | 54 matched, 11 withheld, 3 unchecked |
-| Dependency path | 28 transitive, 3 direct, 23 unknown, 14 unchecked |
+| Dependency path | 29 transitive, 3 direct, 22 unknown, 14 unchecked |
 | Call status in inventory | 53 unsupported, 15 unchecked |
 
 These are authored examples across 34 inputs. A recorded version can be

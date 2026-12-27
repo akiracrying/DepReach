@@ -458,6 +458,10 @@ def _markdown(report):
         if counts := project.get("purl_counts"):
             lines += ["", f"Package URLs · {counts['approved']} of {counts['components']} components approved · "
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links"]
+        if counts := project.get("shards_counts"):
+            lines += ["", f"Crystal · Shards · {counts['approved']} of {counts['locked']} entries approved · "
+                      f"{counts['roots']} production roots · {counts['edges']} parent links · "
+                      f"{counts['missing']} unresolved dependencies · {counts['development']} development roots excluded"]
         if counts := project.get("zig_counts"):
             lines += ["", f"Zig · {counts['approved']} approved source commits · {counts['roots']} roots · "
                       f"{counts['edges']} parent links · {counts['missing']} unresolved declarations · "
@@ -1458,6 +1462,8 @@ def main(argv=None):
                         help="Approve public CPAN distributions and module roots from one cpanfile.snapshot")
     parser.add_argument("--luarocks-build", type=Path, action="append",
                         help="Approve exact public LuaRocks revisions, roots and scoped links for one luarocks.lock")
+    parser.add_argument("--shards-build", type=Path, action="append",
+                        help="Approve Crystal production manifests and selected Git commits for one shard.lock")
     parser.add_argument("--zig-build", type=Path, action="append",
                         help="External Zig 0.15.2 selection of approved GitHub commits and lazy dependencies")
     parser.add_argument("--zig-archives", type=Path, action="append",
@@ -1693,6 +1699,8 @@ def main(argv=None):
         option = adapter + "_build"
         if adapter == "zig" and (args.zig_build or args.zig_archives):
             _build_review(parser, args, ("zig_build", "zig_archives", "purl_advisories"))
+        elif adapter == "shards" and args.shards_build:
+            _build_review(parser, args, ("shards_build", "purl_advisories"))
         elif adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
             _build_review(parser, args, (option, "purl_advisories"))
         elif adapter == "gleam" and (args.gleam_beams or args.gleam_reviewed_targets):

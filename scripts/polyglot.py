@@ -22,10 +22,11 @@ except ImportError:  # Python 3.10
 SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
              "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json",
              "cocoapods": "Podfile.lock", "carton": "cpanfile.snapshot", "luarocks": "luarocks.lock",
-             "gleam": "manifest.toml", "dpkg": "dpkg-status", "apk": "apk-installed", "zig": "build.zig.zon"}
+             "gleam": "manifest.toml", "dpkg": "dpkg-status", "apk": "apk-installed", "zig": "build.zig.zon",
+             "shards": "shard.lock"}
 OS_EXPORTS = {"dpkg": "Debian", "apk": "Alpine"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
-LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks", "zig"})
+LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks", "zig", "shards"})
 
 
 def snapshot_module(provider):
@@ -69,6 +70,9 @@ def snapshot_module(provider):
     if provider == "zig":
         from scripts import zig_build
         return zig_build
+    if provider == "shards":
+        from scripts import shards_build
+        return shards_build
     raise ValueError("Unsupported snapshot adapter")
 
 

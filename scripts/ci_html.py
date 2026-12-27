@@ -414,6 +414,14 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "purl_build" not in project:
                 parts.append('<p>Supply <code>--purl-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved versions.</p>')
+        if counts := project.get("shards_counts"):
+            parts.append(f'<p>Crystal · Shards · {_text(counts["approved"])} of {_text(counts["locked"])} entries approved · '
+                         f'{_text(counts["roots"])} production roots · {_text(counts["edges"])} parent links · '
+                         f'{_text(counts["missing"])} unresolved dependencies · {_text(counts["local"])} local entries · '
+                         f'{_text(counts["development"])} development roots excluded</p>')
+            if "shards_build" not in project:
+                parts.append('<p>Supply <code>--shards-build</code> and <code>--offline --purl-advisories</code> '
+                             'to check approved GitHub commits and production paths.</p>')
         if counts := project.get("zig_counts"):
             parts.append(f'<p>Zig · {_text(counts["approved"])} approved source commits · {_text(counts["roots"])} roots · '
                          f'{_text(counts["edges"])} parent links · {_text(counts["aliases"])} selected aliases · '
@@ -1137,6 +1145,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
                        f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
+        if shard := path.get("shards"):
+            scope = "Production root" if shard["root"] else "Transitive package"
+            context = (f'<strong>Crystal · {scope}</strong> · {_text(shard["name"])} {_text(shard["version"])}<br>'
+                       f'Approved {_text(shard["selector"])} · selector SHA-256 <code>{_text(shard["selector_sha256"])}</code><br>'
+                       f'Manifest SHA-256 <code>{_text(shard["manifest_sha256"])}</code><br>')
         if zig := path.get("zig"):
             scope = "Approved root" if zig["root"] else "Transitive package"
             context = (f'<strong>Zig · {scope}</strong> · {_text(zig["aliases"])} selected aliases<br>'
@@ -1242,6 +1255,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 lock = "build.zig.zon"
             if "luarocks" in path:
                 label = "Parents from the LuaRocks approval"
+            elif "shards" in path:
+                label = "Parents from approved Shards manifests"
             elif "opam" in path:
                 label = "Approved switch parents"
             else:

@@ -220,6 +220,9 @@ This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
 for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, Gleam, R, Julia, Haskell, OCaml, C and C++. The default preview is
 offline and keeps the original CI result intact. To [prioritize calls across CI runs](docs/AI_REVIEW.md#compare-call-reviews-across-ci-runs),
 add `--compare-run reports/web` for each additional service or language.
+Use [`--unresolved`](docs/AI_REVIEW.md#prioritize-unresolved-call-reviews)
+to queue unknown call results for manual review. The report shows why
+some findings were left out and preserves the original policy decisions.
 The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.

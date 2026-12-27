@@ -29,6 +29,7 @@ _REQUIRED_MODULES = (
     "actions_yaml", "actions_inventory", "actions_scan",
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
+    "unresolved_rank",
     "repair_changes", "repair_checks", "repair_rank",
     "advisory_source", "advisory_replay",
     "risk_comparison", "risk_replay",

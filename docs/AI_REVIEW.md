@@ -148,7 +148,7 @@ depreach rank reports/compiler --compare-run reports/library \
 ```
 
 Supply 2–16 distinct reports in the order you want to allocate places.
-The comparison uses witnessed calls only. Omit `--catalog` and `--repairs`.
+The comparison uses witnessed calls only. Omit `--catalog`, `--unresolved` and `--repairs`.
 Without API credentials you can inspect the complete proposed request in
 the HTML preview. A live comparison requires `--live` and an explicit
 model. It uses at most one request for the entire queue. Run numbers,
@@ -184,6 +184,62 @@ the original age and coverage checks for KEV and EPSS when present.
 The highest EPSS score and counts survive export. The full score list
 and feed bytes do not. Consistency checks cannot authenticate a rewritten
 report or a snapshot. Restrict write access to CI evidence.
+
+### Prioritize unresolved call reviews
+
+When a scanner cannot resolve an indirect call or verify a package
+identity, a reviewer needs to know where to start. Build a queue from
+one to sixteen distinct, trusted, original CI runs.
+
+```sh
+depreach rank reports/compiler --unresolved --compare-run reports/service \
+  --limit 12 --dry-run -o reports/unresolved.json --html reports/unresolved.html
+```
+
+Use the same [saved call review inputs](#compare-call-reviews-across-ci-runs)
+as for witnessed paths. Omit `--catalog` and `--repairs`. An eligible
+finding has a reviewed call result of `unknown` with recorded limitations.
+The unit of review is the whole finding. Its affected installations do
+not imply a specific entry, target or call site. For example, an interface
+call in a Go scan can leave the destination unknown. A package that appears
+only in an inventory cannot enter the queue.
+
+**Read the local report.** The `unresolved-priority-v1` policy records
+each original CI exit code, severity policy and KEV gate result. A null
+`kev_triggered` means the gate was off. Run numbers follow the input order.
+Project and finding numbers start at one within each run and project
+respectively. Use these positions to inspect the original evidence.
+
+- `findings` counts all findings in the run. `unresolved` includes eligible
+  findings beyond the limit. `candidates` counts the selected findings.
+- `omitted` distinguishes witnessed paths, `no_path_found`, `unsupported`,
+  inventory-only findings and eligible findings over the limit. A search
+  that found no path has a different outcome from a search that stopped
+  with unknowns. Neither outcome proves safety.
+- The local order considers target identity gaps first, then analysis
+  limits, indirect dispatch, partial inventory or lookup gaps, larger
+  installation counts and more limitations. Input, project and finding
+  order break ties. Each run contributes its best remaining finding once
+  per round, in input order. The selected findings are sorted together.
+  The default limit is 12 and the maximum is 32.
+
+**Inspect the provider preview.** Each candidate contains disposable
+identifiers, an adapter name, counts of installations and distinct recorded
+limitations capped at 100, and four flags. `identity`, `bounded` and
+`dispatch` reflect [specific recorded codes](../scripts/unresolved_rank.py).
+An unknown code only contributes to the count. Some limitations describe
+the whole analysis and cannot locate a specific missing edge. `partial`
+records an incomplete inventory or lookup issue. Names, reason strings,
+source, report positions, digests, advisory data and policy results stay local.
+
+An optional `--live` comparison with an explicit model can suggest a
+permutation and one next check for the first item. The choices are to
+review identity, inspect dispatch, review analysis limits or collect build
+evidence. Fewer than two candidates skip the request. Abstention, a bad
+reference, an extra claim or a provider error leaves the baseline order
+intact. Changes to a saved input during a request stop the export, including
+changes in runs with no selected candidate. Keep the original CI exit codes
+as the pipeline gates. A suggestion can never turn an unknown into a path.
 
 ### Compare priorities offline
 

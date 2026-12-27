@@ -930,6 +930,9 @@ A lock without a hash can still provide inventory alone.
 
 Coverage remains partial. PHP, extensions, installed files and runtime
 calls are unverified. Scanning never runs Composer or application scripts.
+An independent [Composer update job](AUTOFIX.md#composer-patch-updates)
+can use a pinned resolver with approved ZIPs. Its rescan keeps other
+affected packages visible even if the selected patch passes.
 
 For a separate [PHP static call review](PHP_CALLS.md), provide
 `--php-reviewed-targets` and `--php-sources` with the `php` extra.

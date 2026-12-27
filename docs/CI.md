@@ -959,7 +959,9 @@ The inventory steps below work without JARs.
 
 For one NuGet restore, [review managed calls](DOTNET_CALLS.md) with
 `--dotnet-il` and `--dotnet-reviewed-targets`. The call result names
-one selected framework and optional runtime identifier.
+one selected framework and optional runtime identifier. For
+[F# and Visual Basic](DOTNET_CALLS.md#f-and-visual-basic-entries), check
+the compiled entry name and token before approving the capture.
 
 For Rust, [inspect the selected Cargo graph](CARGO_BUILD.md) with
 `--cargo-metadata` and `--cargo-build`. A filtered export adds target,

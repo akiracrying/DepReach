@@ -104,6 +104,8 @@ jobs:
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
           python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+          python -m pytest tests/test_fsharp_calls_native.py tests/test_vb_calls_native.py tests/test_il_entry_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Conan host and build paths against a local cache
         if: matrix.python == '3.11'
         run: |

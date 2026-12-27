@@ -99,7 +99,7 @@ default argument helpers alongside overloads and unresolved dispatch.
 For [compiled Clojure](docs/JVM_CALLS.md#compiled-clojure), compare direct
 links through `invokeStatic` with unresolved function calls and namespace loads.
 For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
-from an explicit `Main` using a capture of the application's IL.
+from the compiled entry method of a C#, F# or Visual Basic application.
 For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full
 lockfile and see renamed crates, feature lists and build or test paths.
 With approved source and per-crate compiler features, [trace Rust calls](docs/RUST_CALLS.md)

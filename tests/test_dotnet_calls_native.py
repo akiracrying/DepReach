@@ -104,7 +104,7 @@ def _tools(root):
     return invoke, build, framework
 
 
-def _compile(root, build, framework):
+def _compile(root, build, framework, *, libraries_only=False):
     def project(folder, name, version, source, *, dependency=None, executable=False):
         directory = root / folder
         directory.mkdir()
@@ -133,6 +133,8 @@ def _compile(root, build, framework):
     package("Sample.Codec", "1.2.3", _CODEC)
     package("Sample.Bridge", "2.0.0", "namespace Lib { public class Bridge { "
             "public static void Forward() { Codec.Encode(7); } } }", ("Sample.Codec", "1.2.3"))
+    if libraries_only:
+        return
     for name, source in (("Main", _APP), ("Dynamic", _DYNAMIC), ("Init", _INIT)):
         project(name, "App", "1.0.0", source, dependency=("Sample.Bridge", "2.0.0"), executable=True)
     project("Changed", "Sample.Codec", "1.2.4", _CODEC)
@@ -145,16 +147,22 @@ def _capture(root, tool, invoke, framework, name, *, replacement=False, assets=N
                   (root / "Changed/out" if replacement else output) / "Sample.Codec.dll", check=check)
 
 
-@pytest.fixture(scope="module")
-def captures(tmp_path_factory):
-    root = tmp_path_factory.mktemp("trusted-dotnet")
+def _sdk(root, *, libraries_only=True):
+    """Build the same two offline NuGet packages and IL reader for each managed language."""
     invoke, build, framework = _tools(root)
-    _compile(root, build, framework)
+    _compile(root, build, framework, libraries_only=libraries_only)
     trusted = root / "trusted"
     trusted.mkdir()
     shutil.copyfile(_TOOLS / "il_capture.cs", trusted / "il_capture.cs")
     shutil.copyfile(_TOOLS / "il_capture.csproj.in", trusted / "il_capture.csproj")
     tool = build(trusted / "il_capture.csproj") / "il_capture.dll"
+    return invoke, build, framework, tool
+
+
+@pytest.fixture(scope="module")
+def captures(tmp_path_factory):
+    root = tmp_path_factory.mktemp("trusted-dotnet")
+    invoke, _, framework, tool = _sdk(root, libraries_only=False)
     results = {name: _capture(root, tool, invoke, framework, name).stdout for name in ("Main", "Dynamic", "Init")}
     wrong = "net9.0" if framework == "net8.0" else "net8.0"
     assets = read(root / "Main/obj/project.assets.json")

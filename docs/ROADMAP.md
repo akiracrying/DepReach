@@ -87,9 +87,9 @@ the native comparison results separate by platform.
 
 ### More languages and review evidence
 
-The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
-extends .NET coverage to F# and Visual Basic and checks Elixir bytecode
-against selected Mix dependencies. Follow with Julia source calls,
+[Managed entry checks](DOTNET_CALLS.md#f-and-visual-basic-entries) cover
+F# and Visual Basic alongside C#. The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+checks Elixir bytecode against selected Mix dependencies. Follow with Julia source calls,
 GitHub Actions inventory, distinct Bioconductor release identity and
 compiled C and C++ call evidence. For each language compare a real
 toolchain on authored projects with an offline regression set. Record

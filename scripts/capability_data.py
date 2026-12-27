@@ -212,6 +212,8 @@ CAPABILITIES = (
     _row("luarocks", "Lua · LuaRocks", ["luarocks.lock"],
          "Exact public revisions with approved roots and requirements in runtime, build and test scopes",
          "Counts only without approval. The lock alone supplies neither parent links nor registry provenance.",
+         calls="Direct Lua calls to named exports of approved runtime modules",
+         review_flags=("--luarocks-build", "--purl-advisories", "--lua-sources", "--lua-reviewed-targets"),
          runtime="Use --luarocks-build with --offline --purl-advisories. No Lua installation required.",
          guide="docs/LUAROCKS.md"),
     _row("carton", "Perl · Carton", ["cpanfile.snapshot"],

@@ -38,9 +38,14 @@ def query_key(purl):
     """Send only package identity. SwiftURL uses a canonical GitHub repository name."""
     try:
         pkg = PackageURL.from_string(purl)
-        if not supported_coordinate(pkg, purl) or not _VERSION.fullmatch(pkg.version):
+        if not supported_coordinate(pkg, purl):
             return None
         ecosystem, name = package_key(pkg)
+        if pkg.type == "opam":
+            # The bounded opam grammar also permits leading plus signs and tildes.
+            return ecosystem, name, pkg.version
+        if not _VERSION.fullmatch(pkg.version):
+            return None
     except _BAD_DATA:
         return None
     if len(name) > 512 or not _NAME.fullmatch(pkg.name):

@@ -248,6 +248,7 @@ visible. It never applies a change.
 - **CocoaPods, CPAN, GitHub commits and LuaRocks** — Match a [local advisory catalog](docs/PURL_ADVISORIES.md) against approved package URLs. Keep subspecs, authors and rockspec revisions distinct.
 - **Objective-C and Swift** — Read [CocoaPods locks](docs/COCOAPODS.md) without running a Podfile. Check the exact subspec reached through a public dependency and keep local copies separate.
 - **Perl** — Link required modules in a [Carton snapshot](docs/CARTON.md) to their CPAN distributions. Verify the author and release even when module versions differ.
+- **Crystal** — Follow [production Shards dependencies](docs/SHARDS.md) through approved manifests. Check version requirements, tags and branches against a selected commit.
 - **Zig** — Verify [source dependencies](docs/ZIG.md) against approved GitHub commits and archive hashes. Follow aliases and selected lazy dependencies without running the build.
 - **Lua** — Trace [LuaRocks dependencies](docs/LUAROCKS.md) by namespace and revision. Keep runtime, build and test paths separate.
 - **Reviewed Python targets** — Trace direct calls through [hash-verified wheels](docs/PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci) from an explicit entry point. Optionally compare [function body lines recorded by tests](docs/PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage). The scan never installs those wheels.

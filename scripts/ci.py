@@ -197,6 +197,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
+    if args.composer_releases and not baseline:
+        summary["proposal_sha256"] = hashlib.sha256((directory / "proposal.json").read_bytes()).hexdigest()
     if inventory["provider"] == "npm" and inventory["reasons"]:
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.build_review:
@@ -390,7 +392,7 @@ def _summarize(report, rows, args, *, diff=None):
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
-          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven")
+          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer")
                  and p.get("update") == "blocked" for p in scanned)
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
@@ -758,6 +760,12 @@ def _run(args, root, output):
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
         args.paired_update = None
+        if args.composer_releases:
+            from scripts.composer_fix import Update
+            stage = "composer_inputs"
+            if inputs != [root / "composer.lock"] or report["skipped"]:
+                raise ValueError("A Composer update requires a single root lock")
+            args.paired_update = Update(args, root, output)
         if args.maven_repo:
             from scripts.maven_fix import Update
             stage = "maven_inputs"
@@ -1311,6 +1319,14 @@ def main(argv=None):
     parser.add_argument("--go-releases", type=Path, help="Absolute path to trusted go mod download -json receipts")
     parser.add_argument("--nuget-feed", type=Path, help="Absolute path to a separate local NuGet archive directory")
     parser.add_argument("--nuget-releases", type=Path, help="Absolute path to trusted NuGet SHA-512 release records")
+    parser.add_argument("--composer-releases", type=Path, action="append",
+                        help="External approved Packagist package records and SHA-256 digests")
+    parser.add_argument("--composer-archives", type=Path, action="append",
+                        help="External directory of approved Composer ZIP archives")
+    parser.add_argument("--composer-php", type=Path, action="append",
+                        help="Absolute path to a trusted PHP CLI for isolated Composer resolution")
+    parser.add_argument("--composer-phar", type=Path, action="append",
+                        help="Absolute path to the pinned Composer 2.11.4 PHAR")
     parser.add_argument("--maven-repo", type=Path, help="Absolute path to a separate local Maven repository")
     parser.add_argument("--maven-releases", type=Path, help="Absolute path to trusted POM and JAR SHA-256 records")
     npm = parser.add_mutually_exclusive_group()
@@ -1463,6 +1479,9 @@ def main(argv=None):
     if args.nuget_feed or args.nuget_releases:
         from scripts import nuget_fix
         nuget_fix.validate(parser, args)
+    if args.composer_releases or args.composer_archives or args.composer_php or args.composer_phar:
+        from scripts import composer_fix
+        composer_fix.validate(parser, args)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
     if args.go_proxy or args.go_releases or args.allow_go:
@@ -1565,6 +1584,7 @@ def main(argv=None):
         args.project_directory = args.scan_directory
         _scope_root(parser, args)
     if (args.apply or args.verify_image) and not (args.go_proxy or args.allow_go or args.nuget_feed or args.maven_repo
+                                                 or args.composer_releases
                                                  or args.mitigation_rule
                                                  or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):

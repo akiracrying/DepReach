@@ -64,6 +64,7 @@ CAPABILITIES = (
          calls="Static PSR-4 calls from a reviewed public method",
          review_flags=("--php-sources", "--php-reviewed-targets"),
          extra="php", runtime="Production PSR-4 mapping, approved class files and source revisions",
+         repair="One locked patch with approved ZIPs, offline Composer resolution and isolated project checks",
          guide="docs/PHP_CALLS.md"),
     _row("ruby", "Ruby with Bundler", ["Gemfile.lock"],
          "Declared roots and recorded gem dependencies",

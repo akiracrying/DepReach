@@ -112,6 +112,9 @@ For Bundler projects, [trace Ruby singleton methods](docs/RUBY_CALLS.md)
 across approved versions on the pure Ruby platform.
 You can also [verify a Bundler patch](docs/AUTOFIX.md#bundler-patch-updates)
 against approved gem archives, every parent and an isolated RubyGems resolver.
+For Dart applications, [check a Pub patch](docs/AUTOFIX.md#dart-pub-patch-updates)
+against approved pub.dev archives. Every parent must accept the change
+and both project snapshots must pass before applying it.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

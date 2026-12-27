@@ -36,20 +36,43 @@ def _text(value):
     return escape(str(value))
 
 
+def _repair_details(item):
+    flags = item["features"]
+
+    def count(field):
+        return "100+" if flags[field] == 100 else _text(flags[field])
+
+    relation = "Includes transitive changes" if flags["transitive"] else "No recorded transitive changes"
+    tests = "Joint run tests" if flags["joint"] else "Run tests"
+    return (f'<div><strong>Run {_text(item["run_index"])} · Project {_text(item["project_index"])}</strong>'
+            f'<small>{_text(flags["ecosystem"])} · Changes {count("changes")} · Instances {count("instances")}</small>'
+            f'<small>{relation} · {_text(item["evidence_id"])}</small></div>'
+            f'<div><strong>Remaining {count("remaining")}</strong><small>Removed {count("removed")}</small>'
+            f'<small>High or critical removed {count("high")}</small></div>'
+            f'<div><strong>{tests}</strong><small>Before · {_text(flags["before"].replace("_", " "))}</small>'
+            f'<small>After · {_text(flags["after"].replace("_", " "))}</small></div>')
+
+
 def render(report):
+    repairs = report.get("scope") == "repair_priority"
+    title = "Repair review priority" if repairs else "Review priority"
+    intro = ("Compare proposed updates by findings removed, remaining findings and test results." if repairs else
+             "Compare the order of entry points and reviewed targets.")
+    scans = ("Scan runs", len(report["scan_exit_codes"])) if repairs else ("Scan exit code", report["scan_exit_code"])
     digest = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
     csp = f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
     parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
              f'<meta http-equiv="Content-Security-Policy" content="{csp}">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
-             f'<title>DepReach · Review priority</title><style>{_STYLE}</style></head><body>',
+             f'<title>DepReach · {title}</title><style>{_STYLE}</style></head><body>',
              '<header><div class="wrap"><div class="tag">DepReach · Advisory comparison</div>',
-             '<h1>Review priority</h1>',
-             '<p>Compare the order of entry points and reviewed targets. A suggestion cannot change a finding, '
+             f'<h1>{title}</h1>',
+             f'<p>{intro} A suggestion cannot change a finding, '
              'close a risk or authorize a repair.</p></div></header><main><dl>']
     for label, value in (("Status", report["status"]), ("Candidates", len(report["candidates"])),
-                         ("Positions changed", report["positions_changed"]), ("Scan exit code", report["scan_exit_code"])):
+                         ("Positions changed", report["positions_changed"]), scans):
         parts.append(f'<div><dt>{label}</dt><dd>{_text(value)}</dd></div>')
+    parts.append('</dl>')
     messages = {
         "completed": "The proposed order passed local validation. The original scan remains unchanged.",
         "preview": "Offline preview. No request was sent. The baseline order is shown below.",
@@ -62,17 +85,32 @@ def render(report):
         parts.append(f'<p>Reason · <code>{_text(report["reason"])}</code></p>')
     if "next_check" in report:
         parts.append(f'<p>Suggested next check · {_text(report["next_check"].replace("_", " "))}</p>')
-    parts.append('<p>Provider inputs are limited to disposable IDs, the adapter, path and test categories, '
-                 'depth, duplicate installations and gaps. Names, file paths and source stay local.</p>'
-                 '</section><h2>Review queue</h2>'
-                 '<p>Positions refer to the current candidate set. Project and finding numbers start at 1. '
-                 'Each installation has its own evidence.</p>')
+    if repairs:
+        codes = " · ".join(f'Run {i} exit code {_text(code)}' for i, code in enumerate(report["scan_exit_codes"], 1))
+        parts.append('<p>Provider inputs use disposable IDs, ecosystem, capped counts, transitive changes '
+                     'and run-level test results. Package names, versions, file paths and source stay local.</p>'
+                     f'<p>{codes}</p></section><h2>Review queue</h2>'
+                     '<p>Runs follow input order. Project numbers start at 1 within each run. '
+                     'Each row groups all proposed changes for one project. Joint test results cover multiple '
+                     'projects together. Counts marked 100+ mean 100 or more.</p>')
+    else:
+        parts.append('<p>Provider inputs are limited to disposable IDs, the adapter, path and test categories, '
+                     'depth, duplicate installations and gaps. Names, file paths and source stay local.</p>'
+                     '</section><h2>Review queue</h2>'
+                     '<p>Positions refer to the current candidate set. Project and finding numbers start at 1. '
+                     'Each installation has its own evidence.</p>')
     index = {row["id"]: row for row in report["candidates"]}
     ranks = {item: i for i, item in enumerate(report["baseline_order"], 1)}
     if index:
         parts.append('<div class="panel">')
     for rank, key in enumerate(report["proposed_order"], 1):
         item = index[key]
+        place = f"Suggested #{rank}" if report["status"] == "completed" else f"#{rank}"
+        parts.append(f'<article class="item"><div><b>{place}</b>'
+                     f'<small>Baseline #{ranks[key]} · {_text(key)}</small></div>')
+        if repairs:
+            parts.append(_repair_details(item) + '</article>')
+            continue
         flags = item["features"]
         witness = item["witness_index"]
         detail = f'Witness {_text(witness)}' if witness else "No recorded path"
@@ -86,9 +124,7 @@ def render(report):
             context.append("Multiple installations")
         notes = f'<small>{" · ".join(context)}</small>' if context else ""
         target = _text(item["target_index"]) if item["target_index"] is not None else "from witness"
-        place = f"Suggested #{rank}" if report["status"] == "completed" else f"#{rank}"
-        parts.append(f'<article class="item"><div><b>{place}</b><small>Baseline #{ranks[key]} · {_text(key)}</small></div>'
-                     f'<div><strong>Project {_text(item["project_index"])} · Finding {_text(item["finding_index"])}</strong>'
+        parts.append(f'<div><strong>Project {_text(item["project_index"])} · Finding {_text(item["finding_index"])}</strong>'
                      f'<small>Entry {_text(item["entry_index"])} · Copy {_text(item["instance_index"])} · '
                      f'Target {target}</small></div><div><strong>{detail}</strong>'
                      f'<small>{_text(flags["language"])} · {_text(flags["path_status"])}</small>{notes}</div>'
@@ -96,6 +132,8 @@ def render(report):
                      f' · {_text(item["evidence_id"])}</small></div></article>')
     if index:
         parts.append('</div>')
+    elif repairs:
+        parts.append('<p class="panel">No eligible repair proposals. Check the original scan reports.</p>')
     else:
         parts.append('<p class="panel">No eligible reviewed targets. Check the original report and catalog.</p>')
     if report["omitted"]:
@@ -106,8 +144,10 @@ def render(report):
     if "body" in report:
         body = _text(json.dumps(report["body"], indent=2))
         parts.append(f'<details><summary>Inspect the outbound request</summary><pre>{body}</pre></details>')
+    reminder = ("Review the original scan and test results before applying any update." if repairs else
+                "Runtime conditions remain unverified.")
     parts.append(f'<footer>{_text(report["provider"])} · {_text(report["model"])} · '
                  f'Requests {_text(report["requests"])} · Reserved output tokens {_text(report["reserved_output_tokens"])}'
                  f' · {_text(report["elapsed_ms"])} ms<br>Policy · {_text(report["policy"])} · '
-                 'Runtime conditions remain unverified.</footer></main></body></html>')
+                 f'{reminder}</footer></main></body></html>')
     return "".join(parts)

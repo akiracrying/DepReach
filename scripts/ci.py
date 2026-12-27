@@ -1128,6 +1128,9 @@ def _run(args, root, output):
     except Exception as exc:
         report["errors"].append({"stage": "html", "kind": type(exc).__name__})
         _summarize(report, rows, args, diff=diff)
+    if any(p.get("update") == "proposed" for p in report["projects"]):
+        from scripts.repair_rank import record
+        record(output, report)
     write_json(output / "summary.json", report)
     with atomic_output(output / "summary.md") as tmp:
         tmp.write_text(_markdown(report), encoding="utf-8")

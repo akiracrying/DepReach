@@ -1,4 +1,4 @@
-# R snapshots and CRAN findings
+# R snapshots with CRAN and Bioconductor
 
 Run an offline scan on a directory containing `renv.lock`. Supply an OSV
 snapshot with CRAN entries. Use a fresh output directory for each run.
@@ -18,11 +18,11 @@ advisory PURL cannot contribute aliases, fixes or matches.
 
 - The snapshot needs one repository named `CRAN` pointing at
   `https://cloud.r-project.org` or `https://cran.r-project.org` with an
-  optional trailing slash. Other mirrors and mixed registries leave gaps.
-- Each public entry needs an exact package key and `Package`, a numeric
+  optional trailing slash. Additional R repositories and other mirrors leave gaps.
+- Each public CRAN entry needs an exact package key and `Package`, a numeric
   `Version` with at least two parts, `Source` set to `Repository` and
   `Repository` set to `CRAN`. Conflicting case, remote overrides, path
-  sources and Bioconductor entries are excluded from advisory queries.
+  sources and unapproved Bioconductor entries are excluded from advisory queries.
   The report counts other entries without copying their private metadata.
 - Recorded `Requirements` or required `Depends`, `Imports` and `LinkingTo`
   arrays supply package edges. Conflicting declarations and incompatible
@@ -70,6 +70,82 @@ DepReach does not start R, restore the library, run hooks or modify the
 snapshot. Ubuntu tests compare authored fixtures with R's `package_version`
 and `tools::package_dependencies` separately.
 
+
+## Approve a Bioconductor release
+
+A project can import a CRAN package that depends on a Bioconductor
+package. The two registries can have the same package name and version.
+An advisory for one registry must never transfer to the other.
+
+The [renv lock format](https://github.com/rstudio/renv/blob/main/R/lockfile.R)
+can record a separate `Bioconductor.Version`. This profile needs a single
+public CRAN repository under `R.Repositories` as above, an exact R patch
+version and a top-level `Bioconductor` object containing `Version`.
+The [package source](https://github.com/rstudio/renv/blob/main/R/bioconductor.R)
+must be `Bioconductor`. If present, `Repository` must be `Bioconductor`
+or `Bioconductor` followed by a space and the recorded release. A
+`biocViews` field alone establishes no registry identity.
+
+Use schema 2 to approve Bioconductor entries alongside the project roots.
+In an independent job, confirm the selected R version is appropriate for
+the release. Check every approved name and exact version spelling against
+the protected `src/contrib/PACKAGES` index for its channel. Hash the
+original index bytes. Pin one digest per channel with different digests
+for different channels. The scanner compares your receipt with the lock.
+It does not fetch or authenticate the indexes.
+
+The following example uses illustrative package data and digests.
+
+```json
+{
+  "schema": 2,
+  "lock_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "roots": ["Gateway"],
+  "bioconductor": {
+    "release": "3.21",
+    "r_version": "4.5.2",
+    "packages": [
+      {
+        "name": "Codec",
+        "version": "1.2-3",
+        "repository": "https://bioconductor.org/packages/3.21/bioc",
+        "index_sha256": "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+      }
+    ]
+  }
+}
+```
+
+Use the exact base URL `https://bioconductor.org/packages/<release>/`
+followed by one of these paths, without a trailing slash.
+
+| Repository path | Recorded channel |
+| --- | --- |
+| `bioc` | `software` |
+| `data/annotation` | `annotation` |
+| `data/experiment` | `experiment` |
+| `workflows` | `workflows` |
+| `books` | `books` |
+
+Run the same `--renv-build` command with the schema 2 approval and OSV
+data. A lock alone and schema 1 keep their existing CRAN coverage.
+Conflicting approvals stop the scan before lookup. Unapproved packages
+stay outside public lookups and can leave an edge unresolved.
+
+DepReach uses a [generic PURL](https://github.com/package-url/purl-spec/blob/main/types/generic-definition.json)
+with a dedicated namespace and two qualifiers. In the example the exact
+identity is `pkg:generic/bioconductor/Codec@1.2-3?bioconductor_release=3.21&channel=software`.
+The [OSV ecosystem](https://ossf.github.io/osv-schema/) is `Bioconductor`
+and the package name is `Codec`. The advisory version comparison uses R
+numeric ordering. If the advisory supplies a PURL, the release and channel
+must agree. An explicit network lookup sends the name and package version
+in that ecosystem. The index hash stays local.
+
+The JSON and SARIF dependency paths include the selected package's
+release, channel and index SHA-256. A version constraint can invalidate
+the route while preserving a matched advisory. To review a call into a
+Bioconductor package, use its full qualified PURL as both the source owner
+and the target in the procedure below.
 
 ## Review R namespace calls
 

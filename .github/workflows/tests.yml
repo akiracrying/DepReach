@@ -179,7 +179,8 @@ jobs:
           export DEPREACH_RSCRIPT_BINARY=/usr/bin/Rscript
           test -x "$DEPREACH_RSCRIPT_BINARY"
           "$DEPREACH_RSCRIPT_BINARY" --version
-          python -m pytest tests/test_renv_native.py tests/test_r_capture.py tests/test_r_syntax.py tests/test_r_calls_native.py -q -rs \
+          python -m pytest tests/test_renv_native.py tests/test_r_capture.py tests/test_r_syntax.py \
+            tests/test_r_calls_native.py tests/test_r_bioc_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Hex locks with native Erlang and Elixir serialization and version ordering
         if: matrix.python == '3.11'
@@ -475,7 +476,7 @@ jobs:
           from scripts import shadow_dart, shadow_swift
           from scripts import rebar_build, rebar_lock
           from scripts import beam_file, erlang_review, shadow_erlang
-          from scripts import renv_build, renv_lock, renv_version
+          from scripts import bioconductor, renv_build, renv_lock, renv_version
           from scripts import r_review, r_syntax, shadow_r
           from scripts import composer_contract, composer_fix, composer_packages, composer_resolver
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph

@@ -35,7 +35,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
-        "hex", "renv",
+        "hex", "renv", "julia",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
@@ -90,7 +90,7 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
     assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
-                 "vcpkg.json", "Manifest.toml", "cabal-plan.json", "opam-switch.export",
+                 "vcpkg.json", "cabal-plan.json", "opam-switch.export",
                  "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):

@@ -35,7 +35,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Public Hex pins with required parents, plus production paths for an approved Mix selection | Direct Elixir calls from an exported entry to a reviewed module, function and arity | Unavailable |
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Direct local and remote calls from an exported Erlang function to a reviewed module, function and arity | Unavailable |
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Direct R namespace and local calls to reviewed exported CRAN functions | Unavailable |
-| julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Unavailable | Unavailable |
+| julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Direct local and imported module calls to reviewed exported methods by arity | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Unavailable | Unavailable |
 | opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Unavailable | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
@@ -236,9 +236,11 @@ Review options · `--renv-build` `--r-sources` `--r-calls` `--r-reviewed-targets
 
 ### julia
 
-OSV data, Project.toml and --julia-build for public matching. No Julia installation required.
+OSV data, Project.toml and --julia-build for public matching. Calls require a Julia 1.13.5 parser export.
 
-Without approval only counts are available. Weak dependencies and extensions do not prove use.
+Typed dispatch, macros and rebinding can leave gaps. A manifest alone supplies counts.
+
+Review options · `--julia-build` `--julia-sources` `--julia-calls` `--julia-reviewed-targets`
 
 ### cabal
 

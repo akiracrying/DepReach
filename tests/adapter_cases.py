@@ -17,6 +17,7 @@ _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
+_JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
 _RUST = "tests/test_ci_rust_calls.py::"
@@ -139,6 +140,16 @@ CASES = {
                       "An indirect IL call leaves the target undetermined."),
         "excluded": (_IL + "[unreviewed-unsupported]", "unsupported",
                      "The IL review names an unrelated advisory."),
+    },
+    "julia": {
+        "positive": (_JULIA + "[direct]", "reachable",
+                     "A helper in a direct dependency calls an exported method of a selected General package."),
+        "negative": (_JULIA + "[alternate]", "no_path_found",
+                     "The same function name takes a different number of arguments."),
+        "uncertain": (_JULIA + "[typed]", "unknown",
+                      "Two methods accept one argument and the call depends on runtime types."),
+        "excluded": (_JULIA + "[other]", "unsupported",
+                     "An unrelated advisory cannot borrow the reviewed method."),
     },
     "rust": {
         "positive": (_FEATURE + "[True]", "reachable",

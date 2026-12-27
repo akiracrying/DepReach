@@ -53,6 +53,9 @@ class Review:
             witnesses.append({"advisory": t["advisory"], "component_ref": ref, "steps": steps})
         return build_calls.evidence(witnesses, reasons, reviewed=True)
 
+    def confirm(self):
+        self.inputs.confirm()
+
     def attach(self, inventory, rows, paths):
         require(inventory["provider"] == "go-list" and inventory["completeness"] == "complete"
                 and inventory["input_sha256"] == self.input_sha256)
@@ -61,7 +64,7 @@ class Review:
             data = self._assess(row)
             row["go_call_evidence"] = data
             counts[data["status"]] += 1
-        self.inputs.confirm()
+        self.confirm()
         incomplete = self.gaps or counts["unsupported"] or any(
             row["go_call_evidence"]["reasons"] for row in rows)
         return {"status": "incomplete" if incomplete else "analyzed", "scope": "go_main_static_v1",

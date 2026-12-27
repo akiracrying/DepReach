@@ -510,7 +510,7 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
-    if package.type in ("conan", "vcpkg", "julia", "hackage", "opam"):
+    if package.type in ("conan", "vcpkg", "julia", "hackage", "opam", "github"):
         # A third-party SBOM cannot establish the public registry or rule out overlays.
         return None
     if package.type == "cran":

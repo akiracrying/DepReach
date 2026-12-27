@@ -13,7 +13,7 @@ from semver import Version as SemVer
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
               "vcpkg": "vcpkg", "cran": "CRAN", "julia": "Julia", "hackage": "Hackage",
-              "opam": "opam",
+              "opam": "opam", "github": "GitHub Actions",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 _REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam"})
@@ -121,6 +121,29 @@ def public_opam_purl(pkg, purl):
     return _public_release_purl(pkg, purl, "opam", valid_name, key)
 
 
+def valid_github_version(value):
+    """Only approved stable releases have a comparable Actions version."""
+    return (type(value) is str
+            and re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", value) is not None)
+
+
+def _github_version(raw):
+    """Advisories can spell the same release with a leading v."""
+    value = raw.removeprefix("v") if isinstance(raw, str) and len(raw) <= 30 else None
+    if not valid_github_version(value):
+        raise ValueError("Unsupported GitHub Actions release")
+    return tuple(map(int, value.split(".")))
+
+
+def public_github_purl(pkg, purl):
+    """Reject normalized paths, private origins, subpaths and unapproved ref syntax."""
+    from scripts.actions_yaml import valid_repository
+
+    return (pkg.type == "github" and pkg.namespace is not None and not pkg.qualifiers and not pkg.subpath
+            and valid_repository(f"{pkg.namespace}/{pkg.name}") and valid_github_version(pkg.version)
+            and purl == f"pkg:github/{pkg.namespace}/{pkg.name}@{pkg.version}")
+
+
 def _registry_records(records, package, issues):
     """A conflicting affected PURL must not supply a match, alias or fix."""
     base = package._replace(version=None).to_string()
@@ -130,10 +153,17 @@ def _registry_records(records, package, issues):
         from scripts.renv_version import key
     elif package.type == "composer":
         key = _composer_version
+    elif package.type == "github":
+        key = _github_version
     for record, rows in records:
         kept = []
         for row in rows:
             raw = row["package"].get("purl", base)
+            if (package.type == "github" and isinstance(raw, str) and len(raw) <= 256
+                    and raw.startswith("pkg:github/") and raw.isascii()):
+                # Only the repository is case insensitive.
+                repo, separator, version = raw.partition("@")
+                raw = repo.lower() + separator + version
             if raw == base or raw == full:
                 kept.append(row)
                 continue
@@ -152,6 +182,8 @@ def _registry_records(records, package, issues):
 
 def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "github":
+        return public_github_purl(pkg, purl)
     if pkg.type == "cran":
         return public_cran_purl(pkg, purl)
     if pkg.type == "julia":
@@ -177,7 +209,7 @@ def _key(ecosystem, name):
         raise ValueError("Invalid OSV package")
     if ecosystem == "PyPI":
         name = canonicalize_name(name)
-    if ecosystem in {"NuGet", "Packagist"}:
+    if ecosystem in {"NuGet", "Packagist"} or (ecosystem == "GitHub Actions" and name.isascii()):
         name = name.lower()
     if ecosystem == "SwiftURL" and name.startswith("https://github.com/"):
         name = name.removesuffix("/").removesuffix(".git")
@@ -234,9 +266,9 @@ def _composer_version(value):
     return numbers + (0,) * (4 - len(numbers))
 
 
-def _composer_reference(raw):
+def _scoped_reference(raw):
     """Keep the identity visible even if a PURL qualifier is malformed."""
-    if not isinstance(raw, str) or not re.match(r"pkg:/*composer/", raw, re.IGNORECASE | re.ASCII):
+    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|github)/", raw, re.IGNORECASE | re.ASCII):
         return None
     try:
         base = re.split(r"[@?#]", raw, maxsplit=1)[0]
@@ -260,6 +292,8 @@ def _composer_semver(interval, version):
 
 def _registry_order(ecosystem):
     """Use one version parser for explicit releases and ECOSYSTEM events."""
+    if ecosystem == "GitHub Actions":
+        return _github_version
     if ecosystem == "CRAN":
         from scripts.renv_version import key
     elif ecosystem == "Julia":
@@ -286,6 +320,8 @@ def _range(interval, ecosystem, version):
         parse = _composer_version
     elif kind == "ECOSYSTEM" and ecosystem == "Hex":
         parse = _hex_version
+    elif kind == "SEMVER" and ecosystem == "GitHub Actions":
+        parse = _github_version
     elif kind == "ECOSYSTEM" and (registry_order := _registry_order(ecosystem)):
         parse = registry_order
     elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
@@ -406,7 +442,7 @@ def _match_rows(rows, package):
                 applies, candidates = _range(interval, ecosystem, version)
             except (ValueError, TypeError):
                 # OSV can include release versions alongside a commit range.
-                if interval.get("type") != "GIT" or not versions or ecosystem == "Packagist":
+                if interval.get("type") != "GIT" or not versions or ecosystem in ("Packagist", "GitHub Actions"):
                     gaps.add("osv_range_unresolved")
                 continue
             match |= applies
@@ -465,7 +501,7 @@ def _validate_metadata(record):
 class OsvIndex:
     def __init__(self, records):
         self.by_package = defaultdict(list)
-        self._composer_conflicts = set()
+        self._scope_conflicts = set()
         self.withdrawn = 0
         if not isinstance(records, list):
             raise ValueError("Expected OSV records")
@@ -494,9 +530,9 @@ class OsvIndex:
                 per_package[key].append(affected)
                 # Also warn the package named only by a conflicting affected
                 # PURL. The normal index follows the OSV ecosystem and name.
-                other = _composer_reference(pkg.get("purl"))
+                other = _scoped_reference(pkg.get("purl"))
                 if other is not None and other != key:
-                    self._composer_conflicts.add(other)
+                    self._scope_conflicts.add(other)
             for key, rows in per_package.items():
                 self.by_package[key].append((record, rows))
 
@@ -504,20 +540,21 @@ class OsvIndex:
         package = PackageURL.from_string(purl)
         if not supported_coordinate(package, purl):
             return [], ["osv_unsupported_package"]
-        records = self.by_package.get(package_key(package), [])
+        key = package_key(package)
+        records = self.by_package.get(key, [])
         findings, issues = [], set()
-        if package.type == "composer" and package_key(package) in self._composer_conflicts:
-            issues.add("osv_composer_scope_unresolved")
+        if key in self._scope_conflicts:
+            issues.add(f"osv_{package.type}_scope_unresolved")
         imports = None
         if package.type == "golang" and records:
             from scripts.go_osv import ImportScopes
-            imports = ImportScopes(package, package_key(package)[1], _match, server_matched=server_matched)
+            imports = ImportScopes(package, key[1], _match, server_matched=server_matched)
         if server_matched and not records:
             issues.add("osv_package_mismatch")
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
-        registry_scoped = package.type in _REGISTRY_TYPES or package.type == "composer"
+        registry_scoped = package.type in _REGISTRY_TYPES or package.type in ("composer", "github")
         if registry_scoped:
             records = _registry_records(records, package, issues)
         for group in _groups(records):
@@ -530,7 +567,7 @@ class OsvIndex:
                 # Recheck queries that omit installation scope or need
                 # ecosystem-specific ordering against the scoped details.
                 if server_matched and package.type != "vcpkg" and package.type not in _REGISTRY_TYPES:
-                    if package.type in ("conan", "composer", "hex"):
+                    if package.type in ("conan", "composer", "hex", "github"):
                         # Keep the server finding and disclose unverified ordering.
                         issues.update(gaps)
                     if not applies and not gaps:
@@ -555,7 +592,7 @@ class OsvIndex:
             primary, *aliases = sorted(all_ids, key=lambda x: (not x.startswith("CVE-"), x))
             severity = [_severity(record, rows) for record, rows in hits]
             findings.append({
-                "package": package_key(package)[1], "installed_version": package.version,
+                "package": key[1], "installed_version": package.version,
                 "purl": purl, "source": "osv", "cve": primary, "aliases": aliases,
                 "source_records": evidence, "osv_fix_versions": sorted(fixes),
                 "severity": max((s for s, _ in severity), key=LEVELS.index),

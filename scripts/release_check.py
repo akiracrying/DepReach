@@ -138,6 +138,7 @@ _RUNTIME_FILES = {
     "scripts/bioconductor.py",
     "scripts/julia_build.py", "scripts/julia_version.py", "scripts/julia_manifest.py", "scripts/snapshot_graph.py",
     "scripts/julia_syntax.py", "scripts/julia_review.py", "scripts/shadow_julia.py",
+    "scripts/haskell_review.py", "scripts/shadow_haskell.py",
     "scripts/cabal_build.py", "scripts/cabal_plan.py", "scripts/cabal_version.py",
     "scripts/opam_build.py", "scripts/opam_switch.py", "scripts/opam_version.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",
@@ -188,6 +189,7 @@ _CAPTURE_TOOLS = {
     "tools/dart_capture/bin/capture.dart", "tools/dart_capture/lib/inputs.dart",
     "tools/r_capture/capture.py",
     "tools/julia_capture/capture.py",
+    "tools/ghc_capture/Main.hs",
 }
 
 

@@ -12,6 +12,7 @@ recursive-include tools/dart_capture/bin *.dart
 recursive-include tools/dart_capture/lib *.dart
 include tools/r_capture/capture.py
 include tools/julia_capture/capture.py
+include tools/ghc_capture/Main.hs
 recursive-include docs *.md
 recursive-include tests *.py *.json *.cjs *.mjs
 prune .agents

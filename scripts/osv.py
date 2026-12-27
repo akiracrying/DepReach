@@ -530,7 +530,7 @@ class OsvIndex:
                 # Recheck queries that omit installation scope or need
                 # ecosystem-specific ordering against the scoped details.
                 if server_matched and package.type != "vcpkg" and package.type not in _REGISTRY_TYPES:
-                    if package.type in ("conan", "composer"):
+                    if package.type in ("conan", "composer", "hex"):
                         # Keep the server finding and disclose unverified ordering.
                         issues.update(gaps)
                     if not applies and not gaps:

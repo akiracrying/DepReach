@@ -69,9 +69,9 @@ CASES = {
                   "Rebar3 lock levels alone cannot identify the parent."),
     },
     "renv": {
-        "positive": ("tests/test_ci_renv_build.py::test_paths_only_from_selected_roots[True-True]",
+        "positive": ("tests/test_ci_bioconductor.py::test_mixed_registry_path[software]",
                      "recorded", "matched", "transitive", "unsupported",
-                     "A selected renv root connects the affected CRAN version through its gateway."),
+                     "A public CRAN root connects the approved Bioconductor version through a required edge."),
         "guard": ("tests/test_ci_renv_build.py::test_private_registry_with_public_name_cannot_be_queried[False]",
                   "withheld", "withheld", "not_checked", "not_checked",
                   "A private repository named CRAN cannot authorize a public lookup."),

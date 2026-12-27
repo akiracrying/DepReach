@@ -14,7 +14,11 @@ import tempfile
 _MIB = 1 << 20
 _FILE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,62}\.R")
 _DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.R", re.I | re.ASCII)
-_PUBLIC = re.compile(r"pkg:cran/([A-Za-z][A-Za-z0-9.]{0,99})@([0-9]+(?:[.-][0-9]+)+)")
+_PACKAGE = r"([A-Za-z][A-Za-z0-9.]{0,99})@([0-9]+(?:[.-][0-9]+)+)"
+_CRAN = re.compile(r"pkg:cran/" + _PACKAGE)
+_BIOC = re.compile(r"pkg:generic/bioconductor/" + _PACKAGE
+                   + r"\?bioconductor_release=([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2}))"
+                     r"&channel=(?:software|annotation|experiment|workflows|books)")
 _BUNDLED = {"R", "base", "compiler", "datasets", "graphics", "grDevices", "grid", "methods", "parallel",
             "splines", "stats", "stats4", "tcltk", "tools", "utils"}
 _RESERVED = {"if", "else", "for", "in", "while", "repeat", "break", "next", "function",
@@ -82,6 +86,7 @@ def _units(raw):
     units = doc["units"]
     _require(type(units) is list and 2 <= len(units) <= 128)
     names, symbols, packages = set(), set(), {}
+    releases = set()
     for unit in units:
         _require(type(unit) is dict and unit.keys() == {"file", "purl", "exports"})
         name, purl, exports = unit["file"], unit["purl"], unit["exports"]
@@ -92,9 +97,14 @@ def _units(raw):
         if purl is None:
             _require(not exports)
         else:
-            match = type(purl) is str and _PUBLIC.fullmatch(purl)
+            _require(type(purl) is str and len(purl) <= 512)
+            match = _CRAN.fullmatch(purl) or _BIOC.fullmatch(purl)
             _require(match and match[1] not in _BUNDLED and not match[1].endswith(".") and len(match[2]) <= 256
                      and max(map(int, re.split("[.-]", match[2]))) < 2**31)
+            if match.re is _BIOC:
+                releases.add(match[3])
+                _require(len(releases) == 1)
+            # A namespace resolves to one owner even if the package spans several files.
             _require(packages.setdefault(match[1].lower(), purl) == purl)
             for symbol in exports:
                 _require(type(symbol) is str and len(symbol) <= 128 and symbol not in _RESERVED

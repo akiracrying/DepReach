@@ -448,6 +448,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "luarocks_build" not in project:
                 parts.append('<p>Supply <code>--luarocks-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved public releases. The lock alone does not establish parent links.</p>')
+            if calls := project.get("lua_calls"):
+                parts.append(f'<p>Lua {_text(calls["lua_version"])} · {_tag(calls["status"])} · '
+                             f'{_text(calls["visited"])} functions visited</p>')
         if counts := project.get("carton_counts"):
             parts.append(f'<p>Perl · Carton · {_text(counts["approved"])} of {_text(counts["distributions"])} '
                          f'distributions approved · {_text(counts["provided"])} modules provided · '
@@ -864,10 +867,13 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
-            if language == "Deno":
+            if language in ("Deno", "Lua"):
                 site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
-                owner = (f'Lock ID SHA-256 <code>{_text(node["deno_id"])}</code>'
-                         if node["deno_id"] else "Application entry")
+                owner = "Application entry"
+                if language == "Deno" and node["deno_id"]:
+                    owner = f'Lock ID SHA-256 <code>{_text(node["deno_id"])}</code>'
+                if language == "Lua" and node["component_ref"]:
+                    owner = f'Module <code>{_text(node["module"])}</code> · {_text(node["component_ref"])}'
                 parts.append(f'<li><code>{_text(node["file"])} · {_text(node["name"])}</code> · '
                              f'Line {_text(node["line"])}{site}<br><span class="sub">{owner}<br>'
                              f'Source SHA-256 <code>{_text(node["source_sha256"])}</code></span></li>')
@@ -1118,6 +1124,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(elixir, "Elixir"))
     if deno := row.get("deno_call_evidence"):
         body.append(_source_calls(deno, "Deno"))
+    if lua := row.get("lua_call_evidence"):
+        body.append(_source_calls(lua, "Lua"))
     if gleam := row.get("gleam_call_evidence"):
         body.append(_source_calls(gleam, "Gleam"))
     if julia := row.get("julia_call_evidence"):

@@ -127,6 +127,7 @@ _RUNTIME_FILES = {
     "scripts/swift_review.py", "scripts/swift_sil.py",
     "scripts/hex_lock.py",
     "scripts/rebar_lock.py", "scripts/rebar_build.py",
+    "scripts/beam_file.py", "scripts/erlang_review.py", "scripts/shadow_erlang.py",
     "scripts/renv_lock.py", "scripts/renv_version.py", "scripts/renv_build.py",
     "scripts/julia_build.py", "scripts/julia_version.py", "scripts/julia_manifest.py", "scripts/snapshot_graph.py",
     "scripts/cabal_build.py", "scripts/cabal_plan.py", "scripts/cabal_version.py",

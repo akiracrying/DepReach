@@ -181,7 +181,7 @@ jobs:
           "$DEPREACH_ELIXIR_BINARY" --version
           export DEPREACH_ERL_BINARY=/usr/bin/erl
           test -x "$DEPREACH_ERL_BINARY"
-          python -m pytest tests/test_hex_native.py tests/test_rebar_native.py -q -rs
+          python -m pytest tests/test_hex_native.py tests/test_rebar_native.py tests/test_erlang_calls_native.py -q -rs
       - name: Compare SwiftPM package paths with an offline local diamond
         if: matrix.python == '3.11'
         run: |
@@ -422,6 +422,7 @@ jobs:
           from scripts import swift_review, swift_sil
           from scripts import shadow_dart, shadow_swift
           from scripts import rebar_build, rebar_lock
+          from scripts import beam_file, erlang_review, shadow_erlang
           from scripts import renv_build, renv_lock, renv_version
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph
           from scripts import cabal_build, cabal_plan, cabal_version

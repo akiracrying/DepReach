@@ -121,6 +121,10 @@ class Selection:
         counts = rebar_lock.counts(records)
         pins = _approved(records, doc["public_packages"])
         self.bom, self.inventory = _project(pins, counts, doc.get("edges"))
+        # Keep aliases local to the current review. _project emits one
+        # component per approved pin in lock order, including repeated PURLs.
+        self.aliases = {pin[0]: component["bom-ref"]
+                        for pin, component in zip(pins, self.bom["components"], strict=True)}
         self.inventory.update(input_sha256=digest, rebar_counts=counts)
         self.build = {"schema": 1, "lock_sha256": digest, "build_sha256": receipt,
                       "graph": graph, "selected": len(pins), "counts": counts}

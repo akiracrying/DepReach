@@ -1,0 +1,6 @@
+# Release checks compare the source-only capture tools with committed bytes.
+tools/dart_capture/bin/*.dart text eol=lf
+tools/dart_capture/lib/*.dart text eol=lf
+tools/dart_capture/pubspec.yaml text eol=lf
+tools/dart_capture/pubspec.lock text eol=lf
+tools/r_capture/capture.py text eol=lf

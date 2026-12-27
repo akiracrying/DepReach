@@ -531,6 +531,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `pnpm-lock.yaml` v9 | Importers, versioned snapshots, peer contexts and recorded edges. [Update one shared version](AUTOFIX.md#update-one-shared-pnpm-version) in a supported single-project lock |
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
 | `bun.lock` v1 | [Bun dependency paths](#bun-dependency-paths) from text locks. Registry copies stay distinct. Binary `bun.lockb` is unsupported |
+| `deno.lock` v5 | [Deno selections](DENO_LOCK.md) with anonymous counts. Supply `--deno-build` to check approved npm versions, aliases and required paths. JSR packages and remote imports stay outside public npm lookup |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates). An eligible `composer.json` can establish [PHP dependency paths](#composer-dependency-paths) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |

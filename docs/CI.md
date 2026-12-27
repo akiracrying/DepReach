@@ -532,6 +532,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `yarn.lock` | [Classic](https://classic.yarnpkg.com/en/docs/yarn-lock/) and modern Yarn resolutions. A sibling `package.json` helps establish direct dependencies. Local sources and unresolved peers leave gaps |
 | `bun.lock` v1 | [Bun dependency paths](#bun-dependency-paths) from text locks. Registry copies stay distinct. Binary `bun.lockb` is unsupported |
 | `deno.lock` v5 | [Deno selections](DENO_LOCK.md) with anonymous counts. Supply `--deno-build` to check approved npm versions, aliases and required paths. JSR packages and remote imports stay outside public npm lookup |
+| `purl-inventory.json` | [Approved package URLs](PURL_ADVISORIES.md) in a dedicated CycloneDX projection. Use `--purl-build` with `--offline --purl-advisories` for exact CocoaPods, CPAN and LuaRocks records. Missing entries leave gaps. |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates). An eligible `composer.json` can establish [PHP dependency paths](#composer-dependency-paths) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |
@@ -1457,6 +1458,11 @@ snapshot. The two files may be identical. Replay checks active findings,
 component references, negative lookups, gaps, counts and scoped imports
 from saved Go builds. It reads no checkout and makes no network requests.
 It cannot reproduce a live OSV response or a VDB lookup.
+
+For an [exact local catalog](PURL_ADVISORIES.md), supply the original
+catalog with `--previous-advisories` and the current one with
+`--offline --purl-advisories`. The replay has a source of `purl` and
+no withdrawal count. A missing record leaves the old risk unconfirmed.
 
 On success, `watch.json` includes `previous_advisories` with the original
 SHA-256, record and withdrawal counts, checked versions and active findings.

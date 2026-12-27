@@ -43,6 +43,8 @@ function search(query) {
 assert.equal(visible().length, all.length);
 search('deno.lock --deno-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
+search('purl-inventory.json --purl-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['purl']);
 byId('clear').click();
 byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));

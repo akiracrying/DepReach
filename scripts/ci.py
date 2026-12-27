@@ -19,7 +19,7 @@ from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
 from scripts.osv import LEVELS
 from scripts.polyglot import SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
-from scripts.reachability_result import result
+from scripts.reachability_result import inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.sarif_report import vulns_to_sarif
 from scripts.scan_summary import atomic_output, write_json
@@ -59,7 +59,7 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
             checked += 1
         for finding in findings:
             row = {**finding, "component_refs": sorted(locations), "manifest": manifest,
-                   "reachability": result("unsupported", reasons=["inventory_only"])}
+                   "reachability": inventory_result()}
             field = "installation_paths" if not inventory_paths and purl.startswith("pkg:npm/") and manifest.endswith(
                 ("package-lock.json", "npm-shrinkwrap.json")) else "dependency_paths"
             row[field] = paths.for_finding(row)

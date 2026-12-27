@@ -3,10 +3,42 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
+from itertools import pairwise
 
 from scripts import ci_diff
 from scripts.mitigations import open_risks
 from scripts.osv import LEVELS
+
+
+def validate_observation(row, *, source):
+    """Check a complete, digest-bound finding before reducing it to event fields."""
+    if (type(row) is not dict or not {"source", "severity", "score", "references"} <= row.keys()
+            or source not in ("osv", "vdb") or row["source"] != source):
+        raise ValueError("Invalid saved advisory observation")
+
+    level, score, refs = row["severity"], row["score"], row["references"]
+    if type(refs) is not list or any(type(ref) is not str for ref in refs):
+        raise ValueError("Invalid saved advisory references")
+    if source == "osv":
+        if {"vdb_fix_versions", "affected_version", "CWE"}.intersection(row):
+            raise ValueError("Invalid saved OSV fields")
+        if level not in LEVELS:
+            raise ValueError("Invalid saved OSV severity")
+        # OSV projects a sorted set. Check the original order in one pass.
+        if (any(not ref.startswith("https://") for ref in refs)
+                or any(left >= right for left, right in pairwise(refs))):
+            raise ValueError("Invalid saved OSV references")
+    else:
+        if {"source_records", "osv_fix_versions", "go_package_evidence"}.intersection(row):
+            raise ValueError("Invalid saved VDB fields")
+        if level is not None and not (type(level) is str and level.isascii()
+                                      and level.upper() in (*LEVELS, "NONE")):
+            raise ValueError("Invalid saved VDB severity")
+        # The VDB extractor can pass through a decimal string from the source record.
+        if type(score) is str and re.fullmatch(r"(?:[0-9](?:\.[0-9]{1,15})?|10(?:\.0{1,15})?)", score):
+            return
+    if score is not None and not (type(score) in (int, float) and 0 <= score <= 10):
+        raise ValueError("Invalid saved advisory score")
 
 
 def severity(row):

@@ -227,7 +227,9 @@ def _occurrences(name, report, pending, read):
                      "candidate_version": risk["candidate_version"]})
 
     for row, original in zip(report["findings"], raw, strict=True):
-        _require("severity" not in original or "severity" in row)
+        # A VDB base severity of NONE is valid but has no comparable level.
+        # Keep the risk in the fleet with the same fallback as pending rows.
+        _require("severity" in row or (original["source"] == "vdb" and original["severity"].upper() == "NONE"))
         _require(("risk" in original) == ("risk" in report["summary"]))
         append(row, "current", *_signals(original))
     for group in pending.values():

@@ -20,9 +20,10 @@ from scripts.mitigations import validate_policy
 from scripts.npm_paths import instance_ref
 from scripts.package_metadata import _compatible_tags
 from scripts.polyglot import _ROOT, _cdx_package, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
+from scripts.reachability_result import INVENTORY_VERSION, inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.scan_summary import atomic_output, write_json
-from scripts.watch_events import compare_project, previous_mitigations, severity
+from scripts.watch_events import compare_project, previous_mitigations, severity, validate_observation
 
 
 _SCOPED_OSV = {"vcpkg", *SNAPSHOTS}
@@ -338,6 +339,35 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
     return clean, by_package
 
 
+def _validate_observations(summary, rows):
+    """Check current full findings separately from historical risk projections."""
+    if "findings_sha256" not in summary:
+        # Older reports predate both digest fields. A partly stripped report
+        # must not silently select the legacy severity comparison.
+        _require(all("open_risks_sha256" not in p for p in summary["projects"]))
+        return
+    advisory = summary["advisories"]
+    source = advisory["source"]
+    if "mode" in advisory:
+        _require(advisory["mode"] in (("snapshot", "network") if source == "osv" else ("local",)))
+    expected = inventory_result()
+    versions = set()
+    for row in rows:
+        validate_observation(row, source=source)
+        # Older CI used the Python analyzer's default version on this shared
+        # placeholder. Reviewed call evidence has its own fields and scope.
+        reach = row["reachability"]
+        version = reach["analyzer_version"]
+        _require(type(version) is str and (
+            version == INVENTORY_VERSION or re.fullmatch(r"python-static-v[0-9]{1,4}(?:\.[0-9]{1,4})?", version)))
+        versions.add(version)
+        _require(len(versions) == 1 and reach == {**expected, "analyzer_version": version})
+    for previous in summary.get("unconfirmed", []):
+        # A previous incomplete observation can intentionally omit its level.
+        if "severity" in previous:
+            _require(previous["severity"] is not None and severity(previous) == previous["severity"])
+
+
 def _finding(row, packages):
     """Retain only previous evidence needed for comparison and notification identity."""
     path, purl = row["manifest"], row["purl"]
@@ -477,6 +507,7 @@ def _load(previous, *, read=None, include_imports=False):
     rows, checksum = read(previous / "findings.json")
     _require(summary.get("findings_sha256", checksum) == checksum)
     _require(isinstance(rows, list) and len(rows) == summary["findings"])
+    _validate_observations(summary, rows)
     findings = [_finding(row, packages) for row in rows]
     projects = {p["manifest"]: p for p in summary["projects"]}
     # A rewritten top-level digest must not mask a disagreement with the
@@ -492,9 +523,6 @@ def _load(previous, *, read=None, include_imports=False):
         name = item["manifest"]
         project = projects[name]
         if project["provider"] in _INVENTORY_ONLY:
-            evidence = row["reachability"]
-            _require(evidence["status"] == "unsupported" and evidence["is_reachable"] is None
-                     and evidence["reasons"] == ["inventory_only"] and evidence["paths"] == [])
             if project["provider"] in _SCOPED_OSV:
                 pkg = PackageURL.from_string(item["purl"])
                 records = row["source_records"]

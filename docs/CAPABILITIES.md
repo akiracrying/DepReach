@@ -285,9 +285,9 @@ Use --deno-build for approved npm instances. Calls require Deno 2.9.10 source ev
 
 Counts only without approval. JSR, remote modules and optional links are outside this graph.
 
-Review options · `--deno-build` `--deno-sources` `--deno-reviewed-targets`
+Python extra · `depreach[node]`
 
-Parser extra · `depreach[node]`
+Review options · `--deno-build` `--deno-sources` `--deno-reviewed-targets`
 
 ### shards
 

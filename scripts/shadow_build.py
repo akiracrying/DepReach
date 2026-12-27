@@ -151,6 +151,23 @@ def _mobile_records(summary, project, rows, bom):
             identities.add(key)
 
 
+def _maven_classpath(paths, stats, rows):
+    # A reviewed classpath can select a subset of the Maven tree. Each
+    # selected PURL still requires one occurrence and a runtime ancestor chain.
+    counts = Counter(item["purl"] for item in paths.components.values())
+    allowed = {paths.root}
+    for ref, parent in paths.previous.items():
+        if parent in allowed and ref != paths.root:
+            component = paths.components[ref]
+            scopes = [prop["value"] for prop in component["properties"] if prop["name"] == "depreach:scope"]
+            if counts[component["purl"]] == 1 and scopes in (["compile"], ["runtime"]):
+                allowed.add(ref)
+    _int(stats["dependencies"], 1, len(allowed) - 1)
+    for row in rows:
+        if row["jvm_call_evidence"]["calls_evaluated"]:
+            _check(len(row["component_refs"]) == 1 and row["component_refs"][0] in allowed)
+
+
 def validate(summary, rows, boms):
     """Return one adapter name or None for a run without build call evidence."""
     fields = {k for project in summary["projects"] for k in project if k.endswith("_calls")}
@@ -203,6 +220,8 @@ def validate(summary, rows, boms):
         validate_mobile(project, boms[manifest], rows)
     elif language in ("jvm", "dotnet"):
         from scripts import shadow_bytecode
+        if provider == "maven-tree":
+            _maven_classpath(paths, stats, rows)
         shadow_bytecode.validate(language, stats, rows, gradle=gradle)
     else:
         from scripts import shadow_source

@@ -150,9 +150,11 @@ Do not install packages or run scripts from scanned images.
 [Risk verification](CI.md#verify-saved-kev-and-epss-evidence) checks
 the original KEV and EPSS snapshots behind saved reports, including
 the effect of extra installations on a pull request gate.
-The [next milestones](BACKLOG.md#language-and-platform-coverage) help
-prioritize unresolved reviews. Keep automatic writes limited to
-package managers with an independently reproducible offline resolution.
+[Unresolved call reviews](AI_REVIEW.md#prioritize-unresolved-call-reviews)
+use a separate queue for unknown results across languages. Keep unsupported
+findings and the original CI decisions visible. The [next repair
+milestone](BACKLOG.md#language-and-platform-coverage) checks Yarn Classic
+lock changes with an independently reproducible offline resolution.
 
 The [next language group](BACKLOG.md#additional-languages-and-dependency-paths)
 starts with Zig and Crystal. Record which source and content the build

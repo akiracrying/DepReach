@@ -67,11 +67,56 @@ def _run_summary(runs):
     return "".join(rows) + "</div>"
 
 
+def _unresolved_summary(runs):
+    unknown = sum(run["unresolved"] for run in runs)
+    findings = sum(run["findings"] for run in runs)
+    expanded = " open" if len(runs) <= 3 or not unknown else ""
+    rows = [f'<details{expanded}><summary>Original scans · {unknown} unknown of {findings} findings</summary>'
+            '<p>Each run contributes one unresolved finding per round. '
+            'Exit codes and policy decisions belong to the original scans.</p><div>']
+    for run in runs:
+        counts, gate = run["omitted"], run["policy"]
+        kev = "off" if run["kev_triggered"] is None else "matched" if run["kev_triggered"] else "no match"
+        severity = "matched" if gate["triggered"] else "no match"
+        coverage = "required" if gate["require_complete"] else "optional"
+        rows.append(f'<div class="item"><div><strong>Run {_text(run["run_index"])}</strong>'
+                    f'<small>Exit code {_text(run["scan_exit_code"])}</small></div>'
+                    f'<div><strong>{_text(run["unresolved"])} unknown of {_text(run["findings"])}</strong>'
+                    f'<small>{_text(run["candidates"])} selected · {_text(counts.get("limit", 0))} over limit</small>'
+                    f'<small>Severity gate · {_text(gate["fail_on"])} · {severity}</small>'
+                    f'<small>KEV gate · {kev}</small><small>Complete coverage {coverage}</small></div>'
+                    f'<div>Path recorded · {_text(counts.get("witnessed", 0))}'
+                    f'<small>No path found · {_text(counts.get("no_path_found", 0))}</small></div>'
+                    f'<div>Unsupported · {_text(counts.get("unsupported", 0))}'
+                    f'<small>Inventory only · {_text(counts.get("inventory_only", 0))}</small></div></div>')
+    return "".join(rows) + "</div></details>"
+
+
+def _unresolved_details(item):
+    flags = item["features"]
+    checks = [label for key, label in (("identity", "Check target identity"), ("bounded", "Review analysis limits"),
+                                       ("dispatch", "Trace indirect calls")) if flags[key]]
+    if flags["partial"]:
+        checks.append("Review inventory and lookup gaps")
+    if not checks:
+        checks.append("Inspect the recorded limitations")
+    counts = ["100+" if flags[key] == 100 else _text(flags[key]) for key in ("instances", "limitations")]
+    return (f'<div><strong>Run {_text(item["run_index"])} · Project {_text(item["project_index"])}</strong>'
+            f'<small>Finding {_text(item["finding_index"])} · {_text(item["evidence_id"])}</small>'
+            f'<small>{_text(flags["language"])} · Unknown</small></div>'
+            f'<div>{"<br>".join(checks)}</div>'
+            f'<div>Instances · {counts[0]}<small>Limitations · {counts[1]}</small></div>')
+
+
 def render(report):
     repairs = report.get("scope") == "repair_priority"
+    unresolved = report.get("scope") == "unresolved_priority"
     title = "Repair review priority" if repairs else "Review priority"
     intro = ("Compare proposed updates by findings removed, remaining findings and test results." if repairs else
              "Compare the order of entry points and reviewed targets.")
+    if unresolved:
+        title = "Unresolved call reviews"
+        intro = "Prioritize manual checks where the analyzer recorded an unknown call result."
     scans = (("Scan runs", len(report["scan_exit_codes"])) if "scan_exit_codes" in report
              else ("Scan exit code", report["scan_exit_code"]))
     digest = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
@@ -100,7 +145,14 @@ def render(report):
         parts.append(f'<p>Reason · <code>{_text(report["reason"])}</code></p>')
     if "next_check" in report:
         parts.append(f'<p>Suggested next check · {_text(report["next_check"].replace("_", " "))}</p>')
-    if repairs:
+    if unresolved:
+        parts.append('<p>Only disposable IDs, the adapter, capped counts and fixed flags enter the request. '
+                     'Original decisions, reason text, names and code stay local.</p></section>')
+        parts.append(_unresolved_summary(report["runs"]))
+        parts.append('<h2>Review queue</h2><p>Use the project and finding numbers in the original run, '
+                     'starting at 1. Each row covers a finding across all its installations. '
+                     'Counts marked 100+ mean 100 or more. Suggested checks do not establish a call path.</p>')
+    elif repairs:
         codes = " · ".join(f'Run {i} exit code {_text(code)}' for i, code in enumerate(report["scan_exit_codes"], 1))
         parts.append('<p>Provider inputs use disposable IDs, ecosystem, capped counts, transitive changes '
                      'and run-level test results. Package names, versions, file paths and source stay local.</p>'
@@ -128,6 +180,9 @@ def render(report):
         if repairs:
             parts.append(_repair_details(item) + '</article>')
             continue
+        if unresolved:
+            parts.append(_unresolved_details(item) + '</article>')
+            continue
         flags = item["features"]
         witness = item["witness_index"]
         detail = f'Witness {_text(witness)}' if witness else "No recorded path"
@@ -152,6 +207,8 @@ def render(report):
         parts.append('</div>')
     elif repairs:
         parts.append('<p class="panel">No eligible repair proposals. Check the original scan reports.</p>')
+    elif unresolved:
+        parts.append('<p class="panel">No eligible unknown call results. Review the coverage of each scan.</p>')
     else:
         parts.append('<p class="panel">No eligible reviewed targets. Check the original report and catalog.</p>')
     if report["omitted"]:

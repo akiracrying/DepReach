@@ -82,8 +82,11 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
 
 
 def _options(args):
-    return dict(include_dev=not args.omit_dev, python_version=args.python_version,
-                target_os=args.target_os, target_cpu=args.target_cpu, node_version=args.node_version, libc=args.libc)
+    options = dict(include_dev=not args.omit_dev, python_version=args.python_version,
+                   target_os=args.target_os, target_cpu=args.target_cpu, node_version=args.node_version, libc=args.libc)
+    if args.gem_releases:
+        options["bind_gemfile"] = True
+    return options
 
 
 def _workspace_candidates(root, inputs, skipped):
@@ -203,7 +206,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
-    if args.composer_releases and not baseline:
+    if (args.composer_releases or args.gem_releases) and not baseline:
         summary["proposal_sha256"] = hashlib.sha256((directory / "proposal.json").read_bytes()).hexdigest()
     if inventory["provider"] == "npm" and inventory["reasons"]:
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
@@ -405,7 +408,7 @@ def _summarize(report, rows, args, *, diff=None):
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
-          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer")
+          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer", "bundler")
                  and p.get("update") == "blocked" for p in scanned)
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
@@ -816,6 +819,12 @@ def _run(args, root, output):
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
         args.paired_update = None
+        if args.gem_releases:
+            from scripts.gem_fix import Update
+            stage = "gem_inputs"
+            if inputs != [root / "Gemfile.lock"] or report["skipped"]:
+                raise ValueError("A Bundler update requires a single root lock")
+            args.paired_update = Update(args, root, output)
         if args.composer_releases:
             from scripts.composer_fix import Update
             stage = "composer_inputs"
@@ -1427,6 +1436,12 @@ def main(argv=None):
                         help="Absolute path to a trusted PHP CLI for isolated Composer resolution")
     parser.add_argument("--composer-phar", type=Path, action="append",
                         help="Absolute path to the pinned Composer 2.11.4 PHAR")
+    parser.add_argument("--gem-releases", type=Path, action="append",
+                        help="External approved RubyGems names, versions and SHA-256 digests")
+    parser.add_argument("--gem-archives", type=Path, action="append",
+                        help="External directory of approved pure-Ruby .gem archives")
+    parser.add_argument("--gem-ruby", type=Path, action="append",
+                        help="Absolute path to trusted Ruby for offline RubyGems resolution")
     parser.add_argument("--maven-repo", type=Path, help="Absolute path to a separate local Maven repository")
     parser.add_argument("--maven-releases", type=Path, help="Absolute path to trusted POM and JAR SHA-256 records")
     npm = parser.add_mutually_exclusive_group()
@@ -1603,6 +1618,9 @@ def main(argv=None):
     if args.composer_releases or args.composer_archives or args.composer_php or args.composer_phar:
         from scripts import composer_fix
         composer_fix.validate(parser, args)
+    if args.gem_releases or args.gem_archives or args.gem_ruby:
+        from scripts import gem_fix
+        gem_fix.validate(parser, args)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
     if args.go_proxy or args.go_releases or args.allow_go:
@@ -1705,7 +1723,7 @@ def main(argv=None):
         args.project_directory = args.scan_directory
         _scope_root(parser, args)
     if (args.apply or args.verify_image) and not (args.go_proxy or args.allow_go or args.nuget_feed or args.maven_repo
-                                                 or args.composer_releases
+                                                 or args.composer_releases or args.gem_releases
                                                  or args.mitigation_rule
                                                  or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):

@@ -19,7 +19,7 @@ from scripts.inventory import target_environment
 from scripts.mitigations import validate_policy
 from scripts.npm_paths import instance_ref
 from scripts.package_metadata import _compatible_tags
-from scripts.polyglot import _ROOT, _cdx_package, LOCAL_CATALOGS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
+from scripts.polyglot import _ROOT, _cdx_package, LOCAL_CATALOGS, OS_EXPORTS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import INVENTORY_VERSION, inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.scan_summary import atomic_output, write_json
@@ -581,7 +581,7 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
         if project["provider"] in LOCAL_CATALOGS:
             _require(row["source"] == summary["advisories"]["source"] == "purl"
                      and "installation_paths" not in row and row["reachability"] == inventory_result())
-        if actions or public or project["provider"] == "dpkg":
+        if actions or public or project["provider"] in OS_EXPORTS:
             calls = project["provider"] == "gleam" and "gleam_build" in project and "gleam_calls" in project
             _require("installation_paths" not in row
                      and {k for k in row if k.endswith("_evidence")} == ({"gleam_call_evidence"} if calls else set())
@@ -604,7 +604,7 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
                     _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
                              and _text(record["id"]) in labels)
                     applies, gaps, hints = _match([record], pkg)
-                    if (public or actions or project["provider"] == "dpkg"
+                    if (public or actions or project["provider"] in OS_EXPORTS
                             or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {}))):
                         _require(gaps <= set(project["lookup_issues"]))
                     if (selected_osv or actions) and summary["advisories"].get("mode") == "network":

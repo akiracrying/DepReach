@@ -137,7 +137,7 @@ class Advisories:
             return _osv_query(purl)
         from scripts.composition_analysis import _process_one_component
         pkg = PackageURL.from_string(purl)
-        if (pkg.type in ("vcpkg", "cran", "julia", "hackage", "opam", "github", "generic", "deb")
+        if (pkg.type in ("vcpkg", "cran", "julia", "hackage", "opam", "github", "generic", "deb", "apk")
                 or not supported_coordinate(pkg, purl)):
             return [], ["vdb_unsupported_package"]
         rows = _process_one_component({"purl": purl, "name": package_key(pkg)[1]})

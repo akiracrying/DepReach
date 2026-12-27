@@ -62,6 +62,7 @@ _REQUIRED_MODULES = (
     "deno_lock", "deno_build",
     "gleam_build", "gleam_manifest",
     "debian_version", "dpkg_build", "dpkg_status",
+    "alpine_version", "apk_build", "apk_installed",
     "purl_catalog", "purl_build",
     "cocoapods_lock", "cocoapods_build",
     "carton_lock", "carton_build",

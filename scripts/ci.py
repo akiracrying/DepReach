@@ -15,11 +15,11 @@ from urllib.parse import quote
 from scripts import risk
 from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
 from scripts.ci_diff import compare_runs, fingerprint, npm_gap_ids
-from scripts.ci_html import jvm_method_summary, jvm_review_notes, write_report
+from scripts.ci_html import jvm_method_summary, jvm_review_notes, wordpress_summary, write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, MAX_FILES, RepositoryEntryLimit, check_path, discover, load_inventory
 from scripts.osv import LEVELS
-from scripts.polyglot import LOCAL_CATALOGS, OS_EXPORTS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
+from scripts.polyglot import INSTALLED_EXPORTS, LOCAL_CATALOGS, OS_EXPORTS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.sarif_report import vulns_to_sarif
@@ -71,14 +71,14 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
         shared = None
         if findings and findings[0].get("source") == "purl":
             shared = provider.paths(paths, sorted(locations), len(findings))
-        elif findings and getattr(paths, "provider", None) in OS_EXPORTS:
-            # One source advisory can expand into thousands of binary paths.
+        elif findings and getattr(paths, "provider", None) in INSTALLED_EXPORTS:
+            # A large inventory can expand into thousands of paths across findings.
             shared = []
             for ref in sorted(locations):
                 path = paths.path(ref)
                 path_budget -= len(findings) * len(json.dumps(path, separators=(",", ":")))
                 if path_budget < 0:
-                    raise ValueError("Binary dependency paths exceed the report budget")
+                    raise ValueError("Installed dependency paths exceed the report budget")
                 shared.append(path)
         for finding in findings:
             row = {**finding, "component_refs": sorted(locations), "manifest": manifest,
@@ -491,6 +491,9 @@ def _markdown(report):
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} missing · "
                       f"{counts['ambiguous']} ambiguous · {counts['unrooted']} without a root path.",
                       "Source advisories alone cannot confirm affected binary contents or runtime use."]
+        if counts := project.get("wordpress_counts"):
+            lines += ["", wordpress_summary(counts),
+                      "Activation status describes the inventory. It cannot establish runtime use."]
         if counts := project.get("gleam_counts"):
             lines += ["", f"Gleam · Hex · {counts['approved']} of {counts['entries']} packages approved · "
                       f"{counts['main_roots']} main roots · {counts['dev_roots']} development roots · "
@@ -1487,6 +1490,8 @@ def main(argv=None):
                         help="Directory of approved Gleam 1.19.2 modules compiled for Erlang/OTP 27")
     parser.add_argument("--gleam-reviewed-targets", type=Path, action="append",
                         help="Bind a Gleam main/0 and reviewed functions to selected public Hex packages")
+    parser.add_argument("--wordpress-build", type=Path, action="append",
+                        help="External approval of WordPress.org plugin and theme releases and installation roots")
     parser.add_argument("--apk-build", type=Path, action="append",
                         help="External approval of an Alpine release, installed packages, source origins and roots")
     parser.add_argument("--dpkg-build", type=Path, action="append",

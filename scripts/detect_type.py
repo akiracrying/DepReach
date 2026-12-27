@@ -125,6 +125,8 @@ def detect_project_type(src_dir):
         project_types.append("go")
     if find_files(src_dir, "Cargo.lock", quick=True):
         project_types.append("rust")
+    if find_files(src_dir, "wordpress-inventory.json", quick=True):
+        project_types.append("wordpress")
     if find_files(src_dir, "apk-installed", quick=True):
         project_types.append("apk")
     if find_files(src_dir, "dpkg-status", quick=True):

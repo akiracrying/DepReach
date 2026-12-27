@@ -33,6 +33,7 @@ _BUILD_REVIEWS = (
     ("elixir", "elixir_beams", "mix.lock", "Elixir static call review"),
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("julia", "julia_calls", "Manifest.toml", "Julia static call review"),
+    ("haskell", "haskell_calls", "cabal-plan.json", "Haskell static call review"),
     ("cpp", "cpp_objects", None, "C and C++ static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
@@ -730,6 +731,12 @@ def _run(args, root, output):
                 args.build_review = Review(args.inventory_capture, args.cpp_objects, args.cpp_reviewed_targets)
                 stage = "discovery"
                 continue
+            if name == "haskell":
+                from scripts.haskell_review import Review
+                args.build_review = Review(inputs[0], args.haskell_calls, args.haskell_reviewed_targets,
+                                           output, cabal=args.inventory_capture)
+                stage = "discovery"
+                continue
             if name == "julia":
                 from scripts.julia_review import Review
                 args.build_review = Review(inputs[0], args.julia_sources, args.julia_calls,
@@ -1361,6 +1368,10 @@ def main(argv=None):
                         help="External approval of public opam metadata and optional switch edges")
     parser.add_argument("--cabal-build", type=Path, action="append",
                         help="External approval of Hackage units and local roots in one cabal-plan.json")
+    parser.add_argument("--haskell-calls", type=Path, action="append",
+                        help="Protected GHC 9.10.3 Core export for selected Cabal units")
+    parser.add_argument("--haskell-reviewed-targets", type=Path, action="append",
+                        help="Bind an executable entry and reviewed Haskell functions to approved Cabal units")
     parser.add_argument("--julia-build", type=Path, action="append",
                         help="External approval of General package UUIDs and trees in one Julia environment")
     parser.add_argument("--julia-sources", type=Path, action="append",
@@ -1550,6 +1561,8 @@ def main(argv=None):
             _build_review(parser, args, ("renv_build", "r_sources", "r_calls", "r_reviewed_targets"))
         elif adapter == "julia" and (args.julia_sources or args.julia_calls or args.julia_reviewed_targets):
             _build_review(parser, args, ("julia_build", "julia_sources", "julia_calls", "julia_reviewed_targets"))
+        elif adapter == "cabal" and (args.haskell_calls or args.haskell_reviewed_targets):
+            _build_review(parser, args, ("cabal_build", "haskell_calls", "haskell_reviewed_targets"))
         elif getattr(args, option):
             _build_review(parser, args, (option,))
     if args.erlang_beams or args.erlang_reviewed_targets:
@@ -1578,7 +1591,8 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "elixir", "r", "julia", "cpp"} or (name == "jvm" and args.gradle_graph):
+        if name in {"dart", "swift", "erlang", "elixir", "r", "julia", "haskell", "cpp"} or (
+                name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

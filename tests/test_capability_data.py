@@ -44,7 +44,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
-        "hex", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
+        "hex", "gleam", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
@@ -97,7 +97,8 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert "--julia-build" in _INPUTS["Manifest.toml"]["runtime"]
     gleam = _INPUTS["manifest.toml"]
     assert gleam["id"] == "gleam" and "--gleam-build" in gleam["runtime"]
-    assert gleam["calls"] is gleam["repair"] is None
+    assert "main/0" in gleam["calls"] and gleam["repair"] is None
+    assert set(gleam["review_flags"]) == {"--gleam-build", "--gleam-beams", "--gleam-reviewed-targets"}
     assert "--cabal-build" in _INPUTS["cabal-plan.json"]["runtime"]
     assert _INPUTS["cabal-plan.json"]["review_flags"] == [
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",

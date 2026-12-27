@@ -1,10 +1,10 @@
-"""Reproduce the previous run's OSV observations from independently supplied bytes."""
+"""Reproduce the previous run's advisory observations from independently supplied bytes."""
 from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
 
-from scripts import watch
+from scripts import advisory_source, watch
 from scripts.discovery import DependencyPaths
 from scripts.osv import OsvIndex
 
@@ -25,10 +25,15 @@ def _count(record, key, expected):
 
 
 def _index(path, source):
-    _require(source["source"] == "osv" and source["mode"] == "snapshot")
+    _require(source["source"] in ("osv", "purl") and source["mode"] == "snapshot")
     _require(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
     data, digest = watch._read(path.absolute())
     _require(digest == source["sha256"])
+    if source["source"] == "purl":
+        from scripts.purl_catalog import Index
+        index = Index(data, digest)
+        _require(index.info == source)
+        return index
     if type(data) is dict:
         _require(data.get("next_page_token", "") == "" and "error" not in data)
         data = data["vulns"] if "vulns" in data else [data]
@@ -46,6 +51,10 @@ def _digest(value):
 
 
 def _facts(row):
+    if row["source"] == "purl":
+        from scripts.purl_catalog import facts
+        return _digest(facts(row))
+    _require("purl_evidence" not in row)
     return _digest([row[key] for key in _FACTS])
 
 
@@ -81,6 +90,8 @@ def _replay(index, summary, rows, boms):
                 issues.add("component_without_purl")
         if not refs:
             issues.add("no_versioned_components")
+        if summary["advisories"]["source"] == "purl":
+            _require(project["packages"] == sorted(refs))
         checked = findings = 0
         go_paths = None
         for purl, locations in refs.items():
@@ -121,9 +132,12 @@ def verify(path: Path, summary: dict, rows: list[dict], boms: dict[str, dict]) -
     try:
         source = summary["advisories"]
         _require(type(rows) is list and isinstance(path, Path))
+        if source["source"] == "purl":
+            advisory_source.validate(summary, rows)
         index = _index(path, source)
         _replay(index, summary, rows, boms)
-        return {"sha256": source["sha256"], "records": source["records"], "withdrawn": index.withdrawn,
+        metadata = {"source": "purl"} if source["source"] == "purl" else {"withdrawn": index.withdrawn}
+        return {"sha256": source["sha256"], "records": source["records"], **metadata,
                 "versions_checked": summary["versions_checked"], "findings": len(rows)}
     except (AttributeError, IndexError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
         raise ValueError(_ERROR) from None

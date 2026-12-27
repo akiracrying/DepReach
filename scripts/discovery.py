@@ -178,7 +178,7 @@ class DependencyPaths:
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
-        if provider in ("hex", "renv", "julia", "opam", "deno"):
+        if provider in ("hex", "renv", "julia", "opam", "deno", "purl"):
             # Retain known package parents even outside the approved application roots.
             for parent, children in edges.items():
                 if parent in self.components:
@@ -211,6 +211,9 @@ class DependencyPaths:
         if self.provider == "github-actions" and ref in self.components:
             action = {p["name"].removeprefix("depreach:"): p["value"] for p in self.components[ref]["properties"]}
             result["github_action"] = {**action, "line": int(action["line"])}
+        if self.provider == "purl" and ref in self.components:
+            from scripts.purl_build import details
+            result["purl_selection"] = details(self.components[ref])
         if self.provider == "deno" and ref in self.components:
             result["deno"] = self.deno[ref].copy()
         if self.provider == "opam" and ref in self.components:
@@ -243,7 +246,7 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
-            if self.provider in ("hex", "renv", "julia", "opam", "deno") and ref in self.parents:
+            if self.provider in ("hex", "renv", "julia", "opam", "deno", "purl") and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
                     {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]

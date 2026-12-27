@@ -24,6 +24,11 @@ _MAIN = ("main", "([Ljava/lang/String;)V")
 _OBJECT_INIT = ("java/lang/Object", "<init>", "()V")
 _CONSTRUCTOR_MARKER = "Lkotlin/jvm/internal/DefaultConstructorMarker;)V"
 _SCALA_DEFAULT = re.compile(r".+\$default\$[1-9][0-9]*")
+_CLOJURE_LOAD = {
+    "clojure/lang/RT": {"load", "loadResourceScript", "maybeLoadResourceScript"},
+    "clojure/lang/Util": {"loadWithClass"},
+    "clojure/lang/Compiler": {"load", "loadFile"},
+}
 
 
 def _masked_constructor(cls, descriptor):
@@ -61,6 +66,9 @@ def _method_flags(cls, name, descriptor):
             default_helper = _masked_constructor(cls, descriptor)
     if default_helper:
         flags.append("default_argument_helper")
+    if (name == "invokeStatic" and "$" in cls.owner.rsplit("/", 1)[-1]
+            and access & _PUBLIC and access & _STATIC):
+        flags.append("static_invoke_helper")
     return flags
 
 
@@ -130,6 +138,7 @@ class Review:
         self.digests = {}
         self.packages = {}
         self.selected = {}
+        self.source_jars = set()
         self._load(jars, entry, doc["classpath"])
         method = self._method(self.entry)
         require(method and self.packages[self.entry[0]] is None and method.access & _STATIC
@@ -147,6 +156,8 @@ class Review:
             require(target not in methods)
             methods.append(target)
         self.previous, self.gaps = build_calls.walk(self.entry, self._outgoing)
+        if self.source_jars:
+            self.gaps.add("clojure_source_unanalyzed")
         self.method_flags = {}
         for key in self.previous:
             if flags := _method_flags(self.classes[key[0]], key[1], key[2]):
@@ -171,7 +182,13 @@ class Review:
             require(digest == item["sha256"])
             if purl is not None:
                 self.selected[purl] = digest
-            classes = jvm_jars.read(raw, java=self.java)
+            classes = jvm_jars.read(raw, java=self.java, allow_clojure_sources=purl is not None)
+            if not classes:
+                # Source-only dependencies still occupy a position on the approved
+                # classpath. Neither an entry point nor a target can come from one.
+                require(purl is not None and digest not in self.source_jars)
+                self.source_jars.add(digest)
+                continue
             require(len(self.classes) + len(classes) <= 8192)
             for owner, cls in classes.items():
                 require(owner not in self.classes and not owner.startswith(("java/", "jdk/", "sun/")))
@@ -196,6 +213,14 @@ class Review:
             if target == _OBJECT_INIT and call.opcode == "invokespecial":
                 continue
             declared = self._method(target)
+            # Keep exact bytecode calls into the runtime when possible. A Var
+            # name or a resource load does not resolve a user function.
+            if (call.owner in ("clojure/lang/IFn", "clojure/lang/Var")
+                    or call.owner.startswith("clojure/lang/IFn$")) and call.name in (
+                        "invoke", "invokePrim", "applyTo", "call", "run"):
+                gaps.add("clojure_var_dispatch")
+            if call.name in _CLOJURE_LOAD.get(call.owner, ()):
+                gaps.add("clojure_namespace_loading")
             if _reflection(call.owner, call.name):
                 gaps.add("reflection")
             elif call.opcode == "invokeinterface":
@@ -292,5 +317,6 @@ class Review:
                 "entry_sha256": self.digests[self.entry[0]], "dependencies": len(self.selected),
                 "classes": len(self.classes), "visited": len(self.previous), "counts": dict(counts),
                 **({"method_flag_counts": dict(flags)} if flags else {}),
+                **({"clojure_source_jars": sorted(self.source_jars)} if self.source_jars else {}),
                 "unmatched_reviews": len(self.targets) - len(self.used), "reasons": sorted(self.gaps),
                 "runtime_proven": False}

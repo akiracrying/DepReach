@@ -80,8 +80,10 @@ lazy arguments visible in the same report.
 [Composer patch checks](AUTOFIX.md#composer-patch-updates) verify the
 locked graph and one candidate against approved releases, then compare
 project tests in isolation. Keep failed checks and remaining affected
-copies visible. Compare the expanded inventory profiles with fixed
-offline controls, including unsupported sources and incomplete paths.
+copies visible. The [inventory controls](ADAPTER_CHECKS.md#run-the-inventory-checks)
+compare accepted versions, unsupported sources and incomplete paths.
+Add a positive example and a counterexample for each new input and keep
+the native comparison results separate by platform.
 
 ### More languages and review evidence
 

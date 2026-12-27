@@ -93,6 +93,15 @@ class Selection:
             "schema": 1, "lock_sha256": lock_digest, "graph_sha256": graph_digest,
         })
         selected = conan_graph.select(lock, export, recipes)
+        # Retain only the compatible refs in memory. The approved graph digest
+        # binds the original settings without copying private options into reports.
+        nodes = export["graph"]["nodes"]
+        consumer = nodes["0"]["settings"]
+        self.linux_x64 = set()
+        if consumer.get("os", "Linux") == "Linux" and consumer.get("arch", "x86_64") == "x86_64":
+            self.linux_x64 = {"conan:" + key for key, node in nodes.items()
+                              if node["context"] == "host" and node["settings"].get("os") == "Linux"
+                              and node["settings"].get("arch") == "x86_64"}
         inv = polyglot._Inventory("conan", include_dev=True)
         inv.reasons.add(_REASON)
         counts = Counter()

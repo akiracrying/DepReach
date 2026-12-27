@@ -33,6 +33,7 @@ _BUILD_REVIEWS = (
     ("elixir", "elixir_beams", "mix.lock", "Elixir static call review"),
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("julia", "julia_calls", "Manifest.toml", "Julia static call review"),
+    ("cpp", "cpp_objects", None, "C and C++ static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
     ("php", "php_sources", "composer.lock", "PHP static call review"),
@@ -721,6 +722,11 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "cpp":
+                from scripts.cpp_review import Review
+                args.build_review = Review(args.inventory_capture, args.cpp_objects, args.cpp_reviewed_targets)
+                stage = "discovery"
+                continue
             if name == "julia":
                 from scripts.julia_review import Review
                 args.build_review = Review(inputs[0], args.julia_sources, args.julia_calls,
@@ -1327,6 +1333,10 @@ def main(argv=None):
                         help="External review binding Rust functions and compiler features to the Cargo selection")
     parser.add_argument("--rust-sources", type=Path, action="append",
                         help="External directory of approved Rust crate sources named by SHA-256")
+    parser.add_argument("--cpp-objects", type=Path, action="append",
+                        help="External directory of paired Clang LLVM IR and Linux x86-64 ELF objects")
+    parser.add_argument("--cpp-reviewed-targets", type=Path, action="append",
+                        help="Independent call review binding exact objects and symbols to a Conan or vcpkg build")
     parser.add_argument("--conan-graph", type=Path, action="append",
                         help="External Conan 2 graph info JSON for one root conan.lock")
     parser.add_argument("--conan-build", type=Path, action="append",
@@ -1507,9 +1517,14 @@ def main(argv=None):
                 or any(k not in allowed and v != parser.get_default(k) for k, v in vars(args).items())):
             parser.error("Use --npm-typescript once with explicit .ts, .cts or .mts entries in a dedicated npm review")
         args.npm_typescript = args.npm_typescript[0]
-    if args.conan_graph or args.conan_build:
+    if args.cpp_objects or args.cpp_reviewed_targets:
+        if not (args.conan_graph or args.vcpkg_status):
+            parser.error("Use --cpp-objects and --cpp-reviewed-targets with one Conan or vcpkg build")
+        pair = ("conan_graph", "conan_build") if args.conan_graph else ("vcpkg_status", "vcpkg_build")
+        _build_review(parser, args, (*pair, "cpp_objects", "cpp_reviewed_targets"))
+    elif args.conan_graph or args.conan_build:
         _build_review(parser, args, ("conan_graph", "conan_build"))
-    if args.vcpkg_status or args.vcpkg_build:
+    elif args.vcpkg_status or args.vcpkg_build:
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
     for adapter in SNAPSHOTS:
         option = adapter + "_build"
@@ -1545,7 +1560,7 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "elixir", "r", "julia"} or (name == "jvm" and args.gradle_graph):
+        if name in {"dart", "swift", "erlang", "elixir", "r", "julia", "cpp"} or (name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

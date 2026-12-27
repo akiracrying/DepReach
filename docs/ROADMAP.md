@@ -97,8 +97,10 @@ bind source bytes and method arities to approved General packages.
 and checks public releases only for independently approved commits.
 [Bioconductor approvals](RENV_LOCK.md#approve-a-bioconductor-release)
 separate registry releases and channel indexes from CRAN names in mixed
-R graphs. The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
-starts with compiled C and C++ call evidence. For each language compare a real
+R graphs. [C and C++ reviews](CPP_CALLS.md) compare approved compiler IR
+and ELF relocations for Linux x86-64 host objects. The
+[next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+starts with repair prioritization. For each language compare a real
 toolchain on authored projects with an offline regression set. Record
 the exact input family, missing edges, unsupported calls and test
 platforms. A package version alone cannot establish call coverage.

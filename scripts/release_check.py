@@ -138,6 +138,7 @@ _RUNTIME_FILES = {
     "scripts/cabal_build.py", "scripts/cabal_plan.py", "scripts/cabal_version.py",
     "scripts/opam_build.py", "scripts/opam_switch.py", "scripts/opam_version.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",
+    "scripts/cpp_elf.py", "scripts/cpp_ir.py", "scripts/cpp_review.py", "scripts/shadow_cpp.py",
     "scripts/vcpkg_status.py", "scripts/vcpkg_build.py",
     "scripts/vcpkg_osv.py",
     "scripts/rust_calls.py", "scripts/rust_inputs.py", "scripts/rust_review.py",

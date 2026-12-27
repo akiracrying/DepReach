@@ -62,7 +62,7 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
 
 def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
             pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None, pnpm_manifest=None,
-            nuget_project=None):
+            nuget_project=None, composer_manifest=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -77,7 +77,15 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             target.with_name("pyproject.toml").write_bytes(uv_manifest)
         if pnpm_manifest is not None:
             target.with_name("package.json").write_bytes(pnpm_manifest)
+        if composer_manifest is not None:
+            target.with_name("composer.json").write_bytes(composer_manifest)
         after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+        if composer_manifest is not None:
+            if (coverage["provider"] != "composer" or not coverage.get("composer_graph")
+                    or coverage["manifest_sha256"] != evidence["project_sha256"]
+                    or coverage["input_sha256"] != evidence["after_sha256"]
+                    or [c["properties"] for c in after["components"]] != [c["properties"] for c in before["components"]]):
+                raise ValueError("composer_graph_changed")
         if nuget_project is not None:
             from scripts.nuget_fix import confirm_graph
             from scripts.xml_inventory import read_xml_inventory
@@ -111,7 +119,8 @@ def verify_inventory(before, after, coverage, evidence, provider, directory, sou
     changes = {a["purl"]: a["target_purl"] for a in evidence["actions"] if a["status"] == "proposed"}
     proposed = Counter(c["purl"] for c in after["components"])
     expected = Counter(changes.get(c["purl"], c["purl"]) for c in before["components"])
-    allowed = {"cargo": {"cargo_features_and_target_unknown"},
+    allowed = {"composer": {"composer_platform_not_verified"},
+               "cargo": {"cargo_features_and_target_unknown"},
                "gomod": {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}}.get(
                    coverage["provider"], {"transitive_closure_not_established"})
     if nuget:
@@ -121,7 +130,7 @@ def verify_inventory(before, after, coverage, evidence, provider, directory, sou
     if (not changes or proposed != expected or set(changes) & set(proposed)
             or set(coverage["reasons"]) - allowed):
         raise ValueError("Unexpected update scope")
-    if coverage["provider"] in {"npm", "cargo", "gomod"}:
+    if coverage["provider"] in {"npm", "cargo", "gomod", "composer"}:
         by_ref = {c["bom-ref"]: c["purl"] for c in after["components"]}
         if any(by_ref.get(c["bom-ref"]) != changes.get(c["purl"], c["purl"]) for c in before["components"]):
             raise ValueError("Unexpected installation change")

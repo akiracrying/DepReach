@@ -76,10 +76,28 @@ links and keeps dynamic function selection and namespace loading visible.
 to approved Hex applications in selected OTP 27 modules.
 [R namespace calls](RENV_LOCK.md#review-r-namespace-calls) connect selected
 application sources to reviewed CRAN exports. Keep uncertain dispatch and
-lazy arguments visible in the same report. Compare the
-expanded inventory profiles with fixed offline controls and carry one
-additional lock family through an isolated update, regression checks and
-a fresh scan. A failed check or an unresolved copy keeps the risk open.
+lazy arguments visible in the same report.
+[Composer patch checks](AUTOFIX.md#composer-patch-updates) verify the
+locked graph and one candidate against approved releases, then compare
+project tests in isolation. Keep failed checks and remaining affected
+copies visible. Compare the expanded inventory profiles with fixed
+offline controls, including unsupported sources and incomplete paths.
+
+### More languages and review evidence
+
+The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+extends .NET coverage to F# and Visual Basic and checks Elixir bytecode
+against selected Mix dependencies. Follow with Julia source calls,
+GitHub Actions inventory, distinct Bioconductor release identity and
+compiled C and C++ call evidence. For each language compare a real
+toolchain on authored projects with an offline regression set. Record
+the exact input family, missing edges, unsupported calls and test
+platforms. A package version alone cannot establish call coverage.
+
+Use the same distinction when comparing proposed repairs. Measure how
+often a reviewer can select a compatible candidate, how many original
+risks remain and which tests actually ran. Add another isolated lock
+update once the current controls can demonstrate these outcomes.
 
 ### Optional AI in shadow mode
 

@@ -32,6 +32,101 @@ modifies project files nor proves compatibility. Review the direct
 dependency, resolve in a trusted build, run tests, refresh the export
 and rescan. The risk remains open until reassessed.
 
+## Composer patch updates
+
+Start with a [Composer scan](CI.md#composer-dependency-paths). The plan
+identifies each affected installation, its first parent on a supported
+path and a possible stable patch in the same major and minor series.
+`depreach fix --dry-run` can also review a saved findings array. A path
+alone does not establish every parent constraint or development scope.
+Keep an open risk when a fixed release is unknown.
+
+Use the following dedicated job for a single root `composer.json` and
+`composer.lock`. Include both runtime and development dependencies. Keep
+the toolchain, snapshot and archive directory in separate trusted locations
+outside the checkout and report. Use absolute local paths.
+
+```sh
+depreach ci /work/app --offline --advisories /trusted/osv.json \
+  --composer-php /usr/bin/php \
+  --composer-phar /trusted/composer-2.11.4.phar \
+  --composer-releases /trusted/approved.json \
+  --composer-archives /trusted/zips \
+  -o /reports/preview
+```
+
+Use a trusted PHP CLI with its distribution modules. DepReach checks
+Composer 2.11.4 against SHA-256
+`564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de`.
+Keep the PHAR path free of `#` and use a clean system temporary directory.
+The tool runs outside the project. Its input contains generated package
+names, numeric versions and checked constraints. Both selections must
+resolve to the exact original scopes and edges with one version changed.
+The resolver disables network access, package installation, plugins and
+scripts. Ordinary scans run without PHP or Composer.
+
+Prepare `approved.json` independently. Each `package` is a complete lock
+entry for one approved release. Include every locked library and the
+candidate. This example shows one entry with illustrative digests.
+
+```json
+{
+  "schema": 1,
+  "packages": [
+    {
+      "package": {
+        "name": "example/codec",
+        "version": "1.2.4",
+        "type": "library",
+        "source": {
+          "type": "git",
+          "url": "https://github.com/example/codec.git",
+          "reference": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "dist": {
+          "type": "zip",
+          "url": "https://api.github.com/repos/example/codec/zipball/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "reference": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shasum": ""
+        }
+      },
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  ]
+}
+```
+
+Place each approved archive in `zips/<sha256>.zip` with no extra files.
+The SHA-256 covers the original ZIP bytes. A checksum by itself cannot
+establish publisher identity. DepReach checks the common root directory,
+the embedded `composer.json` and its name, declared version, requirements
+and PSR-4 mappings. It reads ZIPs in memory without extracting package files.
+
+* The supported graph has up to 128 distinct libraries with lower-case
+  names, matching GitHub origins and stable `x.y.z` versions with an optional
+  `v` prefix. The release manifest covers up to 256 records and 4 MiB.
+  Each archive is limited to 16 MiB compressed and 32 MiB expanded.
+  The combined size limit is 128 MiB for each representation.
+* Select exactly one newer patch. Every parent must accept it, including
+  any development dependency. The candidate must preserve its own runtime
+  requirements. Platform requirements, plugins, scripts, custom repositories,
+  unsupported metadata and missing or inconsistent releases block changes.
+  The PHP runtime remains unverified, so coverage is partial and
+  `--require-complete` blocks application.
+* Inspect `project-0001/proposal.json`, `proposed-sbom.json` and
+  `open-risks.json`. The rescan uses the same advisory snapshot. Any new
+  finding or unresolved lookup blocks the patch. Unrelated existing
+  findings stay visible in `rescan.remaining`. The original scan and its
+  policy decision still describe the starting project.
+
+To check the project, repeat the preview with a fresh output directory and
+`--verify-image "$CHECKER"`. The trusted digest-pinned image supplies its
+own offline inputs and test command. The external ZIP directory is never
+mounted into it. Add `--apply` to allow writing `composer.lock` only after
+the baseline and candidate pass and the inputs are rechecked. A failed
+baseline blocks the comparison. A failing candidate records a regression.
+Run a new scan after applying. This profile does not submit a draft.
+
 ## Maven patch updates from a local repository
 
 Use a checkout with one root `pom.xml`. Keep any `maven-deps.json`

@@ -10,12 +10,16 @@ from packageurl import PackageURL
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from scripts import go_list, maven_tree, maven_version, nuget_assets, nuget_version
+from scripts import composer_graph, go_list, maven_tree, maven_version, nuget_assets, nuget_version
 from scripts.npm_paths import instance_ref
 
 _BUILD = {"maven": maven_version.key, "nuget": nuget_version.key}
+_NATIVE = _BUILD.keys() | {"composer"}
 _BUILD_RELEASE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){0,3}")
-PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/", "pkg:maven/", "pkg:nuget/")
+_COMPOSER_ALIAS = re.compile(r"[vV]?([0-9]+(?:\.[0-9]+){0,3})(?:[-._]?stable)?(?:\+[^\s]+)?", re.I | re.ASCII)
+_COMPOSER_REF = re.compile(r"depreach:composer:([1-9][0-9]{0,3})")
+PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/", "pkg:maven/", "pkg:nuget/",
+                 "pkg:composer/")
 
 # Exclude VDB's unfixed and not-affected sentinels. An affected range alone
 # (especially an inclusive bound) is never an instruction to upgrade.
@@ -28,9 +32,9 @@ def _identity(purl):
     if not isinstance(purl, str):
         raise ValueError("A versioned package URL is required")
     package = PackageURL.from_string(purl)
-    if (package.type not in {"pypi", "npm", "cargo", "golang", *_BUILD} or not package.version
+    if (package.type not in {"pypi", "npm", "cargo", "golang", *_NATIVE} or not package.version
             or (package.type in {"pypi", "cargo"} and package.namespace)):
-        raise ValueError("A versioned PyPI, npm, Cargo, Go, Maven or NuGet package URL is required")
+        raise ValueError("A versioned PyPI, npm, Cargo, Go, Maven, NuGet or Composer package URL is required")
     return package
 
 
@@ -80,9 +84,38 @@ def _go_hint(package, hint):
     return None
 
 
+def _composer_package(package):
+    """Only plain identities emitted by the supported Composer lock reader can grant advice."""
+    name = f"{package.namespace}/{package.name}"
+    return bool(package.type == "composer" and package.namespace and len(name) <= 255
+                and composer_graph._NAME.fullmatch(name) and not package.qualifiers and not package.subpath
+                and package.version and not package.version.startswith("v")
+                and composer_graph._VERSION.fullmatch(package.version))
+
+
+def _composer_hint(package, hint):
+    if not _composer_package(package) or not isinstance(hint, str) or not composer_graph._VERSION.fullmatch(hint):
+        return None
+    current = composer_graph._version(package.version)
+    target = composer_graph._version(hint)
+    plain = hint.removeprefix("v")
+    if current[:2] == target[:2] and current < target and Version(plain) not in _SENTINELS:
+        return plain
+    return None
+
+
 def _build_key(package):
     """Block known affected target aliases without merging different installed PURLs."""
     try:
+        if package.type == "composer":
+            # Compare stable aliases to veto an already affected target. Only
+            # the strict three-part format above can supply a candidate.
+            version = package.version.strip().partition(" as ")[0].rstrip().partition("@")[0]
+            alias = len(version) <= 256 and _COMPOSER_ALIAS.fullmatch(version)
+            if not alias:
+                return None
+            parts = tuple(map(int, alias[1].split(".")))
+            return package.type, package.namespace, package.name, parts + (0,) * (4 - len(parts))
         if package.type == "nuget" and not package.namespace:
             name = nuget_assets._name(package.name)
         elif (package.type == "maven" and package.namespace
@@ -115,9 +148,11 @@ def version_hint(purl, prefix, hint):
         source = PackageURL.from_string(prefix)
         if source.version or _package_key(source) != _package_key(package):
             return None
-        if package.type in _BUILD or package.type == "golang":
+        if package.type in _NATIVE or package.type == "golang":
             if package.to_string() != purl or source.to_string() != prefix:
                 return None
+            if package.type == "composer":
+                return _composer_hint(package, hint)
             if package.type in _BUILD:
                 return _build_hint(package, hint)
             return _go_hint(package, hint)
@@ -252,6 +287,80 @@ def _pnpm_context(manifest, path, ref, purl):
             "partial": True}
 
 
+def _composer_ref(value):
+    match = isinstance(value, str) and _COMPOSER_REF.fullmatch(value)
+    return bool(match and int(match[1]) <= composer_graph._MAX_PACKAGES)
+
+
+def _composer_context(path, ref, purl):
+    """Validate a single shortest path. Numeric lock ordinals are local to its manifest."""
+    if (not isinstance(path, dict) or path.keys() != {"component_ref", "status", "reasons", "steps"}
+            or path["component_ref"] != ref or path["status"] != "resolved" or path["reasons"] != []
+            or not isinstance(path["steps"], list) or not 1 <= len(path["steps"]) <= 64):
+        return {}
+    steps = path["steps"]
+    previous, seen, packages, alternatives = "depreach:root", set(), set(), set()
+    for step in steps:
+        if (not isinstance(step, dict)
+                or step.keys() != {"from", "to", "purl", "alternate_parents", "omitted_parent_count"}
+                or step["from"] != previous or not _composer_ref(step["to"]) or step["to"] in seen):
+            return {}
+        other, omitted = step["alternate_parents"], step["omitted_parent_count"]
+        if (not isinstance(other, list) or len(other) > 16 or not all(map(_composer_ref, other))
+                or sorted(set(other)) != other or type(omitted) is not int
+                or not 0 <= omitted <= composer_graph._MAX_PACKAGES - len(steps) - len(other)
+                or (omitted and len(other) != 16)):
+            return {}
+        raw = step["purl"]
+        if not isinstance(raw, str) or len(raw) > 512:
+            return {}
+        package = _identity(raw)
+        name = package.namespace, package.name
+        if not _composer_package(package) or package.to_string() != raw or name in packages:
+            return {}
+        packages.add(name)
+        previous = step["to"]
+        seen.add(previous)
+        alternatives.update(other)
+    if previous != ref or steps[-1]["purl"] != purl or seen.intersection(alternatives):
+        return {}
+    # The lock path alone cannot distinguish require from require-dev.
+    return {"relationship": "direct" if len(steps) == 1 else "transitive",
+            "root_dependency": steps[0]["purl"], "review_other_parents": bool(alternatives), "partial": True}
+
+
+def _composer_instances(rows, purl):
+    from scripts.ci_diff import _relative
+
+    observations, routes = {}, {}
+    for row in rows:
+        manifest = row.get("manifest")
+        refs = row.get("component_refs", [])
+        paths = row.get("dependency_paths", [])
+        route = None
+        try:
+            if (isinstance(manifest, str) and len(manifest) <= 4096 and ":" not in manifest
+                    and manifest.rsplit("/", 1)[-1] == "composer.lock" and _relative(manifest) == manifest
+                    and len(refs) == len(paths) == 1 and _composer_ref(refs[0]) and "installation_paths" not in row):
+                context = _composer_context(paths[0], refs[0], purl)
+                if context:
+                    route = refs[0], paths[0], context
+        except (ValueError, TypeError):
+            pass
+        if not isinstance(manifest, str):
+            manifest = None
+        if routes.setdefault(manifest, route) != route:
+            routes[manifest] = None
+        for ref in refs:
+            if isinstance(ref, str) and ref and observations.setdefault(ref, manifest) != manifest:
+                observations[ref] = None
+    for ref, manifest in sorted(observations.items()):
+        item = {"component_ref": ref, "relationship": "unknown"}
+        if manifest and (route := routes[manifest]) and route[0] == ref:
+            item.update(route[2])
+        yield item
+
+
 def _instances(rows, purl):
     """Identify each direct declaration to inspect, even for duplicate PURLs."""
     if purl.startswith(("pkg:maven/", "pkg:nuget/")):
@@ -260,6 +369,9 @@ def _instances(rows, purl):
         return
     if purl.startswith("pkg:golang/"):
         yield from _go_instances(rows, purl)
+        return
+    if purl.startswith("pkg:composer/"):
+        yield from _composer_instances(rows, purl)
         return
     refs = set()
     paths = {}
@@ -354,6 +466,7 @@ def build_plan(findings, requirements=None):
     candidates = defaultdict(set)
     incomplete = set()
     affected_builds = set()
+    sources = set()
     for row in findings:
         if not isinstance(row, dict):
             raise ValueError("Invalid finding")
@@ -363,15 +476,20 @@ def build_plan(findings, requirements=None):
         for key in ("component_refs", "installation_paths", "dependency_paths", "vdb_fix_versions", "osv_fix_versions"):
             if not isinstance(row.get(key, []), list):
                 raise ValueError(f"{key} must be an array")
-        group = _package_key(package), _version_key(package)
+        group = _package_key(package), row["purl"] if package.type == "composer" else _version_key(package)
         groups[group].append(row)
-        field = "osv_fix_versions" if row.get("source") == "osv" else "vdb_fix_versions"
+        source = row.get("source", "vdb")
+        known_source = source in ("osv", "vdb")
+        sources.add(source if known_source else None)
+        field = "osv_fix_versions" if source == "osv" else "vdb_fix_versions"
         prefix = group[0].to_string()
         hints = {version_hint(row["purl"], prefix, v) for v in row.get(field, [])}
+        if package.type == "composer" and (not known_source or {"osv_fix_versions", "vdb_fix_versions"} <= row.keys()):
+            hints.clear()
         evidence[group].append({"id": row.get("cve"), field: sorted(hints - {None})})
         # Compare advice across native aliases while retaining each spelling's
         # own findings, targets and paths. Variants cannot grant update advice.
-        key = _build_key(package) if package.type in _BUILD else None
+        key = _build_key(package) if package.type in _NATIVE else None
         if key:
             affected_builds.add(key)
         if not key or package.qualifiers or package.subpath:
@@ -392,7 +510,7 @@ def build_plan(findings, requirements=None):
         purl = rows[0]["purl"]
         package = _identity(purl)
         key = group
-        if package.type in _BUILD and not package.qualifiers and not package.subpath:
+        if package.type in _NATIVE and not package.qualifiers and not package.subpath:
             key = _build_key(package) or group
         action = {"purl": purl, "advisories": evidence[group], "instances": list(_instances(rows, purl)),
                   "candidate_version": None, "verification": "not_run"}
@@ -408,13 +526,16 @@ def build_plan(findings, requirements=None):
         candidate, = candidates[key]
         target = Version(candidate) if package.type == "pypi" else candidate
         if ((identity, target) in groups or (package.type == "golang" and (identity, candidate[1:]) in groups)
-                or (package.type in _BUILD and _build_key(package._replace(version=candidate)) in affected_builds)):
+                or (package.type in _NATIVE and _build_key(package._replace(version=candidate)) in affected_builds)):
             action.update(status="candidate_has_findings",
                           next_action="Review the findings for this target version before considering it.")
             continue
         action.update(status="review_candidate", candidate_version=candidate,
                       next_action="Verify the release and constraints, re-resolve, run tests and rescan every instance.")
-        if package.type in _BUILD:
+        if package.type == "composer":
+            action["next_action"] = ("Check composer.json and every parent requirement. Verify the release, "
+                                     "resolve the lock in isolation, test both versions and rescan all packages.")
+        elif package.type in _BUILD:
             transitive = any(i["relationship"] == "transitive" for i in action["instances"])
             check = ("Review updates to each direct parent that selects this version." if transitive
                      else "Check the declared versions and dependency constraints.")
@@ -442,7 +563,6 @@ def build_plan(findings, requirements=None):
                                                      else "no_matching_plain_pin")
     plan = {"schema_version": 1, "mode": "dry_run", "scope": "reported_findings_only",
             "candidate_source": "unverified_vdb_fix_version", "actions": actions}
-    sources = {f.get("source", "vdb") for f in findings}
     if "osv" in sources:
         plan["candidate_source"] = "unverified_osv_fix_version" if len(sources) == 1 else "mixed_hints"
     if requirements is not None:

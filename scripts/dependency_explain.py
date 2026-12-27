@@ -23,7 +23,7 @@ _ECOSYSTEM = {
     "nuget-xml": "nuget", "gomod": "golang", "go-list": "golang", "gradle": "maven", "maven": "maven",
     "maven-tree": "maven", "maven-repository": "maven", "pub": "pub", "swift": "swift", "npm": "npm",
     "hex": "hex", "rebar": "hex", "conan": "conan", "vcpkg": "vcpkg", "renv": "cran",
-    "julia": "julia", "cabal": "hackage", "opam": "opam",
+    "julia": "julia", "cabal": "hackage", "opam": "opam", "github-actions": "github",
     "pnpm": "npm", "yarn": "npm", "bun": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
     **dict.fromkeys(discovery.PYTHON, "pypi"),
 }
@@ -40,6 +40,9 @@ def _same(actual, expected):
 
 
 def _provider(project):
+    if "actions_inventory" in project:
+        # watch._load validates the workflow or metadata path and the complete projection.
+        return "github-actions"
     name = project["manifest"].rsplit("/", 1)[-1]
     reader = discovery._reader(name)
     if reader == "other":
@@ -203,7 +206,8 @@ def _packets(root, limit):
     fleet_sources._preflight(summary, budget)
     _check(not (_NON_SCAN & summary.keys()) and not summary["applied"])
     _, boms, *_ = watch._load(root, read=reader)
-    hints = _Hints(summary["advisories"])
+    disabled = "github_actions" in summary and summary["advisories"].get("mode") == "disabled"
+    hints = None if disabled else _Hints(summary["advisories"])
     rows, _ = reader(root / "findings.json")
     result, omitted, start = [], Counter(), 0
     partial = bool(summary["skipped"])
@@ -225,6 +229,7 @@ def _packets(root, limit):
         graph = _graph(project, boms[manifest])
         seen = set()
         for index, row in enumerate(findings, 1):
+            _check(hints is not None)
             key = row["purl"], _identifier(row["cve"])
             _check(row["manifest"] == manifest and key in risk_by_id and key not in seen)
             seen.add(key)

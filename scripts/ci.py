@@ -16,7 +16,7 @@ from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, 
 from scripts.ci_diff import compare_runs, fingerprint, npm_gap_ids
 from scripts.ci_html import jvm_clojure_notes, jvm_method_summary, write_report
 from scripts.ci_proposals import prepare
-from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
+from scripts.discovery import EXCLUDED, MAX_FILES, RepositoryEntryLimit, check_path, discover, load_inventory
 from scripts.osv import LEVELS
 from scripts.polyglot import SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import inventory_result
@@ -117,7 +117,9 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     options = _options(args)
     pypi = releases["pypi"]
     lookup = None if pypi.info["mode"] == "disabled" else pypi.graph_lookup
-    if args.inventory_capture:
+    if args.github_actions:
+        bom, inventory, paths, data = args.actions_selection.scan(path)
+    elif args.inventory_capture:
         bom, inventory, paths, data = args.inventory_capture.scan()
     elif args.maven_repo:
         bom, inventory, paths, data = args.paired_update.inventory(path)
@@ -169,7 +171,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
     actionable = [r for r in rows if r["purl"].startswith(PLAN_PREFIXES)]
     plan = build_plan(actionable, data if isinstance(data, bytes) else None)
     risks = open_risks(rows, plan, policy=policy)
-    defer_findings = args.gradle_graph or args.dart_calls or args.swift_sil or args.inventory_capture
+    defer_findings = (args.gradle_graph or args.dart_calls or args.swift_sil or args.inventory_capture
+                      or args.github_actions)
     if not defer_findings:
         write_json(directory / "findings.json", rows)
     write_json(directory / "plan.json", plan)
@@ -243,7 +246,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
     for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files", "rebar_counts",
-                *SNAPSHOT_FIELDS):
+                "actions_inventory", *SNAPSHOT_FIELDS):
         if key in inventory:
             summary[key] = inventory[key]
     if workspace_paths and inventory["provider"] == "pnpm":
@@ -264,6 +267,12 @@ def _sarif(rows, *, directory=None):
     sarif = vulns_to_sarif(rows)
     for row, item in zip(rows, sarif["runs"][0]["results"]):
         item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = quote(row["manifest"], safe="/")
+        sites = sorted({path["github_action"]["line"] for path in row.get("dependency_paths", [])
+                        if "github_action" in path})
+        if sites:
+            location = item["locations"][0]["physicalLocation"]["artifactLocation"]
+            item["locations"] = [{"physicalLocation": {"artifactLocation": location, "region": {"startLine": line}}}
+                                 for line in sites[:100]]
         item["partialFingerprints"] = {"depreachFinding/v1": row["fingerprint"]}
         for field in _SARIF_FIELDS:
             if field in row:
@@ -415,7 +424,15 @@ def _markdown(report):
              "The scan covers versioned inputs. Runtime reachability was not assessed.",
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
+    for error in report["errors"]:
+        if error["kind"] == "RepositoryEntryLimit":
+            lines += ["", f"Repository walk exceeded {MAX_FILES:,} entries. Scan a clean checkout."]
     for project in report.get("projects", []):
+        if actions := project.get("actions_inventory"):
+            counts = actions["counts"]
+            lines += ["", f"GitHub Actions · {len(actions['references'])} declarations · "
+                      f"{counts['approved']} approved releases · {counts['unapproved']} unapproved commits · "
+                      f"{counts['mutable']} mutable references. Execution unverified."]
         if counts := project.get("opam_counts"):
             lines += ["", f"OCaml · opam · {counts['approved']} of {counts['installed']} installed entries approved · "
                       f"{counts['approved_roots']} switch roots · {counts['edges']} approved links · "
@@ -620,8 +637,17 @@ def _run(args, root, output):
             args.supply_comparison = Comparison()
             check_path(args.base_root.absolute())
             skip.add(args.base_root.resolve())
-        inputs, report["skipped"] = discover(root, skip=skip, conan=bool(args.conan_graph),
-                                            vcpkg=bool(args.vcpkg_status))
+        if args.github_actions:
+            from scripts import actions_scan
+            stage = "github_actions"
+            args.actions_selection = actions_scan.Selection(root, output, args.actions_releases)
+            inputs = args.actions_selection.paths
+            report["skipped"] = args.actions_selection.skipped
+            report["github_actions"] = args.actions_selection.receipt
+            stage = "discovery"
+        else:
+            inputs, report["skipped"] = discover(root, skip=skip, conan=bool(args.conan_graph),
+                                                vcpkg=bool(args.vcpkg_status))
         args.inventory_capture = None
         args.selection = None
         if args.conan_graph:
@@ -831,7 +857,10 @@ def _run(args, root, output):
                     raise ValueError("Mitigation policy changed before scan")
                 validate_policy(policy)
             stage = "advisories"
-            provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
+            if args.github_actions and not args.advisories and args.source != "osv":
+                provider = actions_scan.ReferenceOnly()
+            else:
+                provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
             stage = "releases"
             releases = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
                         "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
@@ -841,6 +870,22 @@ def _run(args, root, output):
             if args.paired_update:
                 releases[args.paired_update.ecosystem] = args.paired_update.releases
             rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
+            if args.github_actions:
+                stage = "github_actions"
+                try:
+                    args.actions_selection.confirm()
+                    if not report["errors"]:
+                        actions_scan.validate_run(report)
+                except (ValueError, OSError):
+                    rows.clear()
+                    report["projects"].clear()
+                    raise
+                grouped = defaultdict(list)
+                for row in rows:
+                    grouped[row["manifest"]].append(row)
+                for project in report["projects"]:
+                    if project["status"] == "scanned":
+                        write_json(output / project["artifacts"] / "findings.json", grouped[project["manifest"]])
             if getattr(args, "approved_evidence", None):
                 from scripts.review_provenance import confirm
                 stage = "evidence_provenance"
@@ -1052,6 +1097,8 @@ def _run(args, root, output):
                     args.paired_update.save(report)
     except Exception as exc:
         report["errors"].append({"stage": stage, "kind": type(exc).__name__})
+        if isinstance(exc, RepositoryEntryLimit):
+            report["errors"][-1]["limit"] = MAX_FILES
         if control and stage in {"verification", "apply"}:
             control.evidence.update(status="blocked", reason="control_" + stage + "_failed")
         if stage in {"verification", "apply", "delivery"} and args.paired_update:
@@ -1253,6 +1300,10 @@ def main(argv=None):
                         help="VDB by default. OSV sends package names and versions to api.osv.dev.")
     source.add_argument("--advisories", type=Path, help="Use a local OSV JSON record, array or vulns envelope")
     parser.add_argument("--offline", action="store_true", help="Never refresh VDB or contact data providers")
+    parser.add_argument("--github-actions", action="store_true",
+                        help="Read only workflow and action declarations, without running jobs or resolving tags")
+    parser.add_argument("--actions-releases", type=Path, action="append",
+                        help="Independent public GitHub Actions commit-to-release mappings for OSV matching")
     releases = parser.add_mutually_exclusive_group()
     releases.add_argument("--releases", type=Path, help="PyPI version JSON snapshot for plain pin proposals")
     releases.add_argument("--allow-pypi", action="store_true", help="Send Python package names and versions to PyPI")
@@ -1427,6 +1478,16 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     validate_arguments(parser, args)
+    if args.github_actions or args.actions_releases:
+        allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
+                   "github_actions", "actions_releases"}
+        if (not args.github_actions or len(args.actions_releases or ()) > 1
+                or any(k not in allowed and v != parser.get_default(k) for k, v in vars(args).items())):
+            parser.error("Use --github-actions in a dedicated read-only scan with at most one --actions-releases")
+        if args.actions_releases:
+            if not args.advisories and args.source != "osv":
+                parser.error("Use --actions-releases with --advisories or --source osv")
+            args.actions_releases, = args.actions_releases
     if args.node_version:
         if len(args.node_version) != 1 and (args.npm_typescript or args.reviewed_evidence or args.reachability_dir):
             parser.error("Supply --node-version once for a reviewed scan")

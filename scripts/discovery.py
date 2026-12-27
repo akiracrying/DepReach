@@ -33,6 +33,10 @@ MAX_INPUTS = 500
 MAX_DEPTH = 48
 
 
+class RepositoryEntryLimit(ValueError):
+    """The repository walk exceeded its file and directory budget."""
+
+
 def redirected(info):
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
 
@@ -88,7 +92,7 @@ def julia_alternate(name):
         re.fullmatch(r"(?:julia)?manifest-v.*\.toml", folded))
 
 
-def discover(root: Path, *, skip=(), conan=False, vcpkg=False):
+def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
     inputs, gaps = [], []
     check_path(root)
     if not root.is_dir():
@@ -107,7 +111,7 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False):
                 for entry in entries:
                     visited += 1
                     if visited > MAX_FILES:
-                        raise ValueError("Repository entry limit exceeded")
+                        raise RepositoryEntryLimit("Repository entry limit exceeded")
                     path = parent / entry.name
                     if entry.name in EXCLUDED or path in skip:
                         continue
@@ -121,12 +125,18 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False):
                             pending.append((path, depth + 1))
                     elif stat.S_ISREG(info.st_mode):
                         files.add(entry.name)
-                    elif _reader(entry.name) or entry.name in MANIFESTS:
+                    elif (select(path.relative_to(root)) if select else _reader(entry.name) or entry.name in MANIFESTS):
                         gap(path, "not_regular_file")
         except OSError:
             gap(parent, "directory_read_error")
         for name in sorted(files):
             path = parent / name
+            if select:
+                if select(path.relative_to(root)):
+                    inputs.append(path)
+                    if len(inputs) > MAX_INPUTS:
+                        raise ValueError("Repository input limit exceeded")
+                continue
             if name == "package-lock.json" and "npm-shrinkwrap.json" in files:
                 continue
             if name == "conan.lock" and not conan:
@@ -183,6 +193,9 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "github-actions" and ref in self.components:
+            action = {p["name"].removeprefix("depreach:"): p["value"] for p in self.components[ref]["properties"]}
+            result["github_action"] = {**action, "line": int(action["line"])}
         if self.provider == "opam" and ref in self.components:
             from scripts.opam_build import details
             result["opam"] = details(self.components[ref])

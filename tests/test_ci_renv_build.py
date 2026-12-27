@@ -211,6 +211,7 @@ def test_recheck_rejects_spliced_reports_before_lookup(tmp_path, case, monkeypat
         else:
             row["dependency_paths"][0]["steps"] = []
         write(findings, [row])
+        write(report / project["artifacts"] / "findings.json", [row])
         summary["findings_sha256"] = hashlib.sha256(findings.read_bytes()).hexdigest()
     write(path, summary)
     monkeypatch.setattr(ci.Advisories, "prefetch", lambda *a: pytest.fail("No untrusted lookup"))

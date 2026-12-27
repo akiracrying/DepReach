@@ -233,7 +233,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
     for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files", "rebar_counts",
-                "renv_counts", "renv_graph_sha256"):
+                "renv_counts", "renv_graph_sha256", "julia_counts", "julia_graph_sha256"):
         if key in inventory:
             summary[key] = inventory[key]
     if workspace_paths and inventory["provider"] == "pnpm":
@@ -406,6 +406,10 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if counts := project.get("julia_counts"):
+            lines += ["", f"Julia · {counts['approved']} of {counts['entries']} entries approved from General · "
+                      f"{counts['roots']} direct packages · {counts['edges']} required links · "
+                      f"{counts['missing_roots']} missing roots · {counts['missing_edges']} missing links"]
         if counts := project.get("renv_counts"):
             roots = project.get("renv_build", {}).get("roots", [])
             lines += ["", f"R · renv · {counts['public']} of {counts['packages']} records attributed to CRAN · "
@@ -609,6 +613,13 @@ def _run(args, root, output):
             if inputs != [root / "vcpkg.json"] or report["skipped"]:
                 raise ValueError("vcpkg approval requires one root vcpkg.json")
             args.inventory_capture = Selection(inputs[0], args.vcpkg_status, args.vcpkg_build, output)
+            stage = "discovery"
+        elif args.julia_build:
+            from scripts.julia_build import Selection
+            stage = "julia_build"
+            if inputs != [root / "Manifest.toml"] or report["skipped"]:
+                raise ValueError("General approval requires one Julia environment")
+            args.inventory_capture = Selection(inputs[0], args.julia_build, output)
             stage = "discovery"
         elif args.renv_build:
             from scripts.renv_build import Selection
@@ -1221,6 +1232,8 @@ def main(argv=None):
                         help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
     parser.add_argument("--vcpkg-build", type=Path, action="append",
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
+    parser.add_argument("--julia-build", type=Path, action="append",
+                        help="External approval of General package UUIDs and trees in one Julia environment")
     parser.add_argument("--renv-build", type=Path, action="append",
                         help="External approval of direct CRAN roots for one renv.lock")
     parser.add_argument("--rebar-build", type=Path, action="append",
@@ -1351,6 +1364,8 @@ def main(argv=None):
         _build_review(parser, args, ("conan_graph", "conan_build"))
     if args.vcpkg_status or args.vcpkg_build:
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
+    if args.julia_build:
+        _build_review(parser, args, ("julia_build",))
     if args.renv_build:
         _build_review(parser, args, ("renv_build",))
     if args.rebar_build:

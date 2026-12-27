@@ -29,6 +29,7 @@ PROVIDERS = {
     "mix.lock": "hex",
     "rebar.lock": "rebar",
     "renv.lock": "renv",
+    "Manifest.toml": "julia",
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -157,9 +158,14 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
                     if "bomFormat" in data:
                         raise ValueError("Ambiguous SBOM format")
                     provider = "spdx"
-        elif provider == "cargo":
+        elif provider in ("cargo", "julia"):
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
+        if provider == "julia":
+            from scripts.julia_build import project
+            result, metadata, _ = project(inventory, data, raw)
+            result["depreach"] = metadata
+            return result
         if provider == "renv":
             from scripts.renv_build import project
             result, metadata, _ = project(inventory, data, raw)
@@ -488,7 +494,7 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
-    if package.type in ("conan", "vcpkg"):
+    if package.type in ("conan", "vcpkg", "julia"):
         # A third-party SBOM cannot establish the public registry or rule out overlays.
         return None
     if package.type == "cran":

@@ -1436,6 +1436,8 @@ covering four services, six projects and a saved inventory recheck.
 
 ```bash
 depreach watch retained/scan -o retained/recheck --offline --advisories trusted/osv-new.json
+depreach watch retained/scan -o retained/verified --offline \
+  --previous-advisories trusted/osv-original.json --advisories trusted/osv-new.json
 depreach watch retained/recheck -o retained/later --offline --advisories trusted/osv-new.json \
   --releases trusted/pypi.json --npm-releases trusted/npm.json
 ```
@@ -1445,6 +1447,35 @@ component references and finding identities, then rechecks the recorded
 versions. A hash binds artifacts within a run. Authenticate and protect the
 artifact store separately. Watch cannot infer new deployments or local edits.
 New runs also bind the findings and open risk files by SHA-256.
+
+For a scan made with `--advisories`, keep an independent protected copy of
+that JSON file. The optional CLI flag `--previous-advisories` checks its
+original bytes, including whitespace, and replays the old OSV lookups
+before opening the new provider. `--advisories` still supplies the **new**
+snapshot. The two files may be identical. Replay checks active findings,
+component references, negative lookups, gaps, counts and scoped imports
+from saved Go builds. It reads no checkout and makes no network requests.
+It cannot reproduce a live OSV response or a VDB lookup.
+
+On success, `watch.json` includes `previous_advisories` with the original
+SHA-256, record and withdrawal counts, checked versions and active findings.
+The HTML and Markdown show the replay totals separately from current results.
+An unreadable, changed or inconsistent original snapshot produces exit 4,
+stage `previous_advisories` and no events. A change to the matching rules
+can also prevent replay. Recreate the historical run with the original
+toolchain to investigate, then scan again with the current version.
+Replay uses the same local JSON limit of 128 MiB and at most 50,000
+distinct package URLs. Use a regular local file without links.
+
+With or without replay, DepReach checks the recorded source mode and
+metadata. A snapshot must contain enough active records to explain its
+observations. For each source ID the highest number of copies in any one
+finding contributes to that minimum. One record can affect several projects
+or versions. Distinct records in a matched alias group count even when some
+did not match the installed version. Previously unconfirmed risks stay
+separate. These consistency checks alone cannot prove which snapshot was used.
+A local VDB report must retain its refresh outcome and UTC timestamp or
+an explicit null. A network OSV result has no snapshot fields.
 
 Before a lookup, watch checks each current finding against the advisory
 source in `summary.json`. It checks the severity, the score range of 0 to 10

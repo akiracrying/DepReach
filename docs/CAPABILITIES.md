@@ -31,8 +31,8 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | nuget | [NuGet lock](AUTOFIX.md) · `packages.lock.json` | Direct and transitive lock edges by target | Unavailable | One .NET 8 C# patch update with a v1 lock and trusted local NuGet feed |
 | msbuild | [NuGet project references](CI.md) · `*.csproj`, `*.fsproj`, `*.vbproj` | Unconditional direct PackageReference entries with exact bracketed versions | Unavailable | Unavailable |
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
-| conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Unavailable | Unavailable |
-| vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Unavailable | Unavailable |
+| conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Direct Clang calls to reviewed C and C++ linker symbols in host packages | Unavailable |
+| vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Direct Clang calls to reviewed C and C++ linker symbols in installed ports | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Public Hex pins with required parents, plus production paths for an approved Mix selection | Direct Elixir calls from an exported entry to a reviewed module, function and arity | Unavailable |
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Direct local and remote calls from an exported Erlang function to a reviewed module, function and arity | Unavailable |
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | CRAN and approved Bioconductor versions, recorded parents and paths from reviewed roots | Direct R namespace and local calls to reviewed CRAN and Bioconductor exports | Unavailable |
@@ -209,13 +209,17 @@ No parent edges. Listed packages can be transitive.
 
 Requires --conan-graph and --conan-build for one Conan 2 selection
 
-The lock alone cannot identify public packages. No call analysis or binary inspection.
+Only approved Linux x86-64 host objects. Indirect calls and branches leave gaps.
+
+Review options · `--conan-graph` `--conan-build` `--cpp-objects` `--cpp-reviewed-targets`
 
 ### vcpkg
 
 Requires --vcpkg-status and --vcpkg-build for one completed installation and OSV data
 
-The manifest alone cannot establish installed versions or registry identity. No call analysis.
+Only approved x64-linux objects with an installed ABI. Indirect calls and branches leave gaps.
+
+Review options · `--vcpkg-status` `--vcpkg-build` `--cpp-objects` `--cpp-reviewed-targets`
 
 ### hex
 

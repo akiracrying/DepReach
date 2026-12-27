@@ -18,6 +18,7 @@ _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
+_CPP = "tests/test_ci_cpp_calls.py::test_selected_cpp_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
 _RUST = "tests/test_ci_rust_calls.py::"
@@ -140,6 +141,26 @@ CASES = {
                       "An indirect IL call leaves the target undetermined."),
         "excluded": (_IL + "[unreviewed-unsupported]", "unsupported",
                      "The IL review names an unrelated advisory."),
+    },
+    "conan": {
+        "positive": (_CPP + "[helper-conan]", "reachable",
+                     "A local helper calls the host library while a build tool has the same release."),
+        "negative": (_CPP + "[declaration-conan]", "no_path_found",
+                     "A declaration in the compiler input does not establish a call."),
+        "uncertain": (_CPP + "[indirect-conan]", "unknown",
+                      "Loading a function pointer leaves its dynamic destination unverified."),
+        "excluded": (_CPP + "[other-conan]", "unsupported",
+                     "A different advisory has no approved host symbol."),
+    },
+    "vcpkg": {
+        "positive": (_CPP + "[direct-vcpkg]", "reachable",
+                     "A direct relocation matches a call to a reviewed x64-linux port."),
+        "negative": (_CPP + "[alternate-vcpkg]", "no_path_found",
+                     "The same object defines two different public functions."),
+        "uncertain": (_CPP + "[skipped_parent-vcpkg]", "unknown",
+                      "The application has no approved direct edge to the port."),
+        "excluded": (_CPP + "[other-vcpkg]", "unsupported",
+                     "A different advisory has no approved port symbol."),
     },
     "julia": {
         "positive": (_JULIA + "[direct]", "reachable",

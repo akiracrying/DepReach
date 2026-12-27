@@ -46,14 +46,15 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 68 passing inventory controls |
+| Axis | Assertions in the 70 passing inventory controls |
 | --- | --- |
-| Version | 47 recorded in locks or exports, 7 declared, 10 withheld, 4 rejected inputs |
-| Advisory | 54 matched, 11 withheld, 3 unchecked |
-| Dependency path | 29 transitive, 3 direct, 22 unknown, 14 unchecked |
-| Call status in inventory | 53 unsupported, 15 unchecked |
+| Version | 47 recorded in locks or exports, 8 declared, 11 withheld, 4 rejected inputs |
+| Advisory | 55 matched, 12 withheld, 3 unchecked |
+| Dependency path | 29 transitive, 4 direct, 22 unknown, 15 unchecked |
+| Call status in inventory | 54 unsupported, 16 unchecked |
 
-These are authored examples across 34 inputs. A recorded version can be
+These are authored examples across 35 inputs. The [GitHub Actions](GITHUB_ACTIONS.md)
+controls distinguish an approved commit from a mutable tag. A recorded version can be
 absent at runtime. A declaration can be a minimum. An advisory withheld
 for an unapproved registry is inconclusive. A path can come from the
 dependency graph or a separately approved build selection. A missing edge

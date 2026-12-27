@@ -24,7 +24,7 @@ _ECOSYSTEM = {
     "maven-tree": "maven", "maven-repository": "maven", "pub": "pub", "swift": "swift", "npm": "npm",
     "hex": "hex", "rebar": "hex", "conan": "conan", "vcpkg": "vcpkg", "renv": "cran",
     "julia": "julia", "cabal": "hackage", "opam": "opam", "github-actions": "github",
-    "pnpm": "npm", "yarn": "npm", "bun": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
+    "pnpm": "npm", "yarn": "npm", "bun": "npm", "deno": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
     **dict.fromkeys(discovery.PYTHON, "pypi"),
 }
 

@@ -393,6 +393,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
         if actions := project.get("actions_inventory"):
             parts.append(_actions_inventory(actions))
+        if counts := project.get("deno_counts"):
+            parts.append(f'<p>Deno · {_text(counts["approved"])} of {_text(counts["npm"])} npm instances approved · '
+                         f'{_text(counts["roots"])} roots · {_text(counts["edges"])} required links · '
+                         f'{_text(counts["aliases"])} aliases · {_text(counts["peers"])} peer contexts</p>')
+            parts.append(f'<p>{_text(counts["missing"])} unresolved links · {_text(counts["optional"])} optional links · '
+                         f'{_text(counts["jsr"])} JSR packages · {_text(counts["remote"])} remote entries · '
+                         f'{_text(counts["redirects"])} redirects outside the graph</p>')
+            if "deno_build" not in project:
+                parts.append('<p>Supply <code>--deno-build</code> to check approved public npm versions.</p>')
         if counts := project.get("opam_counts"):
             parts.append(f'<p>OCaml · opam · {_text(counts["approved"])} of {_text(counts["installed"])} installed '
                          f'entries approved · {_text(counts["pinned"])} pins excluded · '
@@ -1019,6 +1028,18 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if deno := path.get("deno"):
+            scope = "Approved root" if deno["root"] else "Selected instance"
+            if deno["peer"]:
+                scope += " · Peer context"
+            context = (f'<strong>Deno · {scope}</strong><br>'
+                       f'Lock ID SHA-256 <code>{_text(deno["deno_id"])}</code><br>')
+            for step in steps[:24]:
+                if names := step.get("deno_aliases"):
+                    listing = ", ".join(_text(name, 220) for name in names)
+                    if omitted := step["omitted_aliases"]:
+                        listing += f' and {_text(omitted)} more'
+                    context += f'Alias · <code>{listing}</code> → <code>{_text(step["purl"], 400)}</code><br>'
         if opam := path.get("opam"):
             scope = "Switch root" if opam["switch_root"] else "Installed selection"
             if opam["compiler"]:
@@ -1066,7 +1087,7 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             listing = ", ".join(_text(item["purl"], 400) for item in parents)
             if omitted := path.get("omitted_locked_parents"):
                 listing += f' and {_text(omitted)} more'
-            lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml"}.get(
+            lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml", "npm": "deno.lock"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
             label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
             context += f'<strong>{label}</strong><br>{listing}<br>'

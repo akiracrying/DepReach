@@ -439,6 +439,10 @@ def _markdown(report):
             lines += ["", f"GitHub Actions · {len(actions['references'])} declarations · "
                       f"{counts['approved']} approved releases · {counts['unapproved']} unapproved commits · "
                       f"{counts['mutable']} mutable references. Execution unverified."]
+        if counts := project.get("deno_counts"):
+            lines += ["", f"Deno · {counts['approved']} of {counts['npm']} npm instances approved · "
+                      f"{counts['roots']} roots · {counts['edges']} required links · {counts['aliases']} aliases · "
+                      f"{counts['missing']} unresolved · {counts['jsr']} JSR entries excluded"]
         if counts := project.get("opam_counts"):
             lines += ["", f"OCaml · opam · {counts['approved']} of {counts['installed']} installed entries approved · "
                       f"{counts['approved_roots']} switch roots · {counts['edges']} approved links · "
@@ -1371,6 +1375,8 @@ def main(argv=None):
                         help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
     parser.add_argument("--vcpkg-build", type=Path, action="append",
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
+    parser.add_argument("--deno-build", type=Path, action="append",
+                        help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--opam-build", type=Path, action="append",
                         help="External approval of public opam metadata and optional switch edges")
     parser.add_argument("--ocaml-calls", type=Path, action="append",

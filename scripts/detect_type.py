@@ -126,6 +126,8 @@ def detect_project_type(src_dir):
         project_types.append("rust")
     if find_files(src_dir, "opam-switch.export", quick=True):
         project_types.append("ocaml")
+    if find_files(src_dir, "deno.lock", quick=True):
+        project_types.append("deno")
     if find_files(src_dir, "cabal-plan.json", quick=True):
         project_types.append("haskell")
     if find_files(src_dir, "Manifest.toml", quick=True):

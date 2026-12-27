@@ -168,10 +168,17 @@ class DependencyPaths:
         if provider == "cabal":
             from scripts.cabal_build import Usage
             self.usage = Usage(self.components)
+        if provider == "deno":
+            from scripts.deno_build import details
+            self.deno = {ref: details(item) for ref, item in self.components.items()}
+            self.deno_aliases = defaultdict(list)
+            for parent, metadata in self.deno.items():
+                for alias, child in metadata.pop("aliases"):
+                    self.deno_aliases[parent, child].append(alias)
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
-        if provider in ("hex", "renv", "julia", "opam"):
+        if provider in ("hex", "renv", "julia", "opam", "deno"):
             # Retain known package parents even outside the approved application roots.
             for parent, children in edges.items():
                 if parent in self.components:
@@ -204,6 +211,8 @@ class DependencyPaths:
         if self.provider == "github-actions" and ref in self.components:
             action = {p["name"].removeprefix("depreach:"): p["value"] for p in self.components[ref]["properties"]}
             result["github_action"] = {**action, "line": int(action["line"])}
+        if self.provider == "deno" and ref in self.components:
+            result["deno"] = self.deno[ref].copy()
         if self.provider == "opam" and ref in self.components:
             from scripts.opam_build import details
             result["opam"] = details(self.components[ref])
@@ -234,7 +243,7 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
-            if self.provider in ("hex", "renv", "julia", "opam") and ref in self.parents:
+            if self.provider in ("hex", "renv", "julia", "opam", "deno") and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
                     {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]
@@ -254,6 +263,10 @@ class DependencyPaths:
                 step["context"] = self.components[ref]["properties"][0]["value"]
             if self.provider == "cabal":
                 self.usage.annotate(step)
+            if self.provider == "deno":
+                aliases = self.deno_aliases.get((parent, ref), [])
+                if aliases:
+                    step.update(deno_aliases=aliases[:8], omitted_aliases=max(0, len(aliases) - 8))
             if self.provider in ("maven-tree", "maven-repository"):
                 fields = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
                 step.update(scope=fields["depreach:scope"], optional=fields["depreach:optional"])

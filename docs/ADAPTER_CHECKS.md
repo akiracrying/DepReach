@@ -46,14 +46,16 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 70 passing inventory controls |
+| Axis | Assertions in the 72 passing inventory controls |
 | --- | --- |
-| Version | 47 recorded in locks or exports, 8 declared, 11 withheld, 4 rejected inputs |
-| Advisory | 55 matched, 12 withheld, 3 unchecked |
-| Dependency path | 29 transitive, 4 direct, 22 unknown, 15 unchecked |
-| Call status in inventory | 54 unsupported, 16 unchecked |
+| Version | 48 recorded in locks or exports, 8 declared, 12 withheld, 4 rejected inputs |
+| Advisory | 56 matched, 13 withheld, 3 unchecked |
+| Dependency path | 30 transitive, 4 direct, 22 unknown, 16 unchecked |
+| Call status in inventory | 55 unsupported, 17 unchecked |
 
-These are authored examples across 35 inputs. The [GitHub Actions](GITHUB_ACTIONS.md)
+These are authored examples across 36 inputs. The [Deno controls](DENO_LOCK.md)
+separate an approved transitive npm alias from an unverified registry.
+The [GitHub Actions](GITHUB_ACTIONS.md)
 controls distinguish an approved commit from a mutable tag. A recorded version can be
 absent at runtime. A declaration can be a minimum. An advisory withheld
 for an unapproved registry is inconclusive. A path can come from the

@@ -119,8 +119,8 @@ risks remain and which tests actually ran.
 ### Further language coverage
 
 The [language queue](BACKLOG.md#compiler-evidence-and-package-coverage)
-prioritizes reproducible package selection for Deno,
-Objective-C and Swift projects using CocoaPods,
+now covers [Deno v5 selections](DENO_LOCK.md) for approved npm
+instances. Next, support Objective-C and Swift projects using CocoaPods,
 Perl and Lua. Preserve ecosystem-specific versions, build selections and
 origin. When a public advisory service does not identify a package
 unambiguously, disclose the gap and support separately approved, exact

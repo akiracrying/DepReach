@@ -99,6 +99,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",
     ]
     assert "--opam-build" in _INPUTS["opam-switch.export"]["runtime"]
+    assert "--deno-build" in _INPUTS["deno.lock"]["runtime"]
+    assert _INPUTS["deno.lock"]["id"] == "deno"
+    assert _INPUTS["deno.lock"]["calls"] is _INPUTS["deno.lock"]["repair"] is None
     assert _INPUTS["opam-switch.export"]["review_flags"] == [
         "--opam-build", "--ocaml-calls", "--ocaml-reviewed-targets",
     ]

@@ -104,6 +104,7 @@ depreach rank reports/checked --dry-run --limit 12 \
 | [Swift](SWIFT_CALLS.md) | `swift` | SwiftPM checkout revisions, module ownership, SIL digests, symbols and direct calls |
 | [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) | `erlang` | Approved Rebar3 selection, BEAM digests, module ownership, function arities and call sites |
 | [Elixir](HEX_LOCK.md#review-compiled-elixir-calls) | `elixir` | Approved Mix production graph, BEAM ownership, function arities and call offsets |
+| [Gleam](GLEAM.md#review-compiled-gleam-calls) | `gleam` | Main roots, approved Hex links, BEAM ownership, entry, arities and call offsets |
 | [R](RENV_LOCK.md#review-r-namespace-calls) | `r` | Approved renv roots, CRAN or Bioconductor identities, selected namespace exports, source digests and declaration and call lines |
 | [Julia](JULIA_BUILD.md#review-julia-module-calls) | `julia` | Approved General UUIDs, selected project edges, module digests, method arities and call sites |
 | [Haskell](CABAL_BUILD.md#review-haskell-io-calls) | `haskell` | Executable component, exact Cabal library units, GHC source fingerprints, method arities and ordered Core bindings |
@@ -193,22 +194,22 @@ python -m tests.rank_matrix --output reports/rank-controls
 ```
 
 Read `summary.md` for the comparison table and `summary.json` for the
-individual cases and denominators. Each of 21 profiles has a two-candidate
+individual cases and denominators. Each of 22 profiles has a two-candidate
 example and a fallback. The assigned review task asks for either the short
 or the long path first. A valid order can still prioritize the wrong case.
 
 | Outcome | Expected in the fixed set |
 | --- | ---: |
-| Orders compared | 21 |
-| Baseline first choice matches the assignment | 11 of 21 |
-| Scripted first choice matches the assignment | 11 of 21 |
-| Valid but incorrect first choice | 10 of 21 |
-| Explicit abstentions | 5 |
+| Orders compared | 22 |
+| Baseline first choice matches the assignment | 11 of 22 |
+| Scripted first choice matches the assignment | 11 of 22 |
+| Valid but incorrect first choice | 11 of 22 |
+| Explicit abstentions | 6 |
 | Rejected replies | 6 |
 | Simulated technical errors | 6 |
 | Intentional skips for zero or one candidate | 4 |
 
-These are regression controls. The 42 scenarios supply anonymous synthetic
+These are regression controls. The 44 scenarios supply anonymous synthetic
 candidates and scripted responses to the ranking command. They exercise
 ordering, validation and fallback without a model, keys or network access.
 They cannot estimate model quality. Separate end-to-end tests build reports

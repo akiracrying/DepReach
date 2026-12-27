@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from scripts import ci, cpp_review, erlang_review, haskell_review, julia_review, ocaml_review, r_review
+from tests.gleam_calls_example import prepare as _gleam
 from tests.haskell_fixtures import prepare as _haskell
 from tests.ocaml_fixtures import prepare as _ocaml
 from tests.test_ci import read, write
@@ -34,6 +35,7 @@ _PROFILES = (
     ("ocaml", "ocaml", _ocaml, 1),
     ("conan", "cpp", _cpp, 0),
     ("vcpkg", "cpp", partial(_cpp, provider="vcpkg"), 3),
+    ("gleam", "gleam", _gleam, 1),
 )
 
 
@@ -63,7 +65,7 @@ def test_real_compiler_selections_map_to_the_original_run_and_witness(tmp_path, 
     candidates = result["candidates"]
     _packet(result["body"], candidates)
     # The repeated Conan package comes first. The longer Julia path comes last.
-    assert [c["run_index"] for c in candidates] == [8, 1, 2, 3, 4, 6, 7, 9, 5]
+    assert [c["run_index"] for c in candidates] == [8, 1, 2, 3, 4, 6, 7, 9, 10, 5]
     assert len({c["binding_sha256"] for c in candidates}) == len(runs)
     combined = json.dumps(result) + html
     for c in candidates:
@@ -136,8 +138,9 @@ def test_late_witness_with_wrong_owner_is_checked_beyond_limit(tmp_path, monkeyp
     assert steps[1]["component_ref"] != steps[-1]["component_ref"]
     steps[-1]["component_ref"] = steps[1]["component_ref"]
     # Recompute public digests so ownership must agree with the validated selection.
-    if language in {"erlang", "elixir"}:
-        stats["witness_sha256"] = erlang_review.witness_sha256(rows, elixir=language == "elixir")
+    if language in {"erlang", "elixir", "gleam"}:
+        stats["witness_sha256"] = erlang_review.witness_sha256(
+            rows, elixir=language == "elixir", gleam=language == "gleam")
     elif language == "cpp":
         stats["witness_sha256"] = cpp_review.digest([row["cpp_call_evidence"] for row in rows])
         stats["selection_sha256"] = cpp_review.digest({k: v for k, v in stats.items() if k != "selection_sha256"})

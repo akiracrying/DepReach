@@ -351,6 +351,16 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if counts := project.get("cabal_counts"):
+            parts.append(f'<p>Haskell · Cabal · {_text(counts["approved"])} Hackage units of '
+                         f'{_text(counts["units"])} total · {_text(counts["pre_existing"])} pre-existing · '
+                         f'{_text(counts["local"])} local · {_text(counts["missing_edges"])} missing links</p>')
+            if build := project.get("cabal_build"):
+                parts.append(f'<p>{_text(build["compiler_id"])} · {_text(build["os"])} / {_text(build["arch"])} · '
+                             f'{_text(counts["roots"])} selected roots · {_text(counts["setup"])} setup links · '
+                             f'{_text(counts["tools"])} executable links</p>')
+            else:
+                parts.append('<p>Supply <code>--cabal-build</code> to check approved Hackage units.</p>')
         if counts := project.get("julia_counts"):
             parts.append(f'<p>Julia · {_text(counts["approved"])} of {_text(counts["entries"])} entries '
                          f'approved from General · {_text(counts["roots"])} direct packages · '
@@ -849,6 +859,17 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if cabal := path.get("cabal"):
+            roles = ", ".join(cabal["roles"]) or "unknown"
+            context = (f'<strong>Cabal · {_text(cabal["component"])} · {_text(roles)}</strong><br>'
+                       f'Unit <code>{_text(cabal["unit_id"], 256)}</code><br>'
+                       f'Source SHA-256 <code>{_text(cabal["source_sha256"])}</code><br>')
+            if steps:
+                roots = sorted({edge["root_unit_id"] for edge in steps[0]["cabal_edges"]})
+                context += f'Local roots on the first step · {_text(", ".join(roots), 500)}<br>'
+                if omitted := sum(step["omitted_cabal_edges"] for step in steps):
+                    context += (f'{_text(omitted)} additional component links omitted along this path. '
+                                'See the project SBOM for all recorded links.<br>')
         if "rebar_level" in path:
             level = path["rebar_level"]
             label = "Direct" if level == 0 else "Transitive"

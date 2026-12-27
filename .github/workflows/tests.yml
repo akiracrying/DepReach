@@ -137,12 +137,21 @@ jobs:
           export DEPREACH_JULIA_BINARY="$RUNNER_TEMP/julia-1.13.5/bin/julia"
           "$DEPREACH_JULIA_BINARY" --startup-file=no --version
           python -m pytest tests/test_julia_native.py -q -rs
-      - name: Install trusted distribution tools for offline R and BEAM controls
+      - name: Install trusted distribution tools for offline Cabal, R and BEAM controls
         if: matrix.python == '3.11'
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends elixir r-base-core
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends elixir r-base-core ghc cabal-install
+      - name: Compare Hackage ordering and install plans with native Cabal
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          export DEPREACH_GHC_BINARY=/usr/bin/ghc
+          export DEPREACH_CABAL_BINARY=/usr/bin/cabal
+          "$DEPREACH_GHC_BINARY" --version
+          "$DEPREACH_CABAL_BINARY" --version
+          python -m pytest tests/test_cabal_native.py -q -rs
       - name: Compare CRAN versions and declared dependency classes with native R
         if: matrix.python == '3.11'
         run: |
@@ -402,6 +411,7 @@ jobs:
           from scripts import rebar_build, rebar_lock
           from scripts import renv_build, renv_lock, renv_version
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph
+          from scripts import cabal_build, cabal_plan, cabal_version
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

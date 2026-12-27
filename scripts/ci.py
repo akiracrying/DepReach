@@ -224,8 +224,11 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
-    if (args.composer_releases or args.gem_releases or args.pub_releases) and not baseline:
+    if (args.composer_releases or args.gem_releases or args.pub_releases or args.yarn_releases) and not baseline:
         summary["proposal_sha256"] = hashlib.sha256((directory / "proposal.json").read_bytes()).hexdigest()
+        if args.yarn_releases and status == "proposed":
+            from scripts.yarn_fix import resolution_digest
+            summary["yarn_resolution_sha256"] = resolution_digest(args.paired_update.evidence)
     if inventory["provider"] == "npm" and inventory["reasons"]:
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
     if args.build_review:
@@ -422,7 +425,8 @@ def _summarize(report, rows, args, *, diff=None):
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
-          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer", "bundler", "pub")
+          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer", "bundler", "pub",
+                                         "yarn")
                  and p.get("update") == "blocked" for p in scanned)
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
@@ -883,6 +887,12 @@ def _run(args, root, output):
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
         args.paired_update = None
+        if args.yarn_releases:
+            from scripts.yarn_fix import Update
+            stage = "yarn_inputs"
+            if inputs != [root / "yarn.lock"] or report["skipped"]:
+                raise ValueError("A Yarn Classic update requires a single root lock")
+            args.paired_update = Update(args, root, output)
         if args.pub_releases:
             from scripts.pub_fix import Update
             stage = "pub_inputs"
@@ -1554,6 +1564,14 @@ def main(argv=None):
                         help="External directory of approved public .tar.gz archives for Dart Pub")
     parser.add_argument("--pub-dart", type=Path, action="append",
                         help="Absolute path to the trusted Dart SDK executable for offline resolution")
+    parser.add_argument("--yarn-releases", type=Path, action="append",
+                        help="External approved npm versions and SHA-256 digests for a Yarn Classic patch")
+    parser.add_argument("--yarn-archives", type=Path, action="append",
+                        help="External directory of approved public npm .tgz archives")
+    parser.add_argument("--yarn-node", type=Path, action="append",
+                        help="Absolute path to trusted Node 22 or 24 for offline Yarn resolution")
+    parser.add_argument("--yarn-cli", type=Path, action="append",
+                        help="Absolute path to the trusted Yarn Classic 1.22.22 lib/cli.js")
     parser.add_argument("--maven-repo", type=Path, help="Absolute path to a separate local Maven repository")
     parser.add_argument("--maven-releases", type=Path, help="Absolute path to trusted POM and JAR SHA-256 records")
     npm = parser.add_mutually_exclusive_group()
@@ -1751,6 +1769,9 @@ def main(argv=None):
     if args.pub_releases or args.pub_archives or args.pub_dart:
         from scripts import pub_fix
         pub_fix.validate(parser, args)
+    if args.yarn_releases or args.yarn_archives or args.yarn_node or args.yarn_cli:
+        from scripts import yarn_fix
+        yarn_fix.validate(parser, args)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
     if args.go_proxy or args.go_releases or args.allow_go:
@@ -1854,7 +1875,7 @@ def main(argv=None):
         _scope_root(parser, args)
     if (args.apply or args.verify_image) and not (args.go_proxy or args.allow_go or args.nuget_feed or args.maven_repo
                                                  or args.composer_releases or args.gem_releases or args.pub_releases
-                                                 or args.mitigation_rule
+                                                 or args.yarn_releases or args.mitigation_rule
                                                  or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):
         parser.error("Applying or testing proposals requires an explicitly enabled registry or release snapshot")

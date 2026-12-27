@@ -15,7 +15,7 @@ from scripts.watch_events import severity
 
 
 _KINDS = {"pinned_requirements": "pypi", "npm": "npm", "composer": "composer", "cargo": "cargo",
-          "bundler": "gem", "pub": "pub"}
+          "bundler": "gem", "pub": "pub", "yarn": "npm"}
 _GAPS = {"pypi": ["transitive_closure_not_established"], "npm": [],
          "gem": ["bundler_platform_selection_unknown", "version_ranges_not_validated"],
          "composer": ["composer_platform_not_verified"], "cargo": ["cargo_features_and_target_unknown"]}
@@ -145,6 +145,13 @@ def _actions(project, proposal, plan, copies, edges):
         else:
             gem = provider == "bundler"
             tools = ("ruby",) if gem else ("resolver", "php")
+            if provider == "yarn":
+                from scripts.yarn_resolver import CLI_SHA256
+                tools = ("node", "yarn_cli")
+                _require(project["manifest"] == "yarn.lock" and project["instances"] <= 128
+                         and _DIGEST.fullmatch(proposal["project_sha256"])
+                         and proposal["yarn_cli_sha256"] == CLI_SHA256 and proposal["yarn_version"] == "1.22.22"
+                         and re.fullmatch(r"(?:22|24)(?:\.(?:0|[1-9][0-9]{0,5})){2}", proposal["node_version"]))
             if provider == "pub":
                 from scripts.pub_packages import bounds, satisfies
                 tools = ("dart", "dartaotruntime", "dartdev")
@@ -154,7 +161,7 @@ def _actions(project, proposal, plan, copies, edges):
                          and project["manifest"] == "pubspec.lock" and project["instances"] <= 128)
             _require(strategy == provider + "_locked_patch" and proposal["provider"] == provider
                      and proposal["project_sha256"] == project["manifest_sha256"]
-                     and proposal["verification"] == f"verified_{_KINDS[provider]}_archives"
+                     and proposal["verification"] == f"verified_{'gem' if gem else provider}_archives"
                      and proposal["archive_verified"] is True
                      and proposal["previous_archive_sha256"] != proposal["candidate_archive_sha256"]
                      and all(_DIGEST.fullmatch(proposal[k + "_sha256"]) for k in
@@ -257,7 +264,15 @@ def _validate(project, findings, proposal, plan, before, after):
              and project["completeness"] == ("partial" if gaps else "complete"))
     # npm's inventory hashes bind package.json, the lock and target options.
     # Proposal digests cover only the lock. The report binds both sets of hashes.
-    if kind != "npm":
+    if project["provider"] == "yarn":
+        from scripts.yarn_fix import validate_proof, validate_selection
+        from scripts.yarn_lock import input_digest
+        validate_proof(project, proposal)
+        yarn_ref = validate_selection(before, after, proposal)
+        _require(project["input_sha256"] == input_digest(proposal["before_sha256"], proposal["project_sha256"])
+                 and proposal["rescan"]["input_sha256"] == input_digest(
+                     proposal["after_sha256"], proposal["project_sha256"]))
+    elif kind != "npm":
         _require(proposal["before_sha256"] == project["input_sha256"]
                  and proposal["rescan"]["input_sha256"] == proposal["after_sha256"])
     copies, refs = defaultdict(set), set()
@@ -279,7 +294,7 @@ def _validate(project, findings, proposal, plan, before, after):
     _same(project["findings"], len(findings))
     _require(project["packages"] == sorted(copies))
     approved = _plan(findings, plan, project, copies, before)
-    root = instance_ref("") if kind == "npm" else "depreach:root"
+    root = instance_ref("") if project["provider"] == "npm" else "depreach:root"
     edges = _edges(before, refs, root)
     changes = _actions(project, proposal, approved, copies, edges)
     projected, mapping = [], {}
@@ -291,9 +306,17 @@ def _validate(project, findings, proposal, plan, before, after):
             new.update(purl=target, version=pkg.version)
             if kind == "pypi":
                 new["bom-ref"] = f"python:{pkg.name}@{pkg.version}"
+            elif project["provider"] == "yarn":
+                new["bom-ref"] = yarn_ref
         projected.append(new)
         mapping[ref] = new["bom-ref"]
     expected = dict(before, components=projected)
+    if project["provider"] == "yarn":
+        # Both endpoints of an edge can change identity when the target has children.
+        mapped = {root: root, **mapping}
+        expected["dependencies"] = sorted(
+            ({"ref": mapped[ref], "dependsOn": sorted(mapped[c] for c in children)}
+             for ref, children in edges.items()), key=lambda row: row["ref"])
     rescan = proposal["rescan"]
     changed_refs = {ref for purl in changes for ref in copies[purl]}
     if "pin_graph" in project:

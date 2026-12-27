@@ -62,7 +62,7 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
 
 def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
             pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None, pnpm_manifest=None,
-            nuget_project=None, composer_manifest=None, gem_manifest=None, pub_manifest=None):
+            nuget_project=None, composer_manifest=None, gem_manifest=None, pub_manifest=None, yarn_manifest=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -83,7 +83,15 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             target.with_name("Gemfile").write_bytes(gem_manifest)
         if pub_manifest is not None:
             target.with_name("pubspec.yaml").write_bytes(pub_manifest)
+        if yarn_manifest is not None:
+            target.with_name("package.json").write_bytes(yarn_manifest)
         after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+        if yarn_manifest is not None:
+            from scripts.yarn_fix import complete, validate_selection
+            if (not complete(coverage) or coverage["manifest_sha256"] != evidence["project_sha256"]
+                    or coverage["lockfile_sha256"] != evidence["after_sha256"]):
+                raise ValueError("yarn_graph_changed")
+            validate_selection(before, after, evidence)
         if pub_manifest is not None:
             from scripts.pub_fix import validate_selection
             if (coverage["provider"] != "pub" or coverage.get("manifest_sha256") != evidence["project_sha256"]

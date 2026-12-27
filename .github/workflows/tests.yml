@@ -617,6 +617,7 @@ jobs:
           from scripts import cpp_elf, cpp_ir, cpp_review, shadow_cpp
           from scripts import repair_changes, repair_checks, repair_rank
           from scripts import advisory_source, advisory_replay
+          from scripts import risk_comparison, risk_replay
           from scripts import actions_inventory, actions_scan, actions_yaml
           from scripts import cabal_build, cabal_plan, cabal_version
           from scripts import haskell_review, shadow_haskell

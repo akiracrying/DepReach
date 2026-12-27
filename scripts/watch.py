@@ -369,7 +369,7 @@ def _validate_observations(summary, rows):
     if "findings_sha256" not in summary:
         # Older reports predate both digest fields. A partly stripped report
         # must not silently select the legacy severity comparison.
-        _require(all("open_risks_sha256" not in p for p in summary["projects"]))
+        _require("risk" not in summary and all("open_risks_sha256" not in p for p in summary["projects"]))
         return
     source = summary["advisories"]["source"]
     expected = inventory_result()
@@ -390,7 +390,9 @@ def _validate_observations(summary, rows):
             _require(previous["severity"] is not None and severity(previous) == previous["severity"])
 
 
-def _observations(previous, summary, read, *, compare_projects=False):
+def _observations(previous, summary, read, *, compare_projects=False, snapshots=None):
+    from scripts import risk_comparison
+
     rows, checksum = read(previous / "findings.json")
     _require(summary.get("findings_sha256", checksum) == checksum)
     _require(type(rows) is list and type(summary["findings"]) is int and len(rows) == summary["findings"])
@@ -413,6 +415,7 @@ def _observations(previous, summary, read, *, compare_projects=False):
             saved, _ = read(previous / folder / "findings.json")
             _require(json.dumps(saved, sort_keys=True) == json.dumps(values, sort_keys=True))
     _require(not grouped and type(summary["versions_checked"]) is int and total == summary["versions_checked"])
+    risk_comparison.validate(previous, summary, rows, read, snapshots=snapshots)
     return rows, checksum
 
 
@@ -454,7 +457,7 @@ def _by_project(findings):
     return result
 
 
-def _load(previous, *, read=None, include_imports=False, replay=None):
+def _load(previous, *, read=None, include_imports=False, replay=None, snapshots=None):
     """Validate all report files before contacting a data provider.
 
     A summary hash binds SBOM bytes to this run. This checks consistency, not
@@ -568,7 +571,7 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
     if "github_actions" in summary or any(p["provider"] == "github-actions" for p in summary["projects"]):
         from scripts.actions_scan import validate_run
         validate_run(summary)
-    rows, checksum = _observations(previous, summary, read)
+    rows, checksum = _observations(previous, summary, read, snapshots=snapshots)
     findings = [_finding(row, packages) for row in rows]
     projects = {p["manifest"]: p for p in summary["projects"]}
     go_paths, inventory_paths = {}, {}
@@ -817,6 +820,7 @@ def _event_policy(report, events, args):
     _require(counts.keys() <= ci_html.WATCH_LABELS.keys())
     matched = {kind: counts[kind] for kind in sorted(counts) if "any" in selected or kind in selected}
     blocked = args.require_complete and (report["coverage"] != "complete_for_inputs" or bool(report["unconfirmed"])
+                                        or bool(report.get("inventory_precedes_update"))
                                         or report.get("risk", {}).get("coverage") == "partial")
     report["event_policy"] = {"fail_on_event": selected, "require_complete": args.require_complete,
                               "matched": matched, "coverage_blocked": blocked}
@@ -843,6 +847,9 @@ def _markdown(report, watch):
              "|---|---|---|---|---|",
              f'| {len(report["projects"])} | {report["versions_checked"]:d} | {report["findings"]:d} | '
              f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
+    if verified := watch.get("previous_risk_sha256"):
+        names = " and ".join(key.upper() for key in ("kev", "epss") if key in verified)
+        lines += [f"Previous {names} evidence reproduced from the original snapshots.", ""]
     if previous := watch.get("previous_advisories"):
         kind = "local PURL" if previous.get("source") == "purl" else "OSV"
         lines += [f"Previous {kind} snapshot replayed · Versions checked {previous['versions_checked']} · "
@@ -874,8 +881,18 @@ def _run(args, output):
             stage = "previous_advisories"
             watch["previous_advisories"] = advisory_replay.verify(args.previous_advisories.absolute(), summary, rows, boms)
 
+        snapshots = None
+        if args.previous_kev or args.previous_epss:
+            from scripts.risk_replay import Snapshots
+            stage = "previous_risk"
+            snapshots = Snapshots(args.previous_kev, args.previous_epss, outside=(args.previous.absolute(), output))
+        stage = "previous_report"
         before, boms, pending, digest, reported, mitigations = _load(
-            args.previous.absolute(), include_imports=True, replay=replay if args.previous_advisories else None)
+            args.previous.absolute(), include_imports=True, replay=replay if args.previous_advisories else None,
+            snapshots=snapshots)
+        if snapshots is not None:
+            stage = "previous_risk"
+            snapshots.confirm()
         watch["previous_summary_sha256"] = digest
         stage = "mitigations"
         policy = None
@@ -927,6 +944,10 @@ def _run(args, output):
             watch["event_policy"] = report["event_policy"]
         watch.update(status=report["status"], coverage=report["coverage"], events=events,
                      release_checks=checks, unconfirmed=len(report["unconfirmed"]), exit_code=report["exit_code"])
+        if snapshots is not None:
+            stage = "previous_risk"
+            snapshots.confirm()
+            watch["previous_risk_sha256"] = snapshots.digests
         stage = "export"
         write_json(output / "diff.json", diff)
         write_json(output / "findings.json", after["findings"])
@@ -955,6 +976,10 @@ def main(argv=None):
     source.add_argument("--advisories", type=Path, help="Local OSV JSON snapshot")
     source.add_argument("--purl-advisories", type=Path, action="append",
                         help="External exact advisory catalog for an approved package URL inventory")
+    parser.add_argument("--previous-kev", type=Path, action="append",
+                        help="Verify the saved KEV evidence against the original local catalog")
+    parser.add_argument("--previous-epss", type=Path, action="append",
+                        help="Verify the saved EPSS evidence against the original local CSV or CSV.gz")
     parser.add_argument("--previous-advisories", type=Path, action="append",
                         help="Replay the original OSV or local PURL snapshot before consulting the new source")
     pypi = parser.add_mutually_exclusive_group()
@@ -971,11 +996,16 @@ def main(argv=None):
     parser.add_argument("--fail-on-event", action="append", default=[], choices=(*ci_html.WATCH_LABELS, "any"),
                         help="Exit 1 for matching changes in this recheck. Repeat to select more kinds.")
     parser.add_argument("--require-complete", action="store_true",
-                        help="Exit 3 for gaps in inventory, lookups or risk data, or for unconfirmed findings")
+                        help="Exit 3 for stale inventory, gaps in coverage or unconfirmed findings")
     risk.add_arguments(parser, policy=False)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)
     args.source = args.source or "vdb"
+    for key in ("previous_kev", "previous_epss"):
+        if values := getattr(args, key):
+            if len(values) != 1:
+                parser.error("Supply --" + key.replace("_", "-") + " only once")
+            setattr(args, key, values[0])
     if args.purl_advisories:
         if not args.offline or len(args.purl_advisories) != 1:
             parser.error("Use --purl-advisories once with --offline")

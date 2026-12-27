@@ -38,7 +38,8 @@ def test_service_statuses_do_not_hide_current_groups(tmp_path):
     assert read(tmp_path / "clean/fleet.json")["status"] == "scanned"
 
 
-def test_repeated_watch_preserves_pre_change_inventory_warning(tmp_path):
+@pytest.mark.parametrize("strict", [False, True])
+def test_repeated_watch_preserves_pre_change_inventory_warning(tmp_path, strict):
     reports = tmp_path / "runs"
     reports.mkdir()
     record = _record()
@@ -47,11 +48,16 @@ def test_repeated_watch_preserves_pre_change_inventory_warning(tmp_path):
     releases = write(tmp_path / "updates.json", [
         {"name": "demo", "version": "1.1.0", "dist": _dist("demo", "1.1.0")}])
     previous = _ci(reports / "initial", [record], flags=["--npm-releases", str(releases), "--apply"])
+    flags = ["--require-complete"] if strict else []
     for name in ("first", "second"):
         run = reports / name
-        assert watch.main([str(previous), "--offline", "--advisories", str(db), "-o", str(run)]) == 0
+        code = watch.main([str(previous), "--offline", "--advisories", str(db), "-o", str(run), *flags])
+        assert code == (3 if strict else 0)
         summary = read(run / "summary.json")
         assert summary["inventory_precedes_update"] and not summary["applied"]
+        assert summary["coverage"] == "complete_for_inputs" and not summary["unconfirmed"]
+        if strict:
+            assert summary["event_policy"]["coverage_blocked"]
         for file in ("index.html", "summary.md"):
             assert "predates an applied change" in (run / file).read_text(encoding="utf-8")
         previous = run

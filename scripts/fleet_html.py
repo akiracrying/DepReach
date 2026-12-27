@@ -208,6 +208,9 @@ def _service(service):
     if source:
         info = (f'<small>{source} · Exit {_text(service["exit_code"])} · {_count(service["projects"], "project")}'
                 f'</small><small>{_text(service["findings"])} current · {_text(service["unconfirmed"])} unconfirmed</small>')
+        if verified := service.get("verified_risk_sha256"):
+            names = " and ".join(key.upper() for key in ("kev", "epss") if key in verified)
+            info += f'<small>Reproduced {names} evidence from the original snapshots.</small>'
         if source == "CI":
             info += (f'<small>Tests · {_words(service.get("verification", "not_run"))} · '
                      f'Draft · {_words(service.get("draft", "not_run"))}</small>')

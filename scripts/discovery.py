@@ -168,7 +168,7 @@ class DependencyPaths:
                     for child in children:
                         if child != parent and child in self.components:
                             self.parents[child].add(parent)
-            if provider == "hex" or not edges.get(self.root):
+            if not edges.get(self.root):
                 return
         pending = deque([self.root])
         while pending:
@@ -191,6 +191,9 @@ class DependencyPaths:
         if self.provider == "vcpkg" and ref in self.components:
             from scripts.vcpkg_build import details
             result["vcpkg"] = details(self.components[ref])
+        if self.provider == "hex" and ref in self.components and "properties" in self.components[ref]:
+            outer, = self.components[ref]["properties"]
+            result["outer_sha256"] = outer["value"]
         if self.provider == "rebar" and ref in self.components:
             props = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
             result.update(rebar_level=int(props["depreach:rebar_level"]),

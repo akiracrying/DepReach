@@ -55,9 +55,9 @@ CASES = {
                   "A conflicting triplet in the approval blocks lookup before matching."),
     },
     "hex": {
-        "positive": ("tests/test_ci_hex.py::test_mix_lock_aliases_keep_public_edges_without_manufacturing_roots",
-                     "recorded", "matched", "unknown", "unsupported",
-                     "A Mix alias resolves to a public Hex package with a recorded parent and no root path."),
+        "positive": ("tests/test_ci_mix_build.py::test_mix_production_selection_follows_the_approved_application_alias",
+                     "recorded", "matched", "transitive", "unsupported",
+                     "An approved Mix production dependency leads to a public Hex package via its application alias."),
         "guard": (_CHECK + "private_hex_package_is_not_the_public_release",
                   "withheld", "withheld", "not_checked", "not_checked",
                   "A private Hex package shares a public name and version but has no public identity."),

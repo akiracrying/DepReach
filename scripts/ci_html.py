@@ -400,6 +400,12 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                                  f'{len(calls["units"])} selected files · {_text(calls["visited"])} functions visited</p>')
             else:
                 parts.append('<p>Direct dependencies are unknown. Use <code>--renv-build</code> to approve roots.</p>')
+        if build := project.get("mix_build"):
+            parts.append(f'<p>Mix production · {_text(build["selected"])} of {_text(build["pins"])} pins approved · '
+                         f'{_text(build["roots"])} direct · {_text(build["edges"])} required package links</p>')
+        elif project.get("provider") == "hex":
+            parts.append('<p>Direct dependencies are unknown. Supply <code>--mix-build</code> to approve '
+                         'production roots and package links.</p>')
         if counts := project.get("rebar_counts"):
             parts.append(f'<p>Rebar3 · {counts["pins"]} pins · {counts["packages"]} package entries · '
                          f'{counts["other"]} other sources · {counts["direct"]} level-zero pins</p>')
@@ -936,6 +942,9 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 if omitted := sum(step["omitted_cabal_edges"] for step in steps):
                     context += (f'{_text(omitted)} additional component links omitted along this path. '
                                 'See the project SBOM for all recorded links.<br>')
+        if "outer_sha256" in path and "rebar_level" not in path:
+            context = (f'<strong>Mix production</strong><br>'
+                       f'Outer SHA-256 <code>{_text(path["outer_sha256"])}</code><br>')
         if "rebar_level" in path:
             level = path["rebar_level"]
             label = "Direct" if level == 0 else "Transitive"

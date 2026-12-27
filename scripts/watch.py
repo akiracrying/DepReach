@@ -26,7 +26,7 @@ from scripts.scan_summary import atomic_output, write_json
 from scripts.watch_events import compare_project, previous_mitigations, severity, validate_observation
 
 
-_SCOPED_OSV = {"vcpkg", *SNAPSHOTS}
+_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS}
 _INVENTORY_ONLY = {"rebar", *_SCOPED_OSV}
 _SAVED_PATHS = {"hex", "conan", *_INVENTORY_ONLY}
 _SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS} | {"mix_build"}
@@ -34,7 +34,7 @@ _SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS} | {"mix_build"}
 
 def _saved_records(project):
     # A Mix approval adds evidence that is absent from an ordinary lock scan.
-    return project["provider"] in SNAPSHOTS or "mix_build" in project
+    return project["provider"] in SNAPSHOTS or project["provider"] == "github-actions" or "mix_build" in project
 
 
 def _require(condition):
@@ -153,6 +153,11 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _require(type(bom["version"]) is int and bom["version"] == 1
                  and root == {"type": "application", "bom-ref": _ROOT, "name": "project"})
     bun = project["provider"] == "bun"
+    actions = project["provider"] == "github-actions"
+    _require(actions == ("actions_inventory" in project))
+    if actions:
+        from scripts.actions_inventory import validate_saved
+        validate_saved(project, bom)
     conan = project["provider"] == "conan"
     vcpkg = project["provider"] == "vcpkg"
     _require(vcpkg == (project.get("manifest", "").rsplit("/", 1)[-1] == "vcpkg.json")
@@ -239,6 +244,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         ref = _text(component["bom-ref"])
         _require(ref not in refs and component["type"] == "library")
         _require(bun == ref.startswith("depreach:bun:"))
+        _require(actions == ref.startswith("depreach:github-actions:"))
         for adapter in SNAPSHOTS:
             _require((project["provider"] == adapter) == ref.startswith(f"depreach:{adapter}:"))
         refs.add(ref)
@@ -249,7 +255,9 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
             continue
         _text(component["name"])
         _text(component["version"])
-        if conan:
+        if actions:
+            pkg = PackageURL.from_string(component["purl"])
+        elif conan:
             pkg = conan_build.package(component)
         elif vcpkg:
             pkg = vcpkg_build.package(component)
@@ -285,7 +293,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
-        if conan or gradle or rebar or approved_mix or vcpkg or (snapshot and "properties" in component):
+        if actions or conan or gradle or rebar or approved_mix or vcpkg or (snapshot and "properties" in component):
             kept["properties"] = component["properties"]
         if pub_calls or swift_calls:
             prop, = component["properties"]
@@ -362,7 +370,9 @@ def _validate_observations(summary, rows):
         return
     advisory = summary["advisories"]
     source = advisory["source"]
-    if "mode" in advisory:
+    if "github_actions" in summary and advisory.get("mode") == "disabled":
+        _require(not rows and not summary["versions_checked"])
+    elif "mode" in advisory:
         _require(advisory["mode"] in (("snapshot", "network") if source == "osv" else ("local",)))
     expected = inventory_result()
     versions = set()
@@ -517,6 +527,9 @@ def _load(previous, *, read=None, include_imports=False):
                 if action["status"] == "proposed" or stopped:
                     _require(action["purl"] in packages[path])
                     reported.add(_release_id(path, action["purl"], _text(action["target_purl"])))
+    if "github_actions" in summary or any(p["provider"] == "github-actions" for p in summary["projects"]):
+        from scripts.actions_scan import validate_run
+        validate_run(summary)
     _require(summary["versions_checked"] == sum(project["versions_checked"] for project in summary["projects"]))
     rows, checksum = read(previous / "findings.json")
     _require(summary.get("findings_sha256", checksum) == checksum)
@@ -537,9 +550,14 @@ def _load(previous, *, read=None, include_imports=False):
         name = item["manifest"]
         project = projects[name]
         mix_osv = "mix_build" in project and summary["advisories"]["source"] == "osv"
+        actions = project["provider"] == "github-actions"
+        if actions:
+            _require("installation_paths" not in row and not any(k.endswith("_evidence") for k in row)
+                     and row["reachability"] == inventory_result())
         if project["provider"] in _SCOPED_OSV or "mix_build" in project:
             pkg = PackageURL.from_string(item["purl"])
-            _require(row["package"] == pkg.name and row["installed_version"] == pkg.version)
+            package = f"{pkg.namespace}/{pkg.name}" if project["provider"] == "github-actions" else pkg.name
+            _require(row["package"] == package and row["installed_version"] == pkg.version)
         if project["provider"] in _SCOPED_OSV or mix_osv:
             records = row["source_records"]
             _require(row["source"] == summary["advisories"]["source"] == "osv"
@@ -554,7 +572,9 @@ def _load(previous, *, read=None, include_imports=False):
                     _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
                              and _text(record["id"]) in labels)
                     applies, gaps, hints = _match([record], pkg)
-                    if mix_osv and summary["advisories"].get("mode") == "network":
+                    if actions:
+                        _require(gaps <= set(project["lookup_issues"]))
+                    if (mix_osv or actions) and summary["advisories"].get("mode") == "network":
                         # The server queried this version. Retain the finding, including
                         # gaps when the local range comparison cannot confirm it.
                         _require("sha256" not in summary["advisories"] and record["matched"]
@@ -685,6 +705,8 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
                                        *ci_diff._CONTEXT)}
     if "project_directory" in old:
         report["project_directory"] = old["project_directory"]
+    if "github_actions" in old:
+        report["github_actions"] = old["github_actions"]
     report.update(projects=[], errors=[], applied=[], advisories=provider.info, inventory_reused=True)
     if old.get("applied") or old.get("inventory_precedes_update"):
         report["inventory_precedes_update"] = True
@@ -727,7 +749,7 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
                                            "status", "completeness", "inventory_reasons", "instances", "packages")}
         if "composer_graph" in project:
             summary["composer_graph"] = project["composer_graph"]
-        for field in ("conan_build", "rebar_build", "rebar_counts", "vcpkg_build",
+        for field in ("conan_build", "rebar_build", "rebar_counts", "vcpkg_build", "actions_inventory",
                       *SNAPSHOT_FIELDS, *sorted(_SNAPSHOT_BUILDS)):
             if field in project:
                 summary[field] = project[field]

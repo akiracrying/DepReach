@@ -327,6 +327,32 @@ def _proposal(evidence, eligible):
     return "".join(parts) + '</div>'
 
 
+def _actions_inventory(data):
+    counts = data["counts"]
+    refs = data["references"]
+    parts = [f'<p>GitHub Actions · {len(refs)} declarations · {_text(counts["approved"])} approved · '
+             f'{_text(counts["unapproved"])} unapproved commits · {_text(counts["mutable"])} mutable references. '
+             'Job execution and remote dependencies were not checked.</p>']
+    if not data["approval_sha256"]:
+        parts.append('<p>Supply <code>--actions-releases</code> and OSV data to check public releases.</p>')
+    if refs:
+        parts.append('<details><summary>Inspect action references</summary><ol>')
+        for item in refs[:50]:
+            repository = item["repository"] or ""
+            if item["subpath"]:
+                repository += "/" + item["subpath"]
+            if item["commit"]:
+                repository += "@" + item["commit"]
+            state = "approved" if item["version"] else "unapproved" if item["state"] == "pinned" else item["state"]
+            version = f' · Release {_text(item["version"])}' if item["version"] else ""
+            parts.append(f'<li>Line {_text(item["line"])} · {_text(item["kind"])} · {_tag(state)}{version}'
+                         f' <code>{_text(repository, 500)}</code></li>')
+        parts.append('</ol></details>')
+        if len(refs) > 50:
+            parts.append(f'<p>See summary.json for {len(refs) - 50} additional declarations.</p>')
+    return "".join(parts)
+
+
 def _project(output, project, applied, risks, proposals, *, recheck=False):
     name = project["manifest"]
     reasons = project.get("inventory_reasons", []) + project.get("lookup_issues", [])
@@ -359,6 +385,8 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if actions := project.get("actions_inventory"):
+            parts.append(_actions_inventory(actions))
         if counts := project.get("opam_counts"):
             parts.append(f'<p>OCaml · opam · {_text(counts["approved"])} of {_text(counts["installed"])} installed '
                          f'entries approved · {_text(counts["pinned"])} pins excluded · '
@@ -961,6 +989,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 if omitted := sum(step["omitted_cabal_edges"] for step in steps):
                     context += (f'{_text(omitted)} additional component links omitted along this path. '
                                 'See the project SBOM for all recorded links.<br>')
+        if action := path.get("github_action"):
+            context = (f'<strong>GitHub Actions · {_text(action["kind"])} · Line {_text(action["line"])}</strong><br>'
+                       f'Approved commit <code>{_text(action["commit"])}</code><br>')
+            if action["subpath"]:
+                context += f'Path <code>{_text(action["subpath"], 256)}</code><br>'
         if "outer_sha256" in path and "rebar_level" not in path:
             context = (f'<strong>Mix production</strong><br>'
                        f'Outer SHA-256 <code>{_text(path["outer_sha256"])}</code><br>')
@@ -1378,6 +1411,9 @@ def write_report(output, summary, rows, *, watch=None, supply=None, diff=None):
                for gap in summary["skipped"])
     errors = (f'<div class="row">{_tag("error")} {_text(error["stage"])} · {_text(error["kind"])}</div>'
               for error in summary["errors"])
+    for error in summary["errors"]:
+        if error.get("kind") == "RepositoryEntryLimit" and type(error.get("limit")) is int:
+            parts.append(f'<p>Repository walk exceeded {error["limit"]:,} entries. Scan a clean checkout.</p>')
     _section(parts, chain(errors, projects, skipped), 1_000_000 if recheck else 1_500_000, "summary.json")
     if not summary["projects"] and not summary["skipped"]:
         parts.append("<p>No supported dependency inputs were scanned.</p>")

@@ -19,7 +19,8 @@ except ImportError:  # Python 3.10
     import tomli as tomllib
 
 
-SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json"}
+SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
+             "opam": "opam-switch.export"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
 
 
@@ -34,6 +35,9 @@ def snapshot_module(provider):
     if provider == "cabal":
         from scripts import cabal_build
         return cabal_build
+    if provider == "opam":
+        from scripts import opam_build
+        return opam_build
     raise ValueError("Unsupported snapshot adapter")
 
 
@@ -506,7 +510,7 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
-    if package.type in ("conan", "vcpkg", "julia", "hackage"):
+    if package.type in ("conan", "vcpkg", "julia", "hackage", "opam"):
         # A third-party SBOM cannot establish the public registry or rule out overlays.
         return None
     if package.type == "cran":

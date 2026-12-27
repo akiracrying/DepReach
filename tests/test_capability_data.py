@@ -37,6 +37,8 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert exc.value.code == 0
     flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     assert _ROWS["php"]["repair"]
+    assert _ROWS["ruby"]["repair"]
+    assert {"--gem-ruby", "--gem-releases", "--gem-archives"} <= flags
     assert {"--github-actions", "--actions-releases"} <= flags
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {

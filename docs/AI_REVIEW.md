@@ -156,6 +156,69 @@ They cannot estimate model quality. Separate end-to-end tests build reports
 from authored fixtures and check the exact outgoing fields and original CI
 result. A pilot needs independent labels and real reviewer outcomes.
 
+## Compare repair proposals
+
+Start with trusted [CI proposal directories](AUTOFIX.md#verified-proposals)
+created by this build. You can compare exact Python pins, npm lockfiles,
+Cargo and Composer proposals together. Store both outputs outside all
+the input directories. No checkout or API key is needed for a preview.
+
+```bash
+depreach rank reports/api --repairs --compare-run reports/web \
+  --dry-run --limit 12 -o reports/repairs.json --html reports/repairs.html
+```
+
+Each row covers **all** proposed edits in one project. Use the one-based
+`run_index` in command-line order, then `project_index` in that run's
+`summary.json` to inspect the proposal. Two copies of the same version
+can require two edits while accounting for one finding. `transitive`
+marks a changed instance outside the direct roots of a recorded graph.
+An unset flag for flat pins does not establish a direct dependency.
+
+The local order puts proposals with passing tests before and after the
+change first, followed by untested proposals, then failed or blocked
+checks. Within each group it favors more high or critical findings
+removed, more findings removed overall, fewer remaining findings,
+fewer version changes and fewer affected installations. Ties follow
+input order. Counts saturate at 100. A joint check covers the combined
+changes in that run. Reproduce any failure in isolation before assigning
+it to one project. `scan_exit_codes` preserves every original exit code.
+
+DepReach checks the saved proposal, plan, installation graph, original
+and proposed inventories, rescan, and available before and after test
+receipts. `repair_evidence` binds the proposal artifacts to the final
+summary. Keep reports protected by your CI system. Checksums cannot
+authenticate their source or reproduce the original registry selection.
+The ranking step runs no project code and performs no fresh advisory lookup.
+
+Use up to 16 runs and display 1 to 32 proposals. All proposals must
+validate before the display limit takes effect. Each input file is
+limited to 16 MiB, each run to 64 MiB and the batch to 128 MiB.
+Projects without a proposal are counted separately. Inconsistent or
+duplicate runs, older proposals without receipts, unsupported updates,
+applied changes, deliveries, watch refreshes, comparisons and scans with
+supplemental risk feeds require separate review. Invalid input returns
+exit code 4. Use a fresh standard proposal scan in those cases.
+
+Inspect the JSON `body` before enabling `--live --model MODEL` with
+your chosen provider. Only disposable identifiers, the ecosystem,
+capped counts, transitive and joint flags and test states describe
+the candidates to the provider. Package identities, paths, test logs,
+local hashes and scan exits stay local. The model may suggest a complete
+order and one next check or abstain. A timeout, an invalid reply or a
+request to apply an update leaves the original order in place. A live
+comparison skips batches with fewer than two candidates. Review the
+original evidence even if the order changes. No advice can enable
+`--apply` or change a scan result.
+
+The offline test `tests/test_repair_rank.py` compares a fixed reverse
+order with the baseline for six pairs of authored reports. The baseline
+selects the requested tested change, smaller outstanding count and higher
+severity reduction. The reversed order selects the requested remaining
+finding, regression and duplicate installation. The assignments are
+evaluation labels kept outside the request. This verifies that a valid
+reply can miss a review objective. It measures no provider's accuracy.
+
 ## Explain an update from a CI run
 
 The development CLI has a separate command for update candidates. Preview

@@ -27,12 +27,13 @@ _PROFILES = {
     "erlang": ("rebar", "rebar.lock", "hex", "erlang_beam_static_v1"),
     "elixir": ("hex", "mix.lock", "hex", "elixir_beam_static_v1"),
     "julia": ("julia", "Manifest.toml", "julia", "julia_module_static_v1"),
+    "cpp": ("conan", "conan.lock", "conan", "cpp_clang_elf_static_v1"),
     "r": ("renv", "renv.lock", "cran", "r_namespace_static_v1"),
 }
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
 _BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
 _MOBILE = {"dart", "swift"}
-_SELECTIONS = _MOBILE | {"erlang", "elixir", "r", "julia"}
+_SELECTIONS = _MOBILE | {"erlang", "elixir", "r", "julia", "cpp"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -75,7 +76,10 @@ def _policy(language, summary, project, rows):
 
 def _row(language, stats, row, paths, package_type, gradle):
     pkg = PackageURL.from_string(row["purl"])
-    if language == "r" and pkg.type == "generic":
+    if language == "cpp" and package_type == "vcpkg":
+        from scripts.vcpkg_osv import coordinate
+        _check(coordinate(pkg, row["purl"]))
+    elif language == "r" and pkg.type == "generic":
         from scripts.bioconductor import public_purl
         _check(public_purl(pkg, row["purl"]))
     else:
@@ -120,7 +124,7 @@ def _row(language, stats, row, paths, package_type, gradle):
         # The approved build can resolve a transitive path absent from the lock.
         # Its edges, membership and witness ownership are checked by the adapter.
         connected = set(refs)
-    elif language in ("elixir", "julia"):
+    elif language in ("elixir", "julia", "cpp"):
         # The approved selection binds every reviewed instance to the rooted graph.
         # A dependency path beyond the display limit can still have a short call witness.
         connected = set(refs) & paths.previous.keys()
@@ -194,10 +198,13 @@ def validate(summary, rows, boms):
     language = fields.pop().removesuffix("_calls")
     project, = summary["projects"]
     profile = _GRADLE if language == "jvm" and project["provider"] == "gradle" else _PROFILES[language]
+    if language == "cpp" and project["provider"] == "vcpkg":
+        profile = ("vcpkg", "vcpkg.json", "vcpkg", "cpp_clang_elf_static_v1")
     provider, manifest, package_type, scope = profile
     # These receipts bind the selected graph at project level.
     # Each finding carries the corresponding paths, without a second build object.
-    receipts = {"rebar": "rebar_build", "hex": "mix_build", "renv": "renv_build", "julia": "julia_build"}
+    receipts = {"rebar": "rebar_build", "hex": "mix_build", "renv": "renv_build", "julia": "julia_build",
+                "conan": "conan_build", "vcpkg": "vcpkg_build"}
     build = receipts.get(provider, _BUILD_INPUTS.get(provider))
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
@@ -241,6 +248,8 @@ def validate(summary, rows, boms):
             from scripts.shadow_erlang import validate as validate_selection
         elif language == "julia":
             from scripts.shadow_julia import validate as validate_selection
+        elif language == "cpp":
+            from scripts.shadow_cpp import validate as validate_selection
         elif language == "r":
             from scripts.shadow_r import validate as validate_selection
         else:

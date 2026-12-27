@@ -103,8 +103,9 @@ and ELF relocations for Linux x86-64 host objects.
 proposals from Python, npm, Cargo, Composer and Bundler with recorded test outcomes.
 [Bundler patches](AUTOFIX.md#bundler-patch-updates) require approved gem
 archives, two native resolutions and project checks before application.
-The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
-checks advisory provenance across stored reports. For each language compare a real
+[Haskell IO calls](CABAL_BUILD.md#review-haskell-io-calls) use GHC Core
+bindings with exact Cabal executable and library units.
+For each language compare a real
 toolchain on authored projects with an offline regression set. Record
 the exact input family, missing edges, unsupported calls and test
 platforms. A package version alone cannot establish call coverage.
@@ -116,7 +117,7 @@ risks remain and which tests actually ran.
 ### Further language coverage
 
 The [language queue](BACKLOG.md#compiler-evidence-and-package-coverage)
-prioritizes reproducible call checks for Haskell and OCaml, then package
+prioritizes reproducible call checks for OCaml, then package
 selection for Deno, Objective-C and Swift projects using CocoaPods,
 Perl and Lua. Preserve ecosystem-specific versions, build selections and
 origin. When a public advisory service does not identify a package

@@ -13,6 +13,7 @@ _OPAM = "tests/test_ci_opam_build.py::test_selected_switch_and_rechecks"
 _DENO = "tests/test_ci_deno_build.py::test_selected_deno_instances_and_rechecks"
 _PURL = "tests/test_ci_purl_build.py::test_approved_packages_and_catalog"
 _PODS = "tests/test_ci_cocoapods_build.py::test_public_subspec_paths"
+_CARTON = "tests/test_ci_carton_build.py::test_approved_distribution_paths"
 
 
 CASES = {
@@ -90,6 +91,12 @@ CASES = {
                      "Cabal keeps the application library path distinct from the build tool unit."),
         "guard": (_CABAL + "[patched]", "recorded", "matched", "unknown", "unsupported",
                   "The Cabal gateway selects a newer unit and leaves the older application unit unconnected."),
+    },
+    "carton": {
+        "positive": (_CARTON + "[transitive]", "recorded", "matched", "transitive", "unsupported",
+                     "A provided Perl module satisfies a requirement while its CPAN distribution matches the catalog."),
+        "guard": (_CARTON + "[private]", "withheld", "withheld", "not_checked", "not_checked",
+                  "A private distribution with the same version and module cannot inherit a public CPAN identity."),
     },
     "cocoapods": {
         "positive": (_PODS + "[transitive]", "recorded", "matched", "transitive", "unsupported",

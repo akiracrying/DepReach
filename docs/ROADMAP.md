@@ -105,6 +105,8 @@ proposals from Python, npm, Cargo, Composer and Bundler with recorded test outco
 archives, two native resolutions and project checks before application.
 [Haskell IO calls](CABAL_BUILD.md#review-haskell-io-calls) use GHC Core
 bindings with exact Cabal executable and library units.
+[OCaml calls](OPAM_BUILD.md#review-typed-ocaml-calls) follow typed applications
+across explicit opam edges with compiler interface checks.
 For each language compare a real
 toolchain on authored projects with an offline regression set. Record
 the exact input family, missing edges, unsupported calls and test
@@ -117,8 +119,8 @@ risks remain and which tests actually ran.
 ### Further language coverage
 
 The [language queue](BACKLOG.md#compiler-evidence-and-package-coverage)
-prioritizes reproducible call checks for OCaml, then package
-selection for Deno, Objective-C and Swift projects using CocoaPods,
+prioritizes reproducible package selection for Deno,
+Objective-C and Swift projects using CocoaPods,
 Perl and Lua. Preserve ecosystem-specific versions, build selections and
 origin. When a public advisory service does not identify a package
 unambiguously, disclose the gap and support separately approved, exact

@@ -25,7 +25,8 @@ _MAX_FILE = 32 * 1024 * 1024
 _MAX_BYTES = 256 * 1024 * 1024
 _MAX_PROJECTS = 5_000
 _MAX_OCCURRENCES = 20_000
-_ARTIFACT = re.compile(r"(?:summary|findings)\.json|project-[0-9]{4}/(?:open-risks|sbom|proposal|findings)\.json")
+_ARTIFACT = re.compile(r"(?:base/)?(?:summary|findings)\.json|"
+                       r"project-[0-9]{4}/(?:open-risks|sbom|proposal|findings)\.json")
 _EXIT = {"scanned": 0, "observed": 0, "policy_failed": 1, "incomplete": 3}
 
 
@@ -100,6 +101,11 @@ class _Reader:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
                           parse_float=_number, parse_int=_integer, parse_constant=_number)
         _bounds(data)
+        if key == "base/summary.json":
+            # Charge both inventories before loading or comparing baseline findings.
+            head, _ = self.cache["summary.json"]
+            _preflight(data, Budget(projects=self.budget.projects + len(head["projects"]),
+                                    occurrences=self.budget.occurrences + head["findings"]))
         if path.name in ("findings.json", "open-risks.json"):
             _require(isinstance(data, list) and len(data) <= _MAX_OCCURRENCES)
         result = data, hashlib.sha256(raw).hexdigest()
@@ -238,7 +244,8 @@ def _occurrences(name, report, pending, read):
     return sorted(rows, key=lambda row: (row["manifest"], row["purl"], row["advisory"]))
 
 
-def load_service(folder: Path, name: str, budget: Budget, *, capture=None) -> tuple[dict, list[dict]]:
+def load_service(folder: Path, name: str, budget: Budget, *, capture=None, snapshots=None,
+                 cohorts=None) -> tuple[dict, list[dict]]:
     """Validate a whole service or return no evidence for it."""
     try:
         folder = Path(folder).absolute()
@@ -247,7 +254,12 @@ def load_service(folder: Path, name: str, budget: Budget, *, capture=None) -> tu
         read = _Reader(folder, budget, capture=capture is not None)
         summary, digest = read(folder / "summary.json")
         _preflight(summary, budget)
-        report, _, pending, _, _, _ = watch._load(folder, read=read)
+        report, _, pending, _, _, _ = watch._load(folder, read=read, snapshots=snapshots)
+        # A replayed comparison uses the same service budget as the current inventory.
+        base_projects = base_rows = 0
+        if "base/summary.json" in read.cache:
+            base, _ = read.cache["base/summary.json"]
+            base_projects, base_rows = len(base["projects"]), base["findings"]
         rows = _occurrences(name, report, pending, read)
         reasons = _reasons(summary)
         service = {"name": name, "status": "partial" if reasons else "complete",
@@ -257,11 +269,18 @@ def load_service(folder: Path, name: str, budget: Budget, *, capture=None) -> tu
                    "verification": summary.get("verification", "not_run"),
                    "draft": summary.get("delivery", {}).get("status", "not_run"),
                    "applied": bool(summary["applied"]), "summary_sha256": digest, "reasons": reasons}
+        if snapshots is not None:
+            service["verified_risk_sha256"] = snapshots.digests
         read.confirm()
+        if cohorts is not None and "risk" in summary:
+            evidence = [row["risk"] for key in ("findings.json", "base/findings.json")
+                        if key in read.cache for row in read.cache[key][0]]
+            for source in summary["risk"]["sources"].values():
+                cohorts[source["sha256"]].append((name, source, summary["risk"]["max_age_days"], evidence))
         if capture is not None:
             capture.update(read.captured)
-        budget.projects += service["projects"]
-        budget.occurrences += len(rows)
+        budget.projects += service["projects"] + base_projects
+        budget.occurrences += len(rows) + base_rows
         return service, rows
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, RuntimeError, OverflowError):
         raise ValueError("Invalid service report") from None

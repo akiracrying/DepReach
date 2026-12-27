@@ -14,7 +14,7 @@ from urllib.parse import quote
 from scripts import risk
 from scripts.ci_data import Advisories, CandidateSearch, Releases, NpmReleases, _document
 from scripts.ci_diff import compare_runs, fingerprint, npm_gap_ids
-from scripts.ci_html import jvm_clojure_notes, jvm_method_summary, write_report
+from scripts.ci_html import jvm_method_summary, jvm_review_notes, write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, MAX_FILES, RepositoryEntryLimit, check_path, discover, load_inventory
 from scripts.osv import LEVELS
@@ -529,7 +529,7 @@ def _markdown(report):
                     if "default_argument_helper" in evidence["method_flag_counts"]:
                         lines += ["", "Calls inside default argument helpers can depend on unevaluated argument masks."]
                 if field == "jvm_calls":
-                    for note in jvm_clojure_notes(evidence):
+                    for note in jvm_review_notes(evidence):
                         lines += ["", note]
     if report.get("project_directory"):
         lines += ["", f"This report covers only `{report['project_directory']}`. Other services were not tested."]

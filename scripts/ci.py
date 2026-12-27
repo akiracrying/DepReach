@@ -207,7 +207,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         args.inventory_capture.inputs.confirm()
         if args.build_review:
             args.build_review.confirm()
-        summary[inventory["provider"] + "_build"] = args.inventory_capture.build
+        key = "mix" if inventory["provider"] == "hex" else inventory["provider"]
+        summary[key + "_build"] = args.inventory_capture.build
         write_json(directory / "findings.json", rows)
     if args.selection:
         if defer_findings:
@@ -429,6 +430,9 @@ def _markdown(report):
             roots = project.get("renv_build", {}).get("roots", [])
             lines += ["", f"R · renv · {counts['public']} of {counts['packages']} records attributed to CRAN · "
                       f"{counts['edges']} required links · {len(roots)} approved roots"]
+        if build := project.get("mix_build"):
+            lines += ["", f"Mix production · {build['selected']} of {build['pins']} pins approved · "
+                      f"{build['roots']} direct · {build['edges']} required package links"]
         if counts := project.get("rebar_counts"):
             selected = project.get("rebar_build", {}).get("selected", 0)
             lines += ["", f"Rebar3 · {counts['pins']} pins · {counts['packages']} package entries · "
@@ -637,6 +641,13 @@ def _run(args, root, output):
             if inputs != [root / SNAPSHOTS[adapter]] or report["skipped"]:
                 raise ValueError("Approval requires one root " + SNAPSHOTS[adapter])
             args.inventory_capture = snapshot_module(adapter).Selection(inputs[0], getattr(args, stage), output)
+            stage = "discovery"
+        elif args.mix_build:
+            from scripts.mix_build import Selection
+            stage = "mix_build"
+            if inputs != [root / "mix.lock"] or report["skipped"]:
+                raise ValueError("Mix approval requires one root mix.lock and its mix.exs")
+            args.inventory_capture = Selection(inputs[0], args.mix_build, output)
             stage = "discovery"
         elif args.rebar_build:
             from scripts.rebar_build import Selection
@@ -1274,6 +1285,8 @@ def main(argv=None):
                         help="Protected R 4.5 parser export of the selected sources and namespace exports")
     parser.add_argument("--r-reviewed-targets", type=Path, action="append",
                         help="Bind an R entry and reviewed CRAN functions to one approved renv snapshot")
+    parser.add_argument("--mix-build", type=Path, action="append",
+                        help="External approval of production Hex roots and edges for one mix.lock and mix.exs")
     parser.add_argument("--rebar-build", type=Path, action="append",
                         help="External approval of public Hex applications and optional edges for one rebar.lock")
     parser.add_argument("--erlang-beams", type=Path, action="append",
@@ -1422,6 +1435,8 @@ def main(argv=None):
             _build_review(parser, args, (option,))
     if args.erlang_beams or args.erlang_reviewed_targets:
         _build_review(parser, args, ("rebar_build", "erlang_beams", "erlang_reviewed_targets"))
+    elif args.mix_build:
+        _build_review(parser, args, ("mix_build",))
     elif args.rebar_build:
         _build_review(parser, args, ("rebar_build",))
     if args.gradle_graph or args.gradle_build:

@@ -29,7 +29,12 @@ from scripts.watch_events import compare_project, previous_mitigations, severity
 _SCOPED_OSV = {"vcpkg", *SNAPSHOTS}
 _INVENTORY_ONLY = {"rebar", *_SCOPED_OSV}
 _SAVED_PATHS = {"hex", "conan", *_INVENTORY_ONLY}
-_SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS}
+_SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS} | {"mix_build"}
+
+
+def _saved_records(project):
+    # A Mix approval adds evidence that is absent from an ordinary lock scan.
+    return project["provider"] in SNAPSHOTS or "mix_build" in project
 
 
 def _require(condition):
@@ -187,11 +192,19 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         from scripts import conan_build
         _require(include_dev and project["instances"] <= 10_000)
     mix = project["provider"] == "hex"
-    _require(mix == (project.get("manifest", "").rsplit("/", 1)[-1] == "mix.lock"))
+    approved_mix = "mix_build" in project
+    _require(mix == (project.get("manifest", "").rsplit("/", 1)[-1] == "mix.lock")
+             and (mix or not approved_mix))
     if mix:
         _require(root == {"type": "application", "bom-ref": _ROOT, "name": "project"}
-                 and "hex_roots_unknown" in project["inventory_reasons"]
                  and project["completeness"] != "complete" and project["instances"] <= 10_000)
+        if approved_mix:
+            from scripts import mix_build
+            _require(include_dev and "open_risks_sha256" in project)
+            mix_build.validate_saved(project, bom)
+        else:
+            _require("hex_roots_unknown" in project["inventory_reasons"]
+                     and project.get("manifest_sha256") is None)
     _require(bun == (project.get("manifest", "").rsplit("/", 1)[-1] == "bun.lock")
              and bun == ("bun_graph_sha256" in project))
     if bun:
@@ -246,7 +259,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
             pkg = _bun_package(component) if bun else _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
         if mix:
-            _require(pkg.type == "hex" and ref == f"depreach:hex:{ordinal}")
+            _require(pkg.type == "hex" and ref == f"depreach:hex:{ordinal}"
+                     and approved_mix == ("properties" in component))
         if composer:
             _require(pkg.type == "composer" and pkg.namespace and not pkg.qualifiers and not pkg.subpath
                      and ref == f"depreach:composer:{ordinal}")
@@ -271,7 +285,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
-        if conan or gradle or rebar or vcpkg or (snapshot and "properties" in component):
+        if conan or gradle or rebar or approved_mix or vcpkg or (snapshot and "properties" in component):
             kept["properties"] = component["properties"]
         if pub_calls or swift_calls:
             prop, = component["properties"]
@@ -295,7 +309,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _require(ref in refs and ref not in parents and set(children) <= refs and len(set(children)) == len(children))
         if service_lock or composer or bun or mix or conan:
             _require(_ROOT not in children and ref not in children)
-        if mix:
+        if mix and not approved_mix:
             _require(ref != _ROOT)
         if bun or mix:
             _require(children and children == sorted(children))
@@ -472,7 +486,7 @@ def _load(previous, *, read=None, include_imports=False):
                                                   include_dev=summary["include_dev"])
         if project["provider"] in _SAVED_PATHS:
             _require(summary["coverage"] == "partial")
-        if project["provider"] in _INVENTORY_ONLY:
+        if project["provider"] in _INVENTORY_ONLY or "mix_build" in project:
             _require("findings_sha256" in summary and type(summary["versions_checked"]) is int
                      and type(summary["projects_scanned"]) is int and type(summary["findings"]) is int
                      and type(project["findings"]) is int
@@ -512,7 +526,7 @@ def _load(previous, *, read=None, include_imports=False):
     projects = {p["manifest"]: p for p in summary["projects"]}
     # A rewritten top-level digest must not mask a disagreement with the
     # project's recorded advisory evidence, including severity and aliases.
-    snapshots = {path: p for path, p in projects.items() if p["provider"] in SNAPSHOTS}
+    snapshots = {path: p for path, p in projects.items() if _saved_records(p)}
     if snapshots:
         reported_rows = _by_project(rows)
         for path, project in snapshots.items():
@@ -522,27 +536,38 @@ def _load(previous, *, read=None, include_imports=False):
     for row, item in zip(rows, findings):
         name = item["manifest"]
         project = projects[name]
-        if project["provider"] in _INVENTORY_ONLY:
-            if project["provider"] in _SCOPED_OSV:
-                pkg = PackageURL.from_string(item["purl"])
-                records = row["source_records"]
-                _require(row["package"] == pkg.name and row["installed_version"] == pkg.version
-                         and row["source"] == summary["advisories"]["source"] == "osv"
-                         and type(records) is list and all(type(r["matched"]) is bool for r in records)
-                         and any(r["matched"] for r in records))
-                if project["provider"] in SNAPSHOTS:
-                    from scripts.osv import _match
-                    labels = {item["cve"], *item["aliases"]}
-                    _require(len(labels) == 1 + len(item["aliases"]))
-                    fixes = set()
-                    for record in records:
-                        _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
-                                 and _text(record["id"]) in labels)
-                        applies, _, hints = _match([record], pkg)
+        mix_osv = "mix_build" in project and summary["advisories"]["source"] == "osv"
+        if project["provider"] in _SCOPED_OSV or "mix_build" in project:
+            pkg = PackageURL.from_string(item["purl"])
+            _require(row["package"] == pkg.name and row["installed_version"] == pkg.version)
+        if project["provider"] in _SCOPED_OSV or mix_osv:
+            records = row["source_records"]
+            _require(row["source"] == summary["advisories"]["source"] == "osv"
+                     and type(records) is list and all(type(r["matched"]) is bool for r in records)
+                     and any(r["matched"] for r in records))
+            if _saved_records(project):
+                from scripts.osv import _match
+                labels = {item["cve"], *item["aliases"]}
+                _require(len(labels) == 1 + len(item["aliases"]))
+                fixes = set()
+                for record in records:
+                    _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
+                             and _text(record["id"]) in labels)
+                    applies, gaps, hints = _match([record], pkg)
+                    if mix_osv and summary["advisories"].get("mode") == "network":
+                        # The server queried this version. Retain the finding, including
+                        # gaps when the local range comparison cannot confirm it.
+                        _require("sha256" not in summary["advisories"] and record["matched"]
+                                 and gaps <= set(project["lookup_issues"]))
+                        if not applies and not gaps:
+                            # Flattened rows can hide an empty row or an unresolved Git interval.
+                            _require(set(project["lookup_issues"]) & {
+                                "osv_server_disagreement", "osv_affected_versions_missing", "osv_range_unresolved"})
+                    else:
                         _require(applies == record["matched"])
-                        if applies:
-                            fixes.update(hints)
-                    _require(sorted(fixes) == item["osv_fix_versions"])
+                    if record["matched"]:
+                        fixes.update(hints)
+                _require(sorted(fixes) == item["osv_fix_versions"])
         if project["provider"] in _SAVED_PATHS:
             if name not in inventory_paths:
                 inventory_paths[name] = DependencyPaths(boms[name], provider=project["provider"])
@@ -564,7 +589,7 @@ def _load(previous, *, read=None, include_imports=False):
     for project in summary["projects"]:
         path = project["manifest"]
         _require(len(by_project[path]) == project["findings"])
-        if project["provider"] in _INVENTORY_ONLY:
+        if project["provider"] in _INVENTORY_ONLY or "mix_build" in project:
             _require(len({item["purl"] for item in by_project[path]}) <= project["versions_checked"])
         risks, checksum = read(previous / project["artifacts"] / "open-risks.json")
         _require(project.get("open_risks_sha256", checksum) == checksum)

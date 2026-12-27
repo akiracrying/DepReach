@@ -73,7 +73,7 @@ def _snapshot(info):
 
 def _same_source(base, head, same_run):
     left, right = (side.get("advisories", {}) for side in (base, head))
-    if left.get("source") not in ("vdb", "osv") or left.get("source") != right.get("source"):
+    if left.get("source") not in ("vdb", "osv", "purl") or left.get("source") != right.get("source"):
         return False
     a, b = _snapshot(left), _snapshot(right)
     if a or b:

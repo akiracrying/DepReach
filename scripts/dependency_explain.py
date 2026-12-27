@@ -139,7 +139,8 @@ class _Hints:
     def __init__(self, source):
         self.source = source["source"]
         self.mode = source["mode"]
-        _check(self.mode in (("snapshot", "network") if self.source == "osv" else ("local",)))
+        modes = {"purl": ("snapshot",), "osv": ("snapshot", "network"), "vdb": ("local",)}
+        _check(self.mode in modes[self.source])
         self.remaining = 100_000
 
     def _record(self, record, pkg):
@@ -166,6 +167,10 @@ class _Hints:
 
     def count(self, row, pkg):
         _check(row["source"] == self.source and len(pkg.version) <= 256)
+        if self.source == "purl":
+            from scripts.purl_catalog import validate_finding
+            validate_finding(row)
+            return 0
         if self.source == "osv":
             records = row["source_records"]
             _check(type(records) is list and records and "vdb_fix_versions" not in row)
@@ -187,7 +192,12 @@ class _Hints:
 def _packet(project, row, paths, hints):
     _check(len(row["purl"]) <= 2048)
     pkg = PackageURL.from_string(row["purl"])
-    _check(row["installed_version"] == pkg.version and row["package"] == package_key(pkg)[1])
+    if row["source"] == "purl":
+        from scripts.purl_catalog import name
+        expected = name(pkg)
+    else:
+        expected = package_key(pkg)[1]
+    _check(row["installed_version"] == pkg.version and row["package"] == expected)
     reach = row["reachability"]
     _check(reach["status"] == "unsupported" and reach["is_reachable"] is None
            and reach["paths"] == [] and reach["reasons"] == ["inventory_only"])

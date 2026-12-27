@@ -13,8 +13,13 @@ from scripts.osv import LEVELS
 def validate_observation(row, *, source):
     """Check a complete, digest-bound finding before reducing it to event fields."""
     if (type(row) is not dict or not {"source", "severity", "score", "references"} <= row.keys()
-            or source not in ("osv", "vdb") or row["source"] != source):
+            or source not in ("osv", "vdb", "purl") or row["source"] != source):
         raise ValueError("Invalid saved advisory observation")
+    if source == "purl":
+        from scripts.purl_catalog import validate_finding
+        return validate_finding(row)
+    if "purl_evidence" in row:
+        raise ValueError("Invalid saved advisory evidence")
 
     level, score, refs = row["severity"], row["score"], row["references"]
     if type(refs) is not list or any(type(ref) is not str for ref in refs):

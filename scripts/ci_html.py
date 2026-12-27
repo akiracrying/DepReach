@@ -134,6 +134,7 @@ def _sources(summary, *, risk_sources=None):
                                  *(("Releases", k, item) for k, item in summary.get("releases", {}).items())]:
         name = source.get("source", key)
         label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm",
+                 "purl": "Local PURL catalog",
                  "cargo": "crates.io", "go": "Go modules", "maven": "Maven repository",
                  "nuget": "NuGet repository", "packagist": "Packagist"}.get(name, "Unknown")
         parts.append(f'<div class="source"><strong>{purpose} · {label}</strong> {_tag(source.get("mode"))}')
@@ -393,6 +394,14 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
         if actions := project.get("actions_inventory"):
             parts.append(_actions_inventory(actions))
+        if counts := project.get("purl_counts"):
+            parts.append(f'<p>Approved inventory · {_text(counts["approved"])} of {_text(counts["components"])} '
+                         f'components approved · {_text(counts["roots"])} roots · {_text(counts["edges"])} links · '
+                         f'{_text(counts["missing"])} missing links · {_text(counts["undeclared"])} '
+                         'dependency lists unavailable</p>')
+            if "purl_build" not in project:
+                parts.append('<p>Supply <code>--purl-build</code> and <code>--offline --purl-advisories</code> '
+                             'to check approved versions.</p>')
         if counts := project.get("deno_counts"):
             parts.append(f'<p>Deno · {_text(counts["approved"])} of {_text(counts["npm"])} npm instances approved · '
                          f'{_text(counts["roots"])} roots · {_text(counts["edges"])} required links · '
@@ -930,6 +939,10 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             body.append(f'<p>Advisory hint · <code>{_text(risk["candidate_version"])}</code></p>')
     else:
         body.extend(['<div class="label">Open risk in original input</div>', _decision(row, risk, proposal, applied)])
+    if source := row.get("purl_evidence"):
+        body.append('<div class="label">Local PURL catalog · exact release</div>'
+                    f'<p>Registry <code>{_text(source["registry"])}</code><br>'
+                    f'Record SHA-256 <code>{_text(source["record_sha256"])}</code></p>')
     if build := row.get("gradle_build_evidence"):
         body.append('<div class="label">Gradle runtimeClasspath</div>')
         for item in build["instances"]:
@@ -1028,6 +1041,10 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if selection := path.get("purl_selection"):
+            scope = "Approved root" if selection["root"] else "Selected instance"
+            context = (f'<strong>{scope}</strong><br>'
+                       f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
         if deno := path.get("deno"):
             scope = "Approved root" if deno["root"] else "Selected instance"
             if deno["peer"]:
@@ -1089,6 +1106,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 listing += f' and {_text(omitted)} more'
             lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml", "npm": "deno.lock"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
+            if "purl_selection" in path:
+                lock = "purl-inventory.json"
             label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
             context += f'<strong>{label}</strong><br>{listing}<br>'
         if matched:
@@ -1213,7 +1232,8 @@ def _watch_overview(parts, summary, watch):
         parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
     parts.append('</div>')
     if previous := watch.get("previous_advisories"):
-        parts.append('<p id="watch-replay">Previous OSV snapshot replayed · '
+        kind = "local PURL" if previous.get("source") == "purl" else "OSV"
+        parts.append(f'<p id="watch-replay">Previous {kind} snapshot replayed · '
                      f'Versions checked {_text(previous["versions_checked"])} · '
                      f'Findings reproduced {_text(previous["findings"])}</p>')
     if summary["coverage"] != "complete_for_inputs":

@@ -95,7 +95,7 @@ depreach rank reports/checked --dry-run --limit 12 \
 | Report | Adapter sent with each candidate | Local checks include |
 |---|---|---|
 | [Go](GO_CALLS.md) | `go` | Package imports, symbols, selected build and source hashes |
-| [Java, Kotlin or Scala](JVM_CALLS.md) | `jvm` | Maven scopes or [selected Gradle runtime copies](JVM_CALLS.md#use-a-gradle-runtime-classpath), JAR hashes, owner, full descriptor, generated methods and instruction offsets |
+| [Java, Kotlin, Scala, Clojure or Groovy](JVM_CALLS.md) | `jvm` | Maven scopes or [selected Gradle runtime copies](JVM_CALLS.md#use-a-gradle-runtime-classpath), JAR hashes, owner, full descriptor, generated methods and instruction offsets |
 | [.NET](DOTNET_CALLS.md) | `dotnet` | NuGet target, assembly identity, exact entry, method token and signature, including F# and Visual Basic |
 | [Rust](RUST_CALLS.md) | `rust` | Selected crate, lock edges, compiler features and source identity |
 | [PHP](PHP_CALLS.md) | `php` | Runtime Composer packages, class identities and source revisions |

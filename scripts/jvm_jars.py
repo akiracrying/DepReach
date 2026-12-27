@@ -14,7 +14,7 @@ _MIB = 1024 * 1024
 _MAX_JAR = 16 * _MIB
 _MAX_EXPANDED = 64 * _MIB
 _MAX_ENTRIES = 8192
-_MAX_CLASSES = 4096
+_MAX_CLASSES = 5120
 _MAX_METHODS = 100_000
 _MAX_CALLS = 400_000
 _MODULE = "META-INF/versions/9/module-info.class"
@@ -22,6 +22,7 @@ _MODULE_PATHS = {"META-INF/versions/", "META-INF/versions/9/", _MODULE}
 _MAVEN_DIR = re.compile(r"META-INF/maven/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/){0,2}")
 _END = struct.Struct("<4s4H2LH")
 _LOCAL = struct.Struct("<4s5H3L2H")
+_CENTRAL = struct.Struct("<4s24xHHH12x")
 
 
 def _check(ok):
@@ -37,6 +38,16 @@ def _directory(data):
     _check(sig == b"PK\x05\x06" and not disk and not start and count == total and not comment
            and offset + size == len(data) - _END.size and 0 < total <= _MAX_ENTRIES
            and 0 < size <= 2 * _MIB and data[-42:-38] != b"PK\x06\x07")
+    # ZipFile can return a short final name, extra field or comment when
+    # the declared lengths extend beyond the end of the central directory.
+    cursor, end = offset, offset + size
+    for _ in range(count):
+        _check(cursor + _CENTRAL.size <= end)
+        marker, name, extra, note = _CENTRAL.unpack_from(data, cursor)
+        _check(marker == b"PK\x01\x02" and name and not note)
+        cursor += _CENTRAL.size + name + extra
+        _check(cursor <= end)
+    _check(cursor == end)
     return count, offset
 
 
@@ -108,9 +119,17 @@ def _body(stream, item):
     sig, version, flags, method, _, _, crc, packed, size, n, extra = _LOCAL.unpack(stream.read(_LOCAL.size))
     _check(sig == b"PK\x03\x04" and version == item.extract_version and flags == item.flag_bits
            and method == item.compress_type and stream.read(n) == item.filename.encode())
-    _extra(stream.read(extra))
     expected = item.CRC, item.compress_size, item.file_size
     _check((crc, packed, size) == ((0, 0, 0) if flags & 8 else expected))
+    local = stream.read(extra)
+    _check(len(local) == extra)
+    # Groovy 4 repeats both ordinary sizes in a local ZIP64 field even
+    # for small entries. Never use that field as a source of sizes.
+    if local.startswith(b"\x01\x00"):
+        _check(version == 10 and not flags and method == zipfile.ZIP_DEFLATED and not item.extra
+               and local == struct.pack("<HHQQ", 1, 16, size, packed))
+    else:
+        _extra(local)
     raw = stream.read(item.compress_size)
     _check(len(raw) == item.compress_size)
     if method == zipfile.ZIP_DEFLATED:

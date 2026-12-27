@@ -158,6 +158,7 @@ One method can have several labels. Empty fields are omitted.
 | `synthetic` | The class file marks a generated method. A synthetic entry still needs the required signature. |
 | `default_argument_helper` | The method matches a helper pattern such as `forward$default`, `forward$default$1` or a synthetic constructor delegating to a shorter overload with the mask removed. |
 | `static_invoke_helper` | A public static `invokeStatic` method belongs to a class whose simple name contains `$`. See [compiled Clojure](#compiled-clojure). |
+| `groovy_generated` | The method carries a direct runtime-visible `@groovy.transform.Generated` marker. Inspect the instruction sequence to identify any delegated call. |
 
 These labels describe bytecode shapes. They cannot authenticate the compiler
 or prove which arguments a caller supplied. A static path through a Kotlin
@@ -209,6 +210,40 @@ provide an entry, a reviewed method or an intermediate call. Mixed JARs
 contribute only their bytecode. The scanner does not model source loading,
 macros, Var rebinding or the full behavior of class initializers.
 
+## Compiled Groovy
+
+Use the Maven or Gradle instructions above with approved, compiled JVM
+artifacts. Keep the actual Groovy runtime in the selection when the
+application uses it. No Groovy installation is needed for scanning.
+DepReach does not read build scripts as application entry points.
+
+For example, consider a statically compiled gateway with an optional
+integer argument and a separate string overload. In the
+[Groovy 4.0.29 example](../tests/test_jvm_groovy_native.py), a call to
+`Gateway.forward()` can produce this path.
+
+| Bytecode method | What to check |
+| --- | --- |
+| `sample/Transit.main([Ljava/lang/String;)V` | The selected public static entry calls the no-argument overload. |
+| `client/Gateway.forward()I` | A generated overload supplies the default argument. Its bytecode invokes the integer version. |
+| `client/Gateway.forward(I)I` | The selected parent calls the transitive dependency. |
+| `sample/Codec.encode(I)I` | This exact owner, name and descriptor match the reviewed advisory target. |
+
+Calling the string overload alone does not establish a path to the integer
+target. The generated marker can occur on other methods and can also be
+written by hand. It never adds an edge. A dynamic call to the same name
+can leave the result `unknown`. Look for `groovy_dynamic_dispatch` in
+`jvm_call_evidence.reasons`. DepReach recognizes selected Groovy runtime
+dispatch APIs and the supported `IndyInterface.bootstrap` signature at
+visited `invokedynamic` sites. Other dynamic sites keep the generic gap.
+An unrelated dynamic method outside the traversal adds no gap.
+
+Gradle reviews and Maven reviews with these Groovy markers or gaps record
+`witness_sha256`. [Optional ranking](AI_REVIEW.md) checks the saved
+witnesses against that digest. Protect the original report separately.
+Marker annotations and consistent hashes cannot authenticate the compiler
+or establish runtime behavior.
+
 ## Reproduce the compiler checks
 
 On Ubuntu, use an isolated development environment and a trusted JDK 17 or 21.
@@ -223,6 +258,20 @@ export DEPREACH_JVM_TOOLCHAIN="$(mktemp -d)/jvm-tools"
 python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
 python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py \
   tests/test_jvm_clojure_native.py -q -rs
+```
+
+For Groovy, start with a trusted JDK 21, a verified Gradle 9.3.1 binary
+distribution under `GRADLE_HOME` and a fresh Gradle cache. The test
+checks the compiler JAR digest, compiles only repository fixtures, compares
+`javap` output and resolves a local Gradle repository offline. Do not
+point these compiler tests at an application.
+
+```bash
+export DEPREACH_JAVAC_BINARY="$JAVA_HOME/bin/javac"
+export DEPREACH_GRADLE_BINARY="$GRADLE_HOME/bin/gradle"
+export DEPREACH_GROOVY_JAR="$GRADLE_HOME/lib/groovy-4.0.29.jar"
+export GRADLE_USER_HOME="$(mktemp -d)"
+python -m pytest tests/test_jvm_groovy_native.py -q -rs
 ```
 
 ## Supported scope
@@ -247,9 +296,13 @@ python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.
 - Use ordinary ZIP storage or DEFLATE. A multi-release JAR is accepted
   only when its sole versioned file is `META-INF/versions/9/module-info.class`.
   Classpath analysis ignores the module descriptor. Versioned overrides,
-  nested JARs, ZIP64 and manifest classpath overrides are unsupported. Each JAR is
-  limited to 16 MiB, 64 MiB expanded, 8,192 entries and 4,096 classes.
-  A class is limited to 2 MiB. The selected set has a 64 MiB input cap,
+  nested JARs, ZIP64 archives and manifest classpath overrides are unsupported.
+  The Groovy runtime repeats ordinary sizes in a local ZIP64 extra field.
+  Both values must match the ordinary headers exactly. They cannot change
+  the data read. Each JAR is limited to 16 MiB, 64 MiB expanded, 8,192
+  entries and 5,120 classes. A class is limited to 2 MiB. Method descriptors
+  accept up to 4,608 characters and 255 argument slots including any receiver.
+  The selected set has a 64 MiB input cap,
   up to 128 dependencies, 8,192 classes, 100,000 methods and 400,000 calls.
   The review catalog accepts 256 targets within 1 MiB. Traversal stops at
   20,000 visited methods, 100,000 edges or 64 calls per path. The report

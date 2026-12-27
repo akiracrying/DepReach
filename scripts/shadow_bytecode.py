@@ -9,7 +9,7 @@ from scripts.review_catalog import _text
 _COMMON = {"status", "scope", "review_sha256", "visited", "counts", "unmatched_reviews", "reasons",
            "runtime_proven", "entry"}
 _SITE = {"offset", "opcode", "owner", "name"}
-_FLAGS = ("bridge", "synthetic", "default_argument_helper", "static_invoke_helper")
+_FLAGS = ("bridge", "synthetic", "default_argument_helper", "static_invoke_helper", "groovy_generated")
 
 
 def _bind(index, key, value):
@@ -36,13 +36,19 @@ class _JVM:
 
     def __init__(self, stats, gradle):
         fields = _COMMON | {"java", "entry_sha256", "dependencies", "classes"}
+        self.counts = stats.get("method_flag_counts", {})
         if gradle is not None:
-            fields |= {"gradle_build_sha256", "classpath_sha256", "witness_sha256"}
+            fields |= {"gradle_build_sha256", "classpath_sha256"}
             _check(stats["scope"] == "gradle_main_static_v1")
-            for key in ("gradle_build_sha256", "classpath_sha256", "witness_sha256"):
+            for key in ("gradle_build_sha256", "classpath_sha256"):
                 _hash(stats[key])
         else:
             _check(stats["scope"] == "jvm_main_static_v1")
+        # Older Maven reports have no witness digest. Groovy markers are
+        # always bound to the exact method steps in newly emitted evidence.
+        if gradle is not None or jvm_review.has_groovy_evidence(self.counts, stats["reasons"]):
+            fields.add("witness_sha256")
+            _hash(stats["witness_sha256"])
         if "clojure_source_jars" in stats:
             fields.add("clojure_source_jars")
         _check(stats.keys() in (fields, fields | {"method_flag_counts"}))
@@ -66,7 +72,6 @@ class _JVM:
             self.archives = {self.entry[0], *self.targets.values()}
             _check(len(self.archives) == self.limit == len(gradle) + 1)
             _check(self.sources <= self.archives)
-        self.counts = stats.get("method_flag_counts", {})
         if "method_flag_counts" in stats:
             _check(type(self.counts) is dict and self.counts and self.counts.keys() <= set(_FLAGS))
             for flag, value in self.counts.items():
@@ -104,6 +109,8 @@ class _JVM:
         # A three-byte invoke must leave at least one successor in a 65535-byte body.
         _int(caller["offset"], 0, 65531)
         _check(op in ("invokestatic", "invokevirtual", "invokespecial"))
+        # Instance calls reserve one of the JVM's 255 parameter slots for the receiver.
+        _check(op == "invokestatic" or jvm_class._slots(callee["descriptor"]) < 255)
         if "static_invoke_helper" in callee.get("method_flags", ()):
             _check(op == "invokestatic")
         if callee["name"] == "<init>":
@@ -198,6 +205,10 @@ def _validate(language, stats, rows, gradle):
                 current = graph.method(callee)
                 graph.edge(caller, callee)
                 site = before, caller["offset"]
+                if language == "jvm":
+                    # Every supported JVM invocation occupies three bytes.
+                    # A second call cannot start inside the first one's operands.
+                    _check(all((before, caller["offset"] + d) not in edges for d in (-2, -1, 1, 2)))
                 _bind(edges, site, (caller["opcode"], current))
                 _bind(previous, current, site)
                 before = current
@@ -210,7 +221,7 @@ def _validate(language, stats, rows, gradle):
     _check(len(previous) <= stats["visited"] and 1 <= minimum <= 256)
     _check(len(dependencies) < graph.limit)
     graph.finish(stats["visited"])
-    if gradle is not None:
+    if language == "jvm" and "witness_sha256" in stats:
         _check(stats["witness_sha256"] == jvm_review.witness_sha256(rows))
 
 

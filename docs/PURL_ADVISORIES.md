@@ -4,8 +4,8 @@ Use a protected local catalog when your organization has reviewed a specific rel
 
 ## Run an offline check
 
-Use the [CocoaPods selection](COCOAPODS.md) or
-[Carton snapshot](CARTON.md) directly with the same catalog format.
+Use a [CocoaPods selection](COCOAPODS.md), [Carton snapshot](CARTON.md)
+or [LuaRocks lock](LUAROCKS.md) directly with the same catalog format.
 The following example starts
 from an independent CycloneDX export.
 

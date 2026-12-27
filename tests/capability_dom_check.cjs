@@ -47,6 +47,7 @@ assert(visible().some(el => el.dataset.id === 'gradle' && el.textContent.include
 assert(visible().some(el => el.dataset.id === 'pub' && el.textContent.includes('--dart-sources')));
 assert(visible().some(el => el.dataset.id === 'swift' && el.textContent.includes('--swift-sil')));
 assert(visible().some(el => el.dataset.id === 'rebar' && el.textContent.includes('--erlang-beams')));
+assert(visible().some(el => el.dataset.id === 'hex' && el.textContent.includes('--elixir-beams')));
 assert(visible().some(el => el.dataset.id === 'renv' && el.textContent.includes('--r-sources')));
 assert(!visible().some(el => el.dataset.id === 'yarn'));
 byId('repair').click();

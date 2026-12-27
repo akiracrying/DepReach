@@ -32,7 +32,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | packages-config | [Legacy NuGet](CI.md) · `packages.config` | Version declarations by target framework | Unavailable | Unavailable |
 | conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Unavailable | Unavailable |
 | vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Unavailable | Unavailable |
-| hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Public Hex pins with required parents, plus production paths for an approved Mix selection | Unavailable | Unavailable |
+| hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Public Hex pins with required parents, plus production paths for an approved Mix selection | Direct Elixir calls from an exported entry to a reviewed module, function and arity | Unavailable |
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Direct local and remote calls from an exported Erlang function to a reviewed module, function and arity | Unavailable |
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Direct R namespace and local calls to reviewed exported CRAN functions | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Unavailable | Unavailable |
@@ -212,9 +212,11 @@ The manifest alone cannot establish installed versions or registry identity. No 
 
 ### hex
 
-Optional --mix-build approval binds mix.exs and mix.lock. No Elixir or Mix installation required.
+Optional --mix-build approval binds mix.exs and mix.lock. Calls require selected OTP 27 BEAM modules.
 
-No root paths without a selected build. Optional and private dependencies leave gaps.
+Optional or private links, generated functions and dynamic protocol dispatch can leave gaps.
+
+Review options · `--mix-build` `--elixir-beams` `--elixir-reviewed-targets`
 
 ### rebar
 

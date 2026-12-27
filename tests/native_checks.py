@@ -21,7 +21,7 @@ from scripts.discovery import check_path, declaration_bytes
 SUITES = {
     "bun_image": 1, "cabal_native": 3, "cargo_native": 8, "composer_fix_native": 9,
     "composer_native": 4, "composer_osv": 1, "composer_resolver_native": 12, "conan_native": 8,
-    "dart_calls_native": 12, "dotnet_calls_native": 15, "erlang_calls_native": 23,
+    "dart_calls_native": 12, "dotnet_calls_native": 15, "elixir_calls_native": 23, "erlang_calls_native": 23,
     "fsharp_calls_native": 9, "il_entry_native": 6, "vb_calls_native": 9,
     "go_calls_native": 14, "go_native": 1, "gradle_native": 5, "hex_native": 3, "julia_native": 3,
     "jvm_calls_native": 17, "jvm_clojure_native": 7, "jvm_gradle_native": 8, "jvm_languages_native": 14,

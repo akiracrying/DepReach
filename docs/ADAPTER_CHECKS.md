@@ -134,8 +134,9 @@ negative input, an uncertain case and an excluded case.
 | Dart with Pub | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | SwiftPM | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Erlang with Rebar3 | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| Elixir with Mix | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **52** | **24** | **15** | **13** | **0** | **0** | **0** |
+| **Total** | **56** | **26** | **16** | **14** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -156,7 +157,8 @@ decoded classes. The Gradle controls use authored class files and an
 approved runtime selection with a second copy in tests. The Dart controls
 use a captured call format and hashed UTF-8 fixtures with UTF-16 offsets.
 The SwiftPM controls use authored raw SIL and separate checkout approvals.
-The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) use
+The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) and
+[Elixir controls](HEX_LOCK.md#review-compiled-elixir-calls) use
 authored BEAM bytes and a reviewed graph of application aliases.
 The [R controls](RENV_LOCK.md#review-r-namespace-calls) compare namespace
 calls with an unused target and a nested call passed as a lazy argument.

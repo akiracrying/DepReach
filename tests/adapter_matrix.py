@@ -17,12 +17,41 @@ _STATES = {"reachable": "decisions", "reviewed_static_path": "decisions", "no_pa
            "unknown": "abstentions", "rejected": "excluded", "unsupported": "excluded"}
 
 
-class Controls:
-    """Match the exact test, including parameterizations with special characters."""
+class Selection:
+    """Track complete executions of exact node IDs, including parameterizations."""
 
+    def __init__(self, nodes):
+        self.nodes = frozenset(nodes)
+        self.phases = defaultdict(dict)
+
+    def pytest_collection_modifyitems(self, config, items):
+        selected, other = [], []
+        for item in items:
+            (selected if item.nodeid in self.nodes else other).append(item)
+        config.hook.pytest_deselected(items=other)
+        items[:] = selected
+
+    def pytest_runtest_logreport(self, report):
+        if report.nodeid in self.nodes:
+            phases = self.phases[report.nodeid]
+            if report.when in phases or hasattr(report, "wasxfail"):
+                phases["error"] = "invalid"
+            phases[report.when] = report.outcome
+
+    def outcome(self, node):
+        phases = self.phases[node]
+        if ("error" in phases or phases.get("setup") == "failed" or phases.get("teardown") == "failed"):
+            return "errors"
+        if phases.get("call") == "failed":
+            return "failed"
+        if not all(phases.get(phase) == "passed" for phase in ("setup", "call", "teardown")):
+            return "skipped"
+        return "passed"
+
+
+class Controls(Selection):
     def __init__(self, cases):
         self.cases = {}
-        self.phases = defaultdict(dict)
         if set(cases) != {row["id"] for row in CAPABILITIES if row["calls"]}:
             raise ValueError("Controls must cover every reviewed call adapter")
         for adapter, controls in cases.items():
@@ -42,35 +71,14 @@ class Controls:
                     raise ValueError("Invalid or duplicate control")
                 self.cases[node] = {"adapter": adapter, "input": kind, "expected": expected,
                                     "description": description, "test": node}
+        super().__init__(self.cases)
 
-    def pytest_collection_modifyitems(self, config, items):
-        selected, other = [], []
-        for item in items:
-            (selected if item.nodeid in self.cases else other).append(item)
-        config.hook.pytest_deselected(items=other)
-        items[:] = selected
-
-    def pytest_runtest_logreport(self, report):
-        if report.nodeid in self.cases:
-            phases = self.phases[report.nodeid]
-            if report.when in phases or hasattr(report, "wasxfail"):
-                phases["error"] = "invalid"
-            phases[report.when] = report.outcome
-
-    def _outcome(self, case):
-        phases = self.phases[case["test"]]
-        if ("error" in phases or phases.get("setup") == "failed" or phases.get("teardown") == "failed"):
-            return "errors"
-        if phases.get("call") == "failed":
-            return "failed"
-        if not all(phases.get(phase) == "passed" for phase in ("setup", "call", "teardown")):
-            return "skipped"
-        return _STATES[case["expected"]]
-
-    def report(self, code):
+    def report(self, code, *, selection=None):
         counts, results = defaultdict(Counter), []
         for case in self.cases.values():
-            outcome = self._outcome(case)
+            outcome = (selection or self).outcome(case["test"])
+            if outcome == "passed":
+                outcome = _STATES[case["expected"]]
             counts[case["adapter"]][outcome] += 1
             results.append(dict(case, outcome=outcome))
         adapters = {key: {"denominator": sum(row.values()), **{name: row[name] for name in _COUNTS}}
@@ -100,6 +108,13 @@ def _offline(*_args, **_kwargs):
     raise AssertionError("Network access is not part of the authored controls")
 
 
+def run_selection(selection):
+    files = sorted({node.split("::", 1)[0] for node in selection.nodes})
+    with patch("socket.socket.connect", _offline), patch("socket.create_connection", _offline), \
+            patch("socket.getaddrinfo", _offline):
+        return pytest.main(["-q", "-rs", "--tb=short", "-p", "no:cacheprovider", *files], plugins=[selection])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New directory for JSON and Markdown")
@@ -111,10 +126,7 @@ def main(argv=None):
     except OSError:
         parser.error("Choose a new report directory")
     controls = Controls(CASES)
-    files = sorted({node.split("::", 1)[0] for node in controls.cases})
-    with patch("socket.socket.connect", _offline), patch("socket.create_connection", _offline):
-        code = pytest.main(["-q", "-rs", "--tb=short", "-p", "no:cacheprovider", *files], plugins=[controls])
-    report = controls.report(code)
+    report = controls.report(run_selection(controls))
     (args.output / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (args.output / "summary.md").write_text(markdown(report), encoding="utf-8")
     print(json.dumps(report["totals"]))

@@ -27,6 +27,7 @@ _PROFILES = {
     "erlang": ("rebar", "rebar.lock", "hex", "erlang_beam_static_v1"),
     "elixir": ("hex", "mix.lock", "hex", "elixir_beam_static_v1"),
     "gleam": ("gleam", "manifest.toml", "hex", "gleam_beam_static_v1"),
+    "deno": ("deno", "deno.lock", "npm", "deno_esm_static_v1"),
     "julia": ("julia", "Manifest.toml", "julia", "julia_module_static_v1"),
     "haskell": ("cabal", "cabal-plan.json", "hackage", "haskell_core_static_v1"),
     "ocaml": ("opam", "opam-switch.export", "opam", "ocaml_typed_static_v1"),
@@ -36,7 +37,7 @@ _PROFILES = {
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
 _BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
 _MOBILE = {"dart", "swift"}
-_SELECTIONS = _MOBILE | {"erlang", "elixir", "gleam", "r", "julia", "haskell", "ocaml", "cpp"}
+_SELECTIONS = _MOBILE | {"erlang", "elixir", "gleam", "deno", "r", "julia", "haskell", "ocaml", "cpp"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -114,7 +115,7 @@ def _row(language, stats, row, paths, package_type, gradle):
         _check(reasons == [f"no_reviewed_{language}_target"])
         return status
     expected = set(stats["reasons"])
-    if language in ("erlang", "elixir", "gleam", "haskell") and "unreviewed_instances" in reasons:
+    if language in ("erlang", "elixir", "gleam", "deno", "haskell") and "unreviewed_instances" in reasons:
         _check(len(refs) > 1)
         expected.add("unreviewed_instances")
     if "call_witness_limit" in reasons:
@@ -130,7 +131,7 @@ def _row(language, stats, row, paths, package_type, gradle):
         # The approved build can resolve a transitive path absent from the lock.
         # Its edges, membership and witness ownership are checked by the adapter.
         connected = set(refs)
-    elif language in ("elixir", "gleam", "julia", "haskell", "ocaml", "cpp"):
+    elif language in ("elixir", "gleam", "deno", "julia", "haskell", "ocaml", "cpp"):
         # The approved selection binds every reviewed instance to the rooted graph.
         # A dependency path beyond the display limit can still have a short call witness.
         connected = set(refs) & paths.previous.keys()
@@ -210,7 +211,7 @@ def validate(summary, rows, boms):
     # These receipts bind the selected graph at project level.
     # Each finding carries the corresponding paths, without a second build object.
     receipts = {"rebar": "rebar_build", "hex": "mix_build", "renv": "renv_build", "julia": "julia_build",
-                "gleam": "gleam_build",
+                "gleam": "gleam_build", "deno": "deno_build",
                 "conan": "conan_build", "vcpkg": "vcpkg_build", "cabal": "cabal_build", "opam": "opam_build"}
     build = receipts.get(provider, _BUILD_INPUTS.get(provider))
     _check(project["manifest"] == manifest and project["provider"] == provider
@@ -253,6 +254,8 @@ def validate(summary, rows, boms):
             from scripts.shadow_dart import validate as validate_selection
         elif language in ("erlang", "elixir", "gleam"):
             from scripts.shadow_erlang import validate as validate_selection
+        elif language == "deno":
+            from scripts.shadow_deno import validate as validate_selection
         elif language == "julia":
             from scripts.shadow_julia import validate as validate_selection
         elif language == "haskell":

@@ -493,6 +493,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'{_text(counts["redirects"])} redirects outside the graph</p>')
             if "deno_build" not in project:
                 parts.append('<p>Supply <code>--deno-build</code> to check approved public npm versions.</p>')
+            elif calls := project.get("deno_calls"):
+                parts.append(f'<p>Deno {_text(calls["deno_version"])} · {_tag(calls["status"])} · '
+                             f'{len(calls["modules"])} ESM modules · {_text(calls["visited"])} bindings visited</p>')
         if counts := project.get("opam_counts"):
             parts.append(f'<p>OCaml · opam · {_text(counts["approved"])} of {_text(counts["installed"])} installed '
                          f'entries approved · {_text(counts["pinned"])} pins excluded · '
@@ -847,6 +850,14 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "Deno":
+                site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
+                owner = (f'Lock ID SHA-256 <code>{_text(node["deno_id"])}</code>'
+                         if node["deno_id"] else "Application entry")
+                parts.append(f'<li><code>{_text(node["file"])} · {_text(node["name"])}</code> · '
+                             f'Line {_text(node["line"])}{site}<br><span class="sub">{owner}<br>'
+                             f'Source SHA-256 <code>{_text(node["source_sha256"])}</code></span></li>')
+                continue
             if language == "OCaml":
                 symbol = f'{_text(node["module"])}.{_text(node["name"])}/{_text(node["arity"])}'
                 owner = _text(node["component_ref"] or "Application")
@@ -1091,6 +1102,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(erlang, "Erlang"))
     if elixir := row.get("elixir_call_evidence"):
         body.append(_source_calls(elixir, "Elixir"))
+    if deno := row.get("deno_call_evidence"):
+        body.append(_source_calls(deno, "Deno"))
     if gleam := row.get("gleam_call_evidence"):
         body.append(_source_calls(gleam, "Gleam"))
     if julia := row.get("julia_call_evidence"):

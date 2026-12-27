@@ -125,6 +125,8 @@ def detect_project_type(src_dir):
         project_types.append("go")
     if find_files(src_dir, "Cargo.lock", quick=True):
         project_types.append("rust")
+    if find_files(src_dir, "dpkg-status", quick=True):
+        project_types.append("dpkg")
     if find_files(src_dir, "opam-switch.export", quick=True):
         project_types.append("ocaml")
     if find_files(src_dir, "deno.lock", quick=True):

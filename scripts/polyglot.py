@@ -22,7 +22,7 @@ except ImportError:  # Python 3.10
 SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
              "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json",
              "cocoapods": "Podfile.lock", "carton": "cpanfile.snapshot", "luarocks": "luarocks.lock",
-             "gleam": "manifest.toml"}
+             "gleam": "manifest.toml", "dpkg": "dpkg-status"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
 LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks"})
 
@@ -41,6 +41,9 @@ def snapshot_module(provider):
     if provider == "opam":
         from scripts import opam_build
         return opam_build
+    if provider == "dpkg":
+        from scripts import dpkg_build
+        return dpkg_build
     if provider == "deno":
         from scripts import deno_build
         return deno_build
@@ -531,7 +534,7 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
-    if package.type in ("conan", "vcpkg", "julia", "hackage", "opam", "github"):
+    if package.type in ("conan", "vcpkg", "julia", "hackage", "opam", "github", "deb"):
         # A third-party SBOM cannot establish the public registry or rule out overlays.
         return None
     if package.type == "cran":

@@ -1,5 +1,6 @@
 """Discover projects, match advisories and prepare updates without running project code."""
 import argparse
+import json
 import hashlib
 import os
 import platform
@@ -58,6 +59,7 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
         else:
             issues.add("component_without_purl")
     checked = 0
+    path_budget = 16 * 1024 * 1024
     if hasattr(provider, "prefetch"):
         provider.prefetch(refs)
     for purl, locations in sorted(refs.items()):
@@ -68,6 +70,15 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
         shared = None
         if findings and findings[0].get("source") == "purl":
             shared = provider.paths(paths, sorted(locations), len(findings))
+        elif findings and getattr(paths, "provider", None) == "dpkg":
+            # One source advisory can expand into thousands of binary paths.
+            shared = []
+            for ref in sorted(locations):
+                path = paths.path(ref)
+                path_budget -= len(findings) * len(json.dumps(path, separators=(",", ":")))
+                if path_budget < 0:
+                    raise ValueError("Debian dependency paths exceed the report budget")
+                shared.append(path)
         for finding in findings:
             row = {**finding, "component_refs": sorted(locations), "manifest": manifest,
                    "reachability": inventory_result()}
@@ -459,6 +470,12 @@ def _markdown(report):
                       f"{counts['unverified']} unverified constraints"]
         if project.get("provider") in LOCAL_CATALOGS and report["advisories"]["source"] == "purl":
             lines.append("Local advisory catalog · Exact matches only. Missing records leave coverage gaps.")
+        if counts := project.get("dpkg_counts"):
+            release = project.get("dpkg_build", {}).get("release", "unverified")
+            lines += ["", f"Debian {release} · {counts['approved']} of {counts['installed']} installed binaries approved · "
+                      f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} missing · "
+                      f"{counts['ambiguous']} ambiguous · {counts['unrooted']} without a root path.",
+                      "Source advisories alone cannot confirm affected binary contents or runtime use."]
         if counts := project.get("gleam_counts"):
             lines += ["", f"Gleam · Hex · {counts['approved']} of {counts['entries']} packages approved · "
                       f"{counts['main_roots']} main roots · {counts['dev_roots']} development roots · "
@@ -1429,6 +1446,8 @@ def main(argv=None):
                         help="Directory of approved Gleam 1.19.2 modules compiled for Erlang/OTP 27")
     parser.add_argument("--gleam-reviewed-targets", type=Path, action="append",
                         help="Bind a Gleam main/0 and reviewed functions to selected public Hex packages")
+    parser.add_argument("--dpkg-build", type=Path, action="append",
+                        help="External approval of a Debian release, installed binaries, source versions and roots")
     parser.add_argument("--opam-build", type=Path, action="append",
                         help="External approval of public opam metadata and optional switch edges")
     parser.add_argument("--ocaml-calls", type=Path, action="append",

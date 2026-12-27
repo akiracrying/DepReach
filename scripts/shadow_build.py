@@ -195,6 +195,9 @@ def validate(summary, rows, boms):
            and evidence == ({language + "_call_evidence"} if rows else set()))
     _policy(language, summary, project, rows)
     stats = project[language + "_calls"]
+    if language == "dotnet":
+        from scripts.dotnet_capture import entry_scope
+        scope = entry_scope(stats["entry"])
     _hash(project["input_sha256"])
     _hash(stats["review_sha256"])
     _int(stats["visited"], 1, 20000)

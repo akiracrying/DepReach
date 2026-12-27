@@ -4,8 +4,12 @@ test -w .
 test ! -e .env
 test ! -e stamp
 touch stamp
-if test -f composer-contract.txt || test -f gem-contract.txt; then
-    if test -f gem-contract.txt; then
+if test -f composer-contract.txt || test -f gem-contract.txt || test -f pub-contract.txt; then
+    if test -f pub-contract.txt; then
+        manifest=pubspec.yaml
+        lockfile=pubspec.lock
+        contract=pub-contract.txt
+    elif test -f gem-contract.txt; then
         manifest=Gemfile
         lockfile=Gemfile.lock
         contract=gem-contract.txt

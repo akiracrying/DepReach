@@ -246,7 +246,8 @@ jobs:
           test -x "$DEPREACH_DART_BINARY"
           export DART_SUPPRESS_ANALYTICS=true PUB_CACHE="$RUNNER_TEMP/dart-tools"
           "$DEPREACH_DART_BINARY" pub get --enforce-lockfile --no-example --directory=tools/dart_capture
-          python -m pytest tests/test_pub_native.py tests/test_dart_calls_native.py -q -rs \
+          python -m pytest tests/test_pub_native.py tests/test_dart_calls_native.py \
+            tests/test_pub_resolver_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare filtered Cargo selections against an offline vendor directory
         if: matrix.python == '3.11'
@@ -397,6 +398,11 @@ jobs:
           docker build --network=none --tag depreach-smoke:local tests/containers
           export DEPREACH_SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-smoke:local)"
           test -n "$DEPREACH_SMOKE_IMAGE"
+          export DEPREACH_DART_BINARY="$RUNNER_TEMP/dart-sdk/bin/dart"
+          export DART_SUPPRESS_ANALYTICS=true
+          test -x "$DEPREACH_DART_BINARY"
+          python -m pytest tests/test_pub_fix_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
           export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
           test -x "$DEPREACH_GO_SMOKE_BINARY"
           python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py tests/test_nuget_smoke.py tests/test_maven_smoke.py tests/test_pnpm_image.py -q -rs
@@ -563,6 +569,7 @@ jobs:
           from scripts import r_review, r_syntax, shadow_r
           from scripts import composer_contract, composer_fix, composer_packages, composer_resolver
           from scripts import gem_contract, gem_fix, gem_packages, gem_resolver, locked_patch
+          from scripts import pub_contract, pub_fix, pub_packages, pub_resolver
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph
           from scripts import julia_review, julia_syntax, shadow_julia
           from scripts import cpp_elf, cpp_ir, cpp_review, shadow_cpp

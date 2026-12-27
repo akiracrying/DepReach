@@ -17,8 +17,13 @@ def test_catalog_is_complete_for_discoverable_inputs_and_local_guides():
     assert len(_INPUTS) == sum(len(row["inputs"]) for row in CAPABILITIES)
     assert set(polyglot.PROVIDERS) | discovery.PYTHON | discovery.NPM <= _INPUTS.keys()
     assert not ({"go.sum", "bun.lockb", "package.json", "Gemfile"} & _INPUTS.keys())
-    for pattern in _INPUTS:
-        assert discovery._reader(pattern.replace("*", "example")), pattern
+    for pattern, entry in _INPUTS.items():
+        name = pattern.replace("*", "example")
+        if entry["id"] == "github-actions":
+            from scripts.actions_scan import manifest
+            assert manifest(Path(name)) and not discovery._reader(name)
+        else:
+            assert discovery._reader(name), pattern
     root = Path(__file__).resolve().parents[1]
     for row in CAPABILITIES:
         assert re.fullmatch(r"[a-z0-9-]+", row["id"])
@@ -32,6 +37,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert exc.value.code == 0
     flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     assert _ROWS["php"]["repair"]
+    assert {"--github-actions", "--actions-releases"} <= flags
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",

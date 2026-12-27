@@ -9,6 +9,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 
 | ID | Input | Dependency paths | Call review | Repair |
 | --- | --- | --- | --- | --- |
+| github-actions | [GitHub Actions](GITHUB_ACTIONS.md) · `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml`, `action.yaml` | Direct declarations in workflow steps, reusable workflow jobs and composite actions | Unavailable | Unavailable |
 | python | [Python pins](PYTHON_REACHABILITY.md) · `requirements.txt`, `requirements-*.txt` | Exact pins. A sibling requirements.in and release metadata can bind roots for requirements.txt. | Direct synchronous functions from an explicit application entry | Eligible pin replacements and selected wheel hash updates |
 | npm | [JavaScript and TypeScript with npm](NPM.md) · `package-lock.json`, `npm-shrinkwrap.json` | Lock v2/v3 installation paths with package.json, parents, peer and platform constraints | Direct and constructor calls to reviewed JavaScript targets, including supported Node 24 TypeScript entries | Selected lock updates with compatible ranges and checked dependency edges |
 | go | [Go build](GO_CALLS.md) · `go-deps.json` | Package import paths for one build and module selection | Direct functions and supported concrete methods from main | Unavailable |
@@ -45,6 +46,12 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | sbom | [SBOM format detection](CI.md) · `sbom.json`, `*.sbom.json`, `bom.json` | SPDX or CycloneDX paths according to the document format | Unavailable | Unavailable |
 
 ## Requirements and limits
+
+### github-actions
+
+Dedicated --github-actions scan. Use --actions-releases and OSV data for approved public versions.
+
+Mutable refs and unapproved commits do not establish releases. Job execution is unknown.
 
 ### python
 

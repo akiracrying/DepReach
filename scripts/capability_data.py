@@ -13,6 +13,12 @@ def _row(key, ecosystem, inputs, paths, limits, *, calls=None, review_flags=(), 
 # Inputs are discovery names. Companion declarations and external evidence
 # belong in the detail fields so that a manifest alone never implies coverage.
 CAPABILITIES = (
+    _row("github-actions", "GitHub Actions", [".github/workflows/*.yml", ".github/workflows/*.yaml",
+                                            "action.yml", "action.yaml"],
+         "Direct declarations in workflow steps, reusable workflow jobs and composite actions",
+         "Mutable refs and unapproved commits do not establish releases. Job execution is unknown.",
+         runtime="Dedicated --github-actions scan. Use --actions-releases and OSV data for approved public versions.",
+         guide="docs/GITHUB_ACTIONS.md"),
     _row("python", "Python pins", ["requirements.txt", "requirements-*.txt"],
          "Exact pins. A sibling requirements.in and release metadata can bind roots for requirements.txt.",
          "Flat pins do not establish parents. Dynamic binding and hashed pins limit call review.",

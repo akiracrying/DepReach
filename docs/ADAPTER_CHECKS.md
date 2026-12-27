@@ -46,14 +46,18 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 82 passing inventory controls |
+| Axis | Assertions in the 84 passing inventory controls |
 | --- | --- |
-| Version | 53 recorded in locks or exports, 8 declared, 17 withheld, 4 rejected inputs |
-| Advisory | 61 matched, 18 withheld, 3 unchecked |
-| Dependency path | 35 transitive, 4 direct, 22 unknown, 21 unchecked |
-| Call status in inventory | 60 unsupported, 22 unchecked |
+| Version | 54 recorded in locks or exports, 8 declared, 18 withheld, 4 rejected inputs |
+| Advisory | 62 matched, 19 withheld, 3 unchecked |
+| Dependency path | 36 transitive, 4 direct, 22 unknown, 22 unchecked |
+| Call status in inventory | 61 unsupported, 23 unchecked |
 
-These are authored examples across 41 inputs. The [Gleam checks](GLEAM.md)
+These are authored examples across 42 inputs. The [Debian checks](DPKG.md)
+compare a transitive binary rebuilt from an affected source with a status
+export of unknown provenance. Ubuntu also uses an isolated dpkg database
+and checks Debian ordering with the distribution tools.
+The [Gleam checks](GLEAM.md)
 compare a shared Hex dependency with an unapproved lock. The native
 suite compares forward and reverse trees using synthetic Hex records
 and lets Gleam generate two lockfiles from local packages.

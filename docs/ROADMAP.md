@@ -143,9 +143,9 @@ shared CI reports and offline matrix alongside each adapter.
 [compiled Erlang calls](GLEAM.md#review-compiled-gleam-calls). The
 [input checks](CI.md#protect-approved-build-inputs) revalidate approved
 bytes even if a replacement preserves the file size and modification time.
-The [next coverage milestones](BACKLOG.md#language-and-platform-coverage)
-start with exported Debian and Alpine package records for Linux containers.
-Carry the distribution release and source identity through advisory matching.
+[Debian status exports](DPKG.md) retain source identities and distinct
+binary paths for each architecture. The [next coverage milestone](BACKLOG.md#language-and-platform-coverage)
+extends image inventory to Alpine origins and distribution-specific versions.
 Do not install packages or run scripts from scanned images.
 Use these additional inputs to test changes over time and determine which
 unresolved reviews to investigate first. Keep automatic writes limited to

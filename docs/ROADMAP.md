@@ -128,7 +128,7 @@ risks remain and which tests actually ran.
 The [language queue](BACKLOG.md#compiler-evidence-and-package-coverage)
 now covers [Deno v5 selections](DENO_LOCK.md) for approved npm
 instances and [approved local advisories](PURL_ADVISORIES.md) for CocoaPods,
-CPAN and LuaRocks. Objective-C and Swift projects can use the
+CPAN, GitHub commits and LuaRocks. Objective-C and Swift projects can use the
 [CocoaPods lock reader](COCOAPODS.md). [Perl snapshots](CARTON.md)
 link modules to their approved CPAN distributions. [LuaRocks locks](LUAROCKS.md)
 separate runtime, build and test selections. Preserve versions, build selections and
@@ -157,8 +157,10 @@ the effect of extra installations on a pull request gate.
 use a separate queue for unknown results across languages. Keep unsupported
 findings and the original CI decisions visible.
 
-The [next language group](BACKLOG.md#additional-languages-and-dependency-paths)
-starts with Zig and Crystal. Record which source and content the build
+[Zig](ZIG.md) now checks source archives against the selected commit,
+native package hash and a separate archive digest. Continue the
+[language work](BACKLOG.md#additional-languages-and-dependency-paths)
+with Crystal Shards. Record which source and content the build
 selected before matching an advisory. Use an approved local catalog
 when the registry lacks a reliable public mapping. Extend existing
 inventory support in Deno, Lua and Perl with reviewed calls. Cover

@@ -5,7 +5,7 @@ Use a protected local catalog when your organization has reviewed a specific rel
 ## Run an offline check
 
 Use a [CocoaPods selection](COCOAPODS.md), [Carton snapshot](CARTON.md)
-or [LuaRocks lock](LUAROCKS.md) directly with the same catalog format.
+[Zig selection](ZIG.md) or [LuaRocks lock](LUAROCKS.md) with the same catalog format.
 The following example starts
 from an independent CycloneDX export.
 
@@ -64,7 +64,12 @@ Open `reports/purl/index.html`. The path goes from ExampleKit/Core to Example-Co
 | --- | --- | --- |
 | CocoaPods | `pkg:cocoapods/ExampleKit@1.2.3#Core` | Public CDN, case-sensitive name and subspec path. A parent record does not cover its subspecs. |
 | CPAN | `pkg:cpan/Example-Codec@1.02?author=DEMO` | `https://www.cpan.org/`, distribution, uppercase author ID and exact release spelling. A module or another author cannot substitute. |
+| GitHub | `pkg:github/acme/demo@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` | `https://github.com`, lowercase owner and repository, full lowercase 40-digit hexadecimal commit. Tags and branches are unsupported. |
 | LuaRocks | `pkg:luarocks/example@1.0-1` | `https://luarocks.org`, lowercase name and optional namespace, including the numeric rockspec revision. |
+
+A GitHub component in an approved CycloneDX inventory relies on the
+exporter's commit evidence. Only a dedicated Zig scan checks the package
+hash and archive. GitHub Actions release advisories use a separate profile.
 
 Only the fields shown are accepted. Supply at most 10,000 records. Each release and advisory ID pair must be unique. Use one of `UNKNOWN`, `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`, a summary of up to 1,500 characters and up to 16 HTTPS references without credentials. A record describes one affected release. Version ranges, aliases and remediation hints are outside this format.
 

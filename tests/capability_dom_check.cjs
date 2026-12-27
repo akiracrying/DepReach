@@ -59,6 +59,8 @@ search('Podfile.lock --cocoapods-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['cocoapods']);
 search('cpanfile.snapshot --carton-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['carton']);
+search('build.zig.zon --zig-archives');
+assert.deepEqual(visible().map(el => el.dataset.id), ['zig']);
 search('luarocks.lock --luarocks-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['luarocks']);
 byId('clear').click();

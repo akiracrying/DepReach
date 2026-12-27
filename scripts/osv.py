@@ -158,6 +158,8 @@ def _registry_records(records, package, issues):
         from scripts.renv_version import key
     elif package.type == "composer":
         key = _composer_version
+    elif package.type == "gem":
+        key = _gem_version
     elif package.type == "github":
         key = _github_version
     for record, rows in records:
@@ -187,6 +189,12 @@ def _registry_records(records, package, issues):
 
 def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "gem":
+        # Preserve the exact case of the RubyGems name, including in an SBOM.
+        return bool(not pkg.namespace and not pkg.qualifiers and not pkg.subpath
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", pkg.name)
+                    and pkg.version and len(pkg.version) <= 256 and pkg.version.isascii()
+                    and pkg.version.isprintable() and pkg.to_string() == purl)
     if pkg.type == "generic":
         from scripts.bioconductor import public_purl
         return public_purl(pkg, purl)
@@ -279,9 +287,20 @@ def _composer_version(value):
     return numbers + (0,) * (4 - len(numbers))
 
 
+def _gem_version(value):
+    """Compare bounded numeric RubyGems releases, including 1.2 == 1.2.0."""
+    if type(value) is not str or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,7}", value):
+        raise ValueError("Unsupported RubyGems release")
+    numbers = tuple(map(int, value.split(".")))
+    return numbers + (0,) * (8 - len(numbers))
+
+
+_NUMERIC_ORDER = {"Packagist": _composer_version, "RubyGems": _gem_version}
+
+
 def _scoped_reference(raw):
     """Keep the identity visible even if a PURL qualifier is malformed."""
-    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|github|cran|generic/bioconductor)/", raw,
+    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|gem|github|cran|generic/bioconductor)/", raw,
                                                 re.IGNORECASE | re.ASCII):
         return None
     try:
@@ -297,14 +316,14 @@ def _scoped_reference(raw):
         return None
 
 
-def _composer_semver(interval, version):
-    """A parsed SemVer interval may still use non-portable Composer suffixes."""
+def _numeric_semver(interval, version, parse):
+    """A parsed SemVer interval may still use non-portable suffixes."""
     try:
-        _composer_version(version)
+        parse(version)
         for event in interval["events"]:
             op, value = next(iter(event.items()))
             if (op, value) not in (("introduced", "0"), ("limit", "*")):
-                _composer_version(value)
+                parse(value)
     except ValueError:
         return False
     return True
@@ -336,8 +355,8 @@ def _range(interval, ecosystem, version):
         from scripts.maven_version import key as parse
     elif kind == "ECOSYSTEM" and ecosystem == "NuGet":
         from scripts.nuget_version import key as parse
-    elif kind == "ECOSYSTEM" and ecosystem == "Packagist":
-        parse = _composer_version
+    elif kind == "ECOSYSTEM" and ecosystem in _NUMERIC_ORDER:
+        parse = _NUMERIC_ORDER[ecosystem]
     elif kind == "ECOSYSTEM" and ecosystem == "Hex":
         parse = _hex_version
     elif kind == "SEMVER" and ecosystem == "GitHub Actions":
@@ -349,8 +368,8 @@ def _range(interval, ecosystem, version):
     else:
         raise ValueError("Unsupported range ordering")
     def key(raw):
-        if ecosystem == "Packagist" and len(raw) > 256:
-            raise ValueError("Composer version outside supported bounds")
+        if ecosystem in _NUMERIC_ORDER and len(raw) > 256:
+            raise ValueError("Version outside supported bounds")
         if ecosystem == "ConanCenter" and len(raw) > 100:
             raise ValueError("Conan version outside supported bounds")
         if ecosystem in ("CRAN", "Bioconductor") and kind == "SEMVER":
@@ -429,9 +448,10 @@ def _match_rows(rows, package):
         if not versions and not ranges:
             gaps.add("osv_affected_versions_missing")
         for value in versions:
-            if ecosystem == "Packagist":
+            if ecosystem in _NUMERIC_ORDER:
+                ordered = _NUMERIC_ORDER[ecosystem]
                 try:
-                    match |= _composer_version(version) == _composer_version(value)
+                    match |= ordered(version) == ordered(value)
                 except ValueError:
                     match |= value == version
                     gaps.add("osv_invalid_version")
@@ -462,13 +482,15 @@ def _match_rows(rows, package):
                 applies, candidates = _range(interval, ecosystem, version)
             except (ValueError, TypeError):
                 # OSV can include release versions alongside a commit range.
-                if interval.get("type") != "GIT" or not versions or ecosystem in ("Packagist", "GitHub Actions"):
+                if (interval.get("type") != "GIT" or not versions or ecosystem in _NUMERIC_ORDER
+                        or ecosystem == "GitHub Actions"):
                     gaps.add("osv_range_unresolved")
                 continue
             match |= applies
-            if ecosystem == "Packagist" and interval.get("type") == "SEMVER" and not _composer_semver(interval, version):
-                # Composer orders -p1 after a release while SemVer orders it
-                # before. Keep a reported hit but never clear a patch on it.
+            if (ecosystem in _NUMERIC_ORDER and interval.get("type") == "SEMVER"
+                    and not _numeric_semver(interval, version, _NUMERIC_ORDER[ecosystem])):
+                # Native suffix ordering can differ. Keep a reported hit but
+                # never clear a patch using an unverified comparison.
                 gaps.add("osv_range_unresolved")
                 continue
             fixes.update(candidates)
@@ -575,7 +597,7 @@ class OsvIndex:
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
         local_order = package.type in _REGISTRY_TYPES or key[0] == "Bioconductor"
-        registry_scoped = local_order or package.type in ("composer", "github")
+        registry_scoped = local_order or package.type in ("composer", "gem", "github")
         if registry_scoped:
             records = _registry_records(records, package, issues)
         for group in _groups(records):
@@ -588,7 +610,7 @@ class OsvIndex:
                 # Recheck queries that omit installation scope or need
                 # ecosystem-specific ordering against the scoped details.
                 if server_matched and package.type != "vcpkg" and not local_order:
-                    if package.type in ("conan", "composer", "hex", "github"):
+                    if package.type in ("conan", "composer", "gem", "hex", "github"):
                         # Keep the server finding and disclose unverified ordering.
                         issues.update(gaps)
                     if not applies and not gaps:

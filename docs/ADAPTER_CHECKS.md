@@ -143,9 +143,10 @@ negative input, an uncertain case and an excluded case.
 | R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Julia with General | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Haskell with Cabal | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| OCaml with opam | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with Conan | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with vcpkg | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **72** | **34** | **20** | **18** | **0** | **0** | **0** |
+| **Total** | **76** | **36** | **21** | **19** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -177,6 +178,10 @@ The [Haskell controls](CABAL_BUILD.md#review-haskell-io-calls) cover
 transitive IO calls, an unused import and a function passed as a value.
 The native suite reads GHC 9.10.3 interfaces for authored modules with
 two distinct package versions and a synthetic Hackage plan.
+The [OCaml controls](OPAM_BUILD.md#review-typed-ocaml-calls) follow
+typed calls across switch roots and library edges. The native suite
+compiles small implementations, checks interface consistency and
+compares direct calls with local shadowing and partial applications.
 The [C and C++ controls](CPP_CALLS.md) use synthetic ELF objects and
 matching IR. The dedicated Clang suite compares real object metadata,
 IR and assembly from offline authored fixtures without linking them.

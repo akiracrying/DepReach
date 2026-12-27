@@ -19,6 +19,7 @@ _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
 _HASKELL = "tests/test_ci_haskell_calls.py::test_selected_haskell_calls"
+_OCAML = "tests/test_ci_ocaml_calls.py::test_selected_ocaml_calls"
 _CPP = "tests/test_ci_cpp_calls.py::test_selected_cpp_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
@@ -182,6 +183,16 @@ CASES = {
                       "Passing a function as a value does not establish a direct call."),
         "excluded": (_HASKELL + "[unrelated]", "unsupported",
                      "The reviewed Haskell binding targets a different advisory."),
+    },
+    "opam": {
+        "positive": (_OCAML + "[transitive]", "reachable",
+                     "A typed application calls a reviewed opam library through a gateway module."),
+        "negative": (_OCAML + "[unused]", "no_path_found",
+                     "The approved entry expression returns unit without calling the library."),
+        "uncertain": (_OCAML + "[higher]", "unknown",
+                      "Passing the selected function to another function leaves its use unresolved."),
+        "excluded": (_OCAML + "[unrelated]", "unsupported",
+                     "An OCaml target approved for another advisory cannot supply this finding."),
     },
     "rust": {
         "positive": (_FEATURE + "[True]", "reachable",

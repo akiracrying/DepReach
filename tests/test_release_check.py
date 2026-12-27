@@ -56,6 +56,7 @@ _REQUIRED_MODULES = (
     "julia_build", "julia_version", "julia_manifest", "snapshot_graph",
     "julia_syntax", "julia_review", "shadow_julia",
     "haskell_review", "shadow_haskell",
+    "ocaml_review", "shadow_ocaml", "shadow_chain",
     "cabal_build", "cabal_plan", "cabal_version",
     "opam_build", "opam_switch", "opam_version",
     "conan_build", "conan_graph",

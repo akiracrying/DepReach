@@ -43,7 +43,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
-        "hex", "renv", "julia", "cabal", "conan", "vcpkg",
+        "hex", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
@@ -51,7 +51,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
         assert bool(row["review_flags"]) == bool(row["calls"])
         if row["calls"]:
             adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang", "hex": "elixir", "renv": "r",
-                       "conan": "cpp", "vcpkg": "cpp", "cabal": "haskell"}.get(key, key)
+                       "conan": "cpp", "vcpkg": "cpp", "cabal": "haskell", "opam": "ocaml"}.get(key, key)
             assert f"--{adapter}-reviewed-targets" in row["review_flags"]
         else:
             assert row["extra"] is None
@@ -99,10 +99,12 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",
     ]
     assert "--opam-build" in _INPUTS["opam-switch.export"]["runtime"]
+    assert _INPUTS["opam-switch.export"]["review_flags"] == [
+        "--opam-build", "--ocaml-calls", "--ocaml-reviewed-targets",
+    ]
     assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
     assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
-                 "opam-switch.export",
                  "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):

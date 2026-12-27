@@ -144,6 +144,7 @@ _RUNTIME_FILES = {
     "scripts/opam_build.py", "scripts/opam_switch.py", "scripts/opam_version.py",
     "scripts/deno_lock.py", "scripts/deno_build.py",
     "scripts/gleam_build.py", "scripts/gleam_manifest.py",
+    "scripts/debian_version.py", "scripts/dpkg_build.py", "scripts/dpkg_status.py",
     "scripts/purl_catalog.py", "scripts/purl_build.py",
     "scripts/cocoapods_lock.py", "scripts/cocoapods_build.py",
     "scripts/carton_lock.py", "scripts/carton_build.py",

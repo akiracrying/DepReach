@@ -43,6 +43,8 @@ function search(query) {
 assert.equal(visible().length, all.length);
 search('deno.lock --deno-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
+search('dpkg-status --dpkg-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['dpkg']);
 search('manifest.toml --gleam-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['gleam']);
 search('Groovy --jvm-jars');

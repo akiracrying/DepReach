@@ -13,7 +13,7 @@ def digest(bom, input_digest, counts, reasons, build):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def validate_links(inv, bom, refs, edge_count, roots):
+def validate_links(inv, bom, refs, edge_count, roots, *, allow_cycles=False):
     """Rebuild the exact projected edges. Root declarations never count as package edges."""
     require(type(roots) is list and len(roots) <= len(refs)
             and all(_text(r, 64) and r in refs for r in roots) and roots == sorted(set(roots)))
@@ -29,7 +29,8 @@ def validate_links(inv, bom, refs, edge_count, roots):
         for child in children:
             require(_text(child, 64) and child in refs and child != parent)
             inv.link(parent, [child])
-    require(edge_count == 0 and not _cyclic({ref: inv.edges.get(ref, ()) for ref in refs | {_ROOT}}))
+    require(edge_count == 0 and (allow_cycles or not _cyclic(
+        {ref: inv.edges.get(ref, ()) for ref in refs | {_ROOT}})))
     expected = inv.export(b"")
     expected.pop("depreach")
     require(expected == bom)

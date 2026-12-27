@@ -159,7 +159,7 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
     return sorted(inputs, key=lambda p: p.as_posix()), sorted(gaps, key=lambda i: i["path"])
 
 
-_RETAIN_PARENTS = {"hex", "renv", "julia", "opam", "deno", "gleam", *polyglot.LOCAL_CATALOGS}
+_RETAIN_PARENTS = {"hex", "renv", "julia", "opam", "deno", "gleam", "dpkg", *polyglot.LOCAL_CATALOGS}
 
 
 class DependencyPaths:
@@ -172,6 +172,9 @@ class DependencyPaths:
         if provider == "cabal":
             from scripts.cabal_build import Usage
             self.usage = Usage(self.components)
+        if provider == "dpkg":
+            from scripts.dpkg_build import details
+            self.dpkg = {ref: details(item) for ref, item in self.components.items()}
         if provider == "carton":
             from scripts.carton_build import details, links
             self.carton = {ref: details(item) for ref, item in self.components.items()}
@@ -228,6 +231,8 @@ class DependencyPaths:
         elif self.provider in polyglot.LOCAL_CATALOGS and ref in self.components:
             key = "purl_selection" if self.provider == "purl" else self.provider
             result[key] = polyglot.snapshot_module(self.provider).details(self.components[ref])
+        if self.provider == "dpkg" and ref in self.components:
+            result["dpkg"] = self.dpkg[ref]
         if self.provider == "deno" and ref in self.components:
             result["deno"] = self.deno[ref].copy()
         if self.provider == "gleam" and ref in self.components:
@@ -266,7 +271,9 @@ class DependencyPaths:
             if self.provider in _RETAIN_PARENTS and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
-                    {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]
+                    {"component_ref": parent, "purl": self.components[parent]["purl"],
+                     **({"dpkg": self.dpkg[parent]} if self.provider == "dpkg" else {})}
+                    for parent in parents[:8]
                 ]
                 result["omitted_locked_parents"] = max(0, len(parents) - 8)
             return result
@@ -279,6 +286,8 @@ class DependencyPaths:
             alternatives = sorted(p for p in self.parents[ref] if p != parent and p in self.previous)
             step = {"from": parent, "to": ref, "purl": self.components[ref]["purl"],
                     "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)}
+            if self.provider == "dpkg":
+                step["dpkg"] = self.dpkg[ref]
             if self.provider == "conan":
                 step["context"] = self.components[ref]["properties"][0]["value"]
             if self.provider == "cabal":

@@ -231,6 +231,7 @@ visible. It never applies a change.
 - **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`. The [source audit](docs/NPM.md) verifies package bytes, parses JS/TS, resolves supported imports and identifies function targets. `--entry-file main.cjs` traces static call candidates. JS/TS advisory reachability remains unsupported
 - **Evidence in Actions** — Use [one external JSON file](docs/CI.md#attach-reviewed-evidence) to attach a catalog, local archives, entry points and optional test coverage to a read-only scan.
 - **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
+- **Gleam** — Check [approved Hex releases](docs/GLEAM.md) in `manifest.toml`. Distinguish shared, main and development dependency paths, even when names differ from OTP applications.
 - **Deno** — Follow [approved npm paths in Deno locks](docs/DENO_LOCK.md), including aliases and competing versions. See which peer instances share the same affected release.
 - **CocoaPods, CPAN and LuaRocks** — Match a [local advisory catalog](docs/PURL_ADVISORIES.md) against approved package URLs. Keep subspecs, authors and rockspec revisions distinct.
 - **Objective-C and Swift** — Read [CocoaPods locks](docs/COCOAPODS.md) without running a Podfile. Check the exact subspec reached through a public dependency and keep local copies separate.

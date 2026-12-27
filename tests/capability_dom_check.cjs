@@ -45,6 +45,8 @@ search('deno.lock --deno-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
 search('purl-inventory.json --purl-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['purl']);
+search('Podfile.lock --cocoapods-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['cocoapods']);
 byId('clear').click();
 byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));

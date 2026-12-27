@@ -4,6 +4,10 @@ Use a protected local catalog when your organization has reviewed a specific rel
 
 ## Run an offline check
 
+For a native `Podfile.lock` use the [CocoaPods selection](COCOAPODS.md)
+directly with the same catalog format. The following example starts
+from an independent CycloneDX export.
+
 Save this authored example as `inventory/purl-inventory.json` using UTF-8, one line and a final LF. The digest below covers those exact bytes.
 
 ```json

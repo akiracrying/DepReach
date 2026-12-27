@@ -105,6 +105,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     entry = _INPUTS["purl-inventory.json"]
     assert entry["id"] == "purl" and "--purl-advisories" in entry["runtime"]
     assert entry["calls"] is entry["repair"] is None
+    pod = _INPUTS["Podfile.lock"]
+    assert pod["id"] == "cocoapods" and "--cocoapods-build" in pod["runtime"]
+    assert pod["calls"] is pod["repair"] is None
     assert _INPUTS["opam-switch.export"]["review_flags"] == [
         "--opam-build", "--ocaml-calls", "--ocaml-reviewed-targets",
     ]

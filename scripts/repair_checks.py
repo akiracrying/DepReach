@@ -201,7 +201,8 @@ def validate(summary, verification, proposals) -> tuple[str, str]:
                      and proposal["project_tests"] == status and type(eligible) is bool)
             # Ordinary previews may permit staging without running tests.
             # Archive-backed locked patches and hashed pins always require a passing check.
-            if status != "not_run" or project["provider"] in ("composer", "bundler", "pub") or "hash_mode" in project:
+            if (status != "not_run" or project["provider"] in ("composer", "bundler", "pub", "yarn")
+                    or "hash_mode" in project):
                 _require(eligible is (status == "passed"))
             hashed = "hash_mode" in project
             _require(project.get("declared_hashes_verified", False) is hashed
@@ -215,7 +216,7 @@ def validate(summary, verification, proposals) -> tuple[str, str]:
             elif "node_checks" in summary:
                 _require(proposal["verification"] == "verified_tarballs" and proposal["archive_verified"] is True
                          and proposal["transitive_resolution"] == "checked_lock_tree")
-            elif project["provider"] in ("composer", "bundler", "pub"):
+            elif project["provider"] in ("composer", "bundler", "pub", "yarn"):
                 kind = "gem" if project["provider"] == "bundler" else project["provider"]
                 _require(proposal["verification"] == f"verified_{kind}_archives" and proposal["archive_verified"] is True)
             else:

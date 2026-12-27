@@ -188,6 +188,15 @@ def _registry(inv, row, actual, classic):
     return version
 
 
+def reference(name, version, descriptors):
+    identity = [name, version, sorted(descriptors)]
+    return "depreach:yarn:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def input_digest(lock_digest, project_digest):
+    return hashlib.sha256((lock_digest + project_digest).encode()).hexdigest()
+
+
 def _index(inv, entries, classic):
     nodes, index, workspaces, seen = {}, {}, {}, set()
     for descriptors, row in entries.items():
@@ -225,9 +234,7 @@ def _index(inv, entries, classic):
         version = _registry(inv, row, actual, classic)
         if version is None:
             continue
-        identity = [actual, version, sorted(descriptors)]
-        digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        ref = "depreach:yarn:" + digest
+        ref = reference(actual, version, descriptors)
         nodes[ref] = actual, version, row
         for key in unique:
             matches = satisfies(version, key[2])
@@ -366,5 +373,5 @@ def read_yarn_lock(path: Path, *, include_dev=True):
                 manifest_sha256=None)
     if manifest_bytes is not None:
         meta["manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
-        meta["input_sha256"] = hashlib.sha256((meta["lockfile_sha256"] + meta["manifest_sha256"]).encode()).hexdigest()
+        meta["input_sha256"] = input_digest(meta["lockfile_sha256"], meta["manifest_sha256"])
     return result

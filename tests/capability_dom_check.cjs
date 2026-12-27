@@ -75,7 +75,11 @@ assert(visible().some(el => el.dataset.id === 'julia' && el.textContent.includes
 assert(visible().some(el => el.dataset.id === 'cabal' && el.textContent.includes('--haskell-calls')));
 assert(visible().some(el => el.dataset.id === 'opam' && el.textContent.includes('--ocaml-calls')));
 assert(!visible().some(el => el.dataset.id === 'yarn'));
+byId('calls').click();
 byId('repair').click();
+assert(visible().some(el => el.dataset.id === 'yarn' && el.textContent.includes('offline Yarn')));
+byId('calls').click();
+assert(!visible().some(el => el.dataset.id === 'yarn'));
 assert(visible().some(el => el.dataset.id === 'python'));
 assert(visible().some(el => el.dataset.id === 'php' && el.textContent.includes('offline Composer')));
 assert(visible().every(el => el.dataset.repair === 'yes' && el.dataset.calls === 'yes'));

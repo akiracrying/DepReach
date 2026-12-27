@@ -254,9 +254,14 @@ def _proposal(evidence, eligible):
         if not eligible:
             parts.append('<p>Check both builds and their tests in a trusted <code>--verify-image</code> '
                          'before applying the change.</p>')
-    elif evidence.get("verification") in ("verified_composer_archives", "verified_gem_archives", "verified_pub_archives"):
+    elif evidence.get("verification") in ("verified_composer_archives", "verified_gem_archives", "verified_pub_archives",
+                                          "verified_yarn_archives"):
         gem = evidence["verification"] == "verified_gem_archives"
         label, lock = ("Bundler", "Gemfile.lock") if gem else ("Composer", "composer.lock")
+        if evidence["verification"] == "verified_yarn_archives":
+            label, lock = "Yarn Classic", "yarn.lock"
+            parts.append(f'<p>Yarn {_text(evidence["yarn_version"])} · Node {_text(evidence["node_version"])} · '
+                         'Checked grouped selectors and SHA-512 integrity. Yarn received anonymous metadata only.</p>')
         if evidence["verification"] == "verified_pub_archives":
             label, lock = "Dart Pub", "pubspec.lock"
             parts.append(f'<p>Dart {_text(evidence["dart_version"])} · Public pub.dev releases only. '
@@ -319,7 +324,8 @@ def _proposal(evidence, eligible):
                 or evidence.get("status") == "requires_wheel_validation"
                 or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin",
                                                 "maven_direct_pin", "maven_transitive_management",
-                                                "composer_locked_patch", "bundler_locked_patch", "pub_locked_patch")):
+                                                "composer_locked_patch", "bundler_locked_patch", "pub_locked_patch",
+                                                "yarn_locked_patch")):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

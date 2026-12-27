@@ -84,6 +84,8 @@ _REQUIRED_MODULES = (
     "composer_contract", "composer_fix", "composer_packages", "composer_resolver",
     "gem_contract", "gem_fix", "gem_packages", "gem_resolver", "locked_patch",
     "pub_contract", "pub_fix", "pub_packages", "pub_resolver",
+    "yarn_contract", "yarn_fix", "yarn_packages", "yarn_resolver",
+    "yarn_lock",
     "analysis_session", "bom", "cache", "composition_analysis", "dependency_sources", "detect_type", "reachability",
     "ci_data", "ci_diff", "ci_html", "scan_summary", "html_report", "sarif_report", "reachability_result",
     "discovery", "inventory", "polyglot", "python_locks", "remediation", "package_metadata", "update_db",

@@ -157,6 +157,7 @@ One method can have several labels. Empty fields are omitted.
 | `bridge` | The class file marks a bridge. A getter returning `Object` can call a separate getter returning `String`. The path preserves both descriptors. |
 | `synthetic` | The class file marks a generated method. A synthetic entry still needs the required signature. |
 | `default_argument_helper` | The method matches a helper pattern such as `forward$default`, `forward$default$1` or a synthetic constructor delegating to a shorter overload with the mask removed. |
+| `static_invoke_helper` | A public static `invokeStatic` method belongs to a class whose simple name contains `$`. See [compiled Clojure](#compiled-clojure). |
 
 These labels describe bytecode shapes. They cannot authenticate the compiler
 or prove which arguments a caller supplied. A static path through a Kotlin
@@ -168,16 +169,60 @@ Native tests use Kotlin 2.2.21 and Scala 2.13.17 targeting JVM 17.
 They cover complete standard-library JARs, interface dispatch, an unrelated
 overload, generated helpers and a bridge. Other compiler versions, Scala 3,
 Gradle build selection, arbitrary mangled names, coroutine scheduling and
-source-level inference are outside this test set. For a local reproduction
-on Ubuntu, use an isolated development environment and a trusted JDK 17 or 21.
+source-level inference are outside this test set.
+
+## Compiled Clojure
+
+Use the existing Maven or Gradle review with the exact ahead-of-time
+compiled application. Include the Clojure runtime JARs selected by that
+build. Approve the actual launcher and method descriptors, including every
+dollar sign. Recompiling with a different linking mode changes the JAR
+digest and requires a fresh approval. The scanner never loads namespaces,
+compiles source or evaluates Clojure forms.
+
+The [Clojure 1.12.2 fixture](../tests/test_jvm_clojure_native.py) starts in
+a Java launcher that calls a compiled function directly. With direct linking
+enabled, the reviewed path contains four methods.
+
+```text
+sample/Transit.main([Ljava/lang/String;)V
+  sample/entry$run.invokeStatic()Ljava/lang/Object;
+    client/gateway$forward.invokeStatic()Ljava/lang/Object;
+      sample/Codec.encode(I)I
+```
+
+The witness in `jvm_call_evidence` records three `invokestatic` calls at
+byte offsets 0, 0 and 6. The `String` overload is a different target.
+The same package path can lead to different call results.
+
+| Observed evidence | Interpretation |
+|---|---|
+| An exact path through both helpers | `reachable` for the reviewed integer overload. Runtime conditions remain unverified. |
+| Direct linking disabled or a generated `:gen-class` main using `IFn.applyTo` | `clojure_var_dispatch`. Without another path the result is `unknown`. |
+| A launcher that only calls `clojure.lang.RT.load` | `clojure_namespace_loading`. Loading does not identify a call to a particular function. |
+| A dependency containing only Clojure sources and metadata | `clojure_source_unanalyzed`. A separate direct witness still counts. Without a witness the review stays `unknown`. |
+
+`jvm_calls.clojure_source_jars` lists the SHA-256 digests of dependency
+archives accepted without classes. Each must contain a nonempty UTF-8
+`.clj` or `.cljc` resource on a namespace path. Such an archive cannot
+provide an entry, a reviewed method or an intermediate call. Mixed JARs
+contribute only their bytecode. The scanner does not model source loading,
+macros, Var rebinding or the full behavior of class initializers.
+
+## Reproduce the compiler checks
+
+On Ubuntu, use an isolated development environment and a trusted JDK 17 or 21.
 The first Python command downloads pinned compiler JARs from Maven Central.
-The tests compile only authored fixtures offline and never run those classes.
+The offline tests compile only repository-authored fixtures. Clojure
+compilation evaluates namespace forms, so never use the test compiler
+helper with a scanned project. Tests never launch the resulting application.
 
 ```bash
 export DEPREACH_JAVAC_BINARY="$(realpath "$(command -v javac)")"
 export DEPREACH_JVM_TOOLCHAIN="$(mktemp -d)/jvm-tools"
 python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
-python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py -q -rs
+python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py \
+  tests/test_jvm_clojure_native.py -q -rs
 ```
 
 ## Supported scope

@@ -257,6 +257,15 @@ def _validate(root):
     _check(source.keys() == {"format", "schema_version", "projects", "events", "summary"}
            and source["format"] == "depreach.supply-chain")
     old, new = _index(base), _index(summary)
+    from scripts.watch import check_explanation_source
+    from scripts import advisory_source
+    head_rows = check_explanation_source(root, summary)
+    base_rows = check_explanation_source(root / "base", base)
+    descriptor = summary.get("advisories")
+    _check(descriptor == base.get("advisories"))
+    if descriptor and descriptor["mode"] == "snapshot":
+        # Both sides used one index, even when they matched disjoint IDs.
+        advisory_source.validate({"advisories": descriptor}, base_rows + head_rows)
     projects, coverage, gaps = _projects(source["projects"], old, new)
     counts = _events(source["events"], projects, old.locks, new.locks)
     enabled = source["summary"]["fail_on"]

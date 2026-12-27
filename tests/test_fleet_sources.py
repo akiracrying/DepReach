@@ -63,6 +63,7 @@ def test_alias_may_locate_one_risk_but_must_not_rename_or_collapse_observations(
     rows = read(previous / "findings.json")
     rows.append({**rows[0], "cve": "TEST-2"})
     for row in rows:
+        row["source_records"] = [dict(row["source_records"][0], id=row["cve"])]
         row["aliases"] = ["CVE-2099-11111"]
         row["fingerprint"] = ci_diff.fingerprint(row)
     _edit(previous, "findings.json", lambda data: data.__setitem__(slice(None), rows))
@@ -71,6 +72,7 @@ def test_alias_may_locate_one_risk_but_must_not_rename_or_collapse_observations(
     _edit(previous, _RISKS, lambda data: data.__setitem__(slice(None), risks))
     summary = read(previous / "summary.json")
     summary["findings"] = summary["projects"][0]["findings"] = 2
+    summary["advisories"]["records"] = 2
     write(previous / "summary.json", summary)
     service, rows = load_service(previous, "backend", Budget())
     assert service["findings"] == 2 and service["status"] == "partial"

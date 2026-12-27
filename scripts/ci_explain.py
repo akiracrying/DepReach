@@ -308,6 +308,9 @@ def _packets(root, limit):
             or not isinstance(projects, list) or len(projects) > MAX_INPUTS
             or type(summary["exit_code"]) is not int or summary["exit_code"] not in range(5)):
         raise ValueError("Invalid CI summary")
+    from scripts.watch import check_explanation_source
+    findings = check_explanation_source(root, summary)
+    observations = {(item["manifest"], item["purl"]) for item in findings}
     checks = _read(root / "verification.json", optional=True)
     packets, omitted = [], Counter()
     for number, project in enumerate(projects, 1):
@@ -335,12 +338,12 @@ def _packets(root, limit):
         for risk in recorded_risks:
             risks[risk["purl"]].append(risk)
         for index, action in enumerate(plan["actions"], 1):
+            purl = action["purl"]
+            if purl not in packages or ("advisories" in summary and (project["manifest"], purl) not in observations):
+                raise ValueError("Plan identity outside CI inventory")
             if len(packets) >= limit:
                 omitted["limit"] += 1
                 continue
-            purl = action["purl"]
-            if purl not in packages:
-                raise ValueError("Plan identity outside CI inventory")
             if purl.startswith(("pkg:maven/", "pkg:nuget/", "pkg:composer/", "pkg:gem/")):
                 # Do not let an edited plan attribute a relationship, context or
                 # version hint to the original export without matching findings.

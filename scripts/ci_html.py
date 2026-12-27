@@ -434,6 +434,16 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "cocoapods_build" not in project:
                 parts.append('<p>Supply <code>--cocoapods-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved specs.</p>')
+        if counts := project.get("dpkg_counts"):
+            release = project.get("dpkg_build", {}).get("release", "unverified")
+            parts.append(f'<p>Debian {_text(release)} · {_text(counts["approved"])} of {_text(counts["installed"])} '
+                         f'installed binaries approved · {_text(counts["roots"])} roots · {_text(counts["edges"])} links · '
+                         f'{_text(counts["missing"])} missing · {_text(counts["ambiguous"])} ambiguous · '
+                         f'{_text(counts["unrooted"])} without a root path.</p>')
+            if "dpkg_build" in project:
+                parts.append('<p>Source advisories alone cannot confirm affected binary contents or runtime use.</p>')
+            else:
+                parts.append('<p>Supply <code>--dpkg-build</code> to check approved Debian sources.</p>')
         if counts := project.get("gleam_counts"):
             parts.append(f'<p>Gleam · Hex · {_text(counts["approved"])} of {_text(counts["entries"])} '
                          f'packages approved · {_text(counts["main_roots"])} main roots · '
@@ -974,6 +984,10 @@ def _cargo_edges(build):
     return "".join(parts) + "</details>"
 
 
+def _deb_binary(item):
+    return _text(f'{item["binary"]}:{item["architecture"]}@{item["version"]}', 460)
+
+
 def _finding(row, risk, proposal, applied, *, recheck=False):
     level = str(row.get("severity") or "UNKNOWN").upper()
     if level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
@@ -1085,6 +1099,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         matched = path.get("component_ref") in matches
         if is_go_list and steps:
             explanation = " → ".join(_text(step["to"].removeprefix("go-import:"), 180) for step in steps[:24])
+        elif "dpkg" in path and steps:
+            explanation = " → ".join(_deb_binary(step["dpkg"]) for step in steps[:24])
         else:
             explanation = " → ".join(_text(step["purl"], 180) for step in steps[:24]) if steps else _reasons(path["reasons"])
         if len(steps) > 24 or path.get("truncated"):
@@ -1093,6 +1109,10 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if binary := path.get("dpkg"):
+            role = "Approved root" if binary["root"] else "Installed binary"
+            context = (f'<strong>Debian · {role}</strong> · <code>{_deb_binary(binary)}</code><br>'
+                       f'Source candidate · <code>{_text(row["purl"], 1024)}</code><br>')
         if selection := path.get("purl_selection"):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
@@ -1177,13 +1197,16 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             context = (f'<strong>Bioconductor {_text(bioc["release"])} · {_text(bioc["channel"])}</strong><br>'
                        f'Approved index SHA-256 <code>{_text(bioc["index_sha256"])}</code><br>')
         if parents := path.get("locked_parents"):
-            listing = ", ".join(_text(item["purl"], 400) for item in parents)
+            listing = ", ".join(_deb_binary(item["dpkg"]) if "dpkg" in item else _text(item["purl"], 400)
+                                for item in parents)
             if omitted := path.get("omitted_locked_parents"):
                 listing += f' and {_text(omitted)} more'
             lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml", "npm": "deno.lock"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
             if "gleam" in path:
                 lock = "manifest.toml"
+            elif "dpkg" in path:
+                lock = "dpkg-status"
             elif "purl_selection" in path:
                 lock = "purl-inventory.json"
             elif "cocoapods" in path:

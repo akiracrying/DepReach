@@ -581,7 +581,7 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
         if project["provider"] in LOCAL_CATALOGS:
             _require(row["source"] == summary["advisories"]["source"] == "purl"
                      and "installation_paths" not in row and row["reachability"] == inventory_result())
-        if actions or public:
+        if actions or public or project["provider"] == "dpkg":
             calls = project["provider"] == "gleam" and "gleam_build" in project and "gleam_calls" in project
             _require("installation_paths" not in row
                      and {k for k in row if k.endswith("_evidence")} == ({"gleam_call_evidence"} if calls else set())
@@ -604,7 +604,8 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
                     _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
                              and _text(record["id"]) in labels)
                     applies, gaps, hints = _match([record], pkg)
-                    if public or actions or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {})):
+                    if (public or actions or project["provider"] == "dpkg"
+                            or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {}))):
                         _require(gaps <= set(project["lookup_issues"]))
                     if (selected_osv or actions) and summary["advisories"].get("mode") == "network":
                         # The server queried this version. Retain the finding, including

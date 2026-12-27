@@ -1,5 +1,6 @@
 """Compare a deterministic review order with an optional model suggestion."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from scripts.ci_explain import _outputs
 
 
 _POLICY = "review-priority-v1"
+_BATCH_POLICY = "review-priority-batch-v1"
 _INDEX = {"entry_index", "project_index", "finding_index", "instance_index", "target_index", "witness_index"}
 
 
@@ -46,8 +48,43 @@ def _priority(item):
     flags = item["features"]
     return (flags["path_status"] != "witnessed", flags["test_status"] != "observed",
             not flags["gaps"], not flags["duplicates"], flags["depth"],
-            item["project_index"], item["finding_index"], item["instance_index"],
+            item.get("run_index", 1), item["project_index"], item["finding_index"], item["instance_index"],
             item["entry_index"], item["target_index"] or 0, item["witness_index"] or 0)
+
+
+def _validate_pool(exit_code, candidates, omitted, limit):
+    _require(type(exit_code) is int and exit_code in (0, 1, 3) and len(candidates) <= limit)
+    for candidate in candidates:
+        _validate(candidate)
+    _require(all(k in {"unreviewed_finding", "unconfirmed_target", "limit"} and type(n) is int and n >= 0
+                 for k, n in omitted.items()))
+
+
+def _batch(roots, limit):
+    """Take one candidate per run each round, then order the selected witnesses together."""
+    pools, evidence = shadow_candidates.collect_batch(roots, limit)
+    _require(len(pools) == len(roots) and re.fullmatch(r"[a-f0-9]{64}", evidence))
+    runs, queues = [], []
+    for index, (code, items, skipped) in enumerate(pools, 1):
+        _validate_pool(code, items, skipped, limit)
+        _require(all(c["features"]["path_status"] == "witnessed" for c in items))
+        runs.append({"run_index": index, "scan_exit_code": code, "candidates": 0, "omitted": dict(skipped)})
+        queues.append(sorted(items, key=_priority, reverse=True))
+    candidates = []
+    while len(candidates) < limit and any(queues):
+        for queue, run in zip(queues, runs):
+            if queue:
+                candidates.append(dict(queue.pop(), run_index=run["run_index"]))
+                run["candidates"] += 1
+                if len(candidates) == limit:
+                    break
+    omitted = Counter()
+    for queue, run in zip(queues, runs):
+        counts = run["omitted"]
+        if queue:
+            counts["limit"] = counts.get("limit", 0) + len(queue)
+        omitted.update(counts)
+    return runs, sorted(candidates, key=_priority), dict(omitted), evidence
 
 
 def _baseline(args):
@@ -57,20 +94,23 @@ def _baseline(args):
         policy, scope, extra = repair_rank.POLICY, "repair_priority", {"scan_exit_codes": codes}
         exit_code = codes[0]
         fingerprint = _hash([policy, codes, candidates, omitted, evidence])
+    elif args.compare_run:
+        runs, candidates, omitted, evidence = _batch([args.run, *args.compare_run], args.limit)
+        codes = [run["scan_exit_code"] for run in runs]
+        policy, scope = _BATCH_POLICY, "review_priority"
+        extra = {"scan_exit_codes": codes, "runs": runs}
+        exit_code = codes[0]
+        fingerprint = _hash([policy, runs, candidates, omitted, evidence])
     else:
         exit_code, candidates, omitted = shadow_candidates.collect(args.run, args.limit, catalog=args.catalog)
-        _require(type(exit_code) is int and exit_code in (0, 1, 3) and len(candidates) <= args.limit)
-        for candidate in candidates:
-            _validate(candidate)
-        _require(all(k in {"unreviewed_finding", "unconfirmed_target", "limit"} and type(n) is int and n >= 0
-                     for k, n in omitted.items()))
+        _validate_pool(exit_code, candidates, omitted, args.limit)
         candidates = sorted(candidates, key=_priority)
         policy, scope, extra = _POLICY, "review_priority", {}
     _require(len({item["binding_sha256"] for item in candidates}) == len(candidates))
     ordered = [dict(item, id=f"c{i}", evidence_id=f"e{i}")
                for i, item in enumerate(candidates, 1)]
     ids = [row["id"] for row in ordered]
-    if not args.repairs:
+    if not args.repairs and not args.compare_run:
         fingerprint = _hash([policy, exit_code, ordered, omitted])
     return {"format": "depreach.rank", "schema_version": 1, "policy": policy, **extra,
             "scan_unchanged": True, "scan_exit_code": exit_code, "advisory_only": True, "includes_code": False,
@@ -157,7 +197,7 @@ def main(argv=None):
     parser.add_argument("run", type=Path, help="Trusted saved CI report with reviewed call evidence or repair proposals")
     parser.add_argument("--repairs", action="store_true", help="Compare review priorities for recorded repair proposals")
     parser.add_argument("--compare-run", type=Path, action="append", default=[],
-                        help="Additional trusted repair report, up to 15 times with --repairs")
+                        help="Additional trusted CI report for calls or repairs. Repeat up to 15 times")
     parser.add_argument("--catalog", type=Path, help="Exact Python or npm catalog to include unconfirmed pairs")
     parser.add_argument("--output", "-o", required=True, type=Path, help="New ranking JSON outside the original report")
     parser.add_argument("--html", type=Path, help="New standalone HTML comparison")
@@ -172,8 +212,10 @@ def main(argv=None):
     parser.add_argument("--max-total-tokens", type=int, default=1024)
     parser.add_argument("--timeout", type=int, default=30)
     args = parser.parse_args(argv)
-    if args.repairs and args.catalog or args.compare_run and not args.repairs or len(args.compare_run) > 15:
-        parser.error("Use --compare-run only with --repairs, up to 15 times. Omit --catalog for repairs.")
+    if len(args.compare_run) > 15:
+        parser.error("Use --compare-run at most 15 times.")
+    if args.catalog and (args.repairs or args.compare_run):
+        parser.error("Use --catalog only for call review in a single run.")
     if args.live and not args.model:
         parser.error("--live requires --model")
     if args.model is None:

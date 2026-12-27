@@ -211,7 +211,9 @@ The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
 This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
 for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, R, Julia, Haskell, OCaml, C and C++. The default preview is
-offline and keeps the original CI result intact. The [offline priority
+offline and keeps the original CI result intact. To [prioritize calls across CI runs](docs/AI_REVIEW.md#compare-call-reviews-across-ci-runs),
+add `--compare-run reports/web` for each additional service or language.
+The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.
 

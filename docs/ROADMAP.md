@@ -137,6 +137,11 @@ shared CI reports and offline matrix alongside each adapter.
 
 ### Optional AI in shadow mode
 
+[Compare recorded calls across CI jobs](AI_REVIEW.md#compare-call-reviews-across-ci-runs)
+in one offline queue. Keep each scan result visible, including runs with
+no eligible paths. Recompute the original policy and validate KEV and EPSS
+metadata before offering a comparison.
+
 The development CLI supports an offline preview and one opt-in comparison for reviewed Python and npm evidence and [reviewed build adapters](AI_REVIEW.md#rank-build-witnesses). The [offline priority checks](AI_REVIEW.md#compare-priorities-offline) separate incorrect suggestions, invalid responses and abstentions. Measure reviewer time, provider cost and acceptance on a held-out pilot before changing prioritization defaults.
 
 1. Enumerate bounded candidate IDs locally from approved metadata, existing entry points and versioned symbols. Treat every input as untrusted.

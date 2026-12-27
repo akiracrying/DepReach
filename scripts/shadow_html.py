@@ -53,12 +53,27 @@ def _repair_details(item):
             f'<small>After · {_text(flags["after"].replace("_", " "))}</small></div>')
 
 
+def _run_summary(runs):
+    rows = ['<h2>Original scans</h2><p>Runs follow input order. Each run contributes one path per round '
+            'until the comparison is full. Review gaps in the original reports.</p><div class="panel">']
+    for run in runs:
+        counts = run["omitted"]
+        rows.append(f'<div class="item"><strong>Run {_text(run["run_index"])}</strong>'
+                    f'<div>Exit code {_text(run["scan_exit_code"])}'
+                    f'<small>{_text(run["candidates"])} selected</small></div>'
+                    f'<div>{_text(counts.get("unconfirmed_target", 0))} unconfirmed'
+                    f'<small>{_text(counts.get("unreviewed_finding", 0))} unreviewed</small></div>'
+                    f'<div>{_text(counts.get("limit", 0))} over limit</div></div>')
+    return "".join(rows) + "</div>"
+
+
 def render(report):
     repairs = report.get("scope") == "repair_priority"
     title = "Repair review priority" if repairs else "Review priority"
     intro = ("Compare proposed updates by findings removed, remaining findings and test results." if repairs else
              "Compare the order of entry points and reviewed targets.")
-    scans = ("Scan runs", len(report["scan_exit_codes"])) if repairs else ("Scan exit code", report["scan_exit_code"])
+    scans = (("Scan runs", len(report["scan_exit_codes"])) if "scan_exit_codes" in report
+             else ("Scan exit code", report["scan_exit_code"]))
     digest = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
     csp = f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
     parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
@@ -95,8 +110,10 @@ def render(report):
                      'projects together. Counts marked 100+ mean 100 or more.</p>')
     else:
         parts.append('<p>Provider inputs are limited to disposable IDs, the adapter, path and test categories, '
-                     'depth, duplicate installations and gaps. Names, file paths and source stay local.</p>'
-                     '</section><h2>Review queue</h2>'
+                     'depth, duplicate installations and gaps. Names, file paths and source stay local.</p></section>')
+        if "runs" in report:
+            parts.append(_run_summary(report["runs"]))
+        parts.append('<h2>Review queue</h2>'
                      '<p>Positions refer to the current candidate set. Project and finding numbers start at 1. '
                      'Each installation has its own evidence.</p>')
     index = {row["id"]: row for row in report["candidates"]}
@@ -124,7 +141,8 @@ def render(report):
             context.append("Multiple installations")
         notes = f'<small>{" · ".join(context)}</small>' if context else ""
         target = _text(item["target_index"]) if item["target_index"] is not None else "from witness"
-        parts.append(f'<div><strong>Project {_text(item["project_index"])} · Finding {_text(item["finding_index"])}</strong>'
+        source = f'Run {_text(item["run_index"])} · ' if "run_index" in item else ""
+        parts.append(f'<div><strong>{source}Project {_text(item["project_index"])} · Finding {_text(item["finding_index"])}</strong>'
                      f'<small>Entry {_text(item["entry_index"])} · Copy {_text(item["instance_index"])} · '
                      f'Target {target}</small></div><div><strong>{detail}</strong>'
                      f'<small>{_text(flags["language"])} · {_text(flags["path_status"])}</small>{notes}</div>'

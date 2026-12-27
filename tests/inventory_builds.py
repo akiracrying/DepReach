@@ -10,6 +10,7 @@ _REBAR = "tests/test_ci_rebar_build.py::test_approved_instances_do_not_infer_par
 _JULIA = "tests/test_ci_julia_build.py::test_selected_general_uuid_and_rechecks"
 _CABAL = "tests/test_ci_cabal_build.py::test_selected_hackage_units_and_rechecks"
 _OPAM = "tests/test_ci_opam_build.py::test_selected_switch_and_rechecks"
+_DENO = "tests/test_ci_deno_build.py::test_selected_deno_instances_and_rechecks"
 
 
 CASES = {
@@ -87,6 +88,12 @@ CASES = {
                      "Cabal keeps the application library path distinct from the build tool unit."),
         "guard": (_CABAL + "[patched]", "recorded", "matched", "unknown", "unsupported",
                   "The Cabal gateway selects a newer unit and leaves the older application unit unconnected."),
+    },
+    "deno": {
+        "positive": (_DENO + "[conflicting]", "recorded", "matched", "transitive", "unsupported",
+                     "A Deno alias resolves to the affected npm version despite a second parent's newer copy."),
+        "guard": (_DENO + "[raw]", "withheld", "withheld", "not_checked", "not_checked",
+                  "A Deno lock alone cannot establish which registry supplied the npm instances."),
     },
     "opam": {
         "positive": (_OPAM + "[approved]", "recorded", "matched", "transitive", "unsupported",

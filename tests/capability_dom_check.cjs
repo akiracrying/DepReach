@@ -41,6 +41,9 @@ function search(query) {
   byId('search').dispatchEvent(new w.Event('input'));
 }
 assert.equal(visible().length, all.length);
+search('deno.lock --deno-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
+byId('clear').click();
 byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));
 assert(visible().some(el => el.dataset.id === 'gradle' && el.textContent.includes('--jvm-jars')));

@@ -98,9 +98,18 @@ def _release(summary, project, proposal, proposal_digest):
     key = "pypi" if provider == "pinned_requirements" else provider
     _check(type(summary.get("releases")) is dict and key in summary["releases"])
     source = summary["releases"][key]
-    if provider == "composer":
+    if provider in ("composer", "bundler"):
         _check(proposal_digest == project["proposal_sha256"])
-        _same(source, {"source": "packagist", "mode": "snapshot", "sha256": _hash(proposal["manifest_sha256"])})
+        if provider == "bundler":
+            _check(len(summary["projects"]) == 1 and not summary["skipped"] and summary["include_dev"] is True
+                   and not project["lookup_issues"] and summary["coverage"] == "partial"
+                   and all(summary[name] is None for name in ("target_os", "target_cpu", "node_version", "libc"))
+                   and summary["advisories"]["source"] == "osv" and summary["advisories"]["mode"] == "snapshot")
+            _hash(project["open_risks_sha256"])
+            _hash(summary["advisories"]["sha256"])
+            _int(summary["advisories"]["withdrawn"], 0, _int(summary["advisories"]["records"], 1) - 1)
+        registry = "packagist" if provider == "composer" else "rubygems"
+        _same(source, {"source": registry, "mode": "snapshot", "sha256": _hash(proposal["manifest_sha256"])})
         return
     if provider == "pinned_requirements":
         _check(proposal["python_version"] == summary["python_version"])

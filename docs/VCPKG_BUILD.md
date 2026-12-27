@@ -100,6 +100,9 @@ See the [OSV schema](https://ossf.github.io/osv-schema/) and the
   and a conflicting approval fails with exit code 4. Calls are
   `unsupported` with `is_reachable: null`. Installed features alone do
   not prove code is linked or executed.
+- Add [approved C and C++ objects](CPP_CALLS.md) to review static calls
+  for selected `x64-linux` ports with a recorded ABI. Confirm target
+  membership independently before approving a package object.
 
 ## Supported inputs
 

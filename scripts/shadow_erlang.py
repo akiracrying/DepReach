@@ -1,4 +1,4 @@
-"""Reconcile saved Erlang call witnesses with the approved Rebar selection."""
+"""Reconcile saved BEAM call witnesses with the approved Rebar or Mix selection."""
 from collections import Counter
 
 from scripts import erlang_review
@@ -6,23 +6,24 @@ from scripts.reach_explain import _check, _hash, _int
 
 
 _STATS = {"status", "scope", "review_sha256", "visited", "counts", "unmatched_reviews", "reasons",
-          "runtime_proven", "entry", "otp", "lock_sha256", "rebar_build_sha256", "modules", "witness_sha256"}
+          "runtime_proven", "entry", "otp", "lock_sha256", "modules", "witness_sha256"}
 _MFA = {"module", "function", "arity"}
 _STEP = _MFA | {"beam_sha256", "component_ref", "offset", "opcode"}
 _LOCAL = {"call", "call_only", "call_last"}
 _REMOTE = {"call_ext", "call_ext_only", "call_ext_last"}
 _GAPS = {"dynamic_apply", "dynamic_fun", "builtin_operation", "unresolved_call", "unexported_call",
          "call_depth_limit"}
+_ELIXIR_GAPS = _GAPS | {"generated_function", "protocol_dispatch"}
 
 
-def _modules(stats, components):
+def _modules(stats, components, *, elixir):
     records = stats["modules"]
     _check(type(records) is list and 2 <= len(records) <= 256)
     modules, names, digests = {}, set(), set()
     for item in records:
         _check(item.keys() == {"module", "component_ref", "beam_sha256", "functions"})
         name, ref = item["module"], item["component_ref"]
-        _check(erlang_review.valid_module(name) and name.casefold() not in names)
+        _check(erlang_review.valid_module(name, elixir=elixir) and name.casefold() not in names)
         digest = _hash(item["beam_sha256"])
         _check(digest not in digests and (ref is None or ref in components))
         names.add(name.casefold())
@@ -33,20 +34,20 @@ def _modules(stats, components):
     return modules
 
 
-def _step(step, modules):
+def _step(step, modules, *, elixir):
     _check(step.keys() == _STEP)
-    key = erlang_review.identity(step)
+    key = erlang_review.identity(step, elixir=elixir)
     owner = modules[key[0]]
     _check(step["beam_sha256"] == owner["beam_sha256"] and step["component_ref"] == owner["component_ref"])
     return key
 
 
-def _trace(witness, entry, modules, previous, sites):
+def _trace(witness, entry, modules, previous, sites, *, elixir):
     steps = witness["steps"]
-    caller = _step(steps[0], modules)
+    caller = _step(steps[0], modules, elixir=elixir)
     _check(caller == entry)
     for before, after in zip(steps, steps[1:]):
-        callee = _step(after, modules)
+        callee = _step(after, modules, elixir=elixir)
         op = before["opcode"]
         _check(op in _REMOTE or (op in _LOCAL and caller[0] == callee[0]))
         offset = _int(before["offset"], 8, (4 << 20) - 1)
@@ -87,36 +88,48 @@ def _positions(modules, sites):
 def validate(project, bom, rows):
     # watch._load already reconstructed the graph, instance references and
     # selection digest. The receipt deliberately keeps private aliases local.
-    stats, build = project["erlang_calls"], project["rebar_build"]
-    _check(stats.keys() == _STATS and build["graph"] is True
+    elixir = project["provider"] == "hex"
+    if elixir:
+        language, receipt = "elixir", "mix_build"
+        build = project[receipt]
+        _check("graph" not in build and build["environment"] == "prod"
+               and build["manifest_sha256"] == project["manifest_sha256"]
+               and build["selected"] == len(bom["components"]))
+    else:
+        language, receipt = "erlang", "rebar_build"
+        build = project[receipt]
+        _check(project["provider"] == "rebar" and build["graph"] is True)
+    stats = project[language + "_calls"]
+    digest_key = receipt + "_sha256"
+    _check(stats.keys() == _STATS | {digest_key}
            and stats["lock_sha256"] == build["lock_sha256"] == project["input_sha256"]
-           and stats["rebar_build_sha256"] == build["build_sha256"]
-           and stats["witness_sha256"] == erlang_review.witness_sha256(rows))
+           and stats[digest_key] == build["build_sha256"]
+           and stats["witness_sha256"] == erlang_review.witness_sha256(rows, elixir=elixir))
     _int(stats["otp"], 27, 27)
     components = {item["bom-ref"]: item["purl"] for item in bom["components"]}
-    modules = _modules(stats, components)
+    modules = _modules(stats, components, elixir=elixir)
     owners = {item["component_ref"] for item in modules.values()} - {None}
     _check(owners and stats["entry"].keys() == _MFA)
-    entry = erlang_review.identity(stats["entry"])
+    entry = erlang_review.identity(stats["entry"], elixir=elixir)
     _check(modules[entry[0]]["component_ref"] is None)
     functions = _int(sum(item["functions"] for item in modules.values()), len(modules), 20_000)
     visited = _int(stats["visited"], 1, functions)
     # The approved modules fit within the full walk's node and edge budgets.
-    _check(set(stats["reasons"]) <= _GAPS)
+    _check(set(stats["reasons"]) <= (_ELIXIR_GAPS if elixir else _GAPS))
     if "call_depth_limit" in stats["reasons"]:
         _check(65 <= visited < functions)
     previous, sites = {entry: None}, {}
     minimum = stats["unmatched_reviews"]
     missed_refs, missed_packages = set(), set()
     for row in rows:
-        proof = row["erlang_call_evidence"]
+        proof = row[language + "_call_evidence"]
         if not proof["calls_evaluated"]:
             continue
         refs = set(row["component_refs"])
         _check(refs & owners and all(components[ref] == row["purl"] for ref in refs))
         targets, represented = set(), set()
         for path in proof["witnesses"]:
-            target = _trace(path, entry, modules, previous, sites)
+            target = _trace(path, entry, modules, previous, sites, elixir=elixir)
             _check(target not in targets and path["component_ref"] in refs)
             targets.add(target)
             represented.add(path["component_ref"])

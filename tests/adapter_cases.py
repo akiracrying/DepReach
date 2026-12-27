@@ -16,6 +16,7 @@ _DART = "tests/test_adapter_controls.py::test_dart_application_review"
 _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
+_GLEAM = "tests/test_ci_gleam_calls.py::test_reviewed_gleam_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
 _HASKELL = "tests/test_ci_haskell_calls.py::test_selected_haskell_calls"
@@ -81,6 +82,16 @@ CASES = {
                       "The receiver and function of a dynamic apply are unknown."),
         "excluded": (_ELIXIR + "[other-unsupported]", "unsupported",
                      "The approved codec function belongs to a different advisory."),
+    },
+    "gleam": {
+        "positive": (_GLEAM + "[reachable-reachable]", "reachable",
+                     "A main root forwards to a reviewed function in a shared transitive Hex package."),
+        "negative": (_GLEAM + "[unused-no_path_found]", "no_path_found",
+                     "The approved main/0 returns without calling the gateway."),
+        "uncertain": (_GLEAM + "[shortcut-unknown]", "unknown",
+                      "A call bypasses the declared root to name a transitive package directly."),
+        "excluded": (_GLEAM + "[other-unsupported]", "unsupported",
+                     "The reviewed target belongs to another advisory."),
     },
     "renv": {
         "positive": (_R + "[transitive-reachable-None]", "reachable",

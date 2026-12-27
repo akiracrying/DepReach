@@ -582,7 +582,9 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
             _require(row["source"] == summary["advisories"]["source"] == "purl"
                      and "installation_paths" not in row and row["reachability"] == inventory_result())
         if actions or public:
-            _require("installation_paths" not in row and not any(k.endswith("_evidence") for k in row)
+            calls = project["provider"] == "gleam" and "gleam_build" in project and "gleam_calls" in project
+            _require("installation_paths" not in row
+                     and {k for k in row if k.endswith("_evidence")} == ({"gleam_call_evidence"} if calls else set())
                      and row["reachability"] == inventory_result())
         if project["provider"] in _SCOPED_OSV or "mix_build" in project or public:
             pkg = PackageURL.from_string(item["purl"])

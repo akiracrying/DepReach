@@ -176,7 +176,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gleam.tar.gz" -C "$RUNNER_TEMP/gleam-bin" gleam
           export DEPREACH_GLEAM_BINARY="$RUNNER_TEMP/gleam-bin/gleam"
           test "$("$DEPREACH_GLEAM_BINARY" --version)" = "gleam 1.19.2"
-          python -m pytest tests/test_gleam_native.py -q -rs \
+          export DEPREACH_ERL_BINARY=/usr/bin/erl
+          python -m pytest tests/test_gleam_native.py tests/test_gleam_calls_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare approved npm aliases with an offline Deno graph
         if: matrix.python == '3.11'

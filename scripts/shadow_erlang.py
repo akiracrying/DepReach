@@ -1,4 +1,4 @@
-"""Reconcile saved BEAM call witnesses with the approved Rebar or Mix selection."""
+"""Reconcile saved BEAM call witnesses with the approved Rebar, Mix or Gleam selection."""
 from collections import Counter
 
 from scripts import erlang_review
@@ -14,16 +14,17 @@ _REMOTE = {"call_ext", "call_ext_only", "call_ext_last"}
 _GAPS = {"dynamic_apply", "dynamic_fun", "builtin_operation", "unresolved_call", "unexported_call",
          "call_depth_limit"}
 _ELIXIR_GAPS = _GAPS | {"generated_function", "protocol_dispatch"}
+_GLEAM_GAPS = _GAPS | {"generated_function", "unapproved_dependency_call"}
 
 
-def _modules(stats, components, *, elixir):
+def _modules(stats, components, mode):
     records = stats["modules"]
     _check(type(records) is list and 2 <= len(records) <= 256)
     modules, names, digests = {}, set(), set()
     for item in records:
         _check(item.keys() == {"module", "component_ref", "beam_sha256", "functions"})
         name, ref = item["module"], item["component_ref"]
-        _check(erlang_review.valid_module(name, elixir=elixir) and name.casefold() not in names)
+        _check(erlang_review.valid_module(name, **mode) and name.casefold() not in names)
         digest = _hash(item["beam_sha256"])
         _check(digest not in digests and (ref is None or ref in components))
         names.add(name.casefold())
@@ -34,20 +35,23 @@ def _modules(stats, components, *, elixir):
     return modules
 
 
-def _step(step, modules, *, elixir):
+def _step(step, modules, mode):
     _check(step.keys() == _STEP)
-    key = erlang_review.identity(step, elixir=elixir)
+    key = erlang_review.identity(step, **mode)
     owner = modules[key[0]]
     _check(step["beam_sha256"] == owner["beam_sha256"] and step["component_ref"] == owner["component_ref"])
     return key
 
 
-def _trace(witness, entry, modules, previous, sites, *, elixir):
+def _trace(witness, entry, modules, previous, sites, mode, graph):
     steps = witness["steps"]
-    caller = _step(steps[0], modules, elixir=elixir)
+    caller = _step(steps[0], modules, mode)
     _check(caller == entry)
     for before, after in zip(steps, steps[1:]):
-        callee = _step(after, modules, elixir=elixir)
+        callee = _step(after, modules, mode)
+        if graph is not None:
+            source, dest = before["component_ref"], after["component_ref"]
+            _check(source == dest or dest in graph[source])
         op = before["opcode"]
         _check(op in _REMOTE or (op in _LOCAL and caller[0] == callee[0]))
         offset = _int(before["offset"], 8, (4 << 20) - 1)
@@ -85,13 +89,44 @@ def _positions(modules, sites):
     _check(sum(sizes.values()) <= 64 << 20)
 
 
+def _gleam_capacity(graph, modules, missed_refs):
+    # A missing BEAM owner breaks the route even when the lock contains the
+    # complete chain. Unvisited targets outside this closure consume no slots.
+    capacity = Counter()
+    for item in modules.values():
+        capacity[item["component_ref"]] += item["functions"]
+    _check(capacity.keys() <= graph.keys())
+    reached = frontier = {None}
+    for _ in range(64):
+        frontier = {ref for source in frontier for ref in graph[source] if ref in capacity} - reached
+        if not frontier:
+            break
+        reached |= frontier
+    return sum(capacity[ref] for ref in reached) - len(missed_refs & reached)
+
+
 def validate(project, bom, rows):
     # watch._load already reconstructed the graph, instance references and
     # selection digest. The receipt deliberately keeps private aliases local.
     elixir = project["provider"] == "hex"
-    if elixir:
+    gleam = project["provider"] == "gleam"
+    mode = {"elixir": elixir, "gleam": gleam}
+    graph = None
+    lock_key = "lock_sha256"
+    compiler = {}
+    gaps = _GAPS
+    if gleam:
+        language, receipt = "gleam", "gleam_build"
+        build = project[receipt]
+        lock_key = "manifest_sha256"
+        compiler = erlang_review.GLEAM_COMPILER
+        gaps = _GLEAM_GAPS
+        _check(build["project_sha256"] == project["manifest_sha256"])
+        graph = erlang_review.gleam_graph(build, project["gleam_counts"], bom)
+    elif elixir:
         language, receipt = "elixir", "mix_build"
         build = project[receipt]
+        gaps = _ELIXIR_GAPS
         _check("graph" not in build and build["environment"] == "prod"
                and build["manifest_sha256"] == project["manifest_sha256"]
                and build["selected"] == len(bom["components"]))
@@ -101,21 +136,22 @@ def validate(project, bom, rows):
         _check(project["provider"] == "rebar" and build["graph"] is True)
     stats = project[language + "_calls"]
     digest_key = receipt + "_sha256"
-    _check(stats.keys() == _STATS | {digest_key}
-           and stats["lock_sha256"] == build["lock_sha256"] == project["input_sha256"]
+    _check(stats.keys() == _STATS | {digest_key} | compiler.keys()
+           and all(stats[key] == value for key, value in compiler.items())
+           and stats["lock_sha256"] == build[lock_key] == project["input_sha256"]
            and stats[digest_key] == build["build_sha256"]
-           and stats["witness_sha256"] == erlang_review.witness_sha256(rows, elixir=elixir))
+           and stats["witness_sha256"] == erlang_review.witness_sha256(rows, **mode))
     _int(stats["otp"], 27, 27)
     components = {item["bom-ref"]: item["purl"] for item in bom["components"]}
-    modules = _modules(stats, components, elixir=elixir)
+    modules = _modules(stats, components, mode)
     owners = {item["component_ref"] for item in modules.values()} - {None}
     _check(owners and stats["entry"].keys() == _MFA)
-    entry = erlang_review.identity(stats["entry"], elixir=elixir)
-    _check(modules[entry[0]]["component_ref"] is None)
+    entry = erlang_review.identity(stats["entry"], **mode)
+    _check(modules[entry[0]]["component_ref"] is None and (not gleam or entry[1:] == ("main", 0)))
     functions = _int(sum(item["functions"] for item in modules.values()), len(modules), 20_000)
     visited = _int(stats["visited"], 1, functions)
     # The approved modules fit within the full walk's node and edge budgets.
-    _check(set(stats["reasons"]) <= (_ELIXIR_GAPS if elixir else _GAPS))
+    _check(set(stats["reasons"]) <= gaps)
     if "call_depth_limit" in stats["reasons"]:
         _check(65 <= visited < functions)
     previous, sites = {entry: None}, {}
@@ -129,7 +165,7 @@ def validate(project, bom, rows):
         _check(refs & owners and all(components[ref] == row["purl"] for ref in refs))
         targets, represented = set(), set()
         for path in proof["witnesses"]:
-            target = _trace(path, entry, modules, previous, sites, elixir=elixir)
+            target = _trace(path, entry, modules, previous, sites, mode, graph)
             _check(target not in targets and path["component_ref"] in refs)
             targets.add(target)
             represented.add(path["component_ref"])
@@ -156,4 +192,6 @@ def validate(project, bom, rows):
     _check(missed_refs <= spare and missed_packages <= {components[ref] for ref in spare})
     missing = len(missed_refs) + len(missed_packages - {components[ref] for ref in missed_refs})
     _check(minimum <= 256 and len(previous) <= visited <= functions - missing)
+    if gleam:
+        _check(visited <= _gleam_capacity(graph, modules, missed_refs))
     _positions(modules, sites)

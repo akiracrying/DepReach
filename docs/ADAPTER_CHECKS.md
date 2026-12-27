@@ -1,4 +1,4 @@
-# Reproduce the call adapter checks
+# Reproduce inventory and call checks
 
 The [capability matrix](CAPABILITIES.md) describes the development CLI.
 It groups inputs by what DepReach can infer from them. One ecosystem
@@ -22,7 +22,81 @@ requirements. The JSON object has schema 1 and an `adapters` array.
 A null `calls` or `repair` means the feature is unavailable on that input.
 Use a fresh output filename for each export.
 
-## Run the controls
+## Run the inventory checks
+
+Start at the root of a trusted development checkout with an isolated
+Python environment. Install the extras before going offline.
+
+```bash
+python -m pip install -e '.[dev,node,rust,php,ruby]'
+python -m tests.inventory_matrix --include-calls --output reports/inventory-run-01
+```
+
+Open `index.html` locally. Filter by transitive paths, unknown paths,
+withheld matches, rejected inputs or failed checks. Expand an input to
+see each test ID, the assertion it guards and the outcome. `summary.md`
+is suitable for a CI job summary. `summary.json` separates the inventory
+and call denominators, individual assertions and any native results.
+Use a new directory each time. Omit `--include-calls` to check only
+inventory with the `dev` extra.
+
+The [core](../tests/inventory_core.py) and [build](../tests/inventory_builds.py)
+catalogs each select a positive example and a counterexample per profile.
+Each passing inventory test contributes one result to each axis. Counts
+within a row sum to the passing inventory checks. A failed, missing,
+skipped or incomplete test cannot earn credit for the expected behavior.
+
+| Axis | Assertions in the 68 passing inventory controls |
+| --- | --- |
+| Version | 47 recorded in locks or exports, 7 declared, 10 withheld, 4 rejected inputs |
+| Advisory | 54 matched, 11 withheld, 3 unchecked |
+| Dependency path | 28 transitive, 3 direct, 23 unknown, 14 unchecked |
+| Call status in inventory | 53 unsupported, 15 unchecked |
+
+These are authored examples across 34 inputs. A recorded version can be
+absent at runtime. A declaration can be a minimum. An advisory withheld
+for an unapproved registry is inconclusive. A path can come from the
+dependency graph or a separately approved build selection. A missing edge
+can leave that path unknown even when an advisory matches. A test marked
+`not_checked` makes no assertion on that axis. A call status of
+`unsupported` in ordinary inventory preserves `is_reachable: null`.
+The [dedicated call controls](#run-the-call-controls) use additional
+evidence in a separate set of tests.
+
+## Include native results
+
+The portable checks never launch the native comparisons. To include one
+suite, first provision the trusted tool for that suite. This example uses
+an explicit Go binary and authored local module fixtures.
+
+```bash
+export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
+test -x "$DEPREACH_GO_SMOKE_BINARY"
+python -m pytest tests/test_go_calls_native.py -q -rs \
+  -p tests.native_checks --native-output reports/native-run-01
+python -m tests.inventory_matrix --output reports/inventory-run-02 \
+  --native-results reports/native-run-01 --include-calls
+```
+
+Use one fresh, protected results directory per build and host. Additional
+invocations can add distinct suites. The plugin checks the designated
+test count and refuses duplicate files and partial selections. A result
+records the host platform and test file digest. These checks cannot
+authenticate the scanner revision or prove who ran the tests. Keep results
+with their original job. A cross-compiled target can differ from the host.
+
+The Ubuntu Python 3.11 [test job](../.github/workflows/tests.yml) requires
+all suites designated in [the native registry](../tests/native_checks.py)
+with `--require-native`. Other jobs, including the Node 24 TypeScript
+comparison and distribution previews, have independent results.
+On pushes to the default branch and `codex/ci-*`, download the
+`depreach-inventory-matrix-<attempt>` artifact within seven days.
+The artifact contains only the three report files for authored fixtures.
+Missing suites appear as `missing` and fail the required gate. A supplied
+suite with a failed test, error or skip always blocks success. Omit native
+results for a portable run. Unexecuted tests never count as passes.
+
+## Run the call controls
 
 Use a trusted development checkout, an isolated CPython environment
 and the parser extras. Install dependencies before going offline.
@@ -35,8 +109,8 @@ python -m tests.adapter_matrix --output reports/adapter-run-01
 Choose a new directory. The command selects exact tests from the
 [control catalog](../tests/adapter_cases.py) and writes `summary.md`
 and `summary.json`. A missing test, unexpected skip, failed assertion,
-setup error or failed pytest session fails the run. The same command
-runs on Ubuntu with Python 3.11 in the [test workflow](../.github/workflows/tests.yml).
+setup error or failed pytest session fails the run. Ubuntu runs these
+same checks through the combined inventory command.
 These controls need no live provider, production source, package registry
 or native compiler. The native comparison steps are separate.
 

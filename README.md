@@ -352,6 +352,10 @@ compact evidence disclosures, and a collapsed package map with fewer labels.
 
 ## Verification
 
+Reproduce the [inventory and call checks](docs/ADAPTER_CHECKS.md#run-the-inventory-checks)
+from a trusted development checkout. Inspect the offline HTML report to
+see which assertions passed for each input and which native suites ran.
+
 ```bash
 pip install -e ".[dev,node]"
 python -m pytest tests -q

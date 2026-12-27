@@ -132,6 +132,7 @@ _RUNTIME_FILES = {
     "scripts/beam_file.py", "scripts/erlang_review.py", "scripts/shadow_erlang.py",
     "scripts/r_review.py", "scripts/r_syntax.py", "scripts/shadow_r.py",
     "scripts/renv_lock.py", "scripts/renv_version.py", "scripts/renv_build.py",
+    "scripts/bioconductor.py",
     "scripts/julia_build.py", "scripts/julia_version.py", "scripts/julia_manifest.py", "scripts/snapshot_graph.py",
     "scripts/julia_syntax.py", "scripts/julia_review.py", "scripts/shadow_julia.py",
     "scripts/cabal_build.py", "scripts/cabal_plan.py", "scripts/cabal_version.py",

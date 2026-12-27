@@ -84,7 +84,10 @@ def _graph(project, bom):
     provider = project["provider"]
     _check(provider == _provider(project))
     expected = _ECOSYSTEM.get(provider)
-    if expected:
+    if provider == "renv" and "bioconductor" in project.get("renv_build", {}):
+        # Already validated against the independent release selection by watch._load.
+        _check(all(purl.startswith(("pkg:cran/", "pkg:generic/bioconductor/")) for purl in project["packages"]))
+    elif expected:
         _check(all(purl.startswith(f"pkg:{expected}/") for purl in project["packages"]))
     if provider == "npm":
         from scripts.npm_explain_paths import InstallationEvidence
@@ -157,7 +160,7 @@ class _Hints:
                 _check(type(value) is str and len(value) <= 256)
         applies, _, candidates = _match([record], pkg)
         # A server match can legitimately have no reproducible local match.
-        server = self.mode == "network" and pkg.type not in ("vcpkg", "cran", "julia", "hackage", "opam")
+        server = self.mode == "network" and pkg.type not in ("vcpkg", "cran", "generic", "julia", "hackage", "opam")
         _check(record["matched"] is (server or applies))
         return candidates if record["matched"] else ()
 

@@ -75,9 +75,13 @@ def _policy(language, summary, project, rows):
 
 def _row(language, stats, row, paths, package_type, gradle):
     pkg = PackageURL.from_string(row["purl"])
-    _check(pkg.type == package_type and row["package"] == package_key(pkg)[1]
-           and pkg.version and pkg.version == row["installed_version"]
-           and not pkg.subpath and (pkg.qualifiers.keys() == {"uuid"} if language == "julia" else not pkg.qualifiers))
+    if language == "r" and pkg.type == "generic":
+        from scripts.bioconductor import public_purl
+        _check(public_purl(pkg, row["purl"]))
+    else:
+        _check(pkg.type == package_type and not pkg.subpath
+               and (pkg.qualifiers.keys() == {"uuid"} if language == "julia" else not pkg.qualifiers))
+    _check(row["package"] == package_key(pkg)[1] and pkg.version and pkg.version == row["installed_version"])
     build = _BUILD_INPUTS.get(paths.provider)
     _check({k for k in row if k.endswith("_build_evidence")} == ({build + "_evidence"} if build else set())
            and ("go_package_evidence" not in row or language == "go"))

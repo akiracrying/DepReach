@@ -11,6 +11,7 @@ from tools.r_capture import capture
 
 
 _REPLY = b"4.5.2\n1\n1 1 1 4 SYMBOL\n1\n1 1 1 6 SYMBOL\n"
+_BIOC = "pkg:generic/bioconductor/Codec@1.2-3?bioconductor_release=3.21&channel=software"
 
 
 @pytest.fixture
@@ -65,6 +66,54 @@ def test_parser_receives_only_captured_data(paths, monkeypatch):
                   for unit, last in zip(read(manifest)["units"], [4, 6], strict=True)],
     }
     assert len(dirs) == 1 and not dirs[0].exists()
+
+
+@pytest.mark.parametrize("channel", ["software", "annotation", "experiment", "workflows", "books"])
+def test_standalone_parser_preserves_bioconductor_identity(paths, monkeypatch, channel):
+    _, _, manifest, output = paths
+    doc = read(manifest)
+    owner = doc["units"][1]["purl"] = _BIOC.replace("software", channel)
+    write(manifest, doc)
+
+    def simulate(command, **options):
+        assert owner not in repr(command) + repr(options["env"])
+        return subprocess.CompletedProcess(command, 0, stdout=_REPLY)
+
+    monkeypatch.setattr(subprocess, "run", simulate)
+    assert _main(*paths) == 0
+    assert read(output)["units"][1]["purl"] == owner
+
+
+@pytest.mark.parametrize("owner", [
+    _BIOC.partition("?")[0], _BIOC.partition("&")[0], _BIOC + "&channel=software", _BIOC + "#path",
+    _BIOC + "&repository_url=https://private.invalid", _BIOC.replace("software", "Software"),
+    _BIOC.replace("software", "bioc"), _BIOC.replace("software", "software/annotation"),
+    _BIOC.replace("3.21", "03.21"), _BIOC.replace("3.21", "3.021"), _BIOC.replace("3.21", "0.21"),
+    _BIOC.replace("3.21", "3.1000"), _BIOC.replace("3.21", "3.21.1"), _BIOC.replace("3.21", "3.%321"),
+    _BIOC.replace("Codec", "utils"), _BIOC.replace("Codec", "R"), _BIOC.replace("Codec", "Codec."),
+    _BIOC.replace("1.2-3", "1.2147483648"), _BIOC.replace("1.2-3", "1.2+3"), _BIOC.replace("1.2-3", "1"),
+    _BIOC.replace("generic/", ""), _BIOC.replace("generic/bioconductor", "cran"),
+    _BIOC.replace("bioconductor/", "Bioconductor/"), _BIOC.replace("Codec", "%43odec"),
+    _BIOC.replace("bioconductor_release=3.21&channel=software", "channel=software&bioconductor_release=3.21"),
+])
+def test_bioconductor_requires_canonical_owner_before_parser(paths, owner):
+    doc = read(paths[2])
+    doc["units"][1]["purl"] = owner
+    write(paths[2], doc)
+    assert _main(*paths) == 1 and not paths[-1].exists()
+
+
+@pytest.mark.parametrize("second", [
+    "pkg:cran/Codec@1.2-3", "pkg:cran/codec@1.2-3", _BIOC.replace("1.2-3", "1.2.3"),
+    _BIOC.replace("software", "books"), _BIOC.replace("Codec", "Other").replace("3.21", "3.22"),
+])
+def test_reject_conflicting_namespace_or_release_before_parser(paths, second):
+    doc = read(paths[2])
+    doc["units"][1]["purl"] = _BIOC
+    doc["units"].append({"file": "extra.R", "purl": second, "exports": []})
+    (paths[1] / "extra.R").write_bytes(b"extra")
+    write(paths[2], doc)
+    assert _main(*paths) == 1 and not paths[-1].exists()
 
 
 @pytest.mark.parametrize("damage", [

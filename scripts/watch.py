@@ -261,7 +261,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
             pkg = conan_build.package(component)
         elif vcpkg:
             pkg = vcpkg_build.package(component)
-        elif snapshot and project["provider"] != "renv":
+        elif snapshot:
             pkg = snapshot.package(component)
         else:
             pkg = _bun_package(component) if bun else _cdx_package(component)
@@ -572,7 +572,7 @@ def _load(previous, *, read=None, include_imports=False):
                     _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
                              and _text(record["id"]) in labels)
                     applies, gaps, hints = _match([record], pkg)
-                    if actions:
+                    if actions or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {})):
                         _require(gaps <= set(project["lookup_issues"]))
                     if (mix_osv or actions) and summary["advisories"].get("mode") == "network":
                         # The server queried this version. Retain the finding, including

@@ -45,7 +45,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
-        "hex", "gleam", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
+        "hex", "gleam", "deno", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
@@ -113,7 +113,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert "--opam-build" in _INPUTS["opam-switch.export"]["runtime"]
     assert "--deno-build" in _INPUTS["deno.lock"]["runtime"]
     assert _INPUTS["deno.lock"]["id"] == "deno"
-    assert _INPUTS["deno.lock"]["calls"] is _INPUTS["deno.lock"]["repair"] is None
+    deno = _INPUTS["deno.lock"]
+    assert "ESM" in deno["calls"] and deno["extra"] == "node" and deno["repair"] is None
+    assert deno["review_flags"] == ["--deno-build", "--deno-sources", "--deno-reviewed-targets"]
     entry = _INPUTS["purl-inventory.json"]
     assert entry["id"] == "purl" and "--purl-advisories" in entry["runtime"]
     assert entry["calls"] is entry["repair"] is None

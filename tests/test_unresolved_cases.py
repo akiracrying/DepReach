@@ -19,11 +19,11 @@ _LANGUAGES = {
     "jvm": "jvm", "gradle": "jvm", "dotnet": "dotnet", "pub": "dart", "swift": "swift",
     "rebar": "erlang", "hex": "elixir", "gleam": "gleam", "renv": "r", "bioconductor": "r",
     "julia": "julia", "cabal": "haskell", "opam": "ocaml", "conan": "cpp", "vcpkg": "cpp",
-    "rust": "rust", "php": "php", "ruby": "ruby",
+    "rust": "rust", "php": "php", "ruby": "ruby", "deno": "deno",
 }
-_DISPATCH = {"go", "dotnet", "pub", "rebar", "hex", "bioconductor", "julia", "cabal", "opam", "conan", "ruby"}
+_DISPATCH = {"go", "dotnet", "pub", "rebar", "hex", "bioconductor", "julia", "cabal", "opam", "conan", "ruby", "deno"}
 _IDENTITY = {"gleam", "vcpkg"}
-_OPTIONAL = {"npm", "typescript", "rust", "php", "ruby"}
+_OPTIONAL = {"npm", "typescript", "deno", "rust", "php", "ruby"}
 
 
 @pytest.fixture(scope="module")

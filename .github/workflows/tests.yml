@@ -234,7 +234,7 @@ jobs:
           export DEPREACH_DENO_BINARY="$RUNNER_TEMP/deno-bin/deno"
           export DENO_NO_UPDATE_CHECK=1
           "$DEPREACH_DENO_BINARY" --version
-          python -m pytest tests/test_deno_native.py -q -rs \
+          python -m pytest tests/test_deno_native.py tests/test_deno_calls_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare switch selections, opam versions and typed OCaml calls
         if: matrix.python == '3.11'
@@ -692,6 +692,7 @@ jobs:
           from scripts import luarocks_lock, luarocks_build
           from scripts import zig_manifest, zig_archive, zig_build
           from scripts import shards_lock, shards_build
+          from scripts import deno_esm, deno_review, shadow_deno
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

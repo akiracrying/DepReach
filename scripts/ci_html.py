@@ -414,6 +414,14 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "purl_build" not in project:
                 parts.append('<p>Supply <code>--purl-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved versions.</p>')
+        if counts := project.get("zig_counts"):
+            parts.append(f'<p>Zig · {_text(counts["approved"])} approved source commits · {_text(counts["roots"])} roots · '
+                         f'{_text(counts["edges"])} parent links · {_text(counts["aliases"])} selected aliases · '
+                         f'{_text(counts["missing"])} unresolved declarations including {_text(counts["local"])} local · '
+                         f'{_text(counts["skipped_lazy"])} of {_text(counts["lazy"])} lazy dependencies skipped</p>')
+            if "zig_build" not in project:
+                parts.append('<p>Supply <code>--zig-build</code>, <code>--zig-archives</code> and '
+                             '<code>--offline --purl-advisories</code> to check selected GitHub commits.</p>')
         if counts := project.get("luarocks_counts"):
             parts.append(f'<p>Lua · LuaRocks · {_text(counts["approved"])} of {_text(counts["locked"])} entries approved · '
                          f'{_text(counts["runtime"])} runtime · {_text(counts["build"])} build · '
@@ -1129,6 +1137,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
                        f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
+        if zig := path.get("zig"):
+            scope = "Approved root" if zig["root"] else "Transitive package"
+            context = (f'<strong>Zig · {scope}</strong> · {_text(zig["aliases"])} selected aliases<br>'
+                       f'Zig package hash <code>{_text(zig["hash"])}</code><br>'
+                       f'Archive SHA-256 <code>{_text(zig["archive_sha256"])}</code><br>')
         if rock := path.get("luarocks"):
             role = {"dependencies": "Runtime", "build_dependencies": "Build", "test_dependencies": "Test"}
             scope = "Approved root" if rock["root"] else "Selected rock"
@@ -1225,6 +1238,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 lock = "Podfile.lock"
             elif "carton" in path:
                 lock = "cpanfile.snapshot"
+            elif "zig" in path:
+                lock = "build.zig.zon"
             if "luarocks" in path:
                 label = "Parents from the LuaRocks approval"
             elif "opam" in path:

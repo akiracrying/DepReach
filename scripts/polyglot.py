@@ -22,10 +22,10 @@ except ImportError:  # Python 3.10
 SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
              "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json",
              "cocoapods": "Podfile.lock", "carton": "cpanfile.snapshot", "luarocks": "luarocks.lock",
-             "gleam": "manifest.toml", "dpkg": "dpkg-status", "apk": "apk-installed"}
+             "gleam": "manifest.toml", "dpkg": "dpkg-status", "apk": "apk-installed", "zig": "build.zig.zon"}
 OS_EXPORTS = {"dpkg": "Debian", "apk": "Alpine"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
-LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks"})
+LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks", "zig"})
 
 
 def snapshot_module(provider):
@@ -66,6 +66,9 @@ def snapshot_module(provider):
     if provider == "luarocks":
         from scripts import luarocks_build
         return luarocks_build
+    if provider == "zig":
+        from scripts import zig_build
+        return zig_build
     raise ValueError("Unsupported snapshot adapter")
 
 

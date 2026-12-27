@@ -69,6 +69,7 @@ _REQUIRED_MODULES = (
     "cocoapods_lock", "cocoapods_build",
     "carton_lock", "carton_build",
     "luarocks_lock", "luarocks_build",
+    "zig_archive", "zig_build", "zig_manifest",
     "conan_build", "conan_graph",
     "cpp_elf", "cpp_ir", "cpp_review", "shadow_cpp",
     "vcpkg_status", "vcpkg_build",

@@ -107,6 +107,7 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
     while pending:
         parent, depth = pending.pop()
         files = set()
+        zig_outputs = []
         try:
             with os.scandir(parent) as entries:
                 for entry in entries:
@@ -120,6 +121,9 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
                     if redirected(info):
                         gap(path, "linked_entry_skipped")
                     elif stat.S_ISDIR(info.st_mode):
+                        if not select and entry.name in {".zig-cache", "zig-out"}:
+                            zig_outputs.append(path)
+                            continue
                         if depth >= MAX_DEPTH:
                             gap(path, "depth_limit")
                         else:
@@ -130,6 +134,13 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
                         gap(path, "not_regular_file")
         except OSError:
             gap(parent, "directory_read_error")
+        # Check the exact regular filename after scanning all siblings, even on Windows.
+        if "build.zig.zon" not in files:
+            for path in zig_outputs:
+                if depth >= MAX_DEPTH:
+                    gap(path, "depth_limit")
+                else:
+                    pending.append((path, depth + 1))
         for name in sorted(files):
             path = parent / name
             if select:

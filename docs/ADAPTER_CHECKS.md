@@ -46,14 +46,16 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 76 passing inventory controls |
+| Axis | Assertions in the 78 passing inventory controls |
 | --- | --- |
-| Version | 50 recorded in locks or exports, 8 declared, 14 withheld, 4 rejected inputs |
-| Advisory | 58 matched, 15 withheld, 3 unchecked |
-| Dependency path | 32 transitive, 4 direct, 22 unknown, 18 unchecked |
-| Call status in inventory | 57 unsupported, 19 unchecked |
+| Version | 51 recorded in locks or exports, 8 declared, 15 withheld, 4 rejected inputs |
+| Advisory | 59 matched, 16 withheld, 3 unchecked |
+| Dependency path | 33 transitive, 4 direct, 22 unknown, 19 unchecked |
+| Call status in inventory | 58 unsupported, 20 unchecked |
 
-These are authored examples across 38 inputs. The [CocoaPods checks](COCOAPODS.md)
+These are authored examples across 39 inputs. The [Carton checks](CARTON.md)
+separate module requirements from CPAN distribution releases.
+The [CocoaPods checks](COCOAPODS.md)
 distinguish a public subspec from a local one with the same name.
 The [local catalog](PURL_ADVISORIES.md)
 checks require an approved CPAN author and an exact version.

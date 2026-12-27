@@ -171,6 +171,12 @@ class DependencyPaths:
         if provider == "cabal":
             from scripts.cabal_build import Usage
             self.usage = Usage(self.components)
+        if provider == "carton":
+            from scripts.carton_build import details, links
+            self.carton = {ref: details(item) for ref, item in self.components.items()}
+            self.carton_links = {ref: links(item) for ref, item in self.components.items()}
+            self.carton_links[self.root] = {ref: item["root_modules"] for ref, item in self.carton.items()
+                                            if item["root"]}
         if provider == "deno":
             from scripts.deno_build import details
             self.deno = {ref: details(item) for ref, item in self.components.items()}
@@ -214,7 +220,11 @@ class DependencyPaths:
         if self.provider == "github-actions" and ref in self.components:
             action = {p["name"].removeprefix("depreach:"): p["value"] for p in self.components[ref]["properties"]}
             result["github_action"] = {**action, "line": int(action["line"])}
-        if self.provider in polyglot.LOCAL_CATALOGS and ref in self.components:
+        if self.provider == "carton" and ref in self.components:
+            modules = self.carton[ref]["root_modules"]
+            result["carton"] = dict(self.carton[ref], root_modules=modules[:8],
+                                    omitted_root_modules=max(0, len(modules) - 8))
+        elif self.provider in polyglot.LOCAL_CATALOGS and ref in self.components:
             key = "purl_selection" if self.provider == "purl" else self.provider
             result[key] = polyglot.snapshot_module(self.provider).details(self.components[ref])
         if self.provider == "deno" and ref in self.components:
@@ -269,6 +279,9 @@ class DependencyPaths:
                 step["context"] = self.components[ref]["properties"][0]["value"]
             if self.provider == "cabal":
                 self.usage.annotate(step)
+            if self.provider == "carton":
+                modules = self.carton_links[parent][ref]
+                step.update(carton_modules=modules[:8], omitted_modules=max(0, len(modules) - 8))
             if self.provider == "deno":
                 aliases = self.deno_aliases.get((parent, ref), [])
                 if aliases:

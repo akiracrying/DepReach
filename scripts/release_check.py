@@ -145,6 +145,7 @@ _RUNTIME_FILES = {
     "scripts/deno_lock.py", "scripts/deno_build.py",
     "scripts/purl_catalog.py", "scripts/purl_build.py",
     "scripts/cocoapods_lock.py", "scripts/cocoapods_build.py",
+    "scripts/carton_lock.py", "scripts/carton_build.py",
     "scripts/conan_build.py", "scripts/conan_graph.py",
     "scripts/cpp_elf.py", "scripts/cpp_ir.py", "scripts/cpp_review.py", "scripts/shadow_cpp.py",
     "scripts/vcpkg_status.py", "scripts/vcpkg_build.py",

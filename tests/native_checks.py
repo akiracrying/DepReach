@@ -31,6 +31,7 @@ SUITES = {
     "ocaml_calls_native": 34,
     "deno_native": 16,
     "cocoapods_native": 19,
+    "carton_native": 20,
     "jvm_calls_native": 17, "jvm_clojure_native": 7, "jvm_gradle_native": 8, "jvm_languages_native": 14,
     "maven_restore": 2, "mix_native": 9, "native_exports": 2, "native_version_order": 2, "nuget_restore": 2,
     "opam_native": 2, "php_calls_native": 13, "pub_native": 10, "python_coverage_smoke": 2,

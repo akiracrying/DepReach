@@ -32,6 +32,81 @@ modifies project files nor proves compatibility. Review the direct
 dependency, resolve in a trusted build, run tests, refresh the export
 and rescan. The risk remains open until reassessed.
 
+## Dart Pub patch updates
+
+Use a dedicated CI job for one direct or transitive patch in a Dart
+application. Supply the root `pubspec.yaml` and `pubspec.lock`. Keep the
+trusted Dart SDK, local OSV snapshot, approved release list and archives
+outside the project and reports. Use absolute paths. Start with a preview.
+
+```sh
+depreach ci /work/app --offline --advisories /trusted/osv.json \
+  --pub-dart /opt/dart-sdk/bin/dart --pub-releases /trusted/pub.json \
+  --pub-archives /trusted/archives -o /reports/preview
+```
+
+Use an independently approved SHA-256 for each locked release and the
+replacement. The two hashes below are placeholders for a single direct
+dependency. A transitive repair also needs the archives of all parents.
+
+```json
+{
+  "schema": 1,
+  "registry": "https://pub.dev",
+  "packages": [
+    {"name": "leaf", "version": "1.2.0", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"name": "leaf", "version": "1.2.1", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
+  ]
+}
+```
+
+Place exactly one `<sha256>.tar.gz` per release in `/trusted/archives`.
+The reader checks the digest and inspects a bounded USTAR archive in
+memory. It reads dependency metadata from the root `pubspec.yaml`.
+Links, special entries, ambiguous paths and package hooks block the
+repair. Use at most 256 records, 16 MiB per archive, 32 MiB expanded per
+package, 128 MiB total expanded data and 4 MiB total manifest data.
+
+The supported profile requires public `https://pub.dev` hosted packages
+with SHA-256, main dependencies only and stable numeric `x.y.z` versions.
+Use literal requirements such as `1.2.0`, `^1.2.0` or `>=1.2.0 <2.0.0`.
+Declare `environment.sdk` with a Dart 3 or later lower bound. Keep
+dependencies in the standard mapping form. Development dependencies,
+Flutter, SDK dependencies, workspaces, path and Git sources, overrides,
+hooks, executables and unknown manifest fields block this profile.
+The graph allows up to 128 packages and 1,024 requirements, including
+direct dependencies. Every package must be connected and acyclic.
+
+DepReach compares every incoming requirement against both versions.
+For example, if one parent accepts `^1.2.0` and a second requires
+`1.2.0` exactly, the proposal for `1.2.1` is blocked. Changes to a
+package's requirements or SDK range also block the repair. The replacement
+must stay on the installed major and minor branch. Only the selected
+version and digest may change in the original lock bytes.
+
+The resolver checks both selections with a trusted stable SDK (tested
+with Dart 3.14.5). It gives Pub synthetic names and validated metadata in
+a fresh home and cache. No project or package code is supplied. It runs
+`dart pub get --offline --no-example` then compares `dart pub deps --json`
+with all expected versions, hashes, scopes and links. The latter command
+lacks an offline flag and runs with a closed loopback proxy. For enforced
+network isolation, run the job on a network-restricted worker.
+
+Inspect `project-0001/proposal.json` for `pub_graph`, the SDK constraint,
+tool hashes, the number of incoming requirements and the whole-lock rescan.
+The ordinary inventory remains partial. A lock alone cannot establish
+transitive paths. Use a separate [approved graph](PUB_BUILD.md) or
+[call review](DART_CALLS.md) for those questions. Keep unresolved findings
+open even when a different package has an approved replacement.
+
+Repeat with `--verify-image sha256:<local-image-id>` and a fresh output
+directory to run the same checks before and after the proposed change.
+Use a trusted local image provisioned with the required offline test inputs.
+Add `--apply` only in a dedicated write job. Both snapshots must pass,
+the policy must permit the change and all inputs must still match. Run
+the normal build and scan again after applying. Optional
+[repair ranking](AI_REVIEW.md#compare-repair-proposals) cannot authorize a write.
+
 ## Bundler patch updates
 
 Start with `depreach ci work -o reports/inventory`. A RubyGems finding
@@ -1239,7 +1314,7 @@ prefixes the proposal path with the service directory before creating a
 commit. A sibling's files cannot substitute for that subtree.
 
 In [mixed repositories](CI.md#independent-services-in-one-repository),
-separate Maven, Go, Cargo, Composer, Bundler and NuGet jobs use `scan-directory`.
+separate Maven, Go, Cargo, Composer, Bundler, Pub and NuGet jobs use `scan-directory`.
 They have read-only permissions and receive no draft token or checker
 image. A read-only inventory cannot authorize an update in another service.
 

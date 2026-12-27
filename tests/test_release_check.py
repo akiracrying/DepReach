@@ -61,6 +61,7 @@ _REQUIRED_MODULES = (
     "opam_build", "opam_switch", "opam_version",
     "deno_lock", "deno_build",
     "gleam_build", "gleam_manifest",
+    "debian_version", "dpkg_build", "dpkg_status",
     "purl_catalog", "purl_build",
     "cocoapods_lock", "cocoapods_build",
     "carton_lock", "carton_build",

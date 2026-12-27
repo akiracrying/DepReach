@@ -103,6 +103,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert _INPUTS["cabal-plan.json"]["review_flags"] == [
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",
     ]
+    assert "--dpkg-build" in _INPUTS["dpkg-status"]["runtime"]
+    assert _INPUTS["dpkg-status"]["id"] == "dpkg" and not _ROWS["dpkg"]["calls"]
+    assert _ROWS["dpkg"]["repair"] is None
     assert "--opam-build" in _INPUTS["opam-switch.export"]["runtime"]
     assert "--deno-build" in _INPUTS["deno.lock"]["runtime"]
     assert _INPUTS["deno.lock"]["id"] == "deno"

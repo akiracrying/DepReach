@@ -163,6 +163,16 @@ jobs:
           sudo apt-get "${apt_options[@]}" update -qq
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             elixir r-base-core ghc cabal-install rsync bubblewrap ocaml libcompiler-libs-ocaml-dev
+      - name: Compare Debian versions and isolated status exports with dpkg
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          export DEPREACH_DPKG_BINARY=/usr/bin/dpkg
+          export DEPREACH_DPKG_QUERY_BINARY=/usr/bin/dpkg-query
+          test -x "$DEPREACH_DPKG_BINARY"
+          test -x "$DEPREACH_DPKG_QUERY_BINARY"
+          python -m pytest tests/test_dpkg_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare approved Hex graphs with offline Gleam trees
         if: matrix.python == '3.11'
         run: |
@@ -603,6 +613,7 @@ jobs:
           from scripts import ocaml_review, shadow_ocaml
           from scripts import opam_build, opam_switch, opam_version
           from scripts import deno_build, deno_lock
+          from scripts import debian_version, dpkg_build, dpkg_status
           from scripts import gleam_build, gleam_manifest
           from scripts import purl_catalog, purl_build
           from scripts import cocoapods_lock, cocoapods_build

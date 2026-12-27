@@ -131,3 +131,5 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
         assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None
     assert _INPUTS["npm-shrinkwrap.json"] is _INPUTS["package-lock.json"]
     assert "JavaScript" in _ROWS["npm"]["calls"] and "TypeScript" in _ROWS["npm"]["limits"]
+    for profile in ("jvm", "gradle"):
+        assert all(language in _ROWS[profile]["calls"] for language in ("Groovy", "Clojure"))

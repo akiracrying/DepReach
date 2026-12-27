@@ -72,6 +72,8 @@ silently treated as the public package.
 
 [Compiled Clojure](JVM_CALLS.md#compiled-clojure) uses exact bytecode
 links and keeps dynamic function selection and namespace loading visible.
+[Compiled Groovy](JVM_CALLS.md#compiled-groovy) preserves exact overloads,
+generated method markers and unresolved dynamic dispatch.
 [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) follows direct calls
 to approved Hex applications in selected OTP 27 modules.
 [R namespace calls](RENV_LOCK.md#review-r-namespace-calls) connect selected
@@ -142,8 +144,7 @@ shared CI reports and offline matrix alongside each adapter.
 [input checks](CI.md#protect-approved-build-inputs) revalidate approved
 bytes even if a replacement preserves the file size and modification time.
 The [next coverage milestones](BACKLOG.md#language-and-platform-coverage)
-start with static and dynamic Groovy calls on the JVM.
-For Linux containers, start with exported Debian and Alpine package records.
+start with exported Debian and Alpine package records for Linux containers.
 Carry the distribution release and source identity through advisory matching.
 Do not install packages or run scripts from scanned images.
 Use these additional inputs to test changes over time and determine which

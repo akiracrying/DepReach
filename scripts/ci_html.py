@@ -9,6 +9,7 @@ from itertools import chain, islice
 
 from scripts.discovery import check_path
 from scripts.html_report import _reviewed_static_html
+from scripts.jvm_class import MAX_METHOD_DESCRIPTOR
 from scripts.scan_summary import atomic_output
 
 _LIMIT = 1000
@@ -614,7 +615,7 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                 if "default_argument_helper" in calls["method_flag_counts"]:
                     parts.append('<p>Default argument helpers can contain conditional calls. '
                                  'The scanner does not evaluate argument masks.</p>')
-            for note in jvm_clojure_notes(calls):
+            for note in jvm_review_notes(calls):
                 parts.append(f'<p>{_text(note)}</p>')
         if calls := project.get("go_calls"):
             build = calls["build"]
@@ -885,16 +886,20 @@ def _source_calls(data, language):
 
 
 _JVM_FLAGS = {"bridge": "bridge", "synthetic": "synthetic", "default_argument_helper": "default argument helper",
-              "static_invoke_helper": "static invoke helper"}
+              "static_invoke_helper": "static invoke helper", "groovy_generated": "Groovy generated marker"}
 
 
-def jvm_clojure_notes(calls):
+def jvm_review_notes(calls):
     if jars := calls.get("clojure_source_jars"):
         yield f"Clojure source-only JARs · {len(jars)}. No bytecode was available for these dependencies."
     if "clojure_var_dispatch" in calls["reasons"]:
         yield "Clojure dynamic calls · The function selected by a Var or IFn remains unresolved."
     if "clojure_namespace_loading" in calls["reasons"]:
         yield "Clojure loading · Namespace initialization and loaded source remain unverified."
+    if "groovy_generated" in calls.get("method_flag_counts", {}):
+        yield "Groovy · Marked methods carry @groovy.transform.Generated. Check their bytecode for delegation."
+    if "groovy_dynamic_dispatch" in calls["reasons"]:
+        yield "Groovy dynamic calls · The runtime selects the destination. The scanner leaves it unresolved."
 
 
 def jvm_method_summary(calls):
@@ -918,8 +923,8 @@ def _jvm_calls(data):
             site = f' · {_text(node["opcode"])} at byte {_text(node["offset"])}' if node["opcode"] else ""
             labels = "".join(f' <span class="tag">{label}</span>' for key, label in _JVM_FLAGS.items()
                              if key in node.get("method_flags", ()))
-            parts.append(f'<li><code>{_text(node["owner"])}.{_text(node["name"])}'
-                         f'{_text(node["descriptor"], 2048)}</code>{labels}{site}</li>')
+            parts.append(f'<li><code>{_text(node["owner"], 1024)}.{_text(node["name"])}'
+                         f'{_text(node["descriptor"], MAX_METHOD_DESCRIPTOR)}</code>{labels}{site}</li>')
         parts.append('</ol></details>')
     if data["reasons"]:
         parts.append(f'<p>Limits · {_reasons(data["reasons"])}</p>')

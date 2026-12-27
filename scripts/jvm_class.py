@@ -4,8 +4,11 @@ The control-flow model follows ordinary successors, including both sides
 of a conditional. Exception dispatch and legacy subroutines leave gaps.
 Stack types, JVM linkage and runtime feasibility are outside this model.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
+
+
+MAX_METHOD_DESCRIPTOR = 4608
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +26,7 @@ class Method:
     access: int
     calls: tuple[Call, ...]
     gaps: tuple[str, ...]
+    groovy_generated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +93,7 @@ def _field(text, pos):
 
 
 def _slots(text):
-    _check(type(text) is str and 3 <= len(text) <= 2048 and text.startswith("("))
+    _check(type(text) is str and 3 <= len(text) <= MAX_METHOD_DESCRIPTOR and text.startswith("("))
     count, pos = 0, 1
     while pos < len(text) and text[pos] != ")":
         pos, width = _field(text, pos)
@@ -232,6 +236,72 @@ class _Pool:
             yield name, reader.take(reader.number(4))
 
 
+_GENERATED = "Lgroovy/transform/Generated;"
+_ANNOTATION_CONSTANTS = {**dict.fromkeys(b"BCISZ", 3), ord("F"): 4, ord("J"): 5, ord("D"): 6, ord("s"): 1}
+
+
+def _generated_marker(raw, pool):
+    """Only a direct, zero-element method annotation can mark a generated method."""
+    data = _Reader(raw)
+
+    def annotation_type():
+        desc = pool.text(data.number())
+        _check(desc.startswith("L") and desc.endswith(";") and valid_owner(desc[1:-1]))
+        return desc
+
+    def value(depth):
+        _check(depth <= 32)
+        tag = data.number(1)
+        if tag in _ANNOTATION_CONSTANTS:
+            pool.get(data.number(), _ANNOTATION_CONSTANTS[tag])
+        elif tag == ord("e"):
+            annotation_type()
+            _check(_field_name(pool.text(data.number())))
+        elif tag == ord("c"):
+            desc = pool.text(data.number())
+            _check(desc == "V" or len(desc) <= 2048 and _field(desc, 0)[0] == len(desc))
+        elif tag == ord("@"):
+            annotation(depth)
+        else:
+            _check(tag == ord("["))
+            for _ in range(data.number()):
+                value(depth + 1)
+
+    def annotation(depth):
+        desc, count = annotation_type(), data.number()
+        _check(desc != _GENERATED or count == 0)
+        names = set()
+        for _ in range(count):
+            name = pool.text(data.number())
+            _check(_field_name(name) and name not in names)
+            names.add(name)
+            value(depth + 1)
+        return desc
+
+    direct = set()
+    for _ in range(data.number()):
+        desc = annotation(0)
+        _check(desc not in direct)
+        direct.add(desc)
+    data.end()
+    return _GENERATED in direct
+
+
+_GROOVY_BOOTSTRAP = ("(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                     "Ljava/lang/String;I)Ljava/lang/invoke/CallSite;")
+
+
+def _groovy_bootstrap(pool, handle, arguments):
+    _, kind, target = handle
+    if kind != 6 or arguments != [8, 3]:
+        return False
+    tag, cls, signature = pool.get(target, 10, 11)
+    name, desc, _ = pool.signature(signature)
+    return (tag == 10 and name == "bootstrap" and desc == _GROOVY_BOOTSTRAP
+            and pool.owner(cls) in ("org/codehaus/groovy/vmplugin/v8/IndyInterface",
+                                    "org/codehaus/groovy/vmplugin/v7/IndyInterface"))
+
+
 _INVOKES = ("invokevirtual", "invokespecial", "invokestatic", "invokeinterface")
 _LOCALS = {*range(0x15, 0x1a), *range(0x36, 0x3b)}
 
@@ -258,9 +328,11 @@ def _switch(code, pos, opcode):
 
 def _invoke(code, pool, pos, op):
     if op == 0xba:
-        pool.get(code.number(), 18)
+        _, bootstrap, _ = pool.get(code.number(), 18)
         _check(code.number() == 0)
-        return "invokedynamic"
+        # BootstrapMethods follows the method bodies. Retain the index only
+        # for sites that can be visited from the start of this method.
+        return bootstrap
     kind, cls, signature = pool.get(code.number(), 10, 11)
     owner = pool.owner(cls)
     name, desc, slots = pool.signature(signature)
@@ -353,17 +425,21 @@ def _code(raw, pool, descriptor):
     for _ in pool.attributes(attr):
         pass
     attr.end()
-    pending, visited = [0], set()
+    pending, visited, dynamic = [0], set(), set()
     while pending:
         offset = pending.pop()
         if offset in visited:
             continue
         visited.add(offset)
-        if isinstance(evidence.get(offset), str):
-            gaps.add(evidence[offset])
+        item = evidence.get(offset)
+        if isinstance(item, str):
+            gaps.add(item)
+        elif isinstance(item, int):
+            gaps.add("invokedynamic")
+            dynamic.add(item)
         pending.extend(successors[offset])
     calls = tuple(item for pos, item in evidence.items() if pos in visited and isinstance(item, Call))
-    return calls, tuple(sorted(gaps))
+    return calls, tuple(sorted(gaps)), dynamic
 
 
 def parse(raw: bytes, *, java: int) -> ClassFile:
@@ -394,7 +470,7 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
         fields.add((name, desc))
         for _ in pool.attributes(reader):
             pass
-    methods = {}
+    methods, dynamic = {}, {}
     count = reader.number()
     _check(count <= 8192)
     remaining = 100_000
@@ -408,6 +484,7 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
         _check(name != "<init>" or (not flags & 0x0508 and desc.endswith(")V")))
         _check(name != "<clinit>" or (desc == "()V" and (major < 51 or flags & 8)))
         body = None
+        generated = None
         for attr, value in pool.attributes(reader):
             if attr == "Code":
                 _check(body is None and not flags & 0x0500)
@@ -416,22 +493,34 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
                 # JVMS 4.7.8 also permits this marker in place of ACC_SYNTHETIC.
                 _check(not value)
                 flags |= 0x1000
+            elif attr == "RuntimeVisibleAnnotations":
+                _check(generated is None and major >= 49)
+                generated = _generated_marker(value, pool)
         _check(body is not None or flags & 0x0500)
-        calls, gaps = body if body is not None else ((), ("missing_body",))
+        calls, gaps, sites = body if body is not None else ((), ("missing_body",), ())
         remaining -= len(calls)
         _check(remaining >= 0)
-        methods[name, desc] = Method(flags, calls, gaps)
+        methods[name, desc] = Method(flags, calls, gaps, generated is True)
+        if sites:
+            dynamic[name, desc] = sites
     bootstraps = None
+    groovy = set()
     for attr, value in pool.attributes(reader):
         if attr == "BootstrapMethods":
             _check(bootstraps is None and major >= 51)
             table = _Reader(value)
             bootstraps = table.number()
-            for _ in range(bootstraps):
-                pool.get(table.number(), 15)
-                for _ in range(table.number()):
-                    pool.get(table.number(), 3, 4, 5, 6, 7, 8, 15, 16, 17)
+            for index in range(bootstraps):
+                handle = pool.get(table.number(), 15)
+                arguments = [pool.get(table.number(), 3, 4, 5, 6, 7, 8, 15, 16, 17)[0]
+                             for _ in range(table.number())]
+                if _groovy_bootstrap(pool, handle, arguments):
+                    groovy.add(index)
             table.end()
     _check((bootstraps or 0) >= pool.bootstrap_count)
     reader.end()
+    for key, sites in dynamic.items():
+        if not sites.isdisjoint(groovy):
+            method = methods[key]
+            methods[key] = replace(method, gaps=tuple(sorted((*method.gaps, "groovy_dynamic_dispatch"))))
     return ClassFile(owner, access, major, methods)

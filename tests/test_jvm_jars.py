@@ -129,6 +129,65 @@ def test_name_overrides_zip64_and_malformed_extra_fields(extra):
     _reject(_jar(_MAIN, (item, b"resource")))
 
 
+def _groovy_jar(*, version=10, flags=0, method=zipfile.ZIP_DEFLATED, central=b"", change=lambda x: x):
+    """Reproduce the redundant local sizes found in the Groovy distribution."""
+    data = bytearray(_jar(_MAIN, method=method))
+    index = data.index(b"PK\x01\x02")
+    packed, size, length = struct.unpack_from("<IIH", data, 18)
+    extra = change(struct.pack("<HHQQ", 1, 16, size, packed))
+    struct.pack_into("<HH", data, 4, version, flags)
+    struct.pack_into("<H", data, 28, len(extra))
+    struct.pack_into("<HH", data, index + 6, version, flags)
+    struct.pack_into("<H", data, index + 30, len(central))
+    data[-22:-22] = central
+    data[30 + length:30 + length] = extra
+    start = index + len(extra)
+    struct.pack_into("<II", data, len(data) - 10, len(data) - 22 - start, start)
+    return bytes(data)
+
+
+def test_groovy_local_sizes_only_repeat_the_ordinary_member_sizes():
+    raw = _groovy_jar()
+    assert set(jvm_jars.read(raw, java=21)) == {"sample/Main"}
+    for pos in range(20):
+        broken = bytearray(raw)
+        broken[30 + len(_MAIN[0]) + pos] ^= 1
+        _reject(bytes(broken))
+    for field in (14, 18, 22):
+        broken = bytearray(raw)
+        struct.pack_into("<I", broken, field, 0xFFFFFFFF)
+        _reject(bytes(broken))
+
+
+@pytest.mark.parametrize("changes", [
+    {"version": 45}, {"flags": 0x800}, {"method": zipfile.ZIP_STORED},
+    {"change": lambda x: x + x}, {"change": lambda x: x[:12]}, {"change": lambda x: x[:-1]},
+    {"change": lambda x: x + b"\xfe\xca\x00\x00"}, {"change": lambda x: b"\xfe\xca\x00\x00" + x},
+    {"central": b"\xfe\xca\x00\x00"},
+    {"central": struct.pack("<HHQQ", 1, 16, len(_MAIN[1]), len(_MAIN[1]) + 2)},
+])
+def test_redundant_sizes_cannot_change_archive_interpretation(changes):
+    _reject(_groovy_jar(**changes))
+
+
+@pytest.mark.parametrize("groovy", [False, True])
+@pytest.mark.parametrize("field", [28, 30, 32], ids=["name", "extra", "comment"])
+def test_last_central_member_cannot_claim_absent_bytes(groovy, field):
+    data = _groovy_jar() if groovy else _jar(_MAIN)
+    offset = data.index(b"PK\x01\x02") + field
+    before, = struct.unpack_from("<H", data, offset)
+    for value in (before + 1, before + 256, 65535):
+        invalid = bytearray(data)
+        struct.pack_into("<H", invalid, offset, value)
+        _reject(bytes(invalid))
+
+
+def test_large_class_library_still_has_a_per_archive_limit():
+    entries = [(f"A{i}.class", f"A{i}".encode()) for i in range(5120)]
+    assert len(jvm_jars.read(_jar(*entries), java=21)) == 5120
+    _reject(_jar(*entries, _MAIN))
+
+
 def test_every_member_is_verified_and_ambiguous_layouts_are_rejected():
     data = _jar(_MAIN, ("note", b"unchecked?"))
     _reject(data.replace(b"sample/Main.class", b"sample\\Main.class"))

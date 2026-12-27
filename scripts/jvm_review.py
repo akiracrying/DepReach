@@ -29,6 +29,23 @@ _CLOJURE_LOAD = {
     "clojure/lang/Util": {"loadWithClass"},
     "clojure/lang/Compiler": {"load", "loadFile"},
 }
+_GROOVY_DISPATCH = {
+    "org/codehaus/groovy/runtime/callsite/CallSite": {
+        "call", "callSafe", "callStatic", "callCurrent", "callConstructor", "getProperty",
+        "callGetProperty", "callGetPropertySafe", "callGroovyObjectGetProperty", "callGroovyObjectGetPropertySafe",
+    },
+    "org/codehaus/groovy/runtime/InvokerHelper": {
+        "invokeMethod", "invokeMethodSafe", "invokeStaticMethod", "invokeStaticNoArgumentsMethod",
+        "invokeConstructorOf", "invokeNoArgumentsConstructorOf", "invokeClosure", "invokeSuperMethod",
+        "invokePojoMethod", "invokePogoMethod", "getProperty", "getPropertySafe", "setProperty", "setProperty2",
+    },
+    "groovy/lang/MetaClass": {"invokeMethod", "invokeStaticMethod", "invokeConstructor", "invokeMissingMethod",
+                              "invokeMissingProperty", "getProperty", "setProperty"},
+    "groovy/lang/MetaObjectProtocol": {"invokeMethod", "invokeStaticMethod", "invokeConstructor",
+                                       "getProperty", "setProperty"},
+    "groovy/lang/GroovyObject": {"invokeMethod", "getProperty", "setProperty"},
+    "groovy/lang/Closure": {"call", "run", "getProperty", "setProperty"},
+}
 
 
 def _masked_constructor(cls, descriptor):
@@ -53,7 +70,8 @@ def _masked_constructor(cls, descriptor):
 
 def _method_flags(cls, name, descriptor):
     """Describe bytecode shapes without inferring the source language or adding edges."""
-    access = cls.methods[name, descriptor].access
+    method = cls.methods[name, descriptor]
+    access = method.access
     flags = []
     default_helper = _SCALA_DEFAULT.fullmatch(name) is not None
     if access & _BRIDGE:
@@ -69,7 +87,13 @@ def _method_flags(cls, name, descriptor):
     if (name == "invokeStatic" and "$" in cls.owner.rsplit("/", 1)[-1]
             and access & _PUBLIC and access & _STATIC):
         flags.append("static_invoke_helper")
+    if method.groovy_generated:
+        flags.append("groovy_generated")
     return flags
+
+
+def has_groovy_evidence(flags, reasons):
+    return "groovy_generated" in flags or "groovy_dynamic_dispatch" in reasons
 
 
 def _identity(data):
@@ -221,6 +245,10 @@ class Review:
                 gaps.add("clojure_var_dispatch")
             if call.name in _CLOJURE_LOAD.get(call.owner, ()):
                 gaps.add("clojure_namespace_loading")
+            # A direct reference to the runtime dispatcher can be reviewed
+            # independently. Its dynamically chosen destination stays unknown.
+            if call.name in _GROOVY_DISPATCH.get(call.owner, ()):
+                gaps.add("groovy_dynamic_dispatch")
             if _reflection(call.owner, call.name):
                 gaps.add("reflection")
             elif call.opcode == "invokeinterface":
@@ -311,7 +339,9 @@ class Review:
         if self.gradle is not None:
             raw = json.dumps(list(self.selected.items()), separators=(",", ":")).encode()
             profile = {"scope": "gradle_main_static_v1", "gradle_build_sha256": self.build_sha256,
-                       "classpath_sha256": hashlib.sha256(raw).hexdigest(), "witness_sha256": witness_sha256(rows)}
+                       "classpath_sha256": hashlib.sha256(raw).hexdigest()}
+        if self.gradle is not None or has_groovy_evidence(flags, self.gaps):
+            profile["witness_sha256"] = witness_sha256(rows)
         return {"status": "incomplete" if incomplete else "analyzed", **profile,
                 "entry": self.entry[0], "java": self.java, "review_sha256": self.catalog_sha256,
                 "entry_sha256": self.digests[self.entry[0]], "dependencies": len(self.selected),

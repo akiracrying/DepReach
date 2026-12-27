@@ -370,7 +370,10 @@ jobs:
           export DEPREACH_GRADLE_BINARY="$tools/gradle-9.3.1/bin/gradle"
           test -x "$DEPREACH_GRADLE_BINARY"
           export DEPREACH_JAVAC_BINARY="$JAVA_HOME/bin/javac"
-          python -m pytest tests/test_gradle_native.py tests/test_jvm_gradle_native.py tests/test_shadow_gradle.py -q -rs \
+          export DEPREACH_GROOVY_JAR="$tools/gradle-9.3.1/lib/groovy-4.0.29.jar"
+          echo "16b1259f5404bc43bf066556e043769b1f7570b2ca23fdaf169f12499677e936  $DEPREACH_GROOVY_JAR" | sha256sum --strict -c -
+          python -m pytest tests/test_gradle_native.py tests/test_jvm_gradle_native.py tests/test_shadow_gradle.py \
+            tests/test_jvm_groovy_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare root declarations and constraints with Composer libraries offline
         if: matrix.python == '3.11'

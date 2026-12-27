@@ -47,9 +47,7 @@ _INVENTORY_GAPS = {
 
 
 def _policy(language, summary, project, rows):
-    """Recompute the original single-build gate from saved facts on a fresh dictionary."""
-    from scripts import ci, risk
-
+    """Check adapter-specific gaps before replaying the single-build gate."""
     # These profiles derive inventory gaps from their validated build selections.
     if language not in _SELECTIONS:
         gaps = ({"gradle_dependency_graph_unknown"} if project["provider"] == "gradle"
@@ -58,21 +56,26 @@ def _policy(language, summary, project, rows):
             gaps.add("composer_platform_requirement_unmodeled")
         _check(project["inventory_reasons"] == sorted(gaps)
                and project["completeness"] == ("partial" if gaps else "complete"))
+    validate_policy(summary, rows)
+
+
+def validate_policy(summary, rows):
+    """Recompute decisions from original CI facts even if no candidate reaches the queue."""
+    from scripts import ci, risk
+
     policy = summary["policy"]
     _check(policy["fail_on"] in ("never", "any", "high", "critical")
            and type(policy["require_complete"]) is bool and policy["new_only"] is False
-           and not {"comparison", "supply_chain", "migration", "mitigation_control"}.intersection(summary))
+           and not {"comparison", "supply_chain", "migration", "mitigation_control",
+                    "scan_exit_codes", "scan_exit_code"}.intersection(summary))
     args = SimpleNamespace(fail_on=policy["fail_on"], require_complete=policy["require_complete"],
                            new_only=False, signals=None, fail_on_kev=False)
-    if "risk" in summary:
-        signals = summary["risk"]
-        sources = signals["sources"]
-        _check(type(signals["fail_on_kev"]) is bool and (not signals["fail_on_kev"] or "kev" in sources))
-        args.signals = risk.Signals(sources, None, {} if "epss" in sources else None, signals["max_age_days"])
-        args.fail_on_kev = signals["fail_on_kev"]
-    expected = {"projects": [project], "skipped": [], "errors": []}
+    args.signals = risk.restore(summary, rows)
+    if args.signals is not None:
+        args.fail_on_kev = summary["risk"]["fail_on_kev"]
+    expected = {key: summary[key] for key in ("projects", "skipped", "errors")}
     ci._summarize(expected, rows, args)
-    for key in expected.keys() - {"projects"}:
+    for key in expected.keys() - {"projects", "skipped", "errors"}:
         _same(summary[key], expected[key])
 
 

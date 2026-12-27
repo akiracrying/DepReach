@@ -107,6 +107,18 @@ def _integer(value):
     return int(value)
 
 
+def check_version(source, version, published):
+    """Require the catalog or scoring model to exist by its publication date."""
+    _require(isinstance(version, str))
+    if source == "kev":
+        _require(re.fullmatch(rf"{_VERSION}(?:[.-][0-9]{{1,4}})?", version))
+        value = version[:10]
+    else:
+        _require(source == "epss" and re.fullmatch(rf"v{_VERSION}", version))
+        value = version[1:]
+    _require(_day(value.replace(".", "-")) <= _day(published))
+
+
 def _kev(blocks):
     objects = 0
 
@@ -122,9 +134,8 @@ def _kev(blocks):
                       parse_int=_integer, parse_float=_invalid_number, parse_constant=_invalid_number)
     _require(isinstance(data, dict))
     version = data.get("catalogVersion")
-    _require(isinstance(version, str) and re.fullmatch(rf"{_VERSION}(?:[.-][0-9]{{1,4}})?", version))
     published = _published(data.get("dateReleased"))
-    _require(_day(version[:10].replace(".", "-")) <= published)
+    check_version("kev", version, published)
     rows = data.get("vulnerabilities")
     count = data.get("count")
     _require(type(count) is int and isinstance(rows, list) and 0 < count == len(rows) <= _MAX_KEV_RECORDS)
@@ -182,7 +193,7 @@ def _epss(blocks):
     _require(match and next(rows, b"") == b"cve,epss,percentile")
     version = match[1]
     published = _published(match[2], date_only=True)
-    _require(_day(version[1:].replace(".", "-")) <= published)
+    check_version("epss", version, published)
     index = {}
     for line in rows:
         # FIRST's daily file consists of three plain ASCII fields. In

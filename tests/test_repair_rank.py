@@ -336,7 +336,7 @@ def test_no_writes_inside_any_input_and_no_duplicate_runs(tmp_path, monkeypatch)
     assert not calls
 
 
-@pytest.mark.parametrize("flags", [["--catalog", "unused", "--repairs"], ["--compare-run", "other"],
+@pytest.mark.parametrize("flags", [["--catalog", "unused", "--repairs"], ["--compare-run", "other", "--catalog", "x"],
                                     ["--repairs", *(["--compare-run", "other"] * 16)]])
 def test_scope_conflicts_are_usage_errors(flags):
     with pytest.raises(SystemExit) as exc:

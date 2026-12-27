@@ -1,6 +1,7 @@
 """Project validated saved evidence onto local, anonymous ranking candidates."""
 from collections import Counter, defaultdict
 from dataclasses import asdict
+from functools import partial
 import hashlib
 from itertools import product
 import json
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from packageurl import PackageURL
 
-from scripts import node_reviewed, python_reviewed, reach_explain, shadow_build
+from scripts import fleet_sources, node_reviewed, python_reviewed, reach_explain, shadow_build
 from scripts.reach_explain import _check
 from scripts.review_catalog import _ID, _text
 
@@ -185,6 +186,21 @@ def _build_candidates(summary, rows, summary_digest, limit, language):
     return summary["exit_code"], candidates, dict(omitted)
 
 
+def _project(records, limit, catalog=None):
+    summary, rows, summary_digest, boms = records
+    language = shadow_build.validate(summary, rows, boms)
+    if language:
+        _check(catalog is None)
+        return _build_candidates(summary, rows, summary_digest, limit, language)
+    shadow_build.validate_policy(summary, rows)
+    targets = _catalog(summary, catalog.absolute()) if catalog is not None else None
+    return _collect(summary, rows, summary_digest, limit, targets)
+
+
+_INVALID = (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
+            OverflowError)
+
+
 def collect(root: Path, limit: int, *, catalog: Path | None = None) -> tuple[int, list[dict], dict[str, int]]:
     """Read one trusted saved run. Never reopen checkout files or run a target."""
     try:
@@ -192,13 +208,51 @@ def collect(root: Path, limit: int, *, catalog: Path | None = None) -> tuple[int
         for path in (root, catalog):
             if path is not None:
                 _check(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
-        summary, rows, summary_digest, boms = reach_explain._packets(root.absolute(), limit, return_records=True)
-        language = shadow_build.validate(summary, rows, boms)
-        if language:
-            _check(catalog is None)
-            return _build_candidates(summary, rows, summary_digest, limit, language)
-        targets = _catalog(summary, catalog.absolute()) if catalog is not None else None
-        return _collect(summary, rows, summary_digest, limit, targets)
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
-            OverflowError):
+        return _project(reach_explain._packets(root.absolute(), limit, return_records=True), limit, catalog)
+    except _INVALID:
+        raise ValueError("invalid_reachability_evidence") from None
+
+
+class _BatchReader(fleet_sources._Reader):
+    """Bind the exact root and per-project records, without holding their contents across runs."""
+
+    def __init__(self, folder, *, batch, digests):
+        super().__init__(folder, batch.budget)
+        self.batch = batch
+        self.digests = digests
+
+    def __call__(self, path):
+        data, digest = super().__call__(path)
+        state = self.states[path]
+        _check(self.batch.states.setdefault(path, state) == state)
+        _check(self.digests.setdefault(path, digest) == digest)
+        return data, digest
+
+
+def collect_batch(roots, limit):
+    """Validate all runs under one budget. Keep a separate bounded pool per run."""
+    try:
+        _check(isinstance(roots, (list, tuple)) and 2 <= len(roots) <= 16
+               and type(limit) is int and 1 <= limit <= 32)
+        _check(all(isinstance(root, Path) and ".." not in root.parts and not str(root).startswith(("//", "\\\\"))
+                   for root in roots))
+        batch = fleet_sources._Reader(roots[0], fleet_sources.Budget())
+        pools, evidence, seen = [], [], set()
+        for root in roots:
+            root = root.absolute()
+            digests = {}
+            factory = partial(_BatchReader, batch=batch, digests=digests)
+            records = reach_explain._packets(root, limit, return_records=True, reader_factory=factory)
+            summary = records[0]
+            identity = _digest(summary)
+            _check(identity not in seen)
+            seen.add(identity)
+            pools.append(_project(records, limit))
+            batch.budget.projects += len(summary["projects"])
+            batch.budget.occurrences += summary["findings"]
+            evidence.append({path.relative_to(root).as_posix(): value for path, value in digests.items()})
+            del records, summary
+        batch.confirm()
+        return pools, _digest(evidence)
+    except _INVALID:
         raise ValueError("invalid_reachability_evidence") from None

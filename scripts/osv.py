@@ -125,9 +125,11 @@ def _registry_records(records, package, issues):
     """A conflicting affected PURL must not supply a match, alias or fix."""
     base = package._replace(version=None).to_string()
     full = package.to_string()
+    key = None
     if package.type == "cran":
         from scripts.renv_version import key
-        target = key(package.version)
+    elif package.type == "composer":
+        key = _composer_version
     for record, rows in records:
         kept = []
         for row in rows:
@@ -135,9 +137,10 @@ def _registry_records(records, package, issues):
             if raw == base or raw == full:
                 kept.append(row)
                 continue
-            if package.type == "cran" and isinstance(raw, str) and len(raw) <= 1024 and raw.startswith(base + "@"):
+            if (key is not None and isinstance(raw, str)
+                    and len(raw) <= 1024 and raw.startswith(base + "@")):
                 try:
-                    if key(raw[len(base) + 1:]) == target:
+                    if key(raw[len(base) + 1:]) == key(package.version):
                         kept.append(row)
                         continue
                 except ValueError:
@@ -223,6 +226,38 @@ def _hex_version(raw):
     return parsed
 
 
+def _composer_version(value):
+    """Compare only stable numeric Composer releases, including equivalent v tags."""
+    if type(value) is not str or not re.fullmatch(r"v?(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,8})){0,3}", value):
+        raise ValueError("Unsupported Composer release")
+    numbers = tuple(map(int, value.removeprefix("v").split(".")))
+    return numbers + (0,) * (4 - len(numbers))
+
+
+def _composer_reference(raw):
+    """Keep the identity visible even if a PURL qualifier is malformed."""
+    if not isinstance(raw, str) or not re.match(r"pkg:/*composer/", raw, re.IGNORECASE | re.ASCII):
+        return None
+    try:
+        base = re.split(r"[@?#]", raw, maxsplit=1)[0]
+        return package_key(PackageURL.from_string(base))
+    except ValueError:
+        return None
+
+
+def _composer_semver(interval, version):
+    """A parsed SemVer interval may still use non-portable Composer suffixes."""
+    try:
+        _composer_version(version)
+        for event in interval["events"]:
+            op, value = next(iter(event.items()))
+            if (op, value) not in (("introduced", "0"), ("limit", "*")):
+                _composer_version(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _registry_order(ecosystem):
     """Use one version parser for explicit releases and ECOSYSTEM events."""
     if ecosystem == "CRAN":
@@ -247,6 +282,8 @@ def _range(interval, ecosystem, version):
         from scripts.maven_version import key as parse
     elif kind == "ECOSYSTEM" and ecosystem == "NuGet":
         from scripts.nuget_version import key as parse
+    elif kind == "ECOSYSTEM" and ecosystem == "Packagist":
+        parse = _composer_version
     elif kind == "ECOSYSTEM" and ecosystem == "Hex":
         parse = _hex_version
     elif kind == "ECOSYSTEM" and (registry_order := _registry_order(ecosystem)):
@@ -256,6 +293,8 @@ def _range(interval, ecosystem, version):
     else:
         raise ValueError("Unsupported range ordering")
     def key(raw):
+        if ecosystem == "Packagist" and len(raw) > 256:
+            raise ValueError("Composer version outside supported bounds")
         if ecosystem == "ConanCenter" and len(raw) > 100:
             raise ValueError("Conan version outside supported bounds")
         if ecosystem == "CRAN" and kind == "SEMVER":
@@ -334,7 +373,13 @@ def _match_rows(rows, package):
         if not versions and not ranges:
             gaps.add("osv_affected_versions_missing")
         for value in versions:
-            if value == version:
+            if ecosystem == "Packagist":
+                try:
+                    match |= _composer_version(version) == _composer_version(value)
+                except ValueError:
+                    match |= value == version
+                    gaps.add("osv_invalid_version")
+            elif value == version:
                 match = True
             elif ecosystem == "PyPI":
                 try:
@@ -361,10 +406,15 @@ def _match_rows(rows, package):
                 applies, candidates = _range(interval, ecosystem, version)
             except (ValueError, TypeError):
                 # OSV can include release versions alongside a commit range.
-                if interval.get("type") != "GIT" or not versions:
+                if interval.get("type") != "GIT" or not versions or ecosystem == "Packagist":
                     gaps.add("osv_range_unresolved")
                 continue
             match |= applies
+            if ecosystem == "Packagist" and interval.get("type") == "SEMVER" and not _composer_semver(interval, version):
+                # Composer orders -p1 after a release while SemVer orders it
+                # before. Keep a reported hit but never clear a patch on it.
+                gaps.add("osv_range_unresolved")
+                continue
             fixes.update(candidates)
         if match:
             matching.append(row)
@@ -415,6 +465,7 @@ def _validate_metadata(record):
 class OsvIndex:
     def __init__(self, records):
         self.by_package = defaultdict(list)
+        self._composer_conflicts = set()
         self.withdrawn = 0
         if not isinstance(records, list):
             raise ValueError("Expected OSV records")
@@ -439,7 +490,13 @@ class OsvIndex:
                     raise ValueError("Missing OSV package")
                 _validate_metadata(affected)
                 pkg = affected.get("package", {})
-                per_package[_key(pkg.get("ecosystem"), pkg.get("name"))].append(affected)
+                key = _key(pkg.get("ecosystem"), pkg.get("name"))
+                per_package[key].append(affected)
+                # Also warn the package named only by a conflicting affected
+                # PURL. The normal index follows the OSV ecosystem and name.
+                other = _composer_reference(pkg.get("purl"))
+                if other is not None and other != key:
+                    self._composer_conflicts.add(other)
             for key, rows in per_package.items():
                 self.by_package[key].append((record, rows))
 
@@ -449,6 +506,8 @@ class OsvIndex:
             return [], ["osv_unsupported_package"]
         records = self.by_package.get(package_key(package), [])
         findings, issues = [], set()
+        if package.type == "composer" and package_key(package) in self._composer_conflicts:
+            issues.add("osv_composer_scope_unresolved")
         imports = None
         if package.type == "golang" and records:
             from scripts.go_osv import ImportScopes
@@ -458,7 +517,8 @@ class OsvIndex:
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
-        if package.type in _REGISTRY_TYPES:
+        registry_scoped = package.type in _REGISTRY_TYPES or package.type == "composer"
+        if registry_scoped:
             records = _registry_records(records, package, issues)
         for group in _groups(records):
             hits = []
@@ -470,8 +530,8 @@ class OsvIndex:
                 # Recheck queries that omit installation scope or need
                 # ecosystem-specific ordering against the scoped details.
                 if server_matched and package.type != "vcpkg" and package.type not in _REGISTRY_TYPES:
-                    if package.type == "conan":
-                        # Keep the server finding, but disclose unverified Conan-specific ordering.
+                    if package.type in ("conan", "composer"):
+                        # Keep the server finding and disclose unverified ordering.
                         issues.update(gaps)
                     if not applies and not gaps:
                         issues.add("osv_server_disagreement")
@@ -486,7 +546,7 @@ class OsvIndex:
                 if applies:
                     # Preserve all scoped evidence above but exclude severity
                     # from nonmatching versions in registry-specific comparisons.
-                    hits.append((record, matching if package.type in _REGISTRY_TYPES else rows))
+                    hits.append((record, matching if registry_scoped else rows))
                     fixes.update(hints)
             if not hits:
                 continue

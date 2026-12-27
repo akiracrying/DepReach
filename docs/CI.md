@@ -20,6 +20,30 @@ For projects managed by uv, an explicit [offline resolver](AUTOFIX.md#offline-uv
 can prepare an update to a direct or transitive dependency. Normal scans
 read `uv.lock` without running uv.
 
+## Protect approved build inputs
+
+Use an immutable checkout, read-only build exports and a separate output
+directory. Prepare approvals outside the scanned project. An approval
+must come from a trusted source that knows the expected project and
+build. A digest copied from an untrusted artifact cannot establish
+its origin.
+
+The shared build reader records SHA-256 and filesystem identity when it
+captures a file. It checks the bytes again before writing findings for
+approved selections and compiled or static call reviews that use the
+reader. This covers inventory exports, review catalogs and captured
+sources or binaries, including same-size edits with restored modification
+times. The GitHub Actions scan verifies its selected files as a group.
+
+If a final check fails, the command exits 4 and withholds the affected
+findings from project JSON, combined JSON and SARIF. Diagnostic files
+such as an inventory or draft plan can still exist. Treat a failed run
+as incomplete. Fix the input mismatch and scan into a new directory.
+The check cannot prevent concurrent writes or changes after verification.
+It does not authenticate saved reports. Keep snapshots and results
+protected throughout the job. See the [verification benchmark](ADAPTER_CHECKS.md#measure-build-input-verification)
+for a reproducible timing comparison.
+
 ## Preview a read-only GitHub workflow
 
 From a reviewed [development build](PREVIEW.md) with its Action revision

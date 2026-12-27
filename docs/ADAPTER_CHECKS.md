@@ -78,6 +78,22 @@ can leave that path unknown even when an advisory matches. A test marked
 The [dedicated call controls](#run-the-call-controls) use additional
 evidence in a separate set of tests.
 
+## Measure build input verification
+
+Run `python -m tests.benchmark_build_inputs` from the checkout. The
+benchmark generates temporary files, captures each once and measures
+repeated verification in the same process. It compares the median of
+three metadata checks with the median of three complete verifications
+including SHA-256. It covers one 4 KiB input, four 16 MiB artifacts and
+500 files of 8 KiB each. Each JSON line records the platform, Python
+version, file count, bytes per file and both timings in milliseconds.
+
+The Ubuntu Python 3.11 job records these results after the general tests.
+Timing varies with filesystem, path depth and cache state. The benchmark
+uses warm reads and is informational. The rejection tests independently
+require modified inputs to invalidate findings, even when reported file
+metadata stays unchanged.
+
 ## Include native results
 
 The portable checks never launch the native comparisons. To include one

@@ -12,9 +12,10 @@ from semver import Version as SemVer
 
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
-              "vcpkg": "vcpkg", "cran": "CRAN", "julia": "Julia",
+              "vcpkg": "vcpkg", "cran": "CRAN", "julia": "Julia", "hackage": "Hackage",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage"})
 
 
 def _plain_semver(pkg):
@@ -98,6 +99,19 @@ def public_julia_purl(pkg, purl):
     return purl == pkg.to_string()
 
 
+def public_hackage_purl(pkg, purl):
+    """Keep the original Hackage name and reject private sources or rewritten paths."""
+    from scripts.cabal_version import key, valid_name
+
+    if pkg.type != "hackage" or pkg.namespace or pkg.qualifiers or pkg.subpath or not valid_name(pkg.name):
+        return False
+    try:
+        key(pkg.version)
+    except ValueError:
+        return False
+    return purl == pkg.to_string()
+
+
 def _registry_records(records, package, issues):
     """A conflicting affected PURL must not supply a match, alias or fix."""
     base = package._replace(version=None).to_string()
@@ -130,6 +144,8 @@ def supported_coordinate(pkg, purl):
         return public_cran_purl(pkg, purl)
     if pkg.type == "julia":
         return public_julia_purl(pkg, purl)
+    if pkg.type == "hackage":
+        return public_hackage_purl(pkg, purl)
     if pkg.type == "vcpkg":
         from scripts.vcpkg_osv import coordinate
         return coordinate(pkg, purl)
@@ -196,6 +212,19 @@ def _hex_version(raw):
     return parsed
 
 
+def _registry_order(ecosystem):
+    """Use one version parser for explicit releases and ECOSYSTEM events."""
+    if ecosystem == "CRAN":
+        from scripts.renv_version import key
+    elif ecosystem == "Julia":
+        from scripts.julia_version import key
+    elif ecosystem == "Hackage":
+        from scripts.cabal_version import key
+    else:
+        return None
+    return key
+
+
 def _range(interval, ecosystem, version):
     """Return membership and the upper fix for this specific interval, if any."""
     kind = interval.get("type")
@@ -207,10 +236,8 @@ def _range(interval, ecosystem, version):
         from scripts.nuget_version import key as parse
     elif kind == "ECOSYSTEM" and ecosystem == "Hex":
         parse = _hex_version
-    elif kind == "ECOSYSTEM" and ecosystem == "CRAN":
-        from scripts.renv_version import key as parse
-    elif kind == "ECOSYSTEM" and ecosystem == "Julia":
-        from scripts.julia_version import key as parse
+    elif kind == "ECOSYSTEM" and (registry_order := _registry_order(ecosystem)):
+        parse = registry_order
     elif kind == "SEMVER" or (kind == "ECOSYSTEM" and ecosystem in {"npm", "crates.io", "Go", "SwiftURL"}):
         parse = SemVer.parse
     else:
@@ -230,6 +257,11 @@ def _range(interval, ecosystem, version):
             julia_key(raw)
             if "+" in raw:
                 raise ValueError("Ambiguous Julia build in SemVer range")
+        if ecosystem == "Hackage" and kind == "SEMVER":
+            # Only canonical numeric triples have the same ordering in both systems.
+            from scripts.cabal_version import key as cabal_key
+            if len(cabal_key(raw)) != 3:
+                raise ValueError("Ambiguous Cabal version in SemVer range")
         return parse(raw.removeprefix("v") if ecosystem == "Go" else raw)
 
     target = key(version)
@@ -272,11 +304,8 @@ def _range(interval, ecosystem, version):
 def _match_rows(rows, package):
     ecosystem, _ = package_key(package)
     version = package.version
-    if ecosystem == "CRAN":
-        from scripts.renv_version import key as version_key
-    elif ecosystem == "Julia":
-        from scripts.julia_version import key as version_key
-    if ecosystem in ("CRAN", "Julia"):
+    version_key = _registry_order(ecosystem)
+    if version_key is not None:
         target = version_key(version)
     matching, gaps, fixes = [], set(), set()
     for row in rows:
@@ -297,7 +326,7 @@ def _match_rows(rows, package):
                     gaps.add("osv_invalid_version")
             elif ecosystem == "Go":
                 match |= value.removeprefix("v") == version.removeprefix("v")
-            elif ecosystem in ("CRAN", "Julia"):
+            elif version_key is not None:
                 try:
                     match |= target == version_key(value)
                 except ValueError:
@@ -412,7 +441,7 @@ class OsvIndex:
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
-        if package.type in ("cran", "julia"):
+        if package.type in _REGISTRY_TYPES:
             records = _registry_records(records, package, issues)
         for group in _groups(records):
             hits = []
@@ -423,7 +452,7 @@ class OsvIndex:
                 applies = bool(matching)
                 # Recheck queries that omit installation scope or need
                 # ecosystem-specific ordering against the scoped details.
-                if server_matched and package.type not in ("vcpkg", "cran", "julia"):
+                if server_matched and package.type != "vcpkg" and package.type not in _REGISTRY_TYPES:
                     if package.type == "conan":
                         # Keep the server finding, but disclose unverified Conan-specific ordering.
                         issues.update(gaps)
@@ -438,9 +467,9 @@ class OsvIndex:
                                  "matched": applies, "ranges": [r for row in rows for r in row.get("ranges", [])],
                                  "versions": [v for row in rows for v in row.get("versions", [])]})
                 if applies:
-                    # Preserve all scoped evidence above. For CRAN and Julia
-                    # only matching rows can contribute their own severity.
-                    hits.append((record, matching if package.type in ("cran", "julia") else rows))
+                    # Preserve all scoped evidence above but exclude severity
+                    # from nonmatching versions in registry-specific comparisons.
+                    hits.append((record, matching if package.type in _REGISTRY_TYPES else rows))
                     fixes.update(hints)
             if not hits:
                 continue

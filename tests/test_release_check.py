@@ -49,6 +49,7 @@ _REQUIRED_MODULES = (
     "r_review", "r_syntax", "shadow_r",
     "renv_lock", "renv_version", "renv_build",
     "julia_build", "julia_version", "julia_manifest", "snapshot_graph",
+    "julia_syntax", "julia_review", "shadow_julia",
     "cabal_build", "cabal_plan", "cabal_version",
     "opam_build", "opam_switch", "opam_version",
     "conan_build", "conan_graph",

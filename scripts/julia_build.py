@@ -64,6 +64,7 @@ class Selection:
         raw, _ = self.inputs.capture(path, inventory=True)
         spec, project_digest = self.inputs.capture(path.with_name("Project.toml"), inventory=True)
         manifest = polyglot.tomllib.loads(raw.decode("utf-8-sig"))
+        self.julia_version = manifest.get("julia_version")
         declaration = polyglot.tomllib.loads(spec.decode("utf-8-sig")), project_digest
         inv = polyglot._Inventory("julia", include_dev=True)
         self.bom, self.inventory, self.build = project(

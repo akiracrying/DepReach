@@ -41,7 +41,7 @@ function search(query) {
   byId('search').dispatchEvent(new w.Event('input'));
 }
 assert.equal(visible().length, all.length);
-search('deno.lock --deno-build');
+search('deno.lock --deno-build --deno-reviewed-targets');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
 search('apk-installed --apk-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['apk']);

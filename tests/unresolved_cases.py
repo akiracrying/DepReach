@@ -94,6 +94,11 @@ def _builders():
     return cases
 
 
+def _deno(root):
+    from tests.deno_calls_example import build
+    return [*build(root, mode="dynamic").args, "--fail-on", "any", "-o", str(root / "out")]
+
+
 def make_runs(root):
     """Return original CI report folders keyed by profile, including installed optional grammars."""
     root.mkdir(exist_ok=True, parents=True)
@@ -105,6 +110,7 @@ def make_runs(root):
             builders["npm"] = partial(_node, patch=patch)
             if find_spec("tree_sitter_typescript"):
                 builders["typescript"] = partial(_node, patch=patch, typed=True)
+                builders["deno"] = _deno
         builders.update(_builders())
         for profile, prepare in builders.items():
             folder = root / profile

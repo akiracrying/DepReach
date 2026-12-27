@@ -170,13 +170,14 @@ negative input, an uncertain case and an excluded case.
 | SwiftPM | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Erlang with Rebar3 | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Elixir with Mix | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| Gleam with Hex | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Julia with General | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Haskell with Cabal | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | OCaml with opam | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with Conan | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with vcpkg | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **76** | **36** | **21** | **19** | **0** | **0** | **0** |
+| **Total** | **80** | **38** | **22** | **20** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -200,6 +201,11 @@ The SwiftPM controls use authored raw SIL and separate checkout approvals.
 The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) and
 [Elixir controls](HEX_LOCK.md#review-compiled-elixir-calls) use
 authored BEAM bytes and a reviewed graph of application aliases.
+The [Gleam controls](GLEAM.md#review-compiled-gleam-calls) compare a
+valid path through a main root with a shortcut to its transitive child.
+The separate [native suite](../tests/test_gleam_calls_native.py) compiles
+authored Gleam modules for OTP 27 and checks call targets and offsets
+against the OTP disassembler and import table without running the modules.
 The [R controls](RENV_LOCK.md#review-r-namespace-calls) compare namespace
 calls with an unused target and a nested call passed as a lazy argument.
 The [Julia controls](JULIA_BUILD.md#review-julia-module-calls) compare a

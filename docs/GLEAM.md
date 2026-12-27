@@ -104,3 +104,87 @@ saved projection and recomputes findings with the new advisory data.
 Protect the original report separately. Internal hashes alone cannot
 authenticate a fully rewritten report. Review the [offline controls](ADAPTER_CHECKS.md)
 for the scope of the native comparisons with [Gleam 1.19.2](https://github.com/gleam-lang/gleam/releases/tag/v1.19.2).
+
+## Review compiled Gleam calls
+
+Use this profile for a protected Gleam 1.19.2 build targeting Erlang/OTP 27.
+The review starts at an exported, first-party `main/0` and follows direct
+calls to a function selected for a particular advisory and Hex version.
+For example, `app.main/0` can call `gateway.pass/1` which in turn calls
+`codec@decoder.read/1`. The module name uses the compiled spelling
+of `codec/decoder`.
+
+1. Approve the complete lock as above, including development packages.
+   Every link and root must resolve. Only main and shared packages can
+   own reviewed modules. An incomplete graph can still be scanned with
+   `--gleam-build` alone.
+2. In a separate trusted build, select the production modules and copy
+   their exact `<module>.beam` bytes to a protected directory. Confirm
+   the source, compiler, package ownership and enabled target outside
+   DepReach. The compiler version must satisfy the project's `gleam`
+   constraint if specified. Do not mix in test modules or JavaScript output.
+3. Review the affected function and entry. Record `app` as the Hex
+   package name or `null` for the project. Set `lock_sha256` to the hash
+   of `manifest.toml` and `gleam_build_sha256` to the hash of the approval
+   file itself. Replace all placeholder hashes and the advisory ID below.
+   Protect this review separately from the project and reports.
+
+```json
+{
+  "format": "depreach.gleam.review",
+  "schema_version": 1,
+  "otp": 27,
+  "gleam_version": "1.19.2",
+  "backend": "erlang",
+  "lock_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "gleam_build_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+  "entry": {"module": "app", "function": "main", "arity": 0},
+  "modules": [
+    {"module": "app", "app": null, "sha256": "6666666666666666666666666666666666666666666666666666666666666666"},
+    {"module": "gateway", "app": "gateway", "sha256": "7777777777777777777777777777777777777777777777777777777777777777"},
+    {"module": "codec@decoder", "app": "codec", "sha256": "8888888888888888888888888888888888888888888888888888888888888888"}
+  ],
+  "targets": [
+    {"module": "codec@decoder", "function": "read", "arity": 1,
+     "app": "codec", "purl": "pkg:hex/codec@1.2.3", "advisory": "TEST-1"}
+  ]
+}
+```
+
+```sh
+depreach ci /work/app --gleam-build /trusted/gleam.json \
+  --gleam-beams /trusted/modules --gleam-reviewed-targets /trusted/review.json \
+  --offline --advisories /trusted/osv.json --fail-on any -o /reports/compiled
+```
+
+Open `index.html` or inspect `gleam_call_evidence` in JSON and SARIF.
+Each witness identifies the owner, module, function, arity, artifact
+digest and outgoing instruction offset. `summary.json` records the
+entry, selection and traversal limits encountered in `gleam_calls`.
+
+| Result | Meaning for the selected entry and target |
+| --- | --- |
+| `reachable` | A direct static path exists. Check recorded gaps and runtime conditions separately. |
+| `no_path_found` | The modeled calls ended without a path or a recorded gap. |
+| `unknown` | A missing module, dynamic call, unsupported helper, depth limit or undeclared dependency interrupted the search. |
+| `unsupported` | No reviewed target matched this finding. |
+
+A project may call an approved main dependency. A package may call
+one of its declared children. A direct jump to a transitive package
+in the lock alone cannot establish the call path. The scanner follows
+calls within a single owner and requires exports across module boundaries.
+An invalid selection or digest stops the scan with exit 4. Limits include
+256 modules, 4 MiB per module, 64 MiB total, 256 targets and 64 calls
+along a path.
+
+This evidence leaves the inventory policy and `reachability` unchanged.
+DepReach reads the bytecode without loading it into a VM. The review
+does not prove source provenance, runtime execution or exploitability.
+`watch` reuses the inventory and drops the call assessment. Use the
+original report for [optional ranking](AI_REVIEW.md). Preview the
+anonymous request offline before considering any provider.
+
+```sh
+depreach rank /reports/compiled --dry-run -o /reports/queue.json \
+  --html /reports/queue.html
+```

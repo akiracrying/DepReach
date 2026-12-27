@@ -63,6 +63,7 @@ assert(visible().some(el => el.dataset.id === 'pub' && el.textContent.includes('
 assert(visible().some(el => el.dataset.id === 'swift' && el.textContent.includes('--swift-sil')));
 assert(visible().some(el => el.dataset.id === 'rebar' && el.textContent.includes('--erlang-beams')));
 assert(visible().some(el => el.dataset.id === 'hex' && el.textContent.includes('--elixir-beams')));
+assert(visible().some(el => el.dataset.id === 'gleam' && el.textContent.includes('--gleam-beams')));
 assert(visible().some(el => el.dataset.id === 'renv' && el.textContent.includes('--r-sources')));
 assert(visible().some(el => el.dataset.id === 'julia' && el.textContent.includes('--julia-sources')));
 assert(visible().some(el => el.dataset.id === 'cabal' && el.textContent.includes('--haskell-calls')));

@@ -45,8 +45,8 @@ def query_key(purl):
         if ecosystem == "Bioconductor":
             # The validated release and channel stay local to each inventory.
             return ecosystem, name, pkg.version
-        if pkg.type == "opam":
-            # The bounded opam grammar also permits leading plus signs and tildes.
+        if pkg.type in {"opam", "deb"}:
+            # The bounded ecosystem grammars allow opam prefixes and Debian epochs.
             return ecosystem, name, pkg.version
         if not _VERSION.fullmatch(pkg.version):
             return None

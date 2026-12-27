@@ -16,7 +16,7 @@ ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io"
               "opam": "opam", "github": "GitHub Actions",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam"})
+_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam", "deb"})
 
 
 def _plain_semver(pkg):
@@ -121,6 +121,21 @@ def public_opam_purl(pkg, purl):
     return _public_release_purl(pkg, purl, "opam", valid_name, key)
 
 
+def public_deb_purl(pkg, purl):
+    """Only a release-scoped Debian source identity can be queried by name."""
+    from scripts.debian_version import key, valid_name, valid_release
+
+    if (pkg.type != "deb" or pkg.namespace != "debian" or pkg.subpath or not valid_name(pkg.name)
+            or pkg.qualifiers.keys() != {"arch", "distro"} or pkg.qualifiers["arch"] != "source"
+            or not valid_release(pkg.qualifiers["distro"])):
+        return False
+    try:
+        key(pkg.version)
+    except ValueError:
+        return False
+    return purl == pkg.to_string()
+
+
 def valid_github_version(value):
     """Only approved stable releases have a comparable Actions version."""
     return (type(value) is str
@@ -153,8 +168,18 @@ def _registry_records(records, package, issues):
     """A conflicting affected PURL must not supply a match, alias or fix."""
     base = package._replace(version=None).to_string()
     full = package.to_string()
+    accepted = (base, full)
     key = None
-    if package.type == "cran":
+    if package.type == "deb":
+        # Debian:<release> already binds the distro. The source architecture
+        # remains mandatory on any PURL supplied by an advisory.
+        source = package._replace(qualifiers={"arch": "source"})
+        accepted += (source._replace(version=None).to_string(), source.to_string())
+        from scripts.debian_version import SERIES
+        if series := SERIES.get(package.qualifiers["distro"]):
+            named = package._replace(qualifiers={"arch": "source", "distro": series})
+            accepted += (named._replace(version=None).to_string(), named.to_string())
+    elif package.type == "cran":
         from scripts.renv_version import key
     elif package.type == "composer":
         key = _composer_version
@@ -171,7 +196,7 @@ def _registry_records(records, package, issues):
                 # Only the repository is case insensitive.
                 repo, separator, version = raw.partition("@")
                 raw = repo.lower() + separator + version
-            if raw == base or raw == full:
+            if raw in accepted:
                 kept.append(row)
                 continue
             if (key is not None and isinstance(raw, str)
@@ -208,6 +233,8 @@ def supported_coordinate(pkg, purl):
         return public_hackage_purl(pkg, purl)
     if pkg.type == "opam":
         return public_opam_purl(pkg, purl)
+    if pkg.type == "deb":
+        return public_deb_purl(pkg, purl)
     if pkg.type == "vcpkg":
         from scripts.vcpkg_osv import coordinate
         return coordinate(pkg, purl)
@@ -233,6 +260,10 @@ def _key(ecosystem, name):
 
 
 def package_key(package):
+    if package.type == "deb":
+        if not public_deb_purl(package, package.to_string()):
+            raise ValueError("Unsupported Debian source package")
+        return _key("Debian:" + package.qualifiers["distro"], package.name)
     if package.type == "generic":
         # A generic PURL by itself cannot identify an OSV ecosystem.
         if not supported_coordinate(package, package.to_string()):
@@ -298,14 +329,25 @@ def _gem_version(value):
 _NUMERIC_ORDER = {"Packagist": _composer_version, "RubyGems": _gem_version}
 
 
-def _scoped_reference(raw):
+def _scoped_reference(raw, ecosystem):
     """Keep the identity visible even if a PURL qualifier is malformed."""
-    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|gem|github|cran|generic/bioconductor)/", raw,
+    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|gem|github|cran|deb|generic/bioconductor)/", raw,
                                                 re.IGNORECASE | re.ASCII):
         return None
     try:
         base = re.split(r"[@?#]", raw, maxsplit=1)[0]
         package = PackageURL.from_string(base)
+        if package.type == "deb":
+            from scripts.debian_version import RELEASES, valid_release
+            # Warn the source named by a contradictory PURL, too. Never use
+            # this fallback to infer the release of an affected row.
+            if package.namespace != "debian" or len(raw) > 1024:
+                return None
+            release = PackageURL.from_string(raw).qualifiers.get("distro")
+            release = RELEASES.get(release, release)
+            if valid_release(release):
+                return _key("Debian:" + release, package.name)
+            return _key(ecosystem, package.name) if ecosystem.startswith("Debian:") else None
         if package.type == "generic":
             # Only a warning. A match still requires the approved release and channel.
             if package.namespace == "bioconductor":
@@ -341,6 +383,10 @@ def _registry_order(ecosystem):
         from scripts.cabal_version import key
     elif ecosystem == "opam":
         from scripts.opam_version import key
+    elif ecosystem.startswith("Debian:"):
+        from scripts.debian_version import key, valid_release
+        if not valid_release(ecosystem.removeprefix("Debian:")):
+            return None
     else:
         return None
     return key
@@ -349,6 +395,8 @@ def _registry_order(ecosystem):
 def _range(interval, ecosystem, version):
     """Return membership and the upper fix for this specific interval, if any."""
     kind = interval.get("type")
+    if ecosystem.startswith("Debian:") and kind != "ECOSYSTEM":
+        raise ValueError("Debian versions require ECOSYSTEM ranges")
     if kind == "ECOSYSTEM" and ecosystem == "PyPI":
         parse = Version
     elif kind == "ECOSYSTEM" and ecosystem == "Maven":
@@ -572,7 +620,7 @@ class OsvIndex:
                 per_package[key].append(affected)
                 # Also warn the package named only by a conflicting affected
                 # PURL. The normal index follows the OSV ecosystem and name.
-                other = _scoped_reference(pkg.get("purl"))
+                other = _scoped_reference(pkg.get("purl"), key[0])
                 if other is not None and other != key:
                     self._scope_conflicts.add(other)
             for key, rows in per_package.items():

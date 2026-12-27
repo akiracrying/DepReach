@@ -195,7 +195,10 @@ negative input, an uncertain case and an excluded case.
 These are selected regression controls. They cannot estimate production
 precision, recall or runtime coverage. The Maven controls use synthetic
 decoded classes. The Gradle controls use authored class files and an
-approved runtime selection with a second copy in tests. The Dart controls
+approved runtime selection with a second copy in tests. The separate
+[Groovy native suite](JVM_CALLS.md#compiled-groovy) checks a generated
+overload against JDK disassembly, compares Maven and Gradle paths and
+reads the pinned runtime archive. The Dart controls
 use a captured call format and hashed UTF-8 fixtures with UTF-16 offsets.
 The SwiftPM controls use authored raw SIL and separate checkout approvals.
 The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) and

@@ -98,6 +98,8 @@ to a reviewed method descriptor. Inspect synthetic methods, bridges and
 default argument helpers alongside overloads and unresolved dispatch.
 For [compiled Clojure](docs/JVM_CALLS.md#compiled-clojure), compare direct
 links through `invokeStatic` with unresolved function calls and namespace loads.
+For [Groovy](docs/JVM_CALLS.md#compiled-groovy), inspect the exact overload
+selected by static compilation and see where dynamic dispatch interrupts a path.
 For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
 from the compiled entry method of a C#, F# or Visual Basic application.
 For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full

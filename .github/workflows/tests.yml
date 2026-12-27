@@ -33,13 +33,12 @@ jobs:
           DEPREACH_BUN_IMAGE: docker.io/oven/bun@sha256:50317d83cd5a5ae1d8b35b3379c69f57ce1a0dbf4def91f0965653d767851834
         run: |
           docker pull "$DEPREACH_BUN_IMAGE"
-          python -m pytest tests/test_bun_image.py -q -rs
+          mkdir "$RUNNER_TEMP/depreach-native"
+          python -m pytest tests/test_bun_image.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - run: python -m pytest tests -q -rs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
-      - name: Check reviewed call adapters on authored offline cases
-        if: matrix.python == '3.11'
-        run: python -m tests.adapter_matrix --output reports/adapter-matrix
       - name: Compare anonymous review orders against offline priority labels
         if: matrix.python == '3.11'
         run: python -m tests.rank_matrix --output reports/rank-matrix
@@ -54,7 +53,8 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: --no-deps coverage==7.18.0
           python -c "import coverage; assert coverage.__version__ == '7.18.0'"
-          python -m pytest tests/test_python_coverage_smoke.py -q -rs
+          python -m pytest tests/test_python_coverage_smoke.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Reuse the Maven tree plugin on repeated test branch pushes
         if: matrix.python == '3.11' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/ci-')
         id: tree-cache
@@ -102,7 +102,8 @@ jobs:
           export DEPREACH_DOTNET_SMOKE_BINARY="$(command -v dotnet)"
           test -x "$DEPREACH_JAVA_SMOKE_BINARY"
           test -x "$DEPREACH_MAVEN_SMOKE_BINARY" && test -x "$DEPREACH_DOTNET_SMOKE_BINARY" || exit 1
-          python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs
+          python -m pytest tests/test_native_exports.py tests/test_native_version_order.py tests/test_nuget_restore.py tests/test_maven_restore.py tests/test_dotnet_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Conan host and build paths against a local cache
         if: matrix.python == '3.11'
         run: |
@@ -112,7 +113,8 @@ jobs:
           export DEPREACH_CONAN_BINARY="$RUNNER_TEMP/conan-env/bin/conan"
           test -x "$DEPREACH_CONAN_BINARY"
           "$DEPREACH_CONAN_BINARY" --version
-          python -m pytest tests/test_conan_native.py -q -rs
+          python -m pytest tests/test_conan_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare vcpkg status with the native offline package inventory
         if: matrix.python == '3.11'
         run: |
@@ -124,7 +126,8 @@ jobs:
           echo "3a5511d35669995261b4e9befe2a947d0f30633b5cd7f316cdbe27d21aff7d81  $DEPREACH_VCPKG_BINARY" | sha256sum -c -
           chmod +x "$DEPREACH_VCPKG_BINARY"
           "$DEPREACH_VCPKG_BINARY" version
-          python -m pytest tests/test_vcpkg_native.py -q -rs
+          python -m pytest tests/test_vcpkg_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare General identities and version ordering with offline Julia Pkg
         if: matrix.python == '3.11'
         run: |
@@ -136,7 +139,8 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           export DEPREACH_JULIA_BINARY="$RUNNER_TEMP/julia-1.13.5/bin/julia"
           "$DEPREACH_JULIA_BINARY" --startup-file=no --version
-          python -m pytest tests/test_julia_native.py -q -rs
+          python -m pytest tests/test_julia_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Install trusted distribution tools for offline opam, Cabal, R and BEAM controls
         if: matrix.python == '3.11'
         run: |
@@ -154,7 +158,8 @@ jobs:
           echo "508a128cec8ddf06e763db56232818481a4eee7725fb725c08f543b4aefa0daa23042ec89a4dcb4fe8eac99c53c219196c715eec46b4f1f6769b47782f79943a  $DEPREACH_OPAM_BINARY" | sha512sum -c -
           chmod +x "$DEPREACH_OPAM_BINARY"
           "$DEPREACH_OPAM_BINARY" --version
-          python -m pytest tests/test_opam_native.py -q -rs
+          python -m pytest tests/test_opam_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Hackage ordering and install plans with native Cabal
         if: matrix.python == '3.11'
         run: |
@@ -163,7 +168,8 @@ jobs:
           export DEPREACH_CABAL_BINARY=/usr/bin/cabal
           "$DEPREACH_GHC_BINARY" --version
           "$DEPREACH_CABAL_BINARY" --version
-          python -m pytest tests/test_cabal_native.py -q -rs
+          python -m pytest tests/test_cabal_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare CRAN versions and declared dependency classes with native R
         if: matrix.python == '3.11'
         run: |
@@ -171,7 +177,8 @@ jobs:
           export DEPREACH_RSCRIPT_BINARY=/usr/bin/Rscript
           test -x "$DEPREACH_RSCRIPT_BINARY"
           "$DEPREACH_RSCRIPT_BINARY" --version
-          python -m pytest tests/test_renv_native.py tests/test_r_capture.py tests/test_r_syntax.py tests/test_r_calls_native.py -q -rs
+          python -m pytest tests/test_renv_native.py tests/test_r_capture.py tests/test_r_syntax.py tests/test_r_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Hex locks with native Erlang and Elixir serialization and version ordering
         if: matrix.python == '3.11'
         run: |
@@ -181,7 +188,8 @@ jobs:
           "$DEPREACH_ELIXIR_BINARY" --version
           export DEPREACH_ERL_BINARY=/usr/bin/erl
           test -x "$DEPREACH_ERL_BINARY"
-          python -m pytest tests/test_hex_native.py tests/test_rebar_native.py tests/test_erlang_calls_native.py -q -rs
+          python -m pytest tests/test_hex_native.py tests/test_rebar_native.py tests/test_erlang_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare SwiftPM package paths with an offline local diamond
         if: matrix.python == '3.11'
         run: |
@@ -190,7 +198,8 @@ jobs:
           test -x "$DEPREACH_SWIFT_BINARY"
           "$DEPREACH_SWIFT_BINARY" --version
           test -x "$(dirname "$DEPREACH_SWIFT_BINARY")/swiftc"
-          python -m pytest tests/test_swift_native.py tests/test_swift_calls_native.py -q -rs
+          python -m pytest tests/test_swift_native.py tests/test_swift_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Dart package paths and analyzer calls with an offline pub selection
         if: matrix.python == '3.11'
         run: |
@@ -207,7 +216,8 @@ jobs:
           test -x "$DEPREACH_DART_BINARY"
           export DART_SUPPRESS_ANALYTICS=true PUB_CACHE="$RUNNER_TEMP/dart-tools"
           "$DEPREACH_DART_BINARY" pub get --enforce-lockfile --no-example --directory=tools/dart_capture
-          python -m pytest tests/test_pub_native.py tests/test_dart_calls_native.py -q -rs
+          python -m pytest tests/test_pub_native.py tests/test_dart_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare filtered Cargo selections against an offline vendor directory
         if: matrix.python == '3.11'
         run: |
@@ -216,14 +226,16 @@ jobs:
           test -x "$DEPREACH_CARGO_SMOKE_BINARY"
           test -x "$DEPREACH_RUSTC_SMOKE_BINARY"
           python -c "import tree_sitter_rust"
-          python -m pytest tests/test_cargo_native.py tests/test_rust_calls_native.py -q -rs
+          python -m pytest tests/test_cargo_native.py tests/test_rust_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Ruby singleton calls with isolated authored programs
         if: matrix.python == '3.11'
         run: |
           export DEPREACH_RUBY_SMOKE_BINARY="$(command -v ruby)"
           test -x "$DEPREACH_RUBY_SMOKE_BINARY"
           python -c "import tree_sitter_ruby"
-          python -m pytest tests/test_ruby_inputs.py tests/test_ruby_calls_native.py -q -rs
+          python -m pytest tests/test_ruby_inputs.py tests/test_ruby_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
@@ -232,7 +244,8 @@ jobs:
           export DEPREACH_JVM_TOOLCHAIN="$RUNNER_TEMP/jvm-tools"
           python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
           python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py \
-            tests/test_jvm_clojure_native.py -q -rs
+            tests/test_jvm_clojure_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Gradle runtime paths with an offline Maven fixture
         if: matrix.python == '3.11'
         run: |
@@ -256,7 +269,8 @@ jobs:
           export DEPREACH_GRADLE_BINARY="$tools/gradle-9.3.1/bin/gradle"
           test -x "$DEPREACH_GRADLE_BINARY"
           export DEPREACH_JAVAC_BINARY="$JAVA_HOME/bin/javac"
-          python -m pytest tests/test_gradle_native.py tests/test_jvm_gradle_native.py tests/test_shadow_gradle.py -q -rs
+          python -m pytest tests/test_gradle_native.py tests/test_jvm_gradle_native.py tests/test_shadow_gradle.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare root declarations and constraints with Composer libraries offline
         if: matrix.python == '3.11'
         run: |
@@ -265,14 +279,16 @@ jobs:
           test -x /usr/bin/php
           export DEPREACH_PHP_SMOKE_BINARY=/usr/bin/php
           python -c "import tree_sitter_php"
-          python -m pytest tests/test_composer_native.py tests/test_php_calls_native.py -q -rs
+          python -m pytest tests/test_composer_native.py tests/test_php_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Go package imports and typed calls with a local synthetic module proxy
         if: matrix.python == '3.11'
         run: |
           export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
           test -x "$DEPREACH_GO_SMOKE_BINARY"
           go version
-          python -m pytest tests/test_go_native.py tests/test_go_calls_native.py -q -rs
+          python -m pytest tests/test_go_native.py tests/test_go_calls_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Verify the offline uv resolver with a prepared cache and a synthetic advisory
         if: matrix.python == '3.11'
         run: |
@@ -292,7 +308,8 @@ jobs:
           TOML
           "$DEPREACH_UV_SMOKE_BINARY" lock --no-config --no-sources --no-build --no-python-downloads \
             --cache-dir "$DEPREACH_UV_SMOKE_CACHE" --project "$RUNNER_TEMP/uv-seed" --python "$(command -v python)"
-          python -m pytest tests/test_uv_smoke.py -q -rs
+          python -m pytest tests/test_uv_smoke.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Verify isolated before and after checks on Linux
         if: matrix.python == '3.11'
         run: |
@@ -307,7 +324,31 @@ jobs:
           curl --proto '=https' --fail --location --retry 3 --max-time 120 \
             https://getcomposer.org/download/2.11.4/composer.phar -o "$DEPREACH_COMPOSER_PHAR"
           echo "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de  $DEPREACH_COMPOSER_PHAR" | sha256sum --strict -c -
-          python -m pytest tests/test_composer_osv.py tests/test_composer_resolver_native.py tests/test_composer_fix_native.py -q -rs
+          python -m pytest tests/test_composer_osv.py tests/test_composer_resolver_native.py tests/test_composer_fix_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+      - name: Check offline inventory and call controls with the native suite results
+        id: inventory-matrix
+        if: matrix.python == '3.11'
+        run: |
+          status=0
+          python -m tests.inventory_matrix --output reports/inventory-matrix --include-calls \
+            --native-results "$RUNNER_TEMP/depreach-native" --require-native || status=$?
+          cat reports/inventory-matrix/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Save the authored inventory and call report
+        if: >-
+          !cancelled() && matrix.python == '3.11' && github.event_name == 'push' &&
+          (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'codex/ci-')) &&
+          (steps.inventory-matrix.outcome == 'success' || steps.inventory-matrix.outcome == 'failure')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: depreach-inventory-matrix-${{ github.run_attempt }}
+          path: |
+            reports/inventory-matrix/index.html
+            reports/inventory-matrix/summary.json
+            reports/inventory-matrix/summary.md
+          if-no-files-found: error
+          retention-days: 7
       - name: Check built-in Python verification with synthetic wheels and no registry access inside the test containers
         if: matrix.python == '3.11'
         env:
@@ -1455,6 +1496,8 @@ jobs:
           python -m pip install '.[dev]'
           python -m depreach capabilities --format html -o reports/capabilities.html
           node tests/capability_dom_check.cjs reports/capabilities.html
+          python -m tests.inventory_matrix --output reports/inventory-ui
+          node tests/inventory_dom_check.cjs reports/inventory-ui/index.html
           python tests/test_ci_ui.py reports/ci-report-ui
           node tests/ci_dom_check.cjs reports/ci-report-ui/output/index.html
           python -m tests.test_watch_report reports/watch-ui

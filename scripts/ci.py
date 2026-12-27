@@ -34,6 +34,7 @@ _BUILD_REVIEWS = (
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("julia", "julia_calls", "Manifest.toml", "Julia static call review"),
     ("haskell", "haskell_calls", "cabal-plan.json", "Haskell static call review"),
+    ("ocaml", "ocaml_calls", "opam-switch.export", "OCaml static call review"),
     ("cpp", "cpp_objects", None, "C and C++ static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
@@ -731,6 +732,12 @@ def _run(args, root, output):
                 args.build_review = Review(args.inventory_capture, args.cpp_objects, args.cpp_reviewed_targets)
                 stage = "discovery"
                 continue
+            if name == "ocaml":
+                from scripts.ocaml_review import Review
+                args.build_review = Review(inputs[0], args.ocaml_calls, args.ocaml_reviewed_targets,
+                                           output, opam=args.inventory_capture)
+                stage = "discovery"
+                continue
             if name == "haskell":
                 from scripts.haskell_review import Review
                 args.build_review = Review(inputs[0], args.haskell_calls, args.haskell_reviewed_targets,
@@ -1366,6 +1373,10 @@ def main(argv=None):
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
     parser.add_argument("--opam-build", type=Path, action="append",
                         help="External approval of public opam metadata and optional switch edges")
+    parser.add_argument("--ocaml-calls", type=Path, action="append",
+                        help="Protected OCaml 5.4 typed implementation export from the selected build")
+    parser.add_argument("--ocaml-reviewed-targets", type=Path, action="append",
+                        help="Bind OCaml compilation units and target functions to a reviewed opam switch")
     parser.add_argument("--cabal-build", type=Path, action="append",
                         help="External approval of Hackage units and local roots in one cabal-plan.json")
     parser.add_argument("--haskell-calls", type=Path, action="append",
@@ -1563,6 +1574,8 @@ def main(argv=None):
             _build_review(parser, args, ("julia_build", "julia_sources", "julia_calls", "julia_reviewed_targets"))
         elif adapter == "cabal" and (args.haskell_calls or args.haskell_reviewed_targets):
             _build_review(parser, args, ("cabal_build", "haskell_calls", "haskell_reviewed_targets"))
+        elif adapter == "opam" and (args.ocaml_calls or args.ocaml_reviewed_targets):
+            _build_review(parser, args, ("opam_build", "ocaml_calls", "ocaml_reviewed_targets"))
         elif getattr(args, option):
             _build_review(parser, args, (option,))
     if args.erlang_beams or args.erlang_reviewed_targets:
@@ -1591,7 +1604,7 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "elixir", "r", "julia", "haskell", "cpp"} or (
+        if name in {"dart", "swift", "erlang", "elixir", "r", "julia", "haskell", "ocaml", "cpp"} or (
                 name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"

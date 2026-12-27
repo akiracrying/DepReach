@@ -98,17 +98,18 @@ def _release(summary, project, proposal, proposal_digest):
     key = "pypi" if provider == "pinned_requirements" else provider
     _check(type(summary.get("releases")) is dict and key in summary["releases"])
     source = summary["releases"][key]
-    if provider in ("composer", "bundler", "pub"):
+    if provider in ("composer", "bundler", "pub", "yarn"):
         _check(proposal_digest == project["proposal_sha256"])
-        if provider in ("bundler", "pub"):
+        if provider in ("bundler", "pub", "yarn"):
             _check(len(summary["projects"]) == 1 and not summary["skipped"] and summary["include_dev"] is True
-                   and not project["lookup_issues"] and summary["coverage"] == "partial"
+                   and not project["lookup_issues"]
+                   and summary["coverage"] == ("complete_for_inputs" if provider == "yarn" else "partial")
                    and all(summary[name] is None for name in ("target_os", "target_cpu", "node_version", "libc"))
                    and summary["advisories"]["source"] == "osv" and summary["advisories"]["mode"] == "snapshot")
             _hash(project["open_risks_sha256"])
             _hash(summary["advisories"]["sha256"])
             _int(summary["advisories"]["withdrawn"], 0, _int(summary["advisories"]["records"], 1) - 1)
-        registry = {"composer": "packagist", "bundler": "rubygems", "pub": "pub.dev"}[provider]
+        registry = {"composer": "packagist", "bundler": "rubygems", "pub": "pub.dev", "yarn": "npm"}[provider]
         _same(source, {"source": registry, "mode": "snapshot", "sha256": _hash(proposal["manifest_sha256"])})
         return
     if provider == "pinned_requirements":
@@ -207,6 +208,11 @@ def _candidates(root, index, reader, omitted):
         after, _ = reader(directory / "proposed-sbom.json")
         plan, _ = reader(directory / "plan.json")
         facts = repair_changes.validate(project, findings, proposal, plan, before, after)
+        if provider == "yarn":
+            from scripts.mitigations import open_risks
+            risks, digest = reader(directory / "open-risks.json")
+            _check(digest == project["open_risks_sha256"])
+            _same(risks, open_risks(findings, plan))
         _check(facts.keys() == {"changes", "instances", "removed", "high", "remaining", "transitive"})
         flags = {k: min(_int(value), 100) for k, value in facts.items() if k != "transitive"}
         flags.update(transitive=facts["transitive"], joint=len(proposed) > 1,

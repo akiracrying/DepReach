@@ -93,6 +93,15 @@ BLOCKERS = {
     "pub_project_layout", "pub_invalid_requirement", "pub_resolver_input", "pub_resolver_output",
     "pub_resolver_path", "pub_resolver_timeout", "pub_sdk_constraint", "pub_sdk_mismatch",
     "pub_unsafe_runtime", "pub_unsafe_temp", "pub_linked_file",
+    "yarn_incomplete_inputs", "yarn_requires_one_candidate", "yarn_invalid_inputs", "yarn_unsafe_feed",
+    "yarn_parent_constraint", "yarn_requirements_changed", "yarn_manifest_mismatch", "yarn_unsupported_manifest",
+    "yarn_checksum_mismatch", "yarn_invalid_lock", "yarn_not_patch_upgrade", "yarn_resolution_failed",
+    "yarn_package_missing", "yarn_package_hash_mismatch", "yarn_package_limit", "yarn_invalid_package",
+    "yarn_invalid_manifest", "yarn_feed_changed", "yarn_inputs_changed", "yarn_release_mismatch",
+    "yarn_graph_changed", "yarn_project_tests_failed", "yarn_project_tests_blocked", "yarn_resolver_changed",
+    "yarn_project_layout", "yarn_invalid_graph", "yarn_resolver_input", "yarn_resolver_output",
+    "yarn_resolver_path", "yarn_resolver_timeout", "yarn_node_version", "yarn_cli_mismatch",
+    "yarn_unsafe_runtime", "yarn_unsafe_temp", "yarn_linked_file",
 }
 
 
@@ -151,7 +160,7 @@ def _packet(project, action, proposal, item, risks, checks):
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
     add("inventory", provider=_choice(project.get("provider"), (
-            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod", "composer", "bundler", "pub",
+            "pinned_requirements", "npm", "pnpm", "yarn", "cargo", "go-list", "gomod", "composer", "bundler", "pub",
             "maven-tree", "maven-repository", "nuget-assets", "maven", "nuget-xml", "nuget", "gradle")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
@@ -187,10 +196,11 @@ def _packet(project, action, proposal, item, risks, checks):
         if type(pairs) is int and 2 <= pairs <= 64:
             add("maven_pin", managed_version=proposal["strategy"] == "maven_transitive_management",
                 release_pairs=pairs, archives_verified=True)
-    if ((pkg.type, project.get("provider")) in (("gem", "bundler"), ("composer", "composer"), ("pub", "pub"))
+    if ((pkg.type, project.get("provider")) in (("gem", "bundler"), ("composer", "composer"), ("pub", "pub"),
+                                               ("npm", "yarn"))
             and proposal.get("strategy") == project["provider"] + "_locked_patch"
             and item.get("status") == proposal.get("status") == "proposed"
-            and proposal.get("verification") == f"verified_{pkg.type}_archives"
+            and proposal.get("verification") == f"verified_{'yarn' if pkg.type == 'npm' else pkg.type}_archives"
             and proposal.get("archive_verified") is True and rescan.get("status") == "passed"):
         parents, packages = proposal.get("incoming_requirements"), proposal.get("packages_checked")
         if type(parents) is int and type(packages) is int and 1 <= parents <= packages <= 128:
@@ -260,13 +270,13 @@ def _locked_proposal(summary, project, proposal, checks, directory):
         if proposal["apply_eligible"] is not False or any(a["status"] != "blocked" for a in proposal["actions"]):
             raise ValueError("Inconsistent blocked update")
         return
-    if provider in ("bundler", "pub"):
+    if provider in ("bundler", "pub", "yarn"):
         from scripts import repair_changes, repair_checks, repair_rank
         # An applied run can be explained, but it is no longer a ranking candidate.
         if not summary["applied"]:
             repair_rank.collect([directory.parent], 1)
         else:
-            lock = "Gemfile.lock" if provider == "bundler" else "pubspec.lock"
+            lock = {"bundler": "Gemfile.lock", "pub": "pubspec.lock", "yarn": "yarn.lock"}[provider]
             if summary["applied"] != [lock] or summary.get("verification") != "passed":
                 raise ValueError("Inconsistent lock update")
             from scripts import watch
@@ -336,12 +346,12 @@ def _packets(root, limit):
         packages = set(project["packages"])
         build_actions = None
         proposal = _read(directory / "proposal.json", optional=True, expected=project.get("proposal_sha256"))
-        if project.get("provider") in ("composer", "bundler", "pub") and (proposal or "proposal_sha256" in project):
+        if project.get("provider") in ("composer", "bundler", "pub", "yarn") and (proposal or "proposal_sha256" in project):
             _locked_proposal(summary, project, proposal, checks, directory)
         actions = {a["purl"]: a for a in proposal.get("actions", []) if a.get("purl")}
         risks = defaultdict(list)
         recorded_risks = _read(directory / "open-risks.json", expected=project.get("open_risks_sha256"))
-        if project.get("provider") in ("bundler", "pub") and proposal:
+        if project.get("provider") in ("bundler", "pub", "yarn") and proposal:
             from scripts.mitigations import open_risks
             if recorded_risks != open_risks(_read(directory / "findings.json"), plan):
                 raise ValueError("Inconsistent lock risks")
@@ -354,13 +364,14 @@ def _packets(root, limit):
             if len(packets) >= limit:
                 omitted["limit"] += 1
                 continue
-            if purl.startswith(("pkg:maven/", "pkg:nuget/", "pkg:composer/", "pkg:gem/", "pkg:pub/")):
+            if project.get("provider") == "yarn" or purl.startswith(
+                    ("pkg:maven/", "pkg:nuget/", "pkg:composer/", "pkg:gem/", "pkg:pub/")):
                 # Do not let an edited plan attribute a relationship, context or
                 # version hint to the original export without matching findings.
                 if build_actions is None:
                     from scripts.remediation import build_plan
                     findings = _read(directory / "findings.json")
-                    built = build_plan([f for f in findings if f["purl"].startswith(
+                    built = build_plan([f for f in findings if project.get("provider") == "yarn" or f["purl"].startswith(
                         ("pkg:maven/", "pkg:nuget/", "pkg:composer/", "pkg:gem/", "pkg:pub/"))])
                     build_actions = {a["purl"]: a for a in built["actions"]}
                 expected = build_actions.get(purl)

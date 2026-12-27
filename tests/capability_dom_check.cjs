@@ -43,6 +43,10 @@ function search(query) {
 assert.equal(visible().length, all.length);
 search('deno.lock --deno-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
+search('manifest.toml --gleam-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['gleam']);
+search('Manifest.toml --julia-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['julia']);
 search('purl-inventory.json --purl-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['purl']);
 search('Podfile.lock --cocoapods-build');

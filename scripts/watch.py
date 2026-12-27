@@ -27,8 +27,9 @@ from scripts.watch_events import compare_project, previous_mitigations, severity
 
 
 # Deno's approved components use ordinary npm coordinates with either advisory source.
-_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS} - {"deno"} - LOCAL_CATALOGS
-_INVENTORY_ONLY = {"rebar", "deno", *_SCOPED_OSV, *LOCAL_CATALOGS}
+_PUBLIC_SNAPSHOTS = {"deno", "gleam"}
+_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS} - _PUBLIC_SNAPSHOTS - LOCAL_CATALOGS
+_INVENTORY_ONLY = {"rebar", *_PUBLIC_SNAPSHOTS, *_SCOPED_OSV, *LOCAL_CATALOGS}
 _SAVED_PATHS = {"hex", "conan", *_INVENTORY_ONLY}
 _SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS} | {"mix_build"}
 
@@ -574,18 +575,18 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
     for row, item in zip(rows, findings):
         name = item["manifest"]
         project = projects[name]
-        deno = project["provider"] == "deno"
-        selected_osv = (deno or "mix_build" in project) and summary["advisories"]["source"] == "osv"
+        public = project["provider"] in _PUBLIC_SNAPSHOTS
+        selected_osv = (public or "mix_build" in project) and summary["advisories"]["source"] == "osv"
         actions = project["provider"] == "github-actions"
         if project["provider"] in LOCAL_CATALOGS:
             _require(row["source"] == summary["advisories"]["source"] == "purl"
                      and "installation_paths" not in row and row["reachability"] == inventory_result())
-        if actions or deno:
+        if actions or public:
             _require("installation_paths" not in row and not any(k.endswith("_evidence") for k in row)
                      and row["reachability"] == inventory_result())
-        if project["provider"] in _SCOPED_OSV or "mix_build" in project or deno:
+        if project["provider"] in _SCOPED_OSV or "mix_build" in project or public:
             pkg = PackageURL.from_string(item["purl"])
-            package = f"{pkg.namespace}/{pkg.name}" if (actions or deno) and pkg.namespace else pkg.name
+            package = f"{pkg.namespace}/{pkg.name}" if (actions or public) and pkg.namespace else pkg.name
             _require(row["package"] == package and row["installed_version"] == pkg.version)
         if project["provider"] in _SCOPED_OSV or selected_osv:
             records = row["source_records"]
@@ -601,7 +602,7 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
                     _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
                              and _text(record["id"]) in labels)
                     applies, gaps, hints = _match([record], pkg)
-                    if deno or actions or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {})):
+                    if public or actions or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {})):
                         _require(gaps <= set(project["lookup_issues"]))
                     if (selected_osv or actions) and summary["advisories"].get("mode") == "network":
                         # The server queried this version. Retain the finding, including

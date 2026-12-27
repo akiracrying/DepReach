@@ -433,6 +433,17 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "cocoapods_build" not in project:
                 parts.append('<p>Supply <code>--cocoapods-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved specs.</p>')
+        if counts := project.get("gleam_counts"):
+            parts.append(f'<p>Gleam · Hex · {_text(counts["approved"])} of {_text(counts["entries"])} '
+                         f'packages approved · {_text(counts["main_roots"])} main roots · '
+                         f'{_text(counts["dev_roots"])} development roots · {_text(counts["edges"])} links · '
+                         f'{_text(counts["missing_roots"])} missing roots · '
+                         f'{_text(counts["missing_edges"])} missing links · '
+                         f'{_text(counts["unrooted"])} without an approved path</p>')
+            if "gleam_build" not in project:
+                parts.append('<p>Supply <code>--gleam-build</code> to check public Hex releases and their parents.</p>')
+            else:
+                parts.append('<p>Package requirements in the lock list names only. Installation is unverified.</p>')
         if counts := project.get("deno_counts"):
             parts.append(f'<p>Deno · {_text(counts["approved"])} of {_text(counts["npm"])} npm instances approved · '
                          f'{_text(counts["roots"])} roots · {_text(counts["edges"])} required links · '
@@ -1129,6 +1140,11 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                        f'Approved commit <code>{_text(action["commit"])}</code><br>')
             if action["subpath"]:
                 context += f'Path <code>{_text(action["subpath"], 256)}</code><br>'
+        if gleam := path.get("gleam"):
+            scope = {"main": "Main", "dev": "Development", "both": "Main and development"}.get(
+                gleam["scope"], "Unknown scope")
+            context = (f'<strong>Gleam · {scope}</strong><br>'
+                       f'Outer SHA-256 <code>{_text(gleam["outer_sha256"])}</code><br>')
         if "outer_sha256" in path and "rebar_level" not in path:
             context = (f'<strong>Mix production</strong><br>'
                        f'Outer SHA-256 <code>{_text(path["outer_sha256"])}</code><br>')
@@ -1156,7 +1172,9 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 listing += f' and {_text(omitted)} more'
             lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml", "npm": "deno.lock"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
-            if "purl_selection" in path:
+            if "gleam" in path:
+                lock = "manifest.toml"
+            elif "purl_selection" in path:
                 lock = "purl-inventory.json"
             elif "cocoapods" in path:
                 lock = "Podfile.lock"

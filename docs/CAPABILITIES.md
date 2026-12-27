@@ -38,7 +38,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | CRAN and approved Bioconductor versions, recorded parents and paths from reviewed roots | Direct R namespace and local calls to reviewed CRAN and Bioconductor exports | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Direct local and imported module calls to reviewed exported methods by arity | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Direct IO calls from Main.main to reviewed Haskell functions in approved Cabal units | Unavailable |
-| opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Unavailable | Unavailable |
+| opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Direct typed OCaml applications from the Main initializer through approved switch packages | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
 | swift | [Swift Package Manager](SWIFT_CALLS.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Direct Swift SIL calls from an approved entry to exact compiled symbols | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
@@ -263,9 +263,11 @@ Review options · `--cabal-build` `--haskell-calls` `--haskell-reviewed-targets`
 
 ### opam
 
-OSV data and --opam-build for public matching. No opam installation required.
+OSV data and --opam-build for public matching. Calls require an external OCaml 5.4 typed export.
 
 Pins are excluded. Switch roots cannot establish application use. Counts only without approval.
+
+Review options · `--opam-build` `--ocaml-calls` `--ocaml-reviewed-targets`
 
 ### pub
 

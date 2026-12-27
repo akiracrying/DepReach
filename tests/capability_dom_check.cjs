@@ -51,6 +51,7 @@ assert(visible().some(el => el.dataset.id === 'hex' && el.textContent.includes('
 assert(visible().some(el => el.dataset.id === 'renv' && el.textContent.includes('--r-sources')));
 assert(visible().some(el => el.dataset.id === 'julia' && el.textContent.includes('--julia-sources')));
 assert(visible().some(el => el.dataset.id === 'cabal' && el.textContent.includes('--haskell-calls')));
+assert(visible().some(el => el.dataset.id === 'opam' && el.textContent.includes('--ocaml-calls')));
 assert(!visible().some(el => el.dataset.id === 'yarn'));
 byId('repair').click();
 assert(visible().some(el => el.dataset.id === 'python'));

@@ -1,5 +1,6 @@
 """Reconcile a recorded GHC Core path with its selected Cabal components."""
 from scripts import cabal_plan, haskell_review as review
+from scripts.shadow_chain import traversal
 from scripts.discovery import DependencyPaths
 from scripts.reach_explain import _check, _hash, _int
 
@@ -14,8 +15,7 @@ _STEP = _MODULE | {"name", "arity"}
 def _modules(stats, usage, refs, executable, edges):
     records = stats["modules"]
     _check(type(records) is list and 2 <= len(records) <= 256)
-    modules, bindings, capacity = {}, {}, {}
-    total = 0
+    modules = {}
     for item in records:
         _check(item.keys() == _MODULE | {"functions", "visited_bindings"})
         unit, name = item["unit_id"], item["module"]
@@ -26,30 +26,8 @@ def _modules(stats, usage, refs, executable, edges):
         key = unit, name
         _check(key not in modules)
         modules[key] = item
-        size = _int(item["functions"], 1, 20000 - total)
-        total += size
-        capacity[ref] = capacity.get(ref, 0) + size
-        seen = item["visited_bindings"]
-        _check(type(seen) is list and len(seen) <= size)
-        bindings[key] = {_hash(digest) for digest in seen}
-        _check(len(bindings[key]) == len(seen))
-    _check(list(modules) == sorted(modules) and sum(map(len, bindings.values())) == stats["visited"])
-    # The supported subset has just one outgoing head application per body.
-    _int(stats["visited"], 1, 65)
-    if "call_depth_limit" in stats["reasons"]:
-        _check(stats["visited"] == 65 and total > 65)
-    order = stats["visit_modules"]
-    _check(type(order) is list and len(order) == stats["visited"])
-    keys, offsets, visits = list(modules), dict.fromkeys(modules, 0), []
-    for index in order:
-        key = keys[_int(index, 0, len(keys) - 1)]
-        if visits:
-            parent = visits[-1][0][0]
-            _check(parent == key[0] or (parent, key[0]) in edges)
-        _check(offsets[key] < len(bindings[key]))
-        visits.append((key, modules[key]["visited_bindings"][offsets[key]]))
-        offsets[key] += 1
-    return modules, visits, capacity
+    visits, capacity, visited = traversal(stats, modules, lambda a, b: a[0] == b[0] or (a[0], b[0]) in edges)
+    return modules, visits, capacity, visited
 
 
 def validate(project, bom, rows):
@@ -70,7 +48,7 @@ def validate(project, bom, rows):
            and entry["module"] == "Main" and entry["name"] == "main")
     paths = DependencyPaths(bom, provider="cabal")
     refs, edges = review.library_graph(paths.components, root, executable, usage=paths.usage)
-    modules, visits, capacity = _modules(stats, paths.usage, refs, executable, edges)
+    modules, visits, capacity, visited = _modules(stats, paths.usage, refs, executable, edges)
 
     def check_step(item, depth, previous):
         key = item["unit_id"], item["module"]
@@ -81,9 +59,6 @@ def validate(project, bom, rows):
         return key, item["name"]
 
     check_step(entry, 0, None)
-    visited = dict.fromkeys(capacity, 0)
-    for key, _ in visits:
-        visited[modules[key]["component_ref"]] += 1
     minimum = stats["unmatched_reviews"]
     for row in rows:
         proof = row["haskell_call_evidence"]

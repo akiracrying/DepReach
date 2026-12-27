@@ -59,6 +59,7 @@ _REQUIRED_MODULES = (
     "ocaml_review", "shadow_ocaml", "shadow_chain",
     "cabal_build", "cabal_plan", "cabal_version",
     "opam_build", "opam_switch", "opam_version",
+    "deno_lock", "deno_build",
     "conan_build", "conan_graph",
     "cpp_elf", "cpp_ir", "cpp_review", "shadow_cpp",
     "vcpkg_status", "vcpkg_build",

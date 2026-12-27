@@ -20,7 +20,7 @@ except ImportError:  # Python 3.10
 
 
 SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
-             "opam": "opam-switch.export"}
+             "opam": "opam-switch.export", "deno": "deno.lock"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
 
 
@@ -38,6 +38,9 @@ def snapshot_module(provider):
     if provider == "opam":
         from scripts import opam_build
         return opam_build
+    if provider == "deno":
+        from scripts import deno_build
+        return deno_build
     raise ValueError("Unsupported snapshot adapter")
 
 

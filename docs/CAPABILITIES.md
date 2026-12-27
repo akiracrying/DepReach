@@ -38,6 +38,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | CRAN and approved Bioconductor versions, recorded parents and paths from reviewed roots | Direct R namespace and local calls to reviewed CRAN and Bioconductor exports | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Direct local and imported module calls to reviewed exported methods by arity | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Direct IO calls from Main.main to reviewed Haskell functions in approved Cabal units | Unavailable |
+| deno | [Deno · npm](DENO_LOCK.md) · `deno.lock` | Version 5 locks with approved npm roots, required edges, aliases and peer identities | Unavailable | Unavailable |
 | opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Direct typed OCaml applications from the Main initializer through approved switch packages | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
 | swift | [Swift Package Manager](SWIFT_CALLS.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Direct Swift SIL calls from an approved entry to exact compiled symbols | Unavailable |
@@ -260,6 +261,12 @@ OSV data and --cabal-build for a plan. Calls require an external GHC 9.10.3 Core
 Pre-existing compiler units are excluded. Without approval only aggregate counts are available.
 
 Review options · `--cabal-build` `--haskell-calls` `--haskell-reviewed-targets`
+
+### deno
+
+Use --deno-build for approved npm instances. No Deno installation required.
+
+Counts only without approval. JSR, remote modules and optional links are outside this graph.
 
 ### opam
 

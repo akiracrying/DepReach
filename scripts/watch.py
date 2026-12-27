@@ -26,8 +26,9 @@ from scripts.scan_summary import atomic_output, write_json
 from scripts.watch_events import compare_project, previous_mitigations, severity, validate_observation
 
 
-_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS}
-_INVENTORY_ONLY = {"rebar", *_SCOPED_OSV}
+# Deno's approved components use ordinary npm coordinates with either advisory source.
+_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS} - {"deno"}
+_INVENTORY_ONLY = {"rebar", "deno", *_SCOPED_OSV}
 _SAVED_PATHS = {"hex", "conan", *_INVENTORY_ONLY}
 _SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS} | {"mix_build"}
 
@@ -573,16 +574,17 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
     for row, item in zip(rows, findings):
         name = item["manifest"]
         project = projects[name]
-        mix_osv = "mix_build" in project and summary["advisories"]["source"] == "osv"
+        deno = project["provider"] == "deno"
+        selected_osv = (deno or "mix_build" in project) and summary["advisories"]["source"] == "osv"
         actions = project["provider"] == "github-actions"
-        if actions:
+        if actions or deno:
             _require("installation_paths" not in row and not any(k.endswith("_evidence") for k in row)
                      and row["reachability"] == inventory_result())
-        if project["provider"] in _SCOPED_OSV or "mix_build" in project:
+        if project["provider"] in _SCOPED_OSV or "mix_build" in project or deno:
             pkg = PackageURL.from_string(item["purl"])
-            package = f"{pkg.namespace}/{pkg.name}" if project["provider"] == "github-actions" else pkg.name
+            package = f"{pkg.namespace}/{pkg.name}" if (actions or deno) and pkg.namespace else pkg.name
             _require(row["package"] == package and row["installed_version"] == pkg.version)
-        if project["provider"] in _SCOPED_OSV or mix_osv:
+        if project["provider"] in _SCOPED_OSV or selected_osv:
             records = row["source_records"]
             _require(row["source"] == summary["advisories"]["source"] == "osv"
                      and type(records) is list and all(type(r["matched"]) is bool for r in records)
@@ -596,9 +598,9 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
                     _require(record.keys() == {"id", "modified", "matched", "ranges", "versions"}
                              and _text(record["id"]) in labels)
                     applies, gaps, hints = _match([record], pkg)
-                    if actions or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {})):
+                    if deno or actions or (project["provider"] == "renv" and "bioconductor" in project.get("renv_build", {})):
                         _require(gaps <= set(project["lookup_issues"]))
-                    if (mix_osv or actions) and summary["advisories"].get("mode") == "network":
+                    if (selected_osv or actions) and summary["advisories"].get("mode") == "network":
                         # The server queried this version. Retain the finding, including
                         # gaps when the local range comparison cannot confirm it.
                         _require("sha256" not in summary["advisories"] and record["matched"]

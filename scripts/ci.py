@@ -30,6 +30,7 @@ _BUILD_REVIEWS = (
     ("dart", "dart_calls", "pubspec.lock", "Dart static call review"),
     ("swift", "swift_sil", "Package.resolved", "Swift static call review"),
     ("erlang", "erlang_beams", "rebar.lock", "Erlang static call review"),
+    ("elixir", "elixir_beams", "mix.lock", "Elixir static call review"),
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
@@ -695,10 +696,11 @@ def _run(args, root, output):
                                            output, renv=args.inventory_capture)
                 stage = "discovery"
                 continue
-            if name == "erlang":
+            if name in ("erlang", "elixir"):
                 from scripts.erlang_review import Review
-                args.build_review = Review(inputs[0], args.erlang_beams, args.erlang_reviewed_targets,
-                                           output, rebar=args.inventory_capture)
+                capture = "mix" if name == "elixir" else "rebar"
+                args.build_review = Review(inputs[0], getattr(args, option), getattr(args, name + "_reviewed_targets"),
+                                           output, **{capture: args.inventory_capture})
                 stage = "discovery"
                 continue
             if name == "swift":
@@ -1289,6 +1291,10 @@ def main(argv=None):
                         help="External approval of production Hex roots and edges for one mix.lock and mix.exs")
     parser.add_argument("--rebar-build", type=Path, action="append",
                         help="External approval of public Hex applications and optional edges for one rebar.lock")
+    parser.add_argument("--elixir-beams", type=Path, action="append",
+                        help="Directory of selected Elixir BEAM modules from an approved Mix build on OTP 27")
+    parser.add_argument("--elixir-reviewed-targets", type=Path, action="append",
+                        help="Bind an Elixir entry and reviewed functions to approved Mix application instances")
     parser.add_argument("--erlang-beams", type=Path, action="append",
                         help="Directory of selected Erlang/OTP 27 BEAM modules for an approved Rebar3 build")
     parser.add_argument("--erlang-reviewed-targets", type=Path, action="append",
@@ -1435,6 +1441,8 @@ def main(argv=None):
             _build_review(parser, args, (option,))
     if args.erlang_beams or args.erlang_reviewed_targets:
         _build_review(parser, args, ("rebar_build", "erlang_beams", "erlang_reviewed_targets"))
+    elif args.elixir_beams or args.elixir_reviewed_targets:
+        _build_review(parser, args, ("mix_build", "elixir_beams", "elixir_reviewed_targets"))
     elif args.mix_build:
         _build_review(parser, args, ("mix_build",))
     elif args.rebar_build:
@@ -1457,7 +1465,7 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "r"} or (name == "jvm" and args.gradle_graph):
+        if name in {"dart", "swift", "erlang", "elixir", "r"} or (name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

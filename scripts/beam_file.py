@@ -52,8 +52,35 @@ class Module:
 
 
 def valid_atom(value) -> bool:
-    """The subset of BEAM identities permitted in paths and approvals."""
+    """The subset of Erlang identities permitted in paths and approvals."""
     return type(value) is str and re.fullmatch(r"[a-z][A-Za-z0-9_@]{0,254}", value) is not None
+
+
+def elixir_module(value) -> bool:
+    """Require the full compiled alias, including the Elixir prefix."""
+    return (type(value) is str and len(value) <= 250
+            and re.fullmatch(r"Elixir(?:\.[A-Z][A-Za-z0-9_]*)+", value) is not None)
+
+
+def elixir_function(value) -> bool:
+    """Conventional user functions only. Keep the final bang or question mark."""
+    return (type(value) is str and len(value) <= 255 and value not in ("module_info", "behaviour_info")
+            and re.fullmatch(r"[a-z][A-Za-z0-9_]*[!?]?", value) is not None)
+
+
+def _elixir_symbol(name, arity):
+    # Metadata dispatch and its inlined fallback are real functions. Decode
+    # their entire bodies without making them eligible for reviewed paths.
+    if elixir_function(name):
+        return True
+    if name == "module_info":
+        return arity in (0, 1)
+    if name and name.startswith("MACRO-"):
+        return arity > 0 and elixir_function(name[6:])
+    return arity == 1 and name in {
+        "__info__", "__impl__", "__protocol__", "behaviour_info",
+        "-inlined-__info__/1-", "-inlined-__impl__/1-", "-inlined-__protocol__/1-", "-inlined-behaviour_info/1-",
+    }
 
 
 def _check(ok):
@@ -79,7 +106,7 @@ def _chunks(raw):
     return chunks
 
 
-def _atoms(raw):
+def _atoms(raw, elixir):
     count, = struct.unpack_from(">I", raw)
     _check(1 <= count <= 65535)
     result = [None]  # 0 denotes nil. Atom indices start at one.
@@ -89,7 +116,8 @@ def _atoms(raw):
         pos += 1
         result.append(raw[pos:pos + size].decode("utf-8"))
         pos += size
-    _check(pos == len(raw) and len(set(result)) == len(result) and valid_atom(result[1]))
+    _check(pos == len(raw) and len(set(result)) == len(result))
+    _check(elixir_module(result[1]) if elixir else valid_atom(result[1]))
     return result
 
 
@@ -99,18 +127,23 @@ def _table(raw, limit):
     return struct.iter_unpack(">III", raw[4:])
 
 
-def _tables(chunks, atoms):
+def _tables(chunks, atoms, elixir):
     imports = []
     for mod, func, arity in _table(chunks[b"ImpT"], 65535):
-        _check(valid_atom(atoms[mod]) and arity <= 255 and (
-            valid_atom(atoms[func]) or atoms[mod] == "erlang" and atoms[func] in _OPERATORS))
-        imports.append((atoms[mod], atoms[func], arity))
+        owner, name = atoms[mod], atoms[func]
+        _check(arity <= 255)
+        if elixir and elixir_module(owner):
+            _check(_elixir_symbol(name, arity) or (owner, name, arity) == ("Elixir.Protocol", "__concat__", 2))
+        else:
+            _check(valid_atom(owner) and (valid_atom(name) or owner == "erlang" and name in _OPERATORS))
+        imports.append((owner, name, arity))
     _check(len(set(imports)) == len(imports))
     entries, keys = {}, set()
     for chunk in (b"ExpT", b"LocT"):
         for func, arity, label in _table(chunks[chunk], 4096):
             key = atoms[func], arity
-            _check(valid_atom(key[0]) and arity <= 255 and key not in keys and label and label not in entries)
+            _check(_elixir_symbol(key[0], arity) if elixir else valid_atom(key[0]))
+            _check(arity <= 255 and key not in keys and label and label not in entries)
             entries[label] = key, chunk == b"ExpT"
             keys.add(key)
     _check(1 <= len(entries) <= 4096)
@@ -119,7 +152,7 @@ def _tables(chunks, atoms):
 
 # OTP 27 beam_opcodes and beam_asm. Match operand kinds as well as counts.
 # u = unsigned, a = atom, f = label reference, r = register, s = source.
-# Lists in select, put_tuple2 and init_yregs are consumed separately.
+# Lists in select, get_map_elements, put_tuple2 and init_yregs are consumed separately.
 _SIGNATURES = {
     1: "u", 2: "aau", 3: "",
     4: "uf", 5: "ufu", 6: "uf", 7: "uu", 8: "uuu",
@@ -132,7 +165,7 @@ _SIGNATURES = {
     72: "s", 73: "", 74: "s", 75: "u", 78: "uu",
     112: "u", 113: "uu", 115: "fss",
     124: "fuusr", 125: "fuussr", 136: "uu", 152: "fuusssr",
-    153: "u", 159: "fsua", 162: "sr", 163: "sr", 164: "r",
+    153: "u", 158: "fr", 159: "fsua", 162: "sr", 163: "sr", 164: "r",
     169: "rr", 172: "", 178: "aur", 180: "s", 183: "uu",
 }
 _CALLS = {4: "call", 5: "call_last", 6: "call_only", 7: "call_ext", 8: "call_ext_last", 78: "call_ext_only"}
@@ -144,7 +177,8 @@ _ENDS = {5, 6, 8, 19, 59, 60, 61, 72, 73, 74, 78, 113, 180}
 
 
 class _Decoder:
-    def __init__(self, chunks, atoms):
+    def __init__(self, chunks, atoms, elixir):
+        self.elixir = elixir
         raw = chunks[b"Code"]
         size, version, highest, labels, functions = struct.unpack_from(">5I", raw)
         _check(size == 16 and version == 0 and 3 <= highest <= 183 and 2 <= labels <= 100001)
@@ -213,10 +247,11 @@ class _Decoder:
             offset = self.pos
             op = self._byte()
             _check(op in _SIGNATURES and op <= self.highest and len(code) < 100000)
+            _check(op != 158 or self.elixir)
             args = [self._arg(kind) for kind in _SIGNATURES[op]]
             if op == 178:
                 _check(self.atoms[args[0]] in ("safe", "unsafe"))
-            if op in (59, 60, 164, 172):
+            if op in (59, 60, 158, 164, 172):
                 _check(self._compact() == (7, 1))
                 size = self._arg("u")
                 _check(0 < size <= 4096)
@@ -225,6 +260,11 @@ class _Decoder:
                     for _ in range(size // 2):
                         self._arg("s" if op == 59 else "u")
                         args.append(self._arg("f"))
+                elif op == 158:  # get_map_elements, including protocol struct checks
+                    _check(not size % 2)
+                    for _ in range(size // 2):
+                        self._arg("s")
+                        self._arg("r")
                 else:
                     for _ in range(size):
                         self._arg("y" if op == 172 else "s")
@@ -264,7 +304,8 @@ def _call(module, offset, op, args, entries, imports):
         owner = module
     else:
         owner, name, declared = imports[index]
-        _check(valid_atom(name))
+        # Operator imports are admitted only for BIF operands.
+        _check(name not in _OPERATORS)
     _check(arity == declared)
     return Call(owner, name, arity, _CALLS[op], offset)
 
@@ -323,13 +364,13 @@ def _function(module, code, labels, entries, imports, first, start, end, exporte
     return flow.collect(exported, visited), flow
 
 
-def read(raw: bytes) -> Module:
+def read(raw: bytes, *, elixir=False) -> Module:
     """Read one complete ordinary module. Reject ambiguity without partial results."""
     try:
         chunks = _chunks(raw)
-        atoms = _atoms(chunks[b"AtU8"])
-        imports, entries = _tables(chunks, atoms)
-        decoder = _Decoder(chunks, atoms)
+        atoms = _atoms(chunks[b"AtU8"], elixir)
+        imports, entries = _tables(chunks, atoms, elixir)
+        decoder = _Decoder(chunks, atoms, elixir)
         _check(decoder.functions == len(entries))
         code = decoder.instructions()
         regions, labels = _regions(code, atoms, entries, decoder.labels)

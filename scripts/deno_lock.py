@@ -3,6 +3,7 @@ import base64
 from collections import defaultdict
 import hashlib
 import json
+import re
 
 from packageurl import PackageURL
 
@@ -196,10 +197,9 @@ def _direct(specifiers, selected, roots):
             name, constraint = _split(spec[4:])
             by_name[name].append((constraint or "*", pin))
     budget = _LINK_LIMIT
-    direct, seen = set(), set()
+    direct = {}
     for spec in roots:
-        _check(_text(spec) and spec.startswith("npm:") and spec in specifiers and spec not in seen)
-        seen.add(spec)
+        _check(_text(spec) and spec.startswith("npm:") and spec in specifiers and spec not in direct)
         name, constraint = _split(spec[4:])
         pin = specifiers[spec]
         identifier = name + "@" + pin
@@ -215,12 +215,30 @@ def _direct(specifiers, selected, roots):
                 other_version = candidate.partition("_")[0]
                 _check(satisfies(other_version, other) is True
                        and satisfies(other_version, constraint or "*") is False)
-        direct.add(identifier)
+        direct[spec] = identifier
     return direct
 
 
+def _entry_bindings(specifiers, direct, refs, selected):
+    """Keep approved keys authoritative when Deno shortens a request in a v5 lock."""
+    bindings = {specifier: refs[target] for specifier, target in direct.items()}
+    for specifier, target in direct.items():
+        name, pin = _split(specifier[4:])
+        if not pin or not re.fullmatch(r"[1-9][0-9]*(?:\.(?:0|[1-9][0-9]*))?", pin):
+            continue
+        # Deno 2.9.10 writes npm:pkg@2 for npm:pkg@^2. Never authorize a
+        # separately locked spelling unless the approval also named it.
+        equivalents = [f"{pin}.x"] if "." in pin else [
+            f"{pin}.x", f"{pin}.X", f"{pin}.*", f"^{pin}", f"^{pin}.0", f"^{pin}.0.0"]
+        for constraint in equivalents:
+            request = f"npm:{name}@{constraint}"
+            if request not in specifiers and satisfies(selected[target][1].version, constraint) is True:
+                bindings[request] = refs[target]
+    return bindings
+
+
 def _edges(npm, selected, by_name, counts):
-    links = {identifier: set() for identifier in selected}
+    links = {identifier: {} for identifier in selected}
     aliases = defaultdict(list)
     for parent in selected:
         seen = set()
@@ -243,16 +261,17 @@ def _edges(npm, selected, by_name, counts):
             if target not in selected:
                 counts["missing"] += 1
                 continue
-            links[parent].add(target)
+            # A package accessible under an alias is not automatically bound under its real name.
+            links[parent][key] = target
             if alias:
                 aliases[parent].append((key, target))
                 counts["aliases"] += 1
-        counts["edges"] += len(links[parent])
-    _check(not _cyclic(links))
+        counts["edges"] += len(set(links[parent].values()))
+    _check(not _cyclic({key: set(children.values()) for key, children in links.items()}))
     return links, aliases
 
 
-def read_deno(inv, text, *, packages=None, roots=None):
+def read_deno(inv, text, *, packages=None, roots=None, bindings=None):
     """Project only a separately approved subset of the npm lock graph."""
     npm, specifiers, counts, by_name = _parse(text)
     if packages is None:
@@ -260,11 +279,17 @@ def read_deno(inv, text, *, packages=None, roots=None):
     else:
         _check(not counts["links"] and not counts["overrides"])
         selected = _approve(npm, packages)
-        direct = _direct(specifiers, selected, roots)
+        root_imports = _direct(specifiers, selected, roots)
+        direct = set(root_imports.values())
         links, aliases = _edges(npm, selected, by_name, counts)
         counts.update(approved=len(selected), roots=len(direct))
         ordered = sorted(selected, key=lambda identifier: selected[identifier][0])
         refs = {identifier: f"depreach:deno:{i}" for i, identifier in enumerate(ordered, 1)}
+        if bindings is not None:
+            # Preserve exact import spellings only in memory for the reviewed source pass.
+            bindings[None] = _entry_bindings(specifiers, root_imports, refs, selected)
+            for parent, children in links.items():
+                bindings[refs[parent]] = {label: refs[child] for label, child in children.items()}
         for identifier in ordered:
             (_, _, deno_id), pkg, peer = selected[identifier]
             counts["peers"] += peer
@@ -274,7 +299,7 @@ def read_deno(inv, text, *, packages=None, roots=None):
                     aliases=json.dumps(outgoing, separators=(",", ":")))
             if identifier in direct:
                 inv.link(_ROOT, [refs[identifier]])
-            for target in links[identifier]:
+            for target in set(links[identifier].values()):
                 inv.link(refs[identifier], [refs[target]])
     inv.reasons.update(reasons(counts))
     return counts

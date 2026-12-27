@@ -15,7 +15,7 @@ _LARGE = {"optional", "missing", "aliases", "edges"}
 _PROPERTIES = ("deno_id", "integrity", "root", "peer", "aliases")
 
 
-def project(inv, text, raw, *, approval=None):
+def project(inv, text, raw, *, approval=None, bindings=None):
     packages = roots = build = None
     if approval is not None:
         receipt, digest = approval
@@ -26,7 +26,7 @@ def project(inv, text, raw, *, approval=None):
         packages, roots = receipt["packages"], receipt["roots"]
         require(type(packages) is list and packages and type(roots) is list)
         build = {"schema": 1, "lock_sha256": receipt["lock_sha256"], "registry": _REGISTRY, "build_sha256": digest}
-    counts = deno_lock.read_deno(inv, text, packages=packages, roots=roots)
+    counts = deno_lock.read_deno(inv, text, packages=packages, roots=roots, bindings=bindings)
     bom = inv.export(raw)
     inventory = bom.pop("depreach")
     inventory["deno_counts"] = counts
@@ -41,8 +41,9 @@ class Selection:
         self.inputs = Inputs(path.parent, output)
         raw, _ = self.inputs.capture(path, inventory=True)
         inv = polyglot._Inventory("deno", include_dev=True)
+        self.bindings = {}
         self.bom, self.inventory, self.build = project(
-            inv, raw.decode("utf-8-sig"), raw, approval=self.inputs.document(approval))
+            inv, raw.decode("utf-8-sig"), raw, approval=self.inputs.document(approval), bindings=self.bindings)
         self.inputs.confirm()
 
     def scan(self):

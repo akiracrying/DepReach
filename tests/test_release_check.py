@@ -29,6 +29,8 @@ _REQUIRED_MODULES = (
     "actions_yaml", "actions_inventory", "actions_scan",
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
+    "repair_changes", "repair_checks", "repair_rank",
+    "python_alternatives",
     "shadow_build", "shadow_bytecode", "shadow_source",
     "shadow_dart", "shadow_swift",
     "mitigations", "release_check", "pnpm_lock", "pnpm_supply", "pnpm_workspace", "watch_setup",

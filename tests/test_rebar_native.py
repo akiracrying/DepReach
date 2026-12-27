@@ -68,6 +68,8 @@ def lock_bytes(request, tmp_path_factory):
     home = tmp_path_factory.mktemp("erl-offline")
     env = {"HOME": str(home), "TMPDIR": str(home), "LANG": "C.UTF-8",
            "PATH": os.pathsep.join((str(_ERL.parent), "/usr/bin", "/bin"))}
+    if os.name == "nt":
+        env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=str(home), TEMP=str(home), TMP=str(home))
     result = subprocess.run([_ERL, "-noshell", "-noinput", "-eval", _PROGRAM],
                             cwd=home, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, timeout=60, check=True)

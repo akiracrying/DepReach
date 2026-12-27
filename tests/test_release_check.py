@@ -44,6 +44,7 @@ _REQUIRED_MODULES = (
     "swift_review", "swift_sil",
     "hex_lock",
     "rebar_lock", "rebar_build",
+    "beam_file", "erlang_review", "shadow_erlang",
     "renv_lock", "renv_version", "renv_build",
     "julia_build", "julia_version", "julia_manifest", "snapshot_graph",
     "cabal_build", "cabal_plan", "cabal_version",

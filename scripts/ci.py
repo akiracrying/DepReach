@@ -458,6 +458,10 @@ def _markdown(report):
         if counts := project.get("purl_counts"):
             lines += ["", f"Package URLs · {counts['approved']} of {counts['components']} components approved · "
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links"]
+        if counts := project.get("zig_counts"):
+            lines += ["", f"Zig · {counts['approved']} approved source commits · {counts['roots']} roots · "
+                      f"{counts['edges']} parent links · {counts['missing']} unresolved declarations · "
+                      f"{counts['skipped_lazy']} lazy dependencies skipped"]
         if counts := project.get("luarocks_counts"):
             lines += ["", f"Lua · LuaRocks · {counts['approved']} of {counts['locked']} entries approved · "
                       f"{counts['runtime']} runtime · {counts['build']} build · {counts['test']} test · "
@@ -732,7 +736,8 @@ def _run(args, root, output):
             if (inputs != [root / SNAPSHOTS[adapter]] or inputs[0].name != SNAPSHOTS[adapter]
                     or report["skipped"]):
                 raise ValueError("Approval requires one root " + SNAPSHOTS[adapter])
-            args.inventory_capture = snapshot_module(adapter).Selection(inputs[0], getattr(args, stage), output)
+            extra = (args.zig_archives,) if adapter == "zig" else ()
+            args.inventory_capture = snapshot_module(adapter).Selection(inputs[0], getattr(args, stage), output, *extra)
             stage = "discovery"
         elif args.mix_build:
             from scripts.mix_build import Selection
@@ -1453,6 +1458,10 @@ def main(argv=None):
                         help="Approve public CPAN distributions and module roots from one cpanfile.snapshot")
     parser.add_argument("--luarocks-build", type=Path, action="append",
                         help="Approve exact public LuaRocks revisions, roots and scoped links for one luarocks.lock")
+    parser.add_argument("--zig-build", type=Path, action="append",
+                        help="External Zig 0.15.2 selection of approved GitHub commits and lazy dependencies")
+    parser.add_argument("--zig-archives", type=Path, action="append",
+                        help="External directory of SHA-256 addressed Zig archives for --zig-build")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--gleam-build", type=Path, action="append",
@@ -1682,7 +1691,9 @@ def main(argv=None):
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
     for adapter in SNAPSHOTS:
         option = adapter + "_build"
-        if adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
+        if adapter == "zig" and (args.zig_build or args.zig_archives):
+            _build_review(parser, args, ("zig_build", "zig_archives", "purl_advisories"))
+        elif adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
             _build_review(parser, args, (option, "purl_advisories"))
         elif adapter == "gleam" and (args.gleam_beams or args.gleam_reviewed_targets):
             _build_review(parser, args, ("gleam_build", "gleam_beams", "gleam_reviewed_targets"))

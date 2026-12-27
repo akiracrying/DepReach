@@ -450,7 +450,7 @@ jobs:
           test -x /usr/bin/php
           export DEPREACH_PHP_SMOKE_BINARY=/usr/bin/php
           python -c "import tree_sitter_php"
-          python -m pytest tests/test_composer_native.py tests/test_php_calls_native.py -q -rs \
+          python -m pytest tests/test_composer_native.py tests/test_php_calls_native.py tests/test_wordpress_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare Go package imports and typed calls with a local synthetic module proxy
         if: matrix.python == '3.11'
@@ -692,6 +692,7 @@ jobs:
           from scripts import luarocks_lock, luarocks_build
           from scripts import zig_manifest, zig_archive, zig_build
           from scripts import shards_lock, shards_build
+          from scripts import wordpress_version, wordpress_inventory, wordpress_build
           from scripts import deno_esm, deno_review, shadow_deno
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()

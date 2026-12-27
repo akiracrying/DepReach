@@ -17,6 +17,7 @@ _CARTON = "tests/test_ci_carton_build.py::test_approved_distribution_paths"
 _ROCKS = "tests/test_ci_luarocks_build.py::test_approved_rock_paths"
 _SHARDS = "tests/test_ci_shards_build.py::test_approved_shard_paths"
 _ZIG = "tests/test_ci_zig_build.py::test_approved_zig_paths"
+_WORDPRESS = "tests/test_ci_wordpress_build.py::test_approved_wordpress_installations"
 _APK = "tests/test_ci_apk_build.py::test_approved_alpine_origins"
 _DPKG = "tests/test_ci_dpkg_build.py::test_approved_debian_sources"
 _GLEAM = "tests/test_ci_gleam_build.py::test_approved_hex_paths"
@@ -71,6 +72,12 @@ CASES = {
         "guard": (_CHECK + "private_hex_package_is_not_the_public_release",
                   "withheld", "withheld", "not_checked", "not_checked",
                   "A private Hex package shares a public name and version but has no public identity."),
+    },
+    "wordpress": {
+        "positive": (_WORDPRESS + "[transitive]", "recorded", "matched", "transitive", "unsupported",
+                     "An inactive required plugin remains installed and distinct from a theme with the same slug."),
+        "guard": (_WORDPRESS + "[raw]", "withheld", "withheld", "not_checked", "not_checked",
+                  "An installation list without a separate approval cannot establish WordPress.org origin."),
     },
     "apk": {
         "positive": (_APK + "[transitive]", "recorded", "matched", "transitive", "unsupported",

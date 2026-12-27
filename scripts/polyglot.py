@@ -23,8 +23,9 @@ SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan
              "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json",
              "cocoapods": "Podfile.lock", "carton": "cpanfile.snapshot", "luarocks": "luarocks.lock",
              "gleam": "manifest.toml", "dpkg": "dpkg-status", "apk": "apk-installed", "zig": "build.zig.zon",
-             "shards": "shard.lock"}
+             "shards": "shard.lock", "wordpress": "wordpress-inventory.json"}
 OS_EXPORTS = {"dpkg": "Debian", "apk": "Alpine"}
+INSTALLED_EXPORTS = frozenset({*OS_EXPORTS, "wordpress"})
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
 LOCAL_CATALOGS = frozenset({"purl", "cocoapods", "carton", "luarocks", "zig", "shards"})
 
@@ -49,6 +50,9 @@ def snapshot_module(provider):
     if provider == "apk":
         from scripts import apk_build
         return apk_build
+    if provider == "wordpress":
+        from scripts import wordpress_build
+        return wordpress_build
     if provider == "deno":
         from scripts import deno_build
         return deno_build

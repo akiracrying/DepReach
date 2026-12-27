@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from packageurl import PackageURL
 
+from scripts import wordpress_version
 from scripts.osv import OsvIndex, package_key, supported_coordinate
 
 QUERY_URL = "https://api.osv.dev/v1/querybatch"
@@ -42,8 +43,9 @@ def query_key(purl):
         if not supported_coordinate(pkg, purl):
             return None
         ecosystem, name = package_key(pkg)
-        if ecosystem == "Bioconductor":
-            # The validated release and channel stay local to each inventory.
+        if pkg.type == "generic":
+            # Only validated public registry identities reach this branch.
+            # The extension kind is encoded in the WordPress ecosystem.
             return ecosystem, name, pkg.version
         if pkg.type in {"opam", "deb", "apk"}:
             # The distribution namespaces and ecosystem-specific versions have already been checked.
@@ -234,6 +236,10 @@ def _expand(references, fetch, issues, deadline, grouped):
             packages = index.by_package.get(key[:2])
             if not packages:
                 issues[key].add("osv_package_mismatch")
+                if key[0] in wordpress_version.ECOSYSTEMS.values():
+                    # Preserve a reverse scope warning for an ambiguous slug or
+                    # a PURL pointing at the opposite kind. No rows can match.
+                    issues[key].update(index.lookup(grouped[key][0])[1])
                 continue
             cost = size * (len(grouped[key]) if key[0] in _PER_INSTALLATION else 1)
             if cost > match_budget:

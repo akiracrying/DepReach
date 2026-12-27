@@ -72,10 +72,11 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert "--rebar-build" in _INPUTS["rebar.lock"]["runtime"]
     assert "--renv-build" in _INPUTS["renv.lock"]["runtime"]
     assert "--julia-build" in _INPUTS["Manifest.toml"]["runtime"]
+    assert "--cabal-build" in _INPUTS["cabal-plan.json"]["runtime"]
     assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
     assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock", "mix.lock", "rebar.lock",
-                 "vcpkg.json", "renv.lock", "Manifest.toml", "packages.config", "sbom.json"):
+                 "vcpkg.json", "renv.lock", "Manifest.toml", "cabal-plan.json", "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):
         assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None

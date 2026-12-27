@@ -18,7 +18,7 @@ from scripts.ci_html import jvm_clojure_notes, jvm_method_summary, write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, MAX_FILES, RepositoryEntryLimit, check_path, discover, load_inventory
 from scripts.osv import LEVELS
-from scripts.polyglot import SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
+from scripts.polyglot import LOCAL_CATALOGS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.sarif_report import vulns_to_sarif
@@ -445,8 +445,13 @@ def _markdown(report):
         if counts := project.get("purl_counts"):
             lines += ["", f"Package URLs · {counts['approved']} of {counts['components']} components approved · "
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links"]
-            if report["advisories"]["source"] == "purl":
-                lines.append("Local advisory catalog · Exact matches only. Missing records leave coverage gaps.")
+        if counts := project.get("cocoapods_counts"):
+            lines += ["", f"CocoaPods · {counts['approved']} of {counts['specs']} specs approved · "
+                      f"{counts['subspecs']} subspecs · {counts['external']} external specs · "
+                      f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links · "
+                      f"{counts['unverified']} unverified constraints"]
+        if project.get("provider") in LOCAL_CATALOGS and report["advisories"]["source"] == "purl":
+            lines.append("Local advisory catalog · Exact matches only. Missing records leave coverage gaps.")
         if counts := project.get("deno_counts"):
             lines += ["", f"Deno · {counts['approved']} of {counts['npm']} npm instances approved · "
                       f"{counts['roots']} roots · {counts['edges']} required links · {counts['aliases']} aliases · "
@@ -1390,6 +1395,8 @@ def main(argv=None):
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
     parser.add_argument("--purl-build", type=Path, action="append",
                         help="Approve exact public registry identities from one purl-inventory.json")
+    parser.add_argument("--cocoapods-build", type=Path, action="append",
+                        help="Approve public specs, subspecs and spec checksums from one Podfile.lock")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--opam-build", type=Path, action="append",
@@ -1554,8 +1561,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.source = args.source or "vdb"
     validate_arguments(parser, args)
-    if args.purl_advisories and not (args.offline and args.purl_build):
-        parser.error("Use --purl-advisories with --offline and --purl-build")
+    if args.purl_advisories:
+        selected = [k for k in LOCAL_CATALOGS if getattr(args, k + "_build")]
+        if not args.offline or len(selected) != 1:
+            choices = " or ".join("--" + k + "-build" for k in sorted(LOCAL_CATALOGS))
+            parser.error("Use --purl-advisories with --offline and exactly one approval from " + choices)
     if args.github_actions or args.actions_releases:
         allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                    "github_actions", "actions_releases"}
@@ -1592,8 +1602,8 @@ def main(argv=None):
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
     for adapter in SNAPSHOTS:
         option = adapter + "_build"
-        if adapter == "purl" and args.purl_advisories:
-            _build_review(parser, args, ("purl_build", "purl_advisories"))
+        if adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
+            _build_review(parser, args, (option, "purl_advisories"))
         elif adapter == "renv" and (args.r_sources or args.r_calls or args.r_reviewed_targets):
             _build_review(parser, args, ("renv_build", "r_sources", "r_calls", "r_reviewed_targets"))
         elif adapter == "julia" and (args.julia_sources or args.julia_calls or args.julia_reviewed_targets):

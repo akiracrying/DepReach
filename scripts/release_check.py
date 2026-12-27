@@ -165,6 +165,7 @@ _RUNTIME_FILES = {
     "scripts/github_go.py", "scripts/github_pr.py",
     "scripts/composer_graph.py", "scripts/composer_projection.py",
     "scripts/composer_contract.py", "scripts/composer_fix.py",
+    "scripts/gem_contract.py", "scripts/gem_fix.py", "scripts/gem_packages.py", "scripts/gem_resolver.py", "scripts/locked_patch.py",
     "scripts/composer_packages.py", "scripts/composer_resolver.py",
     "scripts/dependency_explain.py", "scripts/dependency_guidance.py", "scripts/npm_explain_paths.py",
     "scripts/bun_lock.py", "scripts/bun_json.py",

@@ -4,17 +4,26 @@ test -w .
 test ! -e .env
 test ! -e stamp
 touch stamp
-if test -f composer-contract.txt; then
+if test -f composer-contract.txt || test -f gem-contract.txt; then
+    if test -f gem-contract.txt; then
+        manifest=Gemfile
+        lockfile=Gemfile.lock
+        contract=gem-contract.txt
+    else
+        manifest=composer.json
+        lockfile=composer.lock
+        contract=composer-contract.txt
+    fi
     test ! -w /input
     test ! -e /input/.env
-    for file in composer.json composer.lock composer-contract.txt; do
+    for file in "$manifest" "$lockfile" "$contract"; do
         test -f "/input/$file"
         test ! -w "/input/$file"
         cmp "$file" "/input/$file"
     done
-    read -r expected_project old_lock new_lock mode < composer-contract.txt
-    project="$(sha256sum composer.json)"
-    lock="$(sha256sum composer.lock)"
+    read -r expected_project old_lock new_lock mode < "$contract"
+    project="$(sha256sum "$manifest")"
+    lock="$(sha256sum "$lockfile")"
     test "${project%% *}" = "$expected_project"
     case "${lock%% *}/$mode" in
         "$old_lock/baseline") exit 47 ;;

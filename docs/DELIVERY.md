@@ -135,7 +135,10 @@ against the release artifacts before creating the release.
    without uploading. Verify that a malformed tag, wrong branch, missing
    notes, failed tests and an existing version all block publication.
 3. **Build once after tag authorization.** Recheck the SHA and archive metadata,
-   inspect contents and install the wheel in a clean environment. Record
+   inspect contents and install the wheel in a clean environment. The
+   release check compares the source-only Dart and R capture tools in
+   the source archive with the verified commit and excludes them from
+   the wheel. Record
    hashes, an SBOM and build provenance. Pass the same files to every
    subsequent job.
 4. **Limit publication permissions.** Keep build jobs read-only. Pin external

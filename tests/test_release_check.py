@@ -45,6 +45,7 @@ _REQUIRED_MODULES = (
     "hex_lock",
     "rebar_lock", "rebar_build",
     "beam_file", "erlang_review", "shadow_erlang",
+    "r_review", "r_syntax", "shadow_r",
     "renv_lock", "renv_version", "renv_build",
     "julia_build", "julia_version", "julia_manifest", "snapshot_graph",
     "cabal_build", "cabal_plan", "cabal_version",
@@ -81,6 +82,7 @@ FILES = {
     "scripts/il_capture.csproj.in": b"<Project />\n",
     "scripts/npm_cli.cjs": Path(release_check.__file__).with_name("npm_cli.cjs").read_bytes(),
 }
+CAPTURE_TOOLS = {path: b"synthetic capture\n" for path in release_check._CAPTURE_TOOLS}
 ARGS = ["--tag", TAG, "--sha", SHA, "--main-sha", SHA]
 
 
@@ -98,8 +100,11 @@ def checkout(tmp_path, monkeypatch):
         assert kwargs["check"] is True and kwargs["stdin"] == subprocess.DEVNULL
         if argv[2:4] == ["rev-parse", "--verify"]:
             value = objects[argv[4]].encode("ascii") + b"\n"
+        elif argv[2] == "show" and argv[3].startswith(objects["HEAD^{commit}"] + ":tools/"):
+            assert argv[3].partition(":")[2] in release_check._CAPTURE_TOOLS
+            value = b"synthetic capture\n"
         else:
-            assert argv[2:] == ["show", "HEAD:" + NOTES]
+            assert argv[2:] == ["show", objects["HEAD^{commit}"] + ":" + NOTES]
             value = objects["notes"]
         return subprocess.CompletedProcess(argv, 0, stdout=value)
 
@@ -129,7 +134,7 @@ def wheel(dist, *, extra=None, metadata=METADATA, tamper=False, link=False):
 
 
 def sdist(dist, *, extra=None, metadata=METADATA, link=False):
-    files = {**FILES, "PKG-INFO": metadata, "pyproject.toml": b"[project]\nname='depreach'\n",
+    files = {**FILES, **CAPTURE_TOOLS, "PKG-INFO": metadata, "pyproject.toml": b"[project]\nname='depreach'\n",
              NOTES: TEXT, **(extra or {})}
     with tarfile.open(dist / SDIST, "w:gz") as archive:
         for path, data in files.items():
@@ -250,6 +255,21 @@ def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, mon
         release_check._wheel((tmp_path / WHEEL).read_bytes(), "1.2.3")
     with pytest.raises(ValueError, match="missing runtime"):
         release_check._sdist((tmp_path / SDIST).read_bytes(), "1.2.3", NOTES, TEXT)
+
+
+@pytest.mark.parametrize("filename", sorted(CAPTURE_TOOLS))
+@pytest.mark.parametrize("change", ["absent", "altered", "extra", "wheel"])
+def test_source_only_tools_follow_the_release_commit(dist, filename, change, monkeypatch):
+    if change == "wheel":
+        wheel(dist, extra={filename: CAPTURE_TOOLS[filename]})
+    else:
+        if change == "absent":
+            monkeypatch.delitem(CAPTURE_TOOLS, filename)
+        if change == "altered":
+            monkeypatch.setitem(CAPTURE_TOOLS, filename, b"unreviewed")
+        sdist(dist, extra={"tools/extra.py": b"pass"} if change == "extra" else None)
+    with pytest.raises(ValueError, match="capture tool"):
+        release_check.check_release(TAG, SHA, SHA, dist)
 
 
 def test_pin_must_follow_the_verified_release_commit(dist, checkout):

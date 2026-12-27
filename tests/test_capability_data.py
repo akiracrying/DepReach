@@ -72,6 +72,7 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
         "--swift-deps", "--swift-build", "--swift-sil", "--swift-reviewed-targets",
     }
     assert _INPUTS["rebar.lock"] is not _INPUTS["mix.lock"]
+    assert "--mix-build" in _INPUTS["mix.lock"]["runtime"]
     assert set(_INPUTS["rebar.lock"]["review_flags"]) == {
         "--rebar-build", "--erlang-beams", "--erlang-reviewed-targets",
     }

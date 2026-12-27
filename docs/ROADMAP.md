@@ -88,7 +88,9 @@ the native comparison results separate by platform.
 ### More languages and review evidence
 
 [Managed entry checks](DOTNET_CALLS.md#f-and-visual-basic-entries) cover
-F# and Visual Basic alongside C#. The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+F# and Visual Basic alongside C#. [Mix production approvals](HEX_LOCK.md#approve-a-production-selection)
+bind public Hex paths to the selected application aliases.
+The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
 checks Elixir bytecode against selected Mix dependencies. Follow with Julia source calls,
 GitHub Actions inventory, distinct Bioconductor release identity and
 compiled C and C++ call evidence. For each language compare a real

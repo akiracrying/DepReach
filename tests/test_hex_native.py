@@ -12,7 +12,11 @@ from tests.test_fleet import offline
 
 
 _ELIXIR = Path(os.environ.get("DEPREACH_ELIXIR_BINARY", ""))
-pytestmark = pytest.mark.skipif(not _ELIXIR.is_absolute(), reason="requires explicitly provisioned Elixir")
+_ERL = Path(os.environ.get("DEPREACH_ERL_BINARY", ""))
+pytestmark = pytest.mark.skipif(
+    not _ELIXIR.is_absolute() or (os.name == "nt" and not _ERL.is_absolute()),
+    reason="requires explicitly provisioned Elixir plus an Erlang path on Windows",
+)
 
 _VERSIONS = (
     "0.0.0", "0.1.0", "0.9.9", "1.0.0-0", "1.0.0-2", "1.0.0-10",
@@ -35,22 +39,33 @@ for {app, tuple} <- locks do
   IO.puts("  " <> inspect(Atom.to_string(app)) <> ": " <> inspect(tuple, limit: :infinity) <> ",")
 end
 IO.puts("}")
-for left <- System.argv(), right <- System.argv() do
+versions = """ + json.dumps(_VERSIONS) + """
+for left <- versions, right <- versions do
   IO.puts(Version.compare(left, right))
 end
 """
 
 
+def _elixir(root, program):
+    """Run an authored oracle in a fresh directory with fixed launcher arguments."""
+    env = {"HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8",
+           "MIX_ENV": "prod", "MIX_HOME": str(root / ".mix"), "HEX_OFFLINE": "1",
+           "PATH": os.pathsep.join((str(_ELIXIR.parent), "/usr/bin", "/bin"))}
+    if os.name == "nt":
+        assert _ERL.name.lower() == "erl.exe" and _ERL.is_file()
+        env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=str(root), TEMP=str(root), TMP=str(root),
+                   PATH=os.pathsep.join((str(_ERL.parent), str(_ELIXIR.parent))))
+    script = root / "authored.exs"
+    script.write_text(program, encoding="utf-8")
+    result = subprocess.run([_ELIXIR, script.name], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=60, check=True)
+    return result.stdout
+
+
 @pytest.fixture(scope="module")
 def native(tmp_path_factory):
     root = tmp_path_factory.mktemp("elixir-offline")
-    env = {"HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8",
-           "PATH": os.pathsep.join((str(_ELIXIR.parent), "/usr/bin", "/bin"))}
-    script = root / "authored.exs"
-    script.write_text(_PROGRAM, encoding="utf-8")
-    result = subprocess.run([_ELIXIR, script, *_VERSIONS], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=60, check=True)
-    data, end, comparisons = result.stdout.partition("\n}\n")
+    data, end, comparisons = _elixir(root, _PROGRAM).partition("\n}\n")
     assert end and data.startswith("%{\n")
     return data + end, comparisons.splitlines()
 

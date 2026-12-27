@@ -75,7 +75,7 @@ links and keeps dynamic function selection and namespace loading visible.
 [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) follows direct calls
 to approved Hex applications in selected OTP 27 modules.
 [R namespace calls](RENV_LOCK.md#review-r-namespace-calls) connect selected
-application sources to reviewed CRAN exports. Keep uncertain dispatch and
+application sources to reviewed R exports. Keep uncertain dispatch and
 lazy arguments visible in the same report.
 [Composer patch checks](AUTOFIX.md#composer-patch-updates) verify the
 locked graph and one candidate against approved releases, then compare
@@ -95,9 +95,10 @@ functions through that selection. [Julia module calls](JULIA_BUILD.md#review-jul
 bind source bytes and method arities to approved General packages.
 [GitHub Actions inventory](GITHUB_ACTIONS.md) records each declaration
 and checks public releases only for independently approved commits.
-The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
-covers distinct Bioconductor release identity and
-compiled C and C++ call evidence. For each language compare a real
+[Bioconductor approvals](RENV_LOCK.md#approve-a-bioconductor-release)
+separate registry releases and channel indexes from CRAN names in mixed
+R graphs. The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+starts with compiled C and C++ call evidence. For each language compare a real
 toolchain on authored projects with an offline regression set. Record
 the exact input family, missing edges, unsupported calls and test
 platforms. A package version alone cannot establish call coverage.

@@ -193,6 +193,14 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "renv" and ref in self.components:
+            component = self.components[ref]
+            if component["purl"].startswith("pkg:generic/bioconductor/"):
+                from scripts.renv_build import package
+                pkg = package(component)
+                index, = component["properties"]
+                result["bioconductor"] = {"release": pkg.qualifiers["bioconductor_release"],
+                                           "channel": pkg.qualifiers["channel"], "index_sha256": index["value"]}
         if self.provider == "github-actions" and ref in self.components:
             action = {p["name"].removeprefix("depreach:"): p["value"] for p in self.components[ref]["properties"]}
             result["github_action"] = {**action, "line": int(action["line"])}

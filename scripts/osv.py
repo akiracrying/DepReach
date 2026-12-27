@@ -144,6 +144,11 @@ def public_github_purl(pkg, purl):
             and purl == f"pkg:github/{pkg.namespace}/{pkg.name}@{pkg.version}")
 
 
+def _scope_gap(package):
+    profile = "bioconductor" if package.type == "generic" else package.type
+    return f"osv_{profile}_scope_unresolved"
+
+
 def _registry_records(records, package, issues):
     """A conflicting affected PURL must not supply a match, alias or fix."""
     base = package._replace(version=None).to_string()
@@ -175,13 +180,16 @@ def _registry_records(records, package, issues):
                         continue
                 except ValueError:
                     pass
-            issues.add(f"osv_{package.type}_scope_unresolved")
+            issues.add(_scope_gap(package))
         if kept:
             yield record, kept
 
 
 def supported_coordinate(pkg, purl):
     """Use one eligibility check for snapshot, single, batch and local database lookups."""
+    if pkg.type == "generic":
+        from scripts.bioconductor import public_purl
+        return public_purl(pkg, purl)
     if pkg.type == "github":
         return public_github_purl(pkg, purl)
     if pkg.type == "cran":
@@ -217,6 +225,11 @@ def _key(ecosystem, name):
 
 
 def package_key(package):
+    if package.type == "generic":
+        # A generic PURL by itself cannot identify an OSV ecosystem.
+        if not supported_coordinate(package, package.to_string()):
+            raise ValueError("Unsupported generic package")
+        return _key("Bioconductor", package.name)
     sep = ":" if package.type == "maven" else "/"
     name = sep.join(filter(None, (package.namespace, package.name)))
     if package.type == "swift":
@@ -268,11 +281,18 @@ def _composer_version(value):
 
 def _scoped_reference(raw):
     """Keep the identity visible even if a PURL qualifier is malformed."""
-    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|github)/", raw, re.IGNORECASE | re.ASCII):
+    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|github|cran|generic/bioconductor)/", raw,
+                                                re.IGNORECASE | re.ASCII):
         return None
     try:
         base = re.split(r"[@?#]", raw, maxsplit=1)[0]
-        return package_key(PackageURL.from_string(base))
+        package = PackageURL.from_string(base)
+        if package.type == "generic":
+            # Only a warning. A match still requires the approved release and channel.
+            if package.namespace == "bioconductor":
+                return _key("Bioconductor", package.name)
+            return None
+        return package_key(package)
     except ValueError:
         return None
 
@@ -294,7 +314,7 @@ def _registry_order(ecosystem):
     """Use one version parser for explicit releases and ECOSYSTEM events."""
     if ecosystem == "GitHub Actions":
         return _github_version
-    if ecosystem == "CRAN":
+    if ecosystem in ("CRAN", "Bioconductor"):
         from scripts.renv_version import key
     elif ecosystem == "Julia":
         from scripts.julia_version import key
@@ -333,12 +353,12 @@ def _range(interval, ecosystem, version):
             raise ValueError("Composer version outside supported bounds")
         if ecosystem == "ConanCenter" and len(raw) > 100:
             raise ValueError("Conan version outside supported bounds")
-        if ecosystem == "CRAN" and kind == "SEMVER":
+        if ecosystem in ("CRAN", "Bioconductor") and kind == "SEMVER":
             # A hyphen is a numeric separator in R and a prerelease marker in SemVer.
-            from scripts.renv_version import key as cran_key
-            cran_key(raw)
+            from scripts.renv_version import key as r_key
+            r_key(raw)
             if "-" in raw:
-                raise ValueError("Ambiguous CRAN version in SemVer range")
+                raise ValueError("Ambiguous R version in SemVer range")
         if ecosystem == "Julia" and kind == "SEMVER":
             # Julia orders builds separately. SemVer drops that distinction.
             from scripts.julia_version import key as julia_key
@@ -544,7 +564,7 @@ class OsvIndex:
         records = self.by_package.get(key, [])
         findings, issues = [], set()
         if key in self._scope_conflicts:
-            issues.add(f"osv_{package.type}_scope_unresolved")
+            issues.add(_scope_gap(package))
         imports = None
         if package.type == "golang" and records:
             from scripts.go_osv import ImportScopes
@@ -554,7 +574,8 @@ class OsvIndex:
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
-        registry_scoped = package.type in _REGISTRY_TYPES or package.type in ("composer", "github")
+        local_order = package.type in _REGISTRY_TYPES or key[0] == "Bioconductor"
+        registry_scoped = local_order or package.type in ("composer", "github")
         if registry_scoped:
             records = _registry_records(records, package, issues)
         for group in _groups(records):
@@ -566,7 +587,7 @@ class OsvIndex:
                 applies = bool(matching)
                 # Recheck queries that omit installation scope or need
                 # ecosystem-specific ordering against the scoped details.
-                if server_matched and package.type != "vcpkg" and package.type not in _REGISTRY_TYPES:
+                if server_matched and package.type != "vcpkg" and not local_order:
                     if package.type in ("conan", "composer", "hex", "github"):
                         # Keep the server finding and disclose unverified ordering.
                         issues.update(gaps)

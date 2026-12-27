@@ -447,7 +447,11 @@ def _markdown(report):
                       f"{counts['missing_roots']} missing roots · {counts['missing_edges']} missing links"]
         if counts := project.get("renv_counts"):
             roots = project.get("renv_build", {}).get("roots", [])
-            lines += ["", f"R · renv · {counts['public']} of {counts['packages']} records attributed to CRAN · "
+            bioc = project.get("renv_build", {}).get("bioconductor")
+            sources = "CRAN"
+            if bioc:
+                sources = f"CRAN ({counts['public'] - bioc['packages']}) and Bioconductor {bioc['release']} ({bioc['packages']})"
+            lines += ["", f"R · renv · {counts['public']} of {counts['packages']} records attributed to {sources} · "
                       f"{counts['edges']} required links · {len(roots)} approved roots"]
         if build := project.get("mix_build"):
             lines += ["", f"Mix production · {build['selected']} of {build['pins']} pins approved · "
@@ -1344,13 +1348,13 @@ def main(argv=None):
     parser.add_argument("--julia-reviewed-targets", type=Path, action="append",
                         help="Bind a Julia entry and exported package methods to one approved environment")
     parser.add_argument("--renv-build", type=Path, action="append",
-                        help="External approval of direct CRAN roots for one renv.lock")
+                        help="Approve direct renv roots and optional public Bioconductor releases")
     parser.add_argument("--r-sources", type=Path, action="append",
-                        help="Directory of selected R application and CRAN package source files")
+                        help="Directory of selected R application and package sources")
     parser.add_argument("--r-calls", type=Path, action="append",
                         help="Protected R 4.5 parser export of the selected sources and namespace exports")
     parser.add_argument("--r-reviewed-targets", type=Path, action="append",
-                        help="Bind an R entry and reviewed CRAN functions to one approved renv snapshot")
+                        help="Bind an R entry and reviewed package functions to one approved renv snapshot")
     parser.add_argument("--mix-build", type=Path, action="append",
                         help="External approval of production Hex roots and edges for one mix.lock and mix.exs")
     parser.add_argument("--rebar-build", type=Path, action="append",

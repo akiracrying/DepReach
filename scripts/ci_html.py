@@ -421,8 +421,12 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                              f'{len(calls["units"])} selected modules · {_text(calls["visited"])} methods visited</p>')
         if counts := project.get("renv_counts"):
             roots = project.get("renv_build", {}).get("roots", [])
+            sources = "CRAN"
+            if bioc := project.get("renv_build", {}).get("bioconductor"):
+                sources = (f'CRAN ({counts["public"] - bioc["packages"]}) and '
+                           f'Bioconductor {_text(bioc["release"])} ({_text(bioc["packages"])})')
             parts.append(f'<p>R · renv · {_text(counts["public"])} of {_text(counts["packages"])} records '
-                         f'attributed to CRAN · {_text(counts["edges"])} required links · '
+                         f'attributed to {sources} · {_text(counts["edges"])} required links · '
                          f'{_text(counts["missing_edges"])} missing links · {_text(counts["optional"])} optional</p>')
             if roots:
                 parts.append(f'<p>{len(roots)} approved roots. Installed files and runtime use remain unverified.</p>')
@@ -1012,11 +1016,14 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             context = (f'<strong>{label}</strong> · Package ID <code>{_text(conan["package_id"])}</code><br>'
                        f'Package revision <code>{_text(conan["package_revision"])}</code><br>'
                        f'Recipe revision <code>{_text(conan["recipe_revision"])}</code><br>')
+        if bioc := path.get("bioconductor"):
+            context = (f'<strong>Bioconductor {_text(bioc["release"])} · {_text(bioc["channel"])}</strong><br>'
+                       f'Approved index SHA-256 <code>{_text(bioc["index_sha256"])}</code><br>')
         if parents := path.get("locked_parents"):
             listing = ", ".join(_text(item["purl"], 400) for item in parents)
             if omitted := path.get("omitted_locked_parents"):
                 listing += f' and {_text(omitted)} more'
-            lock = {"cran": "renv.lock", "julia": "Manifest.toml"}.get(
+            lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
             label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
             context += f'<strong>{label}</strong><br>{listing}<br>'

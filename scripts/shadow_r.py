@@ -152,6 +152,8 @@ class _Witnesses:
 def validate(project, bom, rows):
     # watch._load already validated the inventory graph and its root receipt.
     stats, build = project["r_calls"], project["renv_build"]
+    if "bioconductor" in build:
+        _check(stats["r_version"] == build["bioconductor"]["r_version"])
     _check(stats.keys() == _STATS and r_review.valid_version(stats["r_version"])
            and stats["lock_sha256"] == build["lock_sha256"] == project["input_sha256"]
            and stats["renv_build_sha256"] == build["build_sha256"]

@@ -1,4 +1,4 @@
-"""Read public CRAN pins and required package edges from a bounded renv snapshot."""
+"""Read public CRAN pins, approved Bioconductor releases and their required edges."""
 from collections import Counter, defaultdict
 import operator
 import re
@@ -41,13 +41,20 @@ def _public_registry(settings):
             and type(repo["URL"]) is str and repo["URL"] in _URLS)
 
 
-def _identity(name, row):
-    if (not valid_name(name) or row.get("Package") != name
-            or row.get("Source") != "Repository" or row.get("Repository") != "CRAN"):
+def _identity(name, row, *, release=None):
+    if not valid_name(name) or row.get("Package") != name:
+        return None
+    if release is not None:
+        if (row.get("Source") != "Bioconductor" or "Repository" in row
+                and row["Repository"] not in ("Bioconductor", f"Bioconductor {release}")):
+            return None
+    elif row.get("Source") != "Repository" or row.get("Repository") != "CRAN":
         return None
     # Remote fields can override the apparent repository. Modern snapshots
     # also retain arbitrary descriptive metadata, which never becomes output.
     for field in row:
+        if release is not None and field == "biocViews":
+            continue
         folded = field.lower()
         if (folded.startswith(("remote", "git", "path", "local", "bioc", "registry"))
                 or folded in {"repo", "repos", "repositories", "archive", "file", "location"}
@@ -123,7 +130,7 @@ def supports_runtime(row, version):
     return not invalid
 
 
-def read_renv(inv, doc):
+def read_renv(inv, doc, *, approved=None):
     """Keep package versions even when a parent or the application roots are unknown."""
     _require(type(doc) is dict and type(doc.get("Packages")) is dict and len(doc["Packages"]) <= _MAX_PACKAGES)
     packages = doc["Packages"]
@@ -133,12 +140,20 @@ def read_renv(inv, doc):
         _require(type(name) is str and type(row) is dict and all(type(field) is str for field in row))
         if valid_name(name):
             spellings[name.lower()] += 1
+        # A second record can claim an approved namespace even if its key or
+        # its source would otherwise cause that record to be skipped.
+        declared = row.get("Package")
+        if approved is not None and declared != name and valid_name(declared):
+            spellings[declared.lower()] += 1
         for field in _MENTIONS:
             if field in row:
                 remaining -= len(row[field]) if type(row[field]) is list else 1
         _require(remaining >= 0)
     inv.reasons.update({"renv_roots_unknown", "renv_installation_unverified"})
     public = _public_registry(doc.get("R"))
+    if approved is not None:
+        _require(public and approved.keys() <= packages.keys()
+                 and all(spellings[name.lower()] == 1 for name in approved))
     if not public:
         inv.reasons.add("renv_registry_unknown")
     refs, versions = {}, {}
@@ -146,6 +161,15 @@ def read_renv(inv, doc):
         row = packages[name]
         if spellings[name.lower()] > 1:
             inv.reasons.add("renv_case_conflict")
+            continue
+        if approved is not None and name in approved:
+            pkg, digest = approved[name]
+            version = _identity(name, row, release=pkg.qualifiers["bioconductor_release"])
+            # Numeric equivalence is appropriate for constraints, but does not
+            # identify the exact package revision approved in the public index.
+            _require(version is not None and row["Version"] == pkg.version)
+            versions[name] = version
+            refs[name] = inv.add(pkg, index_sha256=digest)
             continue
         version = _identity(name, row) if public else None
         if version is None:

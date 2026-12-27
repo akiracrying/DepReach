@@ -32,6 +32,7 @@ _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.
 _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.+~-]*")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+!~-]{0,255}")
 _BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
+_PER_INSTALLATION = frozenset({"vcpkg", "Julia", "Bioconductor"})
 
 
 def query_key(purl):
@@ -41,6 +42,9 @@ def query_key(purl):
         if not supported_coordinate(pkg, purl):
             return None
         ecosystem, name = package_key(pkg)
+        if ecosystem == "Bioconductor":
+            # The validated release and channel stay local to each inventory.
+            return ecosystem, name, pkg.version
         if pkg.type == "opam":
             # The bounded opam grammar also permits leading plus signs and tildes.
             return ecosystem, name, pkg.version
@@ -231,7 +235,7 @@ def _expand(references, fetch, issues, deadline, grouped):
             if not packages:
                 issues[key].add("osv_package_mismatch")
                 continue
-            cost = size * (len(grouped[key]) if key[0] in ("vcpkg", "Julia") else 1)
+            cost = size * (len(grouped[key]) if key[0] in _PER_INSTALLATION else 1)
             if cost > match_budget:
                 issues[key].add("osv_detail_expansion_limit")
                 continue
@@ -276,7 +280,7 @@ def batch_lookup(purls, *, fetch):
     references = _collect(list(grouped), fetch, issues, deadline)
     records = _expand(references, fetch, issues, deadline, grouped)
     for key, originals in grouped.items():
-        if key[0] in ("vcpkg", "Julia"):
+        if key[0] in _PER_INSTALLATION:
             # One upstream query can cover several differently affected installations.
             for purl in originals:
                 output[purl] = _match(purl, records[key], set(issues[key]))

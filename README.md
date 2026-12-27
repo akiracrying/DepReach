@@ -210,7 +210,7 @@ and counts when live review is enabled.
 The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
 This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
-for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, R, Julia, C and C++. The default preview is
+for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, R, Julia, Haskell, C and C++. The default preview is
 offline and keeps the original CI result intact. The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.
@@ -231,7 +231,7 @@ visible. It never applies a change.
 - **R** — Inspect [renv snapshots](docs/RENV_LOCK.md) for CRAN and [approved Bioconductor releases](docs/RENV_LOCK.md#approve-a-bioconductor-release). With a protected R 4.5 parse export, [trace namespace calls](docs/RENV_LOCK.md#review-r-namespace-calls) across registries and see where lazy evaluation prevents a conclusion.
 - **GitHub Actions** — Inspect [workflow and composite dependencies](docs/GITHUB_ACTIONS.md) with `depreach ci . --github-actions --offline`. Match reviewed commits to public releases and see which declarations still use mutable refs.
 - **Julia** — Follow [approved General packages](docs/JULIA_BUILD.md) from project roots to UUID-qualified dependencies. [Review direct method calls](docs/JULIA_BUILD.md#review-julia-module-calls) by module, symbol and argument count. Ambiguous type dispatch stays visible.
-- **Haskell** — Inspect [Cabal install plans](docs/CABAL_BUILD.md) by unit ID. Distinguish approved Hackage packages used by the application, setup scripts, build tools and tests.
+- **Haskell** — Inspect [Cabal install plans](docs/CABAL_BUILD.md) by unit ID. [Review direct IO calls](docs/CABAL_BUILD.md#review-haskell-io-calls) from `Main.main` through selected library units with a trusted GHC Core export.
 - **OCaml** — Check [opam switch selections](docs/OPAM_BUILD.md) against public metadata. Separate switch roots, compiler packages and pinned overrides.
 - **Elixir and Erlang** — Scan [public Hex packages in Mix locks](docs/HEX_LOCK.md), [trace public production paths](docs/HEX_LOCK.md#approve-a-production-selection) or [approve public Rebar3 pins and paths](docs/REBAR_LOCK.md). Trace compiled [Elixir](docs/HEX_LOCK.md#review-compiled-elixir-calls) and [Erlang](docs/REBAR_LOCK.md#review-compiled-erlang-calls) calls to reviewed functions in transitive packages on OTP 27.
 - **Mobile projects** — Discover Dart, Flutter and Swift locks automatically. Trace [main and development paths](docs/PUB_BUILD.md) through a trusted Dart export or [SwiftPM package paths](docs/SWIFT_BUILD.md) with observed checkout revisions. For Dart, [check resolved calls](docs/DART_CALLS.md) from an application entry to an exact hosted function. For Swift, [follow compiled calls](docs/SWIFT_CALLS.md) to a reviewed overload. The [CI guide](docs/CI.md) covers supported sources and disclosure of repository names when OSV is selected.

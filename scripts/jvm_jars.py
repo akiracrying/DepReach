@@ -19,6 +19,7 @@ _MAX_METHODS = 100_000
 _MAX_CALLS = 400_000
 _MODULE = "META-INF/versions/9/module-info.class"
 _MODULE_PATHS = {"META-INF/versions/", "META-INF/versions/9/", _MODULE}
+_MAVEN_DIR = re.compile(r"META-INF/maven/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/){0,2}")
 _END = struct.Struct("<4s4H2LH")
 _LOCAL = struct.Struct("<4s5H3L2H")
 
@@ -64,7 +65,12 @@ def _member(item, names, dirs):
     _extra(item.extra)
     directory = item.is_dir()
     mode = stat.S_IFMT(item.external_attr >> 16)
-    _check(mode in (0, stat.S_IFDIR if directory else stat.S_IFREG)
+    # Clojure spec JARs use an unspecified Unix mode for empty Maven
+    # metadata directories. Keep this exception out of class/resource paths.
+    maven_dir = (directory and item.create_system == 3 and item.external_attr == 0xFFFF0010
+                 and item.compress_type == zipfile.ZIP_STORED and item.file_size == item.compress_size == 0
+                 and _MAVEN_DIR.fullmatch(name))
+    _check((maven_dir or mode in (0, stat.S_IFDIR if directory else stat.S_IFREG))
            and not item.external_attr & (stat.FILE_ATTRIBUTE_REPARSE_POINT | 8)
            and (directory or not item.external_attr & stat.FILE_ATTRIBUTE_DIRECTORY))
     # Also track implied directories. A/B.class cannot coexist with a as a
@@ -137,10 +143,21 @@ def _manifest(raw, *, module_only):
     _check(bool(multi_release) == module_only)
 
 
-def read(data: bytes, *, java: int) -> dict[str, jvm_class.ClassFile]:
-    """Return exact owner bindings or reject the entire classpath element."""
+def _clojure_source(name, raw):
+    # Recognize a nonempty resource on a namespace path. Never parse forms.
+    stem, _, suffix = name.rpartition(".")
+    if suffix not in ("clj", "cljc") or not all(p.isidentifier() for p in stem.split("/")) or b"\0" in raw:
+        return False
     try:
-        _check(type(java) is int and 8 <= java <= 21)
+        return bool(raw.decode("utf-8-sig").strip())
+    except UnicodeDecodeError:
+        return False
+
+
+def read(data: bytes, *, java: int, allow_clojure_sources: bool = False) -> dict[str, jvm_class.ClassFile]:
+    """Return owner bindings, or an empty mapping for an opted-in source-only dependency."""
+    try:
+        _check(type(java) is int and 8 <= java <= 21 and type(allow_clojure_sources) is bool)
         count, start = _directory(data)
         stream = io.BytesIO(data)
         with zipfile.ZipFile(stream) as jar:
@@ -154,6 +171,7 @@ def read(data: bytes, *, java: int) -> dict[str, jvm_class.ClassFile]:
             _check(jar.start_dir == start and len(members) == count
                    and sum(m.file_size for m in members) <= _MAX_EXPANDED)
             names, dirs, classes = set(), {}, {}
+            source = False
             methods = calls = 0
             stream.seek(0)
             for item in sorted(members, key=lambda x: x.header_offset):
@@ -172,7 +190,11 @@ def read(data: bytes, *, java: int) -> dict[str, jvm_class.ClassFile]:
                     calls += sum(len(m.calls) for m in cls.methods.values())
                     _check(methods <= _MAX_METHODS and calls <= _MAX_CALLS)
                     classes[cls.owner] = cls
-            _check(stream.tell() == start and classes)
+                elif allow_clojure_sources and not classes and not source:
+                    source = _clojure_source(name, raw)
+            _check(stream.tell() == start)
+            if not classes:
+                _check(source and not any(name.casefold().endswith(".class") for name in entries))
             return classes
     except (ValueError, EOFError, OverflowError, NotImplementedError, struct.error,
             zipfile.BadZipFile, zlib.error, RecursionError):

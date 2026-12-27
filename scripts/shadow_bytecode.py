@@ -9,7 +9,7 @@ from scripts.review_catalog import _text
 _COMMON = {"status", "scope", "review_sha256", "visited", "counts", "unmatched_reviews", "reasons",
            "runtime_proven", "entry"}
 _SITE = {"offset", "opcode", "owner", "name"}
-_FLAGS = ("bridge", "synthetic", "default_argument_helper")
+_FLAGS = ("bridge", "synthetic", "default_argument_helper", "static_invoke_helper")
 
 
 def _bind(index, key, value):
@@ -43,28 +43,42 @@ class _JVM:
                 _hash(stats[key])
         else:
             _check(stats["scope"] == "jvm_main_static_v1")
+        if "clojure_source_jars" in stats:
+            fields.add("clojure_source_jars")
         _check(stats.keys() in (fields, fields | {"method_flag_counts"}))
         _int(stats["java"], 8, 21)
         self.limit = _int(stats["dependencies"], 1, 128) + 1
-        self.classes = _int(stats["classes"], self.limit, 8192)
+        self.sources = set()
+        if "clojure_source_jars" in stats:
+            values = stats["clojure_source_jars"]
+            _check(type(values) is list and 1 <= len(values) <= self.limit - 2)
+            self.sources = {_hash(value) for value in values}
+            _check(values == sorted(self.sources))
+        _check(bool(self.sources) == ("clojure_source_unanalyzed" in stats["reasons"]))
+        self.classes = _int(stats["classes"], self.limit - len(self.sources), 8192)
         _check(jvm_class.valid_owner(stats["entry"]) and not stats["entry"].startswith(("java/", "jdk/", "sun/")))
         self.entry = (_hash(stats["entry_sha256"]), stats["entry"], *jvm_review._MAIN)
+        _check(self.entry[0] not in self.sources)
         self.owners, self.flags, self.targets = {}, {}, {}
         self.archives = None
         if gradle is not None:
             self.targets = {pkg["ref"]: _hash(pkg["jar_sha256"]) for pkg in gradle.values()}
             self.archives = {self.entry[0], *self.targets.values()}
             _check(len(self.archives) == self.limit == len(gradle) + 1)
+            _check(self.sources <= self.archives)
         self.counts = stats.get("method_flag_counts", {})
         if "method_flag_counts" in stats:
             _check(type(self.counts) is dict and self.counts and self.counts.keys() <= set(_FLAGS))
-            for value in self.counts.values():
-                _int(value, 1, stats["visited"])
+            for flag, value in self.counts.items():
+                # The public static main is included even without a witness.
+                reserved = int(flag in ("static_invoke_helper", "default_argument_helper"))
+                _int(value, 1, stats["visited"] - reserved)
 
     def method(self, step):
         fields = _SITE | {"descriptor", "jar_sha256"}
         _check(step.keys() in (fields, fields | {"method_flags"}))
         digest = _hash(step["jar_sha256"])
+        _check(digest not in self.sources)
         _check(self.archives is None or digest in self.archives)
         owner, name, desc = jvm_review._identity(step)
         _check(not owner.startswith(("java/", "jdk/", "sun/")))
@@ -79,6 +93,8 @@ class _JVM:
                 _check(jvm_review._SCALA_DEFAULT.fullmatch(name) or "synthetic" in flags and (
                     name.endswith("$default") and name != "$default"
                     or name == "<init>" and desc.endswith("I" + jvm_review._CONSTRUCTOR_MARKER)))
+            if "static_invoke_helper" in flags:
+                _check(name == "invokeStatic" and "$" in owner.rsplit("/", 1)[-1])
         _bind(self.flags, key, tuple(flags))
         return key
 
@@ -88,6 +104,8 @@ class _JVM:
         # A three-byte invoke must leave at least one successor in a 65535-byte body.
         _int(caller["offset"], 0, 65531)
         _check(op in ("invokestatic", "invokevirtual", "invokespecial"))
+        if "static_invoke_helper" in callee.get("method_flags", ()):
+            _check(op == "invokestatic")
         if callee["name"] == "<init>":
             _check(op == "invokespecial")
         elif op == "invokespecial":
@@ -95,10 +113,10 @@ class _JVM:
 
     def finish(self, visited):
         used = set(self.owners.values())
-        _check(len(used) <= self.limit)
-        # Every selected JAR contributes at least one distinct class, even
-        # when none of its methods appear in a saved witness.
-        unseen_archives = len(self.archives - used) if self.archives is not None else 0
+        _check(len(used) + len(self.sources) <= self.limit)
+        # Every binary JAR contributes a distinct class, including the ones
+        # missing from the saved witnesses. Source-only JARs cannot do so.
+        unseen_archives = self.limit - len(self.sources) - len(used)
         _check(len(self.owners) + unseen_archives <= self.classes)
         visible = Counter(flag for flags in self.flags.values() for flag in flags)
         unseen = visited - len(self.flags)
@@ -167,6 +185,7 @@ def _validate(language, stats, rows, gradle):
         if gradle is not None:
             ref = gradle[row["purl"]]["ref"]
             _check(ref in row["component_refs"])
+            _check(graph.targets[ref] not in graph.sources)
         else:
             ref = _route(row, graph.target, dependencies)
         seen = set()

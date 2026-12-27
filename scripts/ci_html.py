@@ -475,6 +475,8 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                 if "default_argument_helper" in calls["method_flag_counts"]:
                     parts.append('<p>Default argument helpers can contain conditional calls. '
                                  'The scanner does not evaluate argument masks.</p>')
+            for note in jvm_clojure_notes(calls):
+                parts.append(f'<p>{_text(note)}</p>')
         if calls := project.get("go_calls"):
             build = calls["build"]
             parts.append(f'<p>Go static calls · {_tag(calls["status"])} · {_text(build["go_version"])} · '
@@ -695,7 +697,17 @@ def _source_calls(data, language):
     return "".join(parts)
 
 
-_JVM_FLAGS = {"bridge": "bridge", "synthetic": "synthetic", "default_argument_helper": "default argument helper"}
+_JVM_FLAGS = {"bridge": "bridge", "synthetic": "synthetic", "default_argument_helper": "default argument helper",
+              "static_invoke_helper": "static invoke helper"}
+
+
+def jvm_clojure_notes(calls):
+    if jars := calls.get("clojure_source_jars"):
+        yield f"Clojure source-only JARs · {len(jars)}. No bytecode was available for these dependencies."
+    if "clojure_var_dispatch" in calls["reasons"]:
+        yield "Clojure dynamic calls · The function selected by a Var or IFn remains unresolved."
+    if "clojure_namespace_loading" in calls["reasons"]:
+        yield "Clojure loading · Namespace initialization and loaded source remain unverified."
 
 
 def jvm_method_summary(calls):

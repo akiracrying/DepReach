@@ -33,8 +33,10 @@ def project(tmp_path, monkeypatch, offline):
         "lib": _class(_TARGET),
     }
 
-    def mock_reader(raw, *, java):
+    def mock_reader(raw, *, java, allow_clojure_sources=False):
         cls = classes[raw.decode()]
+        if cls is None and allow_clojure_sources:
+            return {}
         return {cls.owner: cls}
 
     monkeypatch.setattr(jvm_jars, "read", mock_reader)

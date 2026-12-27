@@ -37,6 +37,9 @@ jobs:
           python -m pytest tests/test_bun_image.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - run: python -m pytest tests -q -rs
+      - name: Measure build input verification on authored files
+        if: matrix.python == '3.11'
+        run: python -m tests.benchmark_build_inputs
       - run: python -m scripts.evaluate_corpus --offline --output reports/ci-corpus --min-coverage 0.70
       - run: python -m scripts.evaluate_ci --output reports/ci-synthetic
       - name: Compare anonymous review orders against offline priority labels

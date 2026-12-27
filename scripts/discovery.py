@@ -20,7 +20,7 @@ NPM = {"npm-shrinkwrap.json", "package-lock.json"}
 MANIFESTS = {"package.json": NPM | {"pnpm-lock.yaml", "yarn.lock", "bun.lock"}, "pyproject.toml": {"uv.lock", "poetry.lock"},
              "conanfile.py": {"conan.lock"}, "conanfile.txt": {"conan.lock"},
              "requirements.in": {"requirements.txt"},
-             "Project.toml": {"Manifest.toml"},
+             "Project.toml": {"Manifest.toml"}, "gleam.toml": {"manifest.toml"},
              "Cargo.toml": {"Cargo.lock"}, "Pipfile": {"Pipfile.lock"},
              "composer.json": {"composer.lock"}, "Gemfile": {"Gemfile.lock"},
              "build.gradle": {"gradle.lockfile"}, "build.gradle.kts": {"gradle.lockfile"},
@@ -158,7 +158,7 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
     return sorted(inputs, key=lambda p: p.as_posix()), sorted(gaps, key=lambda i: i["path"])
 
 
-_RETAIN_PARENTS = {"hex", "renv", "julia", "opam", "deno", *polyglot.LOCAL_CATALOGS}
+_RETAIN_PARENTS = {"hex", "renv", "julia", "opam", "deno", "gleam", *polyglot.LOCAL_CATALOGS}
 
 
 class DependencyPaths:
@@ -229,6 +229,9 @@ class DependencyPaths:
             result[key] = polyglot.snapshot_module(self.provider).details(self.components[ref])
         if self.provider == "deno" and ref in self.components:
             result["deno"] = self.deno[ref].copy()
+        if self.provider == "gleam" and ref in self.components:
+            from scripts.gleam_build import details
+            result["gleam"] = details(self.components[ref])
         if self.provider == "opam" and ref in self.components:
             from scripts.opam_build import details
             result["opam"] = details(self.components[ref])

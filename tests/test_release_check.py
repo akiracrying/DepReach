@@ -60,6 +60,7 @@ _REQUIRED_MODULES = (
     "cabal_build", "cabal_plan", "cabal_version",
     "opam_build", "opam_switch", "opam_version",
     "deno_lock", "deno_build",
+    "gleam_build", "gleam_manifest",
     "purl_catalog", "purl_build",
     "cocoapods_lock", "cocoapods_build",
     "carton_lock", "carton_build",

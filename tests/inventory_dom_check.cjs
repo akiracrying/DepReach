@@ -42,7 +42,7 @@ function filter(q, key) {
 }
 assert.deepEqual(filter('   ComPoser.LoCk  ', 'path-transitive'), ['php']);
 assert.deepEqual(filter('composer.lock', 'path-unknown'), ['php']);
-assert.deepEqual(filter('Manifest.toml', 'advisory-withheld'), ['julia']);
+assert.deepEqual(filter('Manifest.toml', 'advisory-withheld').sort(), ['gleam', 'julia']);
 assert.deepEqual(filter('Gemfile.lock', 'call-unsupported'), ['ruby']);
 assert.deepEqual(filter('', 'calls').sort(), Object.keys(controls.calls?.adapters || {}).sort());
 if (controls.passed) assert.deepEqual(filter('', 'failures'), []);

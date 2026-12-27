@@ -463,6 +463,11 @@ def _markdown(report):
                       f"{counts['unverified']} unverified constraints"]
         if project.get("provider") in LOCAL_CATALOGS and report["advisories"]["source"] == "purl":
             lines.append("Local advisory catalog · Exact matches only. Missing records leave coverage gaps.")
+        if counts := project.get("gleam_counts"):
+            lines += ["", f"Gleam · Hex · {counts['approved']} of {counts['entries']} packages approved · "
+                      f"{counts['main_roots']} main roots · {counts['dev_roots']} development roots · "
+                      f"{counts['edges']} links · {counts['missing_roots']} missing roots · "
+                      f"{counts['missing_edges']} missing links · {counts['unrooted']} without a path"]
         if counts := project.get("deno_counts"):
             lines += ["", f"Deno · {counts['approved']} of {counts['npm']} npm instances approved · "
                       f"{counts['roots']} roots · {counts['edges']} required links · {counts['aliases']} aliases · "
@@ -704,7 +709,9 @@ def _run(args, root, output):
             stage = "discovery"
         elif adapter := next((name for name in SNAPSHOTS if getattr(args, name + "_build")), None):
             stage = adapter + "_build"
-            if inputs != [root / SNAPSHOTS[adapter]] or report["skipped"]:
+            # Windows Path equality folds case. Julia and Gleam require distinct lock spellings.
+            if (inputs != [root / SNAPSHOTS[adapter]] or inputs[0].name != SNAPSHOTS[adapter]
+                    or report["skipped"]):
                 raise ValueError("Approval requires one root " + SNAPSHOTS[adapter])
             args.inventory_capture = snapshot_module(adapter).Selection(inputs[0], getattr(args, stage), output)
             stage = "discovery"
@@ -1420,6 +1427,8 @@ def main(argv=None):
                         help="Approve exact public LuaRocks revisions, roots and scoped links for one luarocks.lock")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
+    parser.add_argument("--gleam-build", type=Path, action="append",
+                        help="External approval of gleam.toml, manifest.toml and public Hex package checksums")
     parser.add_argument("--opam-build", type=Path, action="append",
                         help="External approval of public opam metadata and optional switch edges")
     parser.add_argument("--ocaml-calls", type=Path, action="append",

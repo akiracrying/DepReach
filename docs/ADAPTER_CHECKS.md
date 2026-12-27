@@ -46,14 +46,17 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 84 passing inventory controls |
+| Axis | Assertions in the 86 passing inventory controls |
 | --- | --- |
-| Version | 54 recorded in locks or exports, 8 declared, 18 withheld, 4 rejected inputs |
-| Advisory | 62 matched, 19 withheld, 3 unchecked |
-| Dependency path | 36 transitive, 4 direct, 22 unknown, 22 unchecked |
-| Call status in inventory | 61 unsupported, 23 unchecked |
+| Version | 55 recorded in locks or exports, 8 declared, 19 withheld, 4 rejected inputs |
+| Advisory | 63 matched, 20 withheld, 3 unchecked |
+| Dependency path | 37 transitive, 4 direct, 22 unknown, 23 unchecked |
+| Call status in inventory | 62 unsupported, 24 unchecked |
 
-These are authored examples across 42 inputs. The [Debian checks](DPKG.md)
+These are authored examples across 43 inputs. The [Alpine checks](APK.md)
+bind a transitive subpackage to its origin, withhold unapproved packages
+and compare versions with apk-tools 3 in a separate Ubuntu job step.
+The [Debian checks](DPKG.md)
 compare a transitive binary rebuilt from an affected source with a status
 export of unknown provenance. Ubuntu also uses an isolated dpkg database
 and checks Debian ordering with the distribution tools.

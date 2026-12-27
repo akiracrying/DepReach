@@ -44,6 +44,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | carton | [Perl · Carton](CARTON.md) · `cpanfile.snapshot` | Approved CPAN authors and distributions linked by module requirements | Unavailable | Unavailable |
 | cocoapods | [Objective-C and Swift · CocoaPods](COCOAPODS.md) · `Podfile.lock` | Approved public specs, subspecs, root constraints and dependency paths | Unavailable | Unavailable |
 | purl | [CocoaPods, CPAN and LuaRocks](PURL_ADVISORIES.md) · `purl-inventory.json` | Approved CycloneDX components and links with exact registry and release matches | Unavailable | Unavailable |
+| apk | [Alpine Linux · apk](APK.md) · `apk-installed` | Approved installed subpackages, concrete dependencies and Alpine source advisories by release | Unavailable | Unavailable |
 | dpkg | [Debian · dpkg](DPKG.md) · `dpkg-status` | Approved installed binaries, multiarch dependency paths and release-specific Debian source advisories | Unavailable | Unavailable |
 | opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Direct typed OCaml applications from the Main initializer through approved switch packages | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | One Dart-only patch with approved pub.dev archives, offline Pub resolution and isolated project checks |
@@ -305,6 +306,12 @@ Counts only without approval. Local, private and external sources are excluded.
 Use --purl-build with --offline --purl-advisories and an independent catalog.
 
 Counts only without approval. Absent catalog entries leave coverage incomplete.
+
+### apk
+
+Use --apk-build and OSV data. No package manager, container engine or running image required.
+
+Counts only without approval. Virtual providers and uncertain choices leave gaps.
 
 ### dpkg
 

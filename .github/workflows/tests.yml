@@ -190,7 +190,8 @@ jobs:
           "$DEPREACH_ELIXIR_BINARY" --version
           export DEPREACH_ERL_BINARY=/usr/bin/erl
           test -x "$DEPREACH_ERL_BINARY"
-          python -m pytest tests/test_hex_native.py tests/test_mix_native.py tests/test_rebar_native.py tests/test_erlang_calls_native.py -q -rs \
+          python -m pytest tests/test_hex_native.py tests/test_mix_native.py tests/test_elixir_calls_native.py \
+            tests/test_rebar_native.py tests/test_erlang_calls_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare SwiftPM package paths with an offline local diamond
         if: matrix.python == '3.11'

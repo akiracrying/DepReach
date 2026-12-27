@@ -83,6 +83,87 @@ The [native comparison](../tests/test_mix_native.py) checks the selected
 graph against a local Mix project in production mode. The test uses
 synthetic Hex identities and makes no registry requests.
 
+## Review compiled Elixir calls
+
+The production selection establishes **which packages** the application
+uses. To check **which function** a specific entry can call, supply an
+independently reviewed set of uncompressed OTP 27 BEAM modules. No Mix
+installation is needed on the scanner. DepReach never starts the VM.
+
+1. In a trusted build, verify the entry, code path and exact modules
+   selected for this build. Copy the selected files into a separate
+   directory such as `evidence/beams/`. Preserve each full compiled
+   name, including the `Elixir.` prefix and the `.beam` extension.
+2. Verify each file against the build output and map it to one approved
+   application alias. Use `null` for first-party code. Two applications
+   using one package version remain separate installations.
+3. Approve an exported application entry and the exact advisory targets.
+   Arity counts arguments. Approving `encode/1` does not cover `encode/2`.
+   Store the review alongside the production approval outside the checkout.
+
+For example, replace the placeholders below with lowercase SHA-256 values
+of the named files. Use the actual advisory ID for the affected package.
+
+```json
+{
+  "format": "depreach.elixir.review",
+  "schema_version": 1,
+  "otp": 27,
+  "lock_sha256": "<mix.lock digest>",
+  "mix_build_sha256": "<production.json digest>",
+  "entry": {"module": "Elixir.Demo.App", "function": "start", "arity": 1},
+  "modules": [
+    {"module": "Elixir.Demo.App", "app": null, "sha256": "<Elixir.Demo.App.beam digest>"},
+    {"module": "Elixir.Sample.Bridge", "app": "local_gateway", "sha256": "<Elixir.Sample.Bridge.beam digest>"},
+    {"module": "Elixir.Sample.Codec", "app": "local_codec", "sha256": "<Elixir.Sample.Codec.beam digest>"}
+  ],
+  "targets": [
+    {
+      "app": "local_codec", "purl": "pkg:hex/public_codec@1.2.3",
+      "advisory": "TEST-Hex", "module": "Elixir.Sample.Codec", "function": "encode", "arity": 1
+    }
+  ]
+}
+```
+
+```sh
+depreach ci checkout --mix-build evidence/production.json \
+  --elixir-beams evidence/beams --elixir-reviewed-targets evidence/review.json \
+  --offline --advisories evidence/osv.json --fail-on any -o reports/elixir
+```
+
+The [native tests](../tests/test_elixir_calls_native.py) compare the
+following cases using the Elixir compiler and OTP disassembler.
+
+| Selected entry or review | Result for `Sample.Codec.encode/1` |
+|---|---|
+| `Demo.App.start/1` calls private helpers and `Sample.Bridge.forward/1` | `reachable` with five functions and four call sites |
+| `Demo.App.other/1` calls only `encode/2` | `no_path_found` within the reviewed modules |
+| `Demo.App.optional/1` uses a default argument | `reachable` via both arities of the forwarding function |
+| The path needs dynamic apply, a function argument or protocol dispatch | `unknown` without a separate witnessed path |
+| The target approval names a different advisory | `unsupported` |
+
+Inspect `elixir_call_evidence` in the finding and SARIF, or expand the
+HTML finding. Each step includes the module, function, arity, owner and
+BEAM digest. Call offsets start at the first instruction after the `Code`
+header. The final function has no outgoing site. Keep reports protected
+because they include symbol names. The `elixir_calls` project summary
+records the selected modules and limitations. A missing review for another
+copy leaves an `unreviewed_instances` gap.
+
+The [shared BEAM limits](REBAR_LOCK.md#beam-limits) apply. This profile
+accepts conventional Elixir aliases and lowercase-initial function names,
+including a final `?` or `!`. It follows direct local and exported remote
+calls, including tail calls. Calls into recognized generated metadata
+or protocol machinery leave a gap. The analysis does not infer a runtime
+implementation, evaluate arguments or recreate macros. Unsupported
+instructions, stale digests or ambiguous modules fail review with exit 4.
+
+The inventory verdict remains separate. A static path cannot establish
+runtime execution or exploitability. [Optional ranking](AI_REVIEW.md#rank-build-witnesses)
+can prioritize validated paths without changing policy. A `watch` recheck
+uses the saved production graph and drops the original call evidence.
+
 ## Supported inputs
 
 - A literal map with quoted or plain application keys and [Hex tuples](https://github.com/hexpm/hex/blob/main/lib/hex/utils.ex) of seven or eight fields. Packages need an explicit `hexpm` repository, valid checksum shapes and exact semantic versions. DepReach does not authenticate the lock or compare hashes against downloaded archives.

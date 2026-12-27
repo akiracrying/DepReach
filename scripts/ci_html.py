@@ -403,6 +403,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
         if build := project.get("mix_build"):
             parts.append(f'<p>Mix production · {_text(build["selected"])} of {_text(build["pins"])} pins approved · '
                          f'{_text(build["roots"])} direct · {_text(build["edges"])} required package links</p>')
+            if calls := project.get("elixir_calls"):
+                parts.append(f'<p>Elixir on OTP 27 · {_tag(calls["status"])} · '
+                             f'{len(calls["modules"])} BEAM modules · {_text(calls["visited"])} functions visited</p>')
         elif project.get("provider") == "hex":
             parts.append('<p>Direct dependencies are unknown. Supply <code>--mix-build</code> to approve '
                          'production roots and package links.</p>')
@@ -678,7 +681,7 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
-    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang", "R"} else "main"
+    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang", "Elixir", "R"} else "main"
     message = {
         "reachable": f"A static path connects {start} to a reviewed function in this build.",
         "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
@@ -703,8 +706,9 @@ def _source_calls(data, language):
                              f'<br><span class="sub">{owner} · Source SHA-256 '
                              f'<code>{_text(node["sha256"])}</code></span></li>')
                 continue
-            if language == "Erlang":
-                symbol = f'{_text(node["module"])}:{_text(node["function"])}/{_text(node["arity"])}'
+            if language in ("Erlang", "Elixir"):
+                separator = "." if language == "Elixir" else ":"
+                symbol = f'{_text(node["module"])}{separator}{_text(node["function"])}/{_text(node["arity"])}'
                 site = (f' · {_text(node["opcode"])} at byte {_text(node["offset"])}'
                         if node["offset"] is not None else "")
                 owner = _text(node["component_ref"] or "Application")
@@ -893,6 +897,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_jvm_calls(jvm))
     if erlang := row.get("erlang_call_evidence"):
         body.append(_source_calls(erlang, "Erlang"))
+    if elixir := row.get("elixir_call_evidence"):
+        body.append(_source_calls(elixir, "Elixir"))
     if r_calls := row.get("r_call_evidence"):
         body.append(_source_calls(r_calls, "R"))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")

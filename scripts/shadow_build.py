@@ -25,12 +25,13 @@ _PROFILES = {
     "dart": ("pub", "pubspec.lock", "pub", "dart_main_static_v1"),
     "swift": ("swift", "Package.resolved", "swift", "swift_sil_static_v1"),
     "erlang": ("rebar", "rebar.lock", "hex", "erlang_beam_static_v1"),
+    "elixir": ("hex", "mix.lock", "hex", "elixir_beam_static_v1"),
     "r": ("renv", "renv.lock", "cran", "r_namespace_static_v1"),
 }
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
 _BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
 _MOBILE = {"dart", "swift"}
-_SELECTIONS = _MOBILE | {"erlang", "r"}
+_SELECTIONS = _MOBILE | {"erlang", "elixir", "r"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -98,7 +99,7 @@ def _row(language, stats, row, paths, package_type, gradle):
         _check(reasons == [f"no_reviewed_{language}_target"])
         return status
     expected = set(stats["reasons"])
-    if language == "erlang" and "unreviewed_instances" in reasons:
+    if language in ("erlang", "elixir") and "unreviewed_instances" in reasons:
         _check(len(refs) > 1)
         expected.add("unreviewed_instances")
     if "call_witness_limit" in reasons:
@@ -114,6 +115,10 @@ def _row(language, stats, row, paths, package_type, gradle):
         # The approved build can resolve a transitive path absent from the lock.
         # Its edges, membership and witness ownership are checked by the adapter.
         connected = set(refs)
+    elif language == "elixir":
+        # Mix validates every selected instance against the rooted graph.
+        # A dependency path beyond the display limit can still have a short call witness.
+        connected = set(refs) & paths.previous.keys()
     elif gradle is not None:
         # A Gradle lock has no dependency edges. Only the approved export
         # identifies the runtime copy among all locked configurations.
@@ -185,9 +190,10 @@ def validate(summary, rows, boms):
     project, = summary["projects"]
     profile = _GRADLE if language == "jvm" and project["provider"] == "gradle" else _PROFILES[language]
     provider, manifest, package_type, scope = profile
-    # Rebar and renv receipts bind the selected graph at project level.
+    # Rebar, Mix and renv receipts bind the selected graph at project level.
     # Each finding carries the corresponding paths, without a second build object.
-    build = provider + "_build" if provider in ("rebar", "renv") else _BUILD_INPUTS.get(provider)
+    receipts = {"rebar": "rebar_build", "hex": "mix_build", "renv": "renv_build"}
+    build = receipts.get(provider, _BUILD_INPUTS.get(provider))
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
            and {k for k in project if k.endswith("_build")} == ({build} if build else set())
@@ -209,7 +215,8 @@ def validate(summary, rows, boms):
     gradle = None
     if provider == "gradle" or language in _SELECTIONS:
         _check(summary["include_dev"] is True and "project_directory" not in summary
-               and project["update"] == "not_requested" and project["manifest_sha256"] is None
+               and project["update"] == "not_requested"
+               and (language == "elixir" or project["manifest_sha256"] is None)
                and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
     if provider == "gradle":
         from scripts import gradle_build
@@ -225,7 +232,7 @@ def validate(summary, rows, boms):
     if language in _SELECTIONS:
         if language == "dart":
             from scripts.shadow_dart import validate as validate_selection
-        elif language == "erlang":
+        elif language in ("erlang", "elixir"):
             from scripts.shadow_erlang import validate as validate_selection
         elif language == "r":
             from scripts.shadow_r import validate as validate_selection

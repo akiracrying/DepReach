@@ -15,6 +15,7 @@ _GRADLE = "tests/test_adapter_controls.py::test_gradle_runtime_review"
 _DART = "tests/test_adapter_controls.py::test_dart_application_review"
 _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
+_ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
@@ -66,6 +67,16 @@ CASES = {
                       "A dynamic apply leaves the module and function undetermined."),
         "excluded": (_ERLANG + "[other-unsupported]", "unsupported",
                      "A different advisory owns the function approval."),
+    },
+    "hex": {
+        "positive": (_ELIXIR + "[direct-reachable]", "reachable",
+                     "Two BEAM tail calls lead through the approved Mix graph to a transitive package."),
+        "negative": (_ELIXIR + "[unused-no_path_found]", "no_path_found",
+                     "The same application entry returns without calling the bridge."),
+        "uncertain": (_ELIXIR + "[dynamic-unknown]", "unknown",
+                      "The receiver and function of a dynamic apply are unknown."),
+        "excluded": (_ELIXIR + "[other-unsupported]", "unsupported",
+                     "The approved codec function belongs to a different advisory."),
     },
     "renv": {
         "positive": (_R + "[transitive-reachable-None]", "reachable",

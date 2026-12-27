@@ -47,6 +47,8 @@ search('purl-inventory.json --purl-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['purl']);
 search('Podfile.lock --cocoapods-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['cocoapods']);
+search('cpanfile.snapshot --carton-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['carton']);
 byId('clear').click();
 byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));

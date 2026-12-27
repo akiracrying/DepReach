@@ -57,9 +57,9 @@ def query_key(purl):
         elif pkg.type in {"golang", "swift"}:
             if not all(_NAME.fullmatch(part) for part in pkg.namespace.split("/")):
                 return None
-        elif pkg.type not in {"maven", "composer"} or not _NAME.fullmatch(pkg.namespace):
+        elif pkg.type not in {"maven", "composer", "github"} or not _NAME.fullmatch(pkg.namespace):
             return None
-    elif pkg.type in {"maven", "composer"}:
+    elif pkg.type in {"maven", "composer", "github"}:
         return None
     return ecosystem, name, pkg.version
 

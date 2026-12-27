@@ -7,6 +7,7 @@ _GO = "tests/test_ci_go_list.py::test_"
 _PHP = "tests/test_composer_paths.py::test_"
 _BUN = "tests/test_bun_ci.py::test_"
 _RESTORE = "tests/test_ci_resolved_exports.py::test_"
+_ACTIONS = "tests/test_ci_actions.py::test_"
 
 
 def _hit(node, path, detail, *, version="recorded"):
@@ -24,6 +25,12 @@ CASES = {
                          version="declared"),
         "guard": _hit(_PINS + "local_advisories_never_authorize_pypi_metadata_or_inferred_paths[True]", "unknown",
                       "Without a release snapshot, the affected pins have no inferred parent.", version="declared"),
+    },
+    "github-actions": {
+        "positive": _hit(_ACTIONS + "approved_action_occurrences", "direct",
+                         "Two declared steps use distinct subpaths at the same approved commit.", version="declared"),
+        "guard": _withheld(_ACTIONS + "tag_does_not_authorize_lookup",
+                           "A release-shaped tag does not bind the declared action to an approved commit."),
     },
     "npm": {
         "positive": _hit(_CORE + "npm_intermediate_identity[versioned]", "transitive",

@@ -443,6 +443,10 @@ runner must permit the image's non-root user to write job artifacts.
 
 ## GitHub Actions
 
+To inspect dependencies declared by workflows themselves, use the separate
+[GitHub Actions inventory](GITHUB_ACTIONS.md). It reads YAML and can check
+approved public release mappings with OSV.
+
 After the implementation is merged, replace `REVIEWED_COMMIT_SHA` with a
 reviewed full commit containing [action.yml](../action.yml). The example
 uses a hosted Linux runner and requires read access only.

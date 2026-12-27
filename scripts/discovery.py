@@ -155,6 +155,9 @@ class DependencyPaths:
         self.root = bom["metadata"].get("component", {}).get("bom-ref")
         # A local project without a registry identity cannot substantiate a registry path.
         self.components = {c["bom-ref"]: c for c in bom["components"] if c.get("purl")}
+        if provider == "cabal":
+            from scripts.cabal_build import Usage
+            self.usage = Usage(self.components)
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
@@ -180,6 +183,8 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "cabal" and ref in self.components:
+            result["cabal"] = self.usage.details_for(ref)
         if self.provider == "vcpkg" and ref in self.components:
             from scripts.vcpkg_build import details
             result["vcpkg"] = details(self.components[ref])
@@ -220,6 +225,8 @@ class DependencyPaths:
                     "alternate_parents": alternatives[:16], "omitted_parent_count": max(0, len(alternatives)-16)}
             if self.provider == "conan":
                 step["context"] = self.components[ref]["properties"][0]["value"]
+            if self.provider == "cabal":
+                self.usage.annotate(step)
             if self.provider in ("maven-tree", "maven-repository"):
                 fields = {p["name"]: p["value"] for p in self.components[ref]["properties"]}
                 step.update(scope=fields["depreach:scope"], optional=fields["depreach:optional"])

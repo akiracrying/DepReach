@@ -18,6 +18,7 @@ from scripts.ci_html import jvm_method_summary, write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, check_path, discover, load_inventory
 from scripts.osv import LEVELS
+from scripts.polyglot import SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.sarif_report import vulns_to_sarif
@@ -233,7 +234,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         if test_evidence is not None:
             summary["test_evidence"] = test_evidence
     for key in ("pin_graph", "go_imports", "resolution_graph", "composer_graph", "workspace_files", "rebar_counts",
-                "renv_counts", "renv_graph_sha256", "julia_counts", "julia_graph_sha256"):
+                *SNAPSHOT_FIELDS):
         if key in inventory:
             summary[key] = inventory[key]
     if workspace_paths and inventory["provider"] == "pnpm":
@@ -406,6 +407,10 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if counts := project.get("cabal_counts"):
+            lines += ["", f"Cabal · {counts['approved']} Hackage units of {counts['units']} total · "
+                      f"{counts['roots']} selected roots · {counts['setup']} setup links · "
+                      f"{counts['tools']} executable links · {counts['missing_edges']} missing links"]
         if counts := project.get("julia_counts"):
             lines += ["", f"Julia · {counts['approved']} of {counts['entries']} entries approved from General · "
                       f"{counts['roots']} direct packages · {counts['edges']} required links · "
@@ -614,19 +619,11 @@ def _run(args, root, output):
                 raise ValueError("vcpkg approval requires one root vcpkg.json")
             args.inventory_capture = Selection(inputs[0], args.vcpkg_status, args.vcpkg_build, output)
             stage = "discovery"
-        elif args.julia_build:
-            from scripts.julia_build import Selection
-            stage = "julia_build"
-            if inputs != [root / "Manifest.toml"] or report["skipped"]:
-                raise ValueError("General approval requires one Julia environment")
-            args.inventory_capture = Selection(inputs[0], args.julia_build, output)
-            stage = "discovery"
-        elif args.renv_build:
-            from scripts.renv_build import Selection
-            stage = "renv_build"
-            if inputs != [root / "renv.lock"] or report["skipped"]:
-                raise ValueError("R root approval requires one renv.lock")
-            args.inventory_capture = Selection(inputs[0], args.renv_build, output)
+        elif adapter := next((name for name in SNAPSHOTS if getattr(args, name + "_build")), None):
+            stage = adapter + "_build"
+            if inputs != [root / SNAPSHOTS[adapter]] or report["skipped"]:
+                raise ValueError("Approval requires one root " + SNAPSHOTS[adapter])
+            args.inventory_capture = snapshot_module(adapter).Selection(inputs[0], getattr(args, stage), output)
             stage = "discovery"
         elif args.rebar_build:
             from scripts.rebar_build import Selection
@@ -1232,6 +1229,8 @@ def main(argv=None):
                         help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
     parser.add_argument("--vcpkg-build", type=Path, action="append",
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
+    parser.add_argument("--cabal-build", type=Path, action="append",
+                        help="External approval of Hackage units and local roots in one cabal-plan.json")
     parser.add_argument("--julia-build", type=Path, action="append",
                         help="External approval of General package UUIDs and trees in one Julia environment")
     parser.add_argument("--renv-build", type=Path, action="append",
@@ -1364,10 +1363,10 @@ def main(argv=None):
         _build_review(parser, args, ("conan_graph", "conan_build"))
     if args.vcpkg_status or args.vcpkg_build:
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
-    if args.julia_build:
-        _build_review(parser, args, ("julia_build",))
-    if args.renv_build:
-        _build_review(parser, args, ("renv_build",))
+    for adapter in SNAPSHOTS:
+        option = adapter + "_build"
+        if getattr(args, option):
+            _build_review(parser, args, (option,))
     if args.rebar_build:
         _build_review(parser, args, ("rebar_build",))
     if args.gradle_graph or args.gradle_build:

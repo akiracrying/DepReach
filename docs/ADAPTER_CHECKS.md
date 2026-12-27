@@ -130,7 +130,11 @@ comparison and distribution previews, have independent results.
 The [Bundler repair checks](AUTOFIX.md#bundler-patch-updates) include
 numeric RubyGems comparisons, native resolution and a Linux checker
 that validates the two lock snapshots and simulates test outcomes.
-They do not count as additional call-path decisions.
+The [Yarn Classic checks](AUTOFIX.md#yarn-classic-patch-updates) compare
+anonymous frozen selections with Node and Yarn 1.22.22. The Linux image
+checks the exact manifest and lock bytes, a failing baseline and a
+regression in the patched snapshot. These repair checks do not count
+as additional call-path decisions.
 On pushes to the default branch and `codex/ci-*`, download the
 `depreach-inventory-matrix-<attempt>` artifact within seven days.
 The artifact contains only the three report files for authored fixtures.

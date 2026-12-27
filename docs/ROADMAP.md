@@ -102,11 +102,14 @@ separate registry releases and channel indexes from CRAN names in mixed
 R graphs. [C and C++ reviews](CPP_CALLS.md) compare approved compiler IR
 and ELF relocations for Linux x86-64 host objects.
 [Repair priorities](AI_REVIEW.md#compare-repair-proposals) compare
-proposals from Python, npm, Cargo, Composer, Bundler and Pub with recorded test outcomes.
+proposals from Python, npm, Cargo, Composer, Bundler, Pub and Yarn Classic with recorded test outcomes.
 [Bundler patches](AUTOFIX.md#bundler-patch-updates) require approved gem
 archives, two native resolutions and project checks before application.
 [Dart Pub patches](AUTOFIX.md#dart-pub-patch-updates) compare every parent
 and SDK constraint using an isolated Pub cache and approved package archives.
+[Yarn Classic patches](AUTOFIX.md#yarn-classic-patch-updates) check every
+selector, including shared transitive requirements, against approved
+archives and two frozen offline resolutions before testing the project.
 [Haskell IO calls](CABAL_BUILD.md#review-haskell-io-calls) use GHC Core
 bindings with exact Cabal executable and library units.
 [OCaml calls](OPAM_BUILD.md#review-typed-ocaml-calls) follow typed applications
@@ -152,9 +155,7 @@ the original KEV and EPSS snapshots behind saved reports, including
 the effect of extra installations on a pull request gate.
 [Unresolved call reviews](AI_REVIEW.md#prioritize-unresolved-call-reviews)
 use a separate queue for unknown results across languages. Keep unsupported
-findings and the original CI decisions visible. The [next repair
-milestone](BACKLOG.md#language-and-platform-coverage) checks Yarn Classic
-lock changes with an independently reproducible offline resolution.
+findings and the original CI decisions visible.
 
 The [next language group](BACKLOG.md#additional-languages-and-dependency-paths)
 starts with Zig and Crystal. Record which source and content the build

@@ -32,6 +32,95 @@ modifies project files nor proves compatibility. Review the direct
 dependency, resolve in a trusted build, run tests, refresh the export
 and rescan. The risk remains open until reassessed.
 
+## Yarn Classic patch updates
+
+Use this profile for one direct or transitive npm update in a single
+`yarn.lock` v1 project. Start in a trusted job with a clean checkout and
+protected inputs outside the project and reports. The ordinary Yarn
+inventory works without Node or Yarn. This separate preview uses both.
+
+```sh
+depreach ci /work/app --offline --advisories /trusted/osv.json \
+  --yarn-releases /trusted/releases.json --yarn-archives /trusted/archives \
+  --yarn-node /opt/node/bin/node --yarn-cli /opt/yarn/lib/cli.js \
+  --require-complete -o /reports/preview
+```
+
+Use absolute paths to a trusted Node 22 or 24 executable and the original
+`lib/cli.js` from Yarn 1.22.22. The CLI file must have SHA-256
+`443ed69e76443b89afddccfc9faec1ff16eb5e500979cc079c696dec4c3d94ee`.
+Use a private system temporary directory outside any project, with no
+ancestor Node install, lock or package manager configuration. The project
+also needs its own top-level directory without an ancestor `package.json`,
+`yarn.lock`, `.npmrc` or Yarn configuration. Classic can select a parent
+workspace even when the child directory has its own lock.
+
+Approve every locked release plus the single proposed release independently.
+For a direct dependency with no children, replace both placeholders in
+this example with the lowercase SHA-256 of the corresponding public tarball.
+For a shared dependency, include every parent and the rest of the graph.
+
+```json
+{
+  "format": "depreach.yarn.releases",
+  "schema_version": 1,
+  "registry": "https://registry.npmjs.org",
+  "releases": [
+    {"name": "demo", "version": "1.0.0", "sha256": "<approved original digest>"},
+    {"name": "demo", "version": "1.0.1", "sha256": "<approved candidate digest>"}
+  ]
+}
+```
+
+Store just those files as `<sha256>.tgz`. DepReach reads ordinary USTAR
+files under `package/` without extracting them. Each archive can contain
+up to 4,096 entries, 16 MiB compressed and 32 MiB expanded. Each total
+is capped at 128 MiB. Keep each `package.json` within 128 KiB and archive
+manifests within 4 MiB combined. Links, executable files, nested packages,
+install hooks, bundled dependencies and native artifacts are unsupported.
+
+### What the Yarn checks establish
+
+- Require `name`, `version` and production `dependencies` in the root
+  `package.json`. Use simple unscoped names matching `[a-z][a-z0-9-]{0,62}`
+  and stable numeric `x.y.z` versions with at most six digits per part.
+  Exact pins, caret and tilde ranges need all three parts. The candidate must
+  be a higher patch with the same major and minor and unchanged dependencies.
+- Check the entire acyclic graph, up to 128 distinct names and 1,024 edges.
+  Every selector must point to the sole selected version for its name.
+  For instance, `^1.0.0` and `~1.0.0` allow `1.0.1` together. An exact
+  `1.0.0` from either parent blocks that update. Root development
+  dependencies, workspaces, aliases, peers, optional or platform-dependent
+  packages, local overrides and competing locks require manual review.
+  Keep homepage and repository fields simple. Use HTTP or HTTPS addresses
+  without credentials, ports or query strings. The parser also accepts
+  `git+https` repositories. It rejects ambiguous URL shorthands.
+- Require canonical Classic entries with public `registry.yarnpkg.com` or
+  `registry.npmjs.org` HTTPS URLs and SHA-512 integrity. Verify the optional
+  legacy SHA-1 fragment for compatibility. Trust comes from independent
+  SHA-256 approvals. Preserve grouped selectors, the registry and line endings.
+- Reconstruct each selection with disposable names and inert generated
+  archives in a fresh [offline mirror](https://classic.yarnpkg.com/blog/2016/11/24/offline-mirror/).
+  Run [Yarn install](https://classic.yarnpkg.com/en/docs/cli/install)
+  offline with a frozen lock, scripts and binary links disabled. Compare
+  the installed metadata, selected versions and all parent requirements.
+  The original archives and application code stay outside this step.
+- Reparse the proposed bytes, rebuild every component reference and edge
+  and rescan all packages against the same OSV snapshot. Inspect
+  `project-0001/proposal.json` for `yarn_graph`, tool hashes, checked
+  parents, removed and remaining advisories. The project summary binds
+  parent-specific ranges, archive and tool identities in
+  `yarn_resolution_sha256`. Keep the original CI artifacts protected.
+  A missing fix leaves the
+  finding open. This inventory provides no call or runtime evidence.
+
+Repeat with a fresh output directory and `--verify-image` set to a trusted
+local image digest. Provide an offline install and your project's tests
+with their required dependencies in the image. The anonymous mirror checks dependency
+selection only. Add `--apply` to request a write after both original and
+updated project checks pass, inputs are revalidated and the original CI
+policy permits it. Only `yarn.lock` changes. Run a fresh scan after applying.
+
 ## Dart Pub patch updates
 
 Use a dedicated CI job for one direct or transitive patch in a Dart

@@ -988,6 +988,13 @@ with `--pub-releases`, `--pub-archives` and `--pub-dart`. Inspect the
 approved requirement graph and the rescan before testing the change.
 An ordinary Pub scan needs no SDK. The patch job does not support Flutter.
 
+For [Yarn Classic](AUTOFIX.md#yarn-classic-patch-updates), supply
+`--yarn-releases`, `--yarn-archives`, `--yarn-node` and `--yarn-cli`
+in a dedicated offline job. Compare the original and proposed graphs and
+the advisories that remain. Require a passing `--verify-image` check on
+both project snapshots before applying. A competing lock prevents the job
+from selecting a project. Modern Yarn remains inventory-only.
+
 ### Maven and NuGet build exports
 
 The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)

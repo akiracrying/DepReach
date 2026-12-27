@@ -468,6 +468,16 @@ jobs:
           test -x "$DEPREACH_DART_BINARY"
           python -m pytest tests/test_pub_fix_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://registry.npmjs.org/yarn/-/yarn-1.22.22.tgz -o "$RUNNER_TEMP/yarn.tgz"
+          echo "c17d3797fb9a9115bf375e31bfd30058cac6bc9c3b8807a3d8cb2094794b51ca  $RUNNER_TEMP/yarn.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/yarn"
+          tar -xzf "$RUNNER_TEMP/yarn.tgz" -C "$RUNNER_TEMP/yarn" package/lib/cli.js
+          export DEPREACH_YARN_CLI="$RUNNER_TEMP/yarn/package/lib/cli.js"
+          export DEPREACH_YARN_NODE_BINARY="$(realpath "$(command -v node)")"
+          test -x "$DEPREACH_YARN_NODE_BINARY"
+          python -m pytest tests/test_yarn_resolver_native.py tests/test_yarn_fix_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
           export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
           test -x "$DEPREACH_GO_SMOKE_BINARY"
           python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py tests/test_nuget_smoke.py tests/test_maven_smoke.py tests/test_pnpm_image.py -q -rs
@@ -636,6 +646,7 @@ jobs:
           from scripts import composer_contract, composer_fix, composer_packages, composer_resolver
           from scripts import gem_contract, gem_fix, gem_packages, gem_resolver, locked_patch
           from scripts import pub_contract, pub_fix, pub_packages, pub_resolver
+          from scripts import yarn_contract, yarn_fix, yarn_packages, yarn_resolver
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph
           from scripts import julia_review, julia_syntax, shadow_julia
           from scripts import cpp_elf, cpp_ir, cpp_review, shadow_cpp

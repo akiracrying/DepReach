@@ -15,6 +15,7 @@ _PURL = "tests/test_ci_purl_build.py::test_approved_packages_and_catalog"
 _PODS = "tests/test_ci_cocoapods_build.py::test_public_subspec_paths"
 _CARTON = "tests/test_ci_carton_build.py::test_approved_distribution_paths"
 _ROCKS = "tests/test_ci_luarocks_build.py::test_approved_rock_paths"
+_ZIG = "tests/test_ci_zig_build.py::test_approved_zig_paths"
 _APK = "tests/test_ci_apk_build.py::test_approved_alpine_origins"
 _DPKG = "tests/test_ci_dpkg_build.py::test_approved_debian_sources"
 _GLEAM = "tests/test_ci_gleam_build.py::test_approved_hex_paths"
@@ -113,6 +114,12 @@ CASES = {
                      "Cabal keeps the application library path distinct from the build tool unit."),
         "guard": (_CABAL + "[patched]", "recorded", "matched", "unknown", "unsupported",
                   "The Cabal gateway selects a newer unit and leaves the older application unit unconnected."),
+    },
+    "zig": {
+        "positive": (_ZIG + "[diamond]", "recorded", "matched", "transitive", "unsupported",
+                     "Two parent manifests select the same approved commit and verified Zig content hash."),
+        "guard": (_ZIG + "[raw]", "withheld", "withheld", "not_checked", "not_checked",
+                  "A root manifest alone cannot establish the selected Zig dependency graph."),
     },
     "luarocks": {
         "positive": (_ROCKS + "[transitive]", "recorded", "matched", "transitive", "unsupported",

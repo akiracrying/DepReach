@@ -380,6 +380,18 @@ jobs:
           export DEPREACH_LUAROCKS_SRC="$core/luarocks-3.13.0/src"
           python -m pytest tests/test_luarocks_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+      - name: Compare selected archive contents with Zig 0.15.2 on authored local packages
+        if: matrix.python == '3.11'
+        run: |
+          archive="$RUNNER_TEMP/zig-0.15.2.tar.xz"
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz -o "$archive"
+          echo "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  $archive" | sha256sum --strict -c -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          export DEPREACH_ZIG_BINARY="$RUNNER_TEMP/zig-x86_64-linux-0.15.2/zig"
+          test "$("$DEPREACH_ZIG_BINARY" version)" = 0.15.2
+          python -m pytest tests/test_zig_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
@@ -666,6 +678,7 @@ jobs:
           from scripts import cocoapods_lock, cocoapods_build
           from scripts import carton_lock, carton_build
           from scripts import luarocks_lock, luarocks_build
+          from scripts import zig_manifest, zig_archive, zig_build
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

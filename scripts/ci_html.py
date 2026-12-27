@@ -403,6 +403,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                              'selection. Application use remains unknown.</p>')
             else:
                 parts.append('<p>Supply <code>--opam-build</code> to check approved public versions.</p>')
+            if calls := project.get("ocaml_calls"):
+                parts.append(f'<p>OCaml {_text(calls["ocaml_version"])} · {_tag(calls["status"])} · '
+                             f'{len(calls["modules"])} typed units · {_text(calls["visited"])} bindings visited</p>')
         if counts := project.get("cabal_counts"):
             parts.append(f'<p>Haskell · Cabal · {_text(counts["approved"])} Hackage units of '
                          f'{_text(counts["units"])} total · {_text(counts["pre_existing"])} pre-existing · '
@@ -744,6 +747,14 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "OCaml":
+                symbol = f'{_text(node["module"])}.{_text(node["name"])}/{_text(node["arity"])}'
+                owner = _text(node["component_ref"] or "Application")
+                site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
+                parts.append(f'<li><code>{symbol}</code> · Defined at line {_text(node["line"])}{site}'
+                             f'<br><span class="sub">{owner} · Interface digest '
+                             f'<code>{_text(node["interface_digest"])}</code></span></li>')
+                continue
             if language == "Haskell":
                 symbol = f'{_text(node["module"])}.{_text(node["name"])}/{_text(node["arity"])}'
                 parts.append(f'<li><code>{symbol}</code> · {_text(node["unit_id"])} · {_text(node["component"])}'
@@ -972,6 +983,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(julia, "Julia"))
     if haskell := row.get("haskell_call_evidence"):
         body.append(_source_calls(haskell, "Haskell"))
+    if ocaml := row.get("ocaml_call_evidence"):
+        body.append(_source_calls(ocaml, "OCaml"))
     if cpp := row.get("cpp_call_evidence"):
         body.append(_source_calls(cpp, "C and C++"))
     if r_calls := row.get("r_call_evidence"):

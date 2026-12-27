@@ -128,6 +128,7 @@ _RUNTIME_FILES = {
     "scripts/hex_lock.py",
     "scripts/rebar_lock.py", "scripts/rebar_build.py",
     "scripts/beam_file.py", "scripts/erlang_review.py", "scripts/shadow_erlang.py",
+    "scripts/r_review.py", "scripts/r_syntax.py", "scripts/shadow_r.py",
     "scripts/renv_lock.py", "scripts/renv_version.py", "scripts/renv_build.py",
     "scripts/julia_build.py", "scripts/julia_version.py", "scripts/julia_manifest.py", "scripts/snapshot_graph.py",
     "scripts/cabal_build.py", "scripts/cabal_plan.py", "scripts/cabal_version.py",
@@ -168,6 +169,13 @@ _RUNTIME_FILES = {
     "scripts/javascript_values.py", "scripts/npm_inventory.py", "scripts/npm_constraints.py",
     "scripts/npm_paths.py", "scripts/npm_sources.py", "scripts/source_store.py",
     "scripts/node_reviewed.py", "scripts/npm_cli.cjs",
+}
+
+
+_CAPTURE_TOOLS = {
+    "tools/dart_capture/pubspec.yaml", "tools/dart_capture/pubspec.lock",
+    "tools/dart_capture/bin/capture.dart", "tools/dart_capture/lib/inputs.dart",
+    "tools/r_capture/capture.py",
 }
 
 
@@ -216,10 +224,12 @@ def _wheel(data, version):
     for row in csv.reader(io.StringIO(files[record].decode("utf-8")), strict=True):
         _require(len(row) == 3 and expected.pop(row[0], None) == tuple(row[1:]), "Wheel RECORD mismatch")
     _require(not expected, "Wheel RECORD is incomplete")
+    _require(not any("tools" in path.casefold().split("/") for path in files),
+             "Wheel contains a source-only capture tool")
     return _source_hashes(files)
 
 
-def _sdist(data, version, notes_path, notes):
+def _sdist(data, version, notes_path, notes, *, commit=None):
     # Bound decompression before tar parsing, including extension and PAX headers.
     with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
         contents = source.read(_MAX_EXPANDED + 1)
@@ -241,6 +251,13 @@ def _sdist(data, version, notes_path, notes):
     if "depreach.egg-info/PKG-INFO" in files:
         _metadata(files["depreach.egg-info/PKG-INFO"], version)
     _require(files[notes_path].replace(b"\r\n", b"\n") == notes, "Source distribution release notes differ")
+    tools = {name for name in files if name.casefold().startswith("tools/")}
+    _require(tools == _CAPTURE_TOOLS and all(files[name] for name in tools),
+             "Source distribution has an unexpected capture tool selection")
+    if commit is not None:
+        for path in sorted(tools):
+            _require(files[path] == _git("show", f"{commit}:{path}"),
+                     "Source distribution capture tool differs from the release commit")
     return _source_hashes(files)
 
 
@@ -255,7 +272,7 @@ def _artifacts(dist, version, notes_path, notes, sha):
         if filename == wheel:
             sources = _wheel(data, version)
         else:
-            _require(sources == _sdist(data, version, notes_path, notes),
+            _require(sources == _sdist(data, version, notes_path, notes, commit=sha),
                      "Runtime files differ between the wheel and source distribution")
         output.append({"name": filename, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     # Local bundles can be unstamped. Publication requires both checked archives
@@ -275,7 +292,7 @@ def check_release(tag, sha, main_sha, dist=None):
         _require(commit == sha.encode("ascii"), "The release tag and HEAD must resolve to the release commit")
     notes_path = f"docs/releases/{tag}.md"
     notes = _regular(Path(notes_path), 1024 * 1024).replace(b"\r\n", b"\n")
-    _require(notes.decode("utf-8-sig").strip() and _git("show", f"HEAD:{notes_path}") == notes,
+    _require(notes.decode("utf-8-sig").strip() and _git("show", f"{sha}:{notes_path}") == notes,
              "Release notes must be nonempty and committed at HEAD")
     artifacts = _artifacts(Path(dist), tag[1:], notes_path, notes, sha) if dist is not None else []
     return {"tag": tag, "sha": sha, "release_notes": notes_path,

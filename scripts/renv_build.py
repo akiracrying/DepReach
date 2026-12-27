@@ -49,6 +49,8 @@ class Selection:
                          parse_constant=polyglot._invalid_constant)
         inv = polyglot._Inventory("renv", include_dev=True)
         self.bom, self.inventory, self.build = project(inv, doc, raw, approval=self.inputs.document(approval))
+        self.r_version = doc["R"].get("Version")
+        self.packages = doc["Packages"]
         self.inputs.confirm()
 
     def scan(self):

@@ -95,6 +95,7 @@ depreach rank reports/checked --dry-run --limit 12 \
 | [Dart](DART_CALLS.md) | `dart` | Hosted Pub versions, main and development paths, source digests, UTF-16 offsets and call edges |
 | [Swift](SWIFT_CALLS.md) | `swift` | SwiftPM checkout revisions, module ownership, SIL digests, symbols and direct calls |
 | [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) | `erlang` | Approved Rebar3 selection, BEAM digests, module ownership, function arities and call sites |
+| [R](RENV_LOCK.md#review-r-namespace-calls) | `r` | Approved renv roots, CRAN versions, selected namespace exports, source digests and declaration and call lines |
 
 Use `project_index`, `finding_index` and `witness_index` to find the original
 steps under `<adapter>_call_evidence.witnesses` in the project findings.

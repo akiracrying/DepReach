@@ -33,13 +33,14 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
+        "renv",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
         assert set(row["review_flags"]) <= flags
         assert bool(row["review_flags"]) == bool(row["calls"])
         if row["calls"]:
-            adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang"}.get(key, key)
+            adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang", "renv": "r"}.get(key, key)
             assert f"--{adapter}-reviewed-targets" in row["review_flags"]
         else:
             assert row["extra"] is None
@@ -74,13 +75,16 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     }
     assert "--rebar-build" in _INPUTS["rebar.lock"]["runtime"]
     assert "--renv-build" in _INPUTS["renv.lock"]["runtime"]
+    assert set(_INPUTS["renv.lock"]["review_flags"]) == {
+        "--renv-build", "--r-sources", "--r-calls", "--r-reviewed-targets",
+    }
     assert "--julia-build" in _INPUTS["Manifest.toml"]["runtime"]
     assert "--cabal-build" in _INPUTS["cabal-plan.json"]["runtime"]
     assert "--opam-build" in _INPUTS["opam-switch.export"]["runtime"]
     assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
     assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
     for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock", "mix.lock",
-                 "vcpkg.json", "renv.lock", "Manifest.toml", "cabal-plan.json", "opam-switch.export",
+                 "vcpkg.json", "Manifest.toml", "cabal-plan.json", "opam-switch.export",
                  "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
     for name in ("uv.lock", "pnpm-lock.yaml"):

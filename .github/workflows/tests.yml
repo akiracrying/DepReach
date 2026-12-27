@@ -171,7 +171,7 @@ jobs:
           export DEPREACH_RSCRIPT_BINARY=/usr/bin/Rscript
           test -x "$DEPREACH_RSCRIPT_BINARY"
           "$DEPREACH_RSCRIPT_BINARY" --version
-          python -m pytest tests/test_renv_native.py -q -rs
+          python -m pytest tests/test_renv_native.py tests/test_r_capture.py tests/test_r_syntax.py tests/test_r_calls_native.py -q -rs
       - name: Compare Hex locks with native Erlang and Elixir serialization and version ordering
         if: matrix.python == '3.11'
         run: |
@@ -390,8 +390,9 @@ jobs:
                       if p.is_file() and (p.suffix in {".py", ".cjs", ".json", ".go", ".cs", ".gradle"}
                                           or p.name.endswith(".csproj.in"))}
           required.add("depreach.py")
-          dart_tool = {"tools/dart_capture/" + name for name in
-                       ("pubspec.yaml", "pubspec.lock", "bin/capture.dart", "lib/inputs.dart")}
+          capture_tools = {"tools/dart_capture/" + name for name in
+                           ("pubspec.yaml", "pubspec.lock", "bin/capture.dart", "lib/inputs.dart")}
+          capture_tools.add("tools/r_capture/capture.py")
           for path in sys.argv[1:]:
               with zipfile.ZipFile(path) if path.endswith(".whl") else tarfile.open(path) as archive:
                   names = archive.namelist() if path.endswith(".whl") else archive.getnames()
@@ -399,9 +400,9 @@ jobs:
                   if missing := required - present:
                       raise SystemExit(f"Missing package files in {path} {sorted(missing)}")
                   if path.endswith(".whl"):
-                      assert not dart_tool.intersection(present)
+                      assert not capture_tools.intersection(present)
                   else:
-                      for name in dart_tool:
+                      for name in capture_tools:
                           member, = [item for item in names if item.partition("/")[2] == name]
                           assert archive.extractfile(member).read() == Path(name).read_bytes()
                   for name in names:
@@ -424,6 +425,7 @@ jobs:
           from scripts import rebar_build, rebar_lock
           from scripts import beam_file, erlang_review, shadow_erlang
           from scripts import renv_build, renv_lock, renv_version
+          from scripts import r_review, r_syntax, shadow_r
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph
           from scripts import cabal_build, cabal_plan, cabal_version
           from scripts import opam_build, opam_switch, opam_version

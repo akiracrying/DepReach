@@ -79,7 +79,7 @@ def _declaration(value, classic):
         return None
 
 
-def _requirements(row, reasons):
+def _requirements(row, reasons, *, runtime=None):
     """Check all constraints on each edge. Malformed declarations cannot hide a stricter one."""
     classic, modern, optional = set(), defaultdict(list), set()
     invalid = False
@@ -97,6 +97,11 @@ def _requirements(row, reasons):
                 continue
             name, constraint = parsed
             if name == "R":
+                # The inventory alone makes no claim about a selected R
+                # interpreter. A reviewed call graph must honor its version.
+                if runtime is not None and field not in _OPTIONAL and constraint:
+                    compare, required = constraint
+                    invalid |= not compare(runtime, required)
                 continue
             if field in _OPTIONAL:
                 optional.add(name)
@@ -110,6 +115,12 @@ def _requirements(row, reasons):
     if optional:
         reasons.add("renv_optional_dependencies")
     return classic | modern.keys(), modern, invalid, len(optional)
+
+
+def supports_runtime(row, version):
+    """Reject malformed or inconsistent required constraints on a selected source."""
+    _, _, invalid, _ = _requirements(row, set(), runtime=key(version))
+    return not invalid
 
 
 def read_renv(inv, doc):

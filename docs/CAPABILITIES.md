@@ -40,10 +40,11 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Direct local and imported module calls to reviewed exported methods by arity | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Direct IO calls from Main.main to reviewed Haskell functions in approved Cabal units | Unavailable |
 | deno | [Deno · npm](DENO_LOCK.md) · `deno.lock` | Version 5 locks with approved npm roots, required edges, aliases and peer identities | Unavailable | Unavailable |
+| zig | [Zig](ZIG.md) · `build.zig.zon` | Approved GitHub commits, content hashes, dependency aliases and selected lazy edges | Unavailable | Unavailable |
 | luarocks | [Lua · LuaRocks](LUAROCKS.md) · `luarocks.lock` | Exact public revisions with approved roots and requirements in runtime, build and test scopes | Unavailable | Unavailable |
 | carton | [Perl · Carton](CARTON.md) · `cpanfile.snapshot` | Approved CPAN authors and distributions linked by module requirements | Unavailable | Unavailable |
 | cocoapods | [Objective-C and Swift · CocoaPods](COCOAPODS.md) · `Podfile.lock` | Approved public specs, subspecs, root constraints and dependency paths | Unavailable | Unavailable |
-| purl | [CocoaPods, CPAN and LuaRocks](PURL_ADVISORIES.md) · `purl-inventory.json` | Approved CycloneDX components and links with exact registry and release matches | Unavailable | Unavailable |
+| purl | [CocoaPods, CPAN, GitHub commits and LuaRocks](PURL_ADVISORIES.md) · `purl-inventory.json` | Approved CycloneDX components and links with exact registry and release matches | Unavailable | Unavailable |
 | apk | [Alpine Linux · apk](APK.md) · `apk-installed` | Approved installed subpackages, concrete dependencies and Alpine source advisories by release | Unavailable | Unavailable |
 | dpkg | [Debian · dpkg](DPKG.md) · `dpkg-status` | Approved installed binaries, multiarch dependency paths and release-specific Debian source advisories | Unavailable | Unavailable |
 | opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Direct typed OCaml applications from the Main initializer through approved switch packages | Unavailable |
@@ -282,6 +283,12 @@ Review options · `--cabal-build` `--haskell-calls` `--haskell-reviewed-targets`
 Use --deno-build for approved npm instances. No Deno installation required.
 
 Counts only without approval. JSR, remote modules and optional links are outside this graph.
+
+### zig
+
+Use --zig-build and --zig-archives with --offline --purl-advisories. No Zig installation required.
+
+Counts only without approval. Local paths, unselected lazy dependencies and unapproved origins leave gaps.
 
 ### luarocks
 

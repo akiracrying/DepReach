@@ -14,6 +14,32 @@ from tests.test_fleet import offline
 pytestmark = pytest.mark.usefixtures("offline")
 
 
+@pytest.mark.parametrize("observed", ["a", "b", "c"])
+def test_github_commit_selection_is_independent_of_zig(tmp_path, observed):
+    argv = prepare(tmp_path)
+    inventory = Path(argv[0]) / "purl-inventory.json"
+    bom = read(inventory)
+    prefix = "pkg:github/acme/demo@"
+    bom["components"] = packages = [component("kit", prefix + "a" * 40), component("codec", prefix + "b" * 40)]
+    write(inventory, bom)
+    write(Path(argv[5]), approval(inventory, packages))
+    catalog = read(Path(argv[3]))
+    target = prefix + observed * 40
+    catalog["records"] = [record(target)]
+    write(Path(argv[3]), catalog)
+    assert ci.main(argv) == (3 if observed == "c" else 1)
+    saved = tmp_path / "out"
+    rows = read(saved / "findings.json")
+    assert [row["purl"] for row in rows] == ([] if observed == "c" else [target])
+    for row in rows:
+        path, = row["dependency_paths"]
+        assert path["purl_selection"]["root"] is (observed == "a")
+        assert "zig_selection" not in path and row["reachability"]["status"] == "unsupported"
+    replay = watch._load(saved)[0]["findings"]
+    assert [r["purl"] for r in replay] == [r["purl"] for r in rows]
+    assert [r["fingerprint"] for r in replay] == [r["fingerprint"] for r in rows]
+
+
 @pytest.mark.parametrize("case", ["transitive", "direct", "unknown", "missing", "excluded", "raw"])
 def test_approved_packages_and_catalog(tmp_path, case, monkeypatch):
     raw = case == "raw"

@@ -46,14 +46,17 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 86 passing inventory controls |
+| Axis | Assertions in the 88 passing inventory controls |
 | --- | --- |
-| Version | 55 recorded in locks or exports, 8 declared, 19 withheld, 4 rejected inputs |
-| Advisory | 63 matched, 20 withheld, 3 unchecked |
-| Dependency path | 37 transitive, 4 direct, 22 unknown, 23 unchecked |
-| Call status in inventory | 62 unsupported, 24 unchecked |
+| Version | 56 recorded in locks or exports, 8 declared, 20 withheld, 4 rejected inputs |
+| Advisory | 64 matched, 21 withheld, 3 unchecked |
+| Dependency path | 38 transitive, 4 direct, 22 unknown, 24 unchecked |
+| Call status in inventory | 63 unsupported, 25 unchecked |
 
-These are authored examples across 43 inputs. The [Alpine checks](APK.md)
+These are authored examples across 44 inputs. The [Zig checks](ZIG.md)
+compare a shared transitive commit with an unapproved manifest. A separate
+suite runs 18 checks with Zig 0.15.2 on authored local archives.
+The [Alpine checks](APK.md)
 bind a transitive subpackage to its origin, withhold unapproved packages
 and compare versions with apk-tools 3 in a separate Ubuntu job step.
 The [Debian checks](DPKG.md)

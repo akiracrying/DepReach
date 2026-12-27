@@ -141,6 +141,8 @@ def detect_project_type(src_dir):
         project_types.append("carton")
     if find_files(src_dir, "luarocks.lock", quick=True):
         project_types.append("luarocks")
+    if find_files(src_dir, "build.zig.zon", quick=True, exact=True):
+        project_types.append("zig")
     if find_files(src_dir, "cabal-plan.json", quick=True):
         project_types.append("haskell")
     if find_files(src_dir, "manifest.toml", quick=True, exact=True):

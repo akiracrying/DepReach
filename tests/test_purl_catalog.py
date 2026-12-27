@@ -10,6 +10,7 @@ from scripts.purl_catalog import Index, REGISTRIES, coordinate, facts, name, val
 POD = "pkg:cocoapods/ExampleKit@1.2.3"
 PERL = "pkg:cpan/Example-Codec@1.02?author=DEMO"
 ROCK = "pkg:luarocks/example@1.0-1"
+COMMIT = "pkg:github/example/codec@" + "ab" * 20
 DIGEST = "a" * 64
 REF = "https://example.invalid/advisory"
 
@@ -30,6 +31,7 @@ def catalog(*records):
     (PERL, "https://www.cpan.org/", "Example-Codec", "1.02"),
     (PERL.replace("1.02", "v1.02.003_01"), "https://www.cpan.org/", "Example-Codec", "v1.02.003_01"),
     (ROCK, "https://luarocks.org", "example", "1.0-1"),
+    (COMMIT, "https://github.com", "example/codec", "ab" * 20),
     ("pkg:luarocks/owner/example@1.0rc1-2", "https://luarocks.org", "owner/example", "1.0rc1-2"),
 ])
 def test_exact_release(purl, registry, package, version):
@@ -49,6 +51,17 @@ def test_exact_release(purl, registry, package, version):
                  reachability={}, fingerprint="hash", risk={})
     assert validate_finding(saved) is None
     assert facts(saved) == rows[0]
+
+
+def test_source_commit_never_inherits_a_tag_or_an_actions_release():
+    from scripts.osv import supported_coordinate
+
+    exact = Index(catalog(record(COMMIT)), DIGEST)
+    for other in (COMMIT[:-1] + "0", COMMIT.replace("/codec", "/other"), COMMIT.replace("/example", "/other")):
+        assert exact.lookup(other) == ([], ["purl_no_record"])
+    assert not supported_coordinate(coordinate(COMMIT), COMMIT)
+    with pytest.raises(ValueError):
+        Index(catalog(record(COMMIT, registry="https://github.example.com")), DIGEST)
 
 
 def test_positive_only_records_never_inherit_to_a_related_coordinate():
@@ -90,6 +103,10 @@ def test_sorted_observations_and_stable_evidence_for_reference_sets():
     ROCK.replace("/example", "/User/example"), ROCK.replace("/example", "/team/sub/example"),
     ROCK.replace("1.0-1", "scm-1"), ROCK.replace("1.0-1", "1.X-1"), ROCK.split("-")[0],
     ROCK.replace("-1", "-0"), ROCK.replace("-1", "-1.0"), ROCK + "#Core", ROCK + "?repository_url=private.invalid",
+    COMMIT[:-1], COMMIT + "1", COMMIT.replace("example", "Example"), COMMIT.replace("codec", "Codec"),
+    COMMIT.replace("codec", "codec.git"), COMMIT.replace("/example", ""), COMMIT.replace("/codec", "/else/codec"),
+    COMMIT + "?subpath=src", COMMIT + "#demo", COMMIT.replace("/codec", "/.."), COMMIT.replace("/example", "/-a"),
+    *["pkg:github/example/codec@" + ref for ref in ("0" * 40, "a" * 64, "F" * 40, "g" * 40, "1.0.0", "main")],
 ])
 def test_reject_ambiguous_or_noncanonical_coordinates_at_each_boundary(purl):
     with pytest.raises(ValueError):

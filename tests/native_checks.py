@@ -27,6 +27,7 @@ SUITES = {
     "il_entry_native": 6, "vb_calls_native": 9,
     "go_calls_native": 14, "go_native": 1, "gradle_native": 5, "hex_native": 3, "julia_native": 3,
     "julia_calls_native": 25,
+    "haskell_calls_native": 23,
     "jvm_calls_native": 17, "jvm_clojure_native": 7, "jvm_gradle_native": 8, "jvm_languages_native": 14,
     "maven_restore": 2, "mix_native": 9, "native_exports": 2, "native_version_order": 2, "nuget_restore": 2,
     "opam_native": 2, "php_calls_native": 13, "pub_native": 10, "python_coverage_smoke": 2,

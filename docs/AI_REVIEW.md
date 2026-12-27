@@ -106,6 +106,7 @@ depreach rank reports/checked --dry-run --limit 12 \
 | [Elixir](HEX_LOCK.md#review-compiled-elixir-calls) | `elixir` | Approved Mix production graph, BEAM ownership, function arities and call offsets |
 | [R](RENV_LOCK.md#review-r-namespace-calls) | `r` | Approved renv roots, CRAN or Bioconductor identities, selected namespace exports, source digests and declaration and call lines |
 | [Julia](JULIA_BUILD.md#review-julia-module-calls) | `julia` | Approved General UUIDs, selected project edges, module digests, method arities and call sites |
+| [Haskell](CABAL_BUILD.md#review-haskell-io-calls) | `haskell` | Executable component, exact Cabal library units, GHC source fingerprints, method arities and ordered Core bindings |
 | [C and C++](CPP_CALLS.md) | `cpp` | Conan host or vcpkg target selection, object and IR hashes, exact linker symbols, function ranges and call sites |
 
 Use `project_index`, `finding_index` and `witness_index` to find the original

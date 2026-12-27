@@ -22,13 +22,16 @@ class Selection:
         self.build = dict(build, build_sha256=receipt_digest, feature_scope="metadata_union",
                           evaluated_predicates=False)
 
+    def confirm(self):
+        self.inputs.confirm()
+
     def bind(self, bom, inventory):
         require(inventory["provider"] == "cargo" and inventory["input_sha256"] == self.digest)
         self.build.update(cargo_graph.select(self.metadata, self.lock, bom))
-        self.inputs.confirm()
+        self.confirm()
 
     def attach(self, rows):
-        self.inputs.confirm()
+        self.confirm()
         by_ref = {pkg["ref"]: pkg for pkg in self.build["packages"]}
         for row in rows:
             packages = [by_ref[ref] for ref in row["component_refs"] if ref in by_ref]

@@ -22,6 +22,9 @@ class MethodReview:
             for symbol in symbols:
                 self._check_public(symbol, purl)
         self.previous, self.gaps = build_calls.walk(self.entry, self._outgoing)
+        self.confirm()
+
+    def confirm(self):
         self.inputs.confirm()
 
     def _check_public(self, symbol, purl):
@@ -65,7 +68,7 @@ class MethodReview:
             data = self._assess(row, refs)
             row[self.field] = data
             counts[data["status"]] += 1
-        self.inputs.confirm()
+        self.confirm()
         incomplete = self.gaps or any(row[self.field]["reasons"] for row in rows)
         return {"status": "incomplete" if incomplete else "analyzed", "scope": self.scope,
                 "entry": self._step(self.entry, None), "review_sha256": self.review["review_sha256"],

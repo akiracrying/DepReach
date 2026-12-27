@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from scripts.ci_data import _unique
-from scripts.discovery import check_path, declaration_bytes
+from scripts.discovery import check_path, declaration_bytes, declaration_digest
 from scripts.reachability_result import reachability_value
 
 
@@ -31,6 +31,7 @@ class Inputs:
     def __init__(self, root, output):
         self.excluded = (root.resolve(), output.resolve())
         self.states = {}
+        self.digests = {}
 
     @staticmethod
     def _identity(path):
@@ -48,7 +49,8 @@ class Inputs:
         raw = declaration_bytes(path, limit)
         require(before == self._identity(path))
         self.states[path] = before
-        return raw, hashlib.sha256(raw).hexdigest()
+        self.digests[path] = hashlib.sha256(raw).hexdigest()
+        return raw, self.digests[path]
 
     def document(self, path, limit=16 * 1024 * 1024, *, inventory=False, allow_floats=False):
         raw, digest = self.capture(path, limit, inventory=inventory)
@@ -62,6 +64,12 @@ class Inputs:
         return data, digest
 
     def confirm(self):
+        # A same-size edit with restored mtime can retain Windows creation time.
+        for path, state in self.states.items():
+            # The bounded reader checks parents and the opened file's device and inode.
+            digest = declaration_digest(path, state[2], expected_file=state[:2])
+            require(digest == self.digests[path])
+        # Revisit early files after the last read in the group.
         for path, state in self.states.items():
             require(self._identity(path) == state)
 

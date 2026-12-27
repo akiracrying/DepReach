@@ -299,6 +299,24 @@ jobs:
           export DEPREACH_CARTON_LIB="$core/lib"
           python -m pytest tests/test_carton_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+      - name: Compare literal lock entries and version constraints with LuaRocks
+        if: matrix.python == '3.11'
+        run: |
+          core="$RUNNER_TEMP/lua-check"
+          mkdir "$core"
+          curl --proto '=https' --fail --location --retry 3 --max-time 120 \
+            https://www.lua.org/ftp/lua-5.4.9.tar.gz -o "$core/lua.tar.gz"
+          curl --proto '=https' --fail --location --retry 3 --max-time 120 \
+            https://luarocks.org/releases/luarocks-3.13.0.tar.gz -o "$core/rocks.tar.gz"
+          echo "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6  $core/lua.tar.gz" | sha256sum --strict -c -
+          echo "245bf6ec560c042cb8948e3d661189292587c5949104677f1eecddc54dbe7e37  $core/rocks.tar.gz" | sha256sum --strict -c -
+          tar -xzf "$core/lua.tar.gz" -C "$core" lua-5.4.9/src
+          tar -xzf "$core/rocks.tar.gz" -C "$core" luarocks-3.13.0/src
+          make -C "$core/lua-5.4.9/src" -j2 lua
+          export DEPREACH_LUA_BINARY="$core/lua-5.4.9/src/lua"
+          export DEPREACH_LUAROCKS_SRC="$core/luarocks-3.13.0/src"
+          python -m pytest tests/test_luarocks_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
@@ -559,6 +577,7 @@ jobs:
           from scripts import purl_catalog, purl_build
           from scripts import cocoapods_lock, cocoapods_build
           from scripts import carton_lock, carton_build
+          from scripts import luarocks_lock, luarocks_build
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

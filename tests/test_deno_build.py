@@ -195,3 +195,65 @@ def test_two_peer_copies_need_distinct_bindings_and_one_release_digest(tmp_path,
         prop = parent["properties"][-1]
         prop["value"] = prop["value"].replace("other", "codec")
     _reject(saved, bom)
+
+
+@pytest.mark.parametrize("aliases", [True, False])
+@pytest.mark.parametrize("ordinary", [True, False])
+def test_root_and_parent_bindings_require_exact_import_spelling(tmp_path, aliases, ordinary):
+    lock = tmp_path / "inventory/deno.lock"
+    packages = {CODEC: package(CODEC), GATEWAY: package(GATEWAY), "codec@1.2.4": package("codec@1.2.4")}
+    deps = ["first@npm:" + CODEC, "second@npm:" + CODEC] if aliases else []
+    if ordinary:
+        deps.append("codec@1.2.4")
+    packages[GATEWAY]["dependencies"] = deps
+    raw = {"version": "5", "specifiers": {ROOT: "2.0.0", "npm:gateway@2.0.0": "2.0.0"}, "npm": packages}
+    write(lock, raw)
+    meta = write(tmp_path / "build.json", approval(lock, packages, [ROOT]))
+    selection = deno_build.Selection(lock, meta, tmp_path / "out")
+    refs = {item["purl"]: item["bom-ref"] for item in selection.bom["components"]}
+    parent = refs["pkg:npm/" + GATEWAY]
+    child = refs["pkg:npm/" + CODEC]
+    assert selection.bindings[None] == {ROOT: parent}
+    required = {"first": child, "second": child} if aliases else {}
+    if ordinary:
+        required["codec"] = refs["pkg:npm/codec@1.2.4"]
+    assert selection.bindings[parent] == required
+    assert selection.bindings[child] == {}
+    assert selection.inventory["deno_counts"]["edges"] == int(aliases) + int(ordinary)
+    assert selection.inventory["deno_counts"]["aliases"] == 2 * int(aliases)
+    assert ROOT not in json.dumps(selection.bom)
+
+
+def test_required_imports_cannot_gain_optional_or_excluded_packages(tmp_path):
+    lock = tmp_path / "inventory/deno.lock"
+    packages = {CODEC: package(CODEC), GATEWAY: package(GATEWAY, "extra")}
+    packages[GATEWAY]["optionalDependencies"] = ["codec"]
+    write(lock, {"version": "5", "specifiers": {ROOT: "2.0.0"},
+                 "npm": {**packages, "extra@1.0.0": package("extra@1.0.0")}})
+    meta = write(tmp_path / "build.json", approval(lock, packages, [ROOT]))
+    selection = deno_build.Selection(lock, meta, tmp_path / "out")
+    assert selection.bindings[selection.bindings[None][ROOT]] == {}
+    assert selection.inventory["deno_counts"]["optional"] == 1
+    assert selection.inventory["deno_counts"]["missing"] == 1
+
+
+@pytest.mark.parametrize("pin,request_key", [
+    ("2", "^2"), ("2", "^2.0"), ("2", "^2.0.0"), ("2", "2.x"),
+    ("2", "2.X"), ("2", "2.*"), ("2.0", "2.0.x"),
+])
+@pytest.mark.parametrize("separate", [True, False])
+def test_shortened_requests_respect_separately_locked_keys(tmp_path, pin, request_key, separate):
+    lock = tmp_path / "inventory/deno.lock"
+    packages = {GATEWAY: package(GATEWAY)}
+    direct = "npm:gateway@" + pin
+    requested = "npm:gateway@" + request_key
+    specifiers = {direct: "2.0.0"}
+    if separate:
+        specifiers[requested] = "2.0.0"
+    write(lock, {"version": "5", "specifiers": specifiers, "npm": packages})
+    meta = write(tmp_path / "build.json", approval(lock, packages, [direct]))
+    entry = deno_build.Selection(lock, meta, tmp_path / "out").bindings[None]
+    assert (requested in entry) is not separate
+    if not separate:
+        assert entry[requested] == entry[direct]
+    assert not entry.keys() & {"npm:gateway@^2.1", "npm:gateway@^0", "npm:gateway", "gateway", "npm:gateway@*"}

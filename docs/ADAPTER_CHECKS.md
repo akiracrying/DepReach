@@ -188,13 +188,14 @@ negative input, an uncertain case and an excluded case.
 | Erlang with Rebar3 | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Elixir with Mix | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Gleam with Hex | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| Deno with npm | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Julia with General | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Haskell with Cabal | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | OCaml with opam | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with Conan | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with vcpkg | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **80** | **38** | **22** | **20** | **0** | **0** | **0** |
+| **Total** | **84** | **40** | **23** | **21** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -221,6 +222,11 @@ The SwiftPM controls use authored raw SIL and separate checkout approvals.
 The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) and
 [Elixir controls](HEX_LOCK.md#review-compiled-elixir-calls) use
 authored BEAM bytes and a reviewed graph of application aliases.
+The [Deno controls](DENO_LOCK.md#review-deno-esm-calls) compare a direct
+ESM path through a transitive alias with an unused target, a dynamic
+import and an unmatched advisory. Separate native checks use Deno 2.9.10
+with authored registry metadata and a preloaded cache to check resolver
+identities. The static review supplies the call path.
 The [Gleam controls](GLEAM.md#review-compiled-gleam-calls) compare a
 valid path through a main root with a shortcut to its transitive child.
 The separate [native suite](../tests/test_gleam_calls_native.py) compiles

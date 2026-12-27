@@ -30,6 +30,7 @@ _CASES = (
     ("erlang", "erlang", "short", "short", "abstain"),
     ("elixir", "elixir", "long", "short", "duplicate"),
     ("gleam", "gleam", "long", "short", "abstain"),
+    ("deno", "deno", "short", "short", "abstain"),
     ("r-cran", "r", "short", "long", "timeout"),
     ("r-bioconductor", "r", "long", "long", "partial"),
     ("julia", "julia", "short", "short", "missing"),
@@ -42,7 +43,7 @@ _CASES = (
 # labels stay local even when two profiles share a provider adapter.
 _ADAPTERS = {
     **{name: name for name in ("dart", "swift", "typescript", "python", "go", "dotnet", "rust", "php", "ruby",
-                               "erlang", "elixir", "gleam", "julia", "haskell", "ocaml")},
+                               "erlang", "elixir", "gleam", "deno", "julia", "haskell", "ocaml")},
     "npm": "javascript", "maven": "jvm", "gradle": "jvm",
     "r-cran": "r", "r-bioconductor": "r", "cpp-conan": "cpp", "cpp-vcpkg": "cpp",
 }
@@ -59,8 +60,8 @@ _FALLBACKS = {
     "empty": ("no_candidates", "skipped"),
     "single": ("single_candidate", "skipped"),
 }
-_EXPECTED = {"denominator": 44, "paired": 22, "baseline_correct": 11, "baseline_incorrect": 11,
-             "suggested_correct": 11, "suggested_incorrect": 11, "abstentions": 6,
+_EXPECTED = {"denominator": 46, "paired": 23, "baseline_correct": 12, "baseline_incorrect": 11,
+             "suggested_correct": 12, "suggested_incorrect": 11, "abstentions": 7,
              "invalid": 6, "technical_errors": 6, "skipped": 4, "failed": 0}
 
 

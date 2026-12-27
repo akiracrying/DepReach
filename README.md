@@ -204,7 +204,7 @@ and counts when live review is enabled.
 The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
 This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
-for Go, JVM, .NET, Rust, PHP, Ruby, Dart and Swift. The default preview is
+for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift and Erlang. The default preview is
 offline and keeps the original CI result intact. The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.
@@ -221,7 +221,7 @@ recommendation from an abstention or a rejected response.
 - **Julia** — Follow [approved General packages](docs/JULIA_BUILD.md) from project roots to UUID-qualified dependencies, including releases that differ only by build number.
 - **Haskell** — Inspect [Cabal install plans](docs/CABAL_BUILD.md) by unit ID. Distinguish approved Hackage packages used by the application, setup scripts, build tools and tests.
 - **OCaml** — Check [opam switch selections](docs/OPAM_BUILD.md) against public metadata. Separate switch roots, compiler packages and pinned overrides.
-- **Elixir and Erlang** — Scan [public Hex packages in Mix locks](docs/HEX_LOCK.md) or [approve public Rebar3 pins and paths](docs/REBAR_LOCK.md). Application aliases stay private.
+- **Elixir and Erlang** — Scan [public Hex packages in Mix locks](docs/HEX_LOCK.md) or [approve public Rebar3 pins and paths](docs/REBAR_LOCK.md). With selected Erlang/OTP 27 modules, [trace compiled calls](docs/REBAR_LOCK.md#review-compiled-erlang-calls) to a reviewed function in a transitive package.
 - **Mobile projects** — Discover Dart, Flutter and Swift locks automatically. Trace [main and development paths](docs/PUB_BUILD.md) through a trusted Dart export or [SwiftPM package paths](docs/SWIFT_BUILD.md) with observed checkout revisions. For Dart, [check resolved calls](docs/DART_CALLS.md) from an application entry to an exact hosted function. For Swift, [follow compiled calls](docs/SWIFT_CALLS.md) to a reviewed overload. The [CI guide](docs/CI.md) covers supported sources and disclosure of repository names when OSV is selected.
 - **Vulnerability lookup** — Local VDB, offline OSV snapshots and opt-in OSV queries
 - **Reachability** — Qualified Python symbols, scoped imports and re-exports, simple instances and inheritance, exact old-side patch context, and call-chain evidence

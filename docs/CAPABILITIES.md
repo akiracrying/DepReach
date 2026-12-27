@@ -33,7 +33,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Unavailable | Unavailable |
 | vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Unavailable | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Exact public Hex packages and required edges matched by application and package identity | Unavailable | Unavailable |
-| rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Unavailable | Unavailable |
+| rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Direct local and remote calls from an exported Erlang function to a reviewed module, function and arity | Unavailable |
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Unavailable | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Unavailable | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Unavailable | Unavailable |
@@ -218,9 +218,11 @@ No root paths without a selected build. Optional and private dependencies leave 
 
 ### rebar
 
-Optional --rebar-build approval for public Hex matching. No Erlang installation required.
+Optional --rebar-build approval for public Hex matching. Calls require selected OTP 27 BEAM modules.
 
-A lock omits registry identity. Without approval only aggregate counts are available.
+A lock omits registry identity. Dynamic calls and missing modules can leave the target unresolved.
+
+Review options · `--rebar-build` `--erlang-beams` `--erlang-reviewed-targets`
 
 ### renv
 

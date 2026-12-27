@@ -72,7 +72,9 @@ silently treated as the public package.
 
 [Compiled Clojure](JVM_CALLS.md#compiled-clojure) uses exact bytecode
 links and keeps dynamic function selection and namespace loading visible.
-Extend call review to Erlang and selected R functions
+[Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) follows direct calls
+to approved Hex applications in selected OTP 27 modules.
+Extend call review to selected R functions
 only where build evidence can identify both the installation and the
 target. Track direct calls and uncertain dispatch separately. Compare the
 expanded inventory profiles with fixed offline controls and carry one
@@ -81,7 +83,7 @@ a fresh scan. A failed check or an unresolved copy keeps the risk open.
 
 ### Optional AI in shadow mode
 
-The development CLI supports an offline preview and one opt-in comparison for reviewed Python and npm evidence and [eight build adapters](AI_REVIEW.md#rank-build-witnesses). The [offline priority checks](AI_REVIEW.md#compare-priorities-offline) separate incorrect suggestions, invalid responses and abstentions. Measure reviewer time, provider cost and acceptance on a held-out pilot before changing prioritization defaults.
+The development CLI supports an offline preview and one opt-in comparison for reviewed Python and npm evidence and [reviewed build adapters](AI_REVIEW.md#rank-build-witnesses). The [offline priority checks](AI_REVIEW.md#compare-priorities-offline) separate incorrect suggestions, invalid responses and abstentions. Measure reviewer time, provider cost and acceptance on a held-out pilot before changing prioritization defaults.
 
 1. Enumerate bounded candidate IDs locally from approved metadata, existing entry points and versioned symbols. Treat every input as untrusted.
 2. Default to no model. Preview the exact outgoing fields. Use opaque IDs and structured features for ranking. Semantic source review needs a separately approved local model or an explicit source-sharing policy.

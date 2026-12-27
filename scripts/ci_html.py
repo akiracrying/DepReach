@@ -1167,6 +1167,10 @@ def _watch_overview(parts, summary, watch):
                          ("Changes", len(events)), ("Unconfirmed findings", len(pending))):
         parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
     parts.append('</div>')
+    if previous := watch.get("previous_advisories"):
+        parts.append('<p id="watch-replay">Previous OSV snapshot replayed · '
+                     f'Versions checked {_text(previous["versions_checked"])} · '
+                     f'Findings reproduced {_text(previous["findings"])}</p>')
     if summary["coverage"] != "complete_for_inputs":
         parts.append('<p>Coverage is partial. Review the saved inventory and lookup gaps below.</p>')
     matched = ()

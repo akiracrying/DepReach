@@ -215,7 +215,14 @@ def test_request_and_aggregate_budgets_include_failed_calls(run, monkeypatch, op
     plan["actions"].append({**plan["actions"][0], "purl": "pkg:pypi/other@2.0"})
     write(path, plan)
     summary = read(run / "summary.json")
-    summary["projects"][0]["packages"].append("pkg:pypi/other@2.0")
+    project = summary["projects"][0]
+    project["packages"].append("pkg:pypi/other@2.0")
+    original, = read(run / "findings.json")
+    rows = [original, dict(original, purl="pkg:pypi/other@2.0", package="other", installed_version="2.0")]
+    write(path.parent / "findings.json", rows)
+    all_findings = write(run / "findings.json", rows)
+    summary["findings_sha256"] = hashlib.sha256(all_findings.read_bytes()).hexdigest()
+    summary["findings"] = project["findings"] = summary["versions_checked"] = project["versions_checked"] = 2
     write(run / "summary.json", summary)
     calls = mock_provider(monkeypatch, "openai", requests.Timeout(SECRET))
     data = explain(run, "openai", *options)
@@ -228,7 +235,17 @@ def test_npm_leaf_projection_omits_parent_and_paths_and_limits_aggregate_input(r
     purl = "pkg:npm/%40private/" + SECRET + "@1.0.0"
     project = run / "project-0002"
     summary = read(run / "summary.json")
+    manifest = SECRET + "/package-lock.json"
+    original, = read(run / "findings.json")
+    row = dict(original, purl=purl, package="@private/" + SECRET, installed_version="1.0.0",
+               manifest=manifest, cve=SECRET, source_records=[dict(original["source_records"][0], id=SECRET)])
+    write(project / "findings.json", [row])
+    all_findings = write(run / "findings.json", [original, row])
+    summary["findings_sha256"] = hashlib.sha256(all_findings.read_bytes()).hexdigest()
+    summary["projects_scanned"] = summary["findings"] = summary["versions_checked"] = 2
+    summary["advisories"]["records"] = 2
     summary["projects"].append({"artifacts": project.name, "status": "scanned", "provider": "npm",
+                                "manifest": manifest, "findings": 1, "versions_checked": 1, "lookup_issues": [],
                                 "packages": [purl], "update": "blocked", "completeness": "complete"})
     write(run / "summary.json", summary)
     write(project / "plan.json", {"schema_version": 1, "mode": "dry_run", "actions": [{

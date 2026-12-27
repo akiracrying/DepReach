@@ -12,7 +12,7 @@ import requests
 from packageurl import PackageURL
 from packaging.requirements import Requirement
 
-from scripts import ci, ci_diff, ci_html, npm_fix, python_fix, risk
+from scripts import advisory_source, ci, ci_diff, ci_html, npm_fix, python_fix, risk
 from scripts.ci_data import Advisories, NpmReleases, Releases, _document
 from scripts.discovery import DependencyPaths, MAX_INPUTS, check_path
 from scripts.inventory import target_environment
@@ -363,17 +363,13 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
 
 def _validate_observations(summary, rows):
     """Check current full findings separately from historical risk projections."""
+    advisory_source.validate(summary, rows)
     if "findings_sha256" not in summary:
         # Older reports predate both digest fields. A partly stripped report
         # must not silently select the legacy severity comparison.
         _require(all("open_risks_sha256" not in p for p in summary["projects"]))
         return
-    advisory = summary["advisories"]
-    source = advisory["source"]
-    if "github_actions" in summary and advisory.get("mode") == "disabled":
-        _require(not rows and not summary["versions_checked"])
-    elif "mode" in advisory:
-        _require(advisory["mode"] in (("snapshot", "network") if source == "osv" else ("local",)))
+    source = summary["advisories"]["source"]
     expected = inventory_result()
     versions = set()
     for row in rows:
@@ -390,6 +386,46 @@ def _validate_observations(summary, rows):
         # A previous incomplete observation can intentionally omit its level.
         if "severity" in previous:
             _require(previous["severity"] is not None and severity(previous) == previous["severity"])
+
+
+def _observations(previous, summary, read, *, compare_projects=False):
+    rows, checksum = read(previous / "findings.json")
+    _require(summary.get("findings_sha256", checksum) == checksum)
+    _require(type(rows) is list and type(summary["findings"]) is int and len(rows) == summary["findings"])
+    _validate_observations(summary, rows)
+    grouped = _by_project(rows)
+    total = 0
+    for number, project in enumerate(summary["projects"], 1):
+        if project.get("status") != "scanned":
+            continue
+        values = grouped.pop(project["manifest"], [])
+        if summary["advisories"]["source"] == "osv":
+            _require(len({(row["purl"], row["cve"]) for row in values}) == len(values))
+        checked = project["versions_checked"]
+        _require(type(checked) is int and len({row["purl"] for row in values}) <= checked <= len(project["packages"]))
+        _require(type(project["findings"]) is int and project["findings"] == len(values))
+        total += checked
+        if compare_projects or _saved_records(project):
+            folder = f"project-{number:04d}"
+            _require(folder == project["artifacts"])
+            saved, _ = read(previous / folder / "findings.json")
+            _require(json.dumps(saved, sort_keys=True) == json.dumps(values, sort_keys=True))
+    _require(not grouped and type(summary["versions_checked"]) is int and total == summary["versions_checked"])
+    return rows, checksum
+
+
+def check_explanation_source(root, summary):
+    """Some historical plan-only inputs never included an advisory inventory."""
+    if "advisories" not in summary:
+        if not summary["projects"] and summary.get("findings") == 0:
+            rows, checksum = _read(root / "findings.json")
+            _require(rows == [] and summary.get("findings_sha256", checksum) == checksum)
+            return []
+        _require(not {"findings", "findings_sha256", "versions_checked", "projects_scanned", "scope"}.intersection(summary)
+                 and not any("open_risks_sha256" in p for p in summary["projects"]))
+        return []
+    rows, _ = _observations(root, summary, _read, compare_projects=True)
+    return rows
 
 
 def _finding(row, packages):
@@ -416,7 +452,7 @@ def _by_project(findings):
     return result
 
 
-def _load(previous, *, read=None, include_imports=False):
+def _load(previous, *, read=None, include_imports=False, replay=None):
     """Validate all report files before contacting a data provider.
 
     A summary hash binds SBOM bytes to this run. This checks consistency, not
@@ -530,21 +566,9 @@ def _load(previous, *, read=None, include_imports=False):
     if "github_actions" in summary or any(p["provider"] == "github-actions" for p in summary["projects"]):
         from scripts.actions_scan import validate_run
         validate_run(summary)
-    _require(summary["versions_checked"] == sum(project["versions_checked"] for project in summary["projects"]))
-    rows, checksum = read(previous / "findings.json")
-    _require(summary.get("findings_sha256", checksum) == checksum)
-    _require(isinstance(rows, list) and len(rows) == summary["findings"])
-    _validate_observations(summary, rows)
+    rows, checksum = _observations(previous, summary, read)
     findings = [_finding(row, packages) for row in rows]
     projects = {p["manifest"]: p for p in summary["projects"]}
-    # A rewritten top-level digest must not mask a disagreement with the
-    # project's recorded advisory evidence, including severity and aliases.
-    snapshots = {path: p for path, p in projects.items() if _saved_records(p)}
-    if snapshots:
-        reported_rows = _by_project(rows)
-        for path, project in snapshots.items():
-            saved_rows, _ = read(previous / project["artifacts"] / "findings.json")
-            _require(json.dumps(saved_rows, sort_keys=True) == json.dumps(reported_rows[path], sort_keys=True))
     go_paths, inventory_paths = {}, {}
     for row, item in zip(rows, findings):
         name = item["manifest"]
@@ -608,13 +632,12 @@ def _load(previous, *, read=None, include_imports=False):
     mitigations = {}
     for project in summary["projects"]:
         path = project["manifest"]
-        _require(len(by_project[path]) == project["findings"])
-        if project["provider"] in _INVENTORY_ONLY or "mix_build" in project:
-            _require(len({item["purl"] for item in by_project[path]}) <= project["versions_checked"])
         risks, checksum = read(previous / project["artifacts"] / "open-risks.json")
         _require(project.get("open_risks_sha256", checksum) == checksum)
         mitigations[path] = previous_mitigations(risks, by_project[path], pending[path],
                                                  legacy="open_risks_sha256" not in project)
+    if replay is not None:
+        replay(summary, rows, boms)
     return {"summary": summary, "findings": findings}, boms, pending, digest, reported, mitigations
 
 
@@ -808,6 +831,9 @@ def _markdown(report, watch):
              "|---|---|---|---|---|",
              f'| {len(report["projects"])} | {report["versions_checked"]:d} | {report["findings"]:d} | '
              f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
+    if previous := watch.get("previous_advisories"):
+        lines += [f"Previous OSV snapshot replayed · Versions checked {previous['versions_checked']} · "
+                  f"Findings reproduced {previous['findings']}", ""]
     if directory := report.get("project_directory"):
         lines += [f"This recheck covers only the saved inventory for service `{directory}`.", ""]
     if report.get("inventory_precedes_update"):
@@ -829,7 +855,14 @@ def _run(args, output):
     watch = {"format": "depreach.watch", "schema_version": 1, "events": []}
     stage = "previous_report"
     try:
-        before, boms, pending, digest, reported, mitigations = _load(args.previous.absolute(), include_imports=True)
+        def replay(summary, rows, boms):
+            nonlocal stage
+            from scripts import advisory_replay
+            stage = "previous_advisories"
+            watch["previous_advisories"] = advisory_replay.verify(args.previous_advisories.absolute(), summary, rows, boms)
+
+        before, boms, pending, digest, reported, mitigations = _load(
+            args.previous.absolute(), include_imports=True, replay=replay if args.previous_advisories else None)
         watch["previous_summary_sha256"] = digest
         stage = "mitigations"
         policy = None
@@ -897,6 +930,8 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--source", choices=("vdb", "osv"), default="vdb")
     source.add_argument("--advisories", type=Path, help="Local OSV JSON snapshot")
+    parser.add_argument("--previous-advisories", type=Path, action="append",
+                        help="Replay the original OSV snapshot before consulting the new advisory source")
     pypi = parser.add_mutually_exclusive_group()
     pypi.add_argument("--releases", type=Path, help="Local PyPI version metadata")
     pypi.add_argument("--allow-pypi", action="store_true", help="Send candidate names and versions to PyPI")
@@ -915,6 +950,12 @@ def main(argv=None):
     risk.add_arguments(parser, policy=False)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)
+    if args.previous_advisories:
+        if len(args.previous_advisories) != 1:
+            parser.error("Supply --previous-advisories only once")
+        args.previous_advisories = args.previous_advisories[0]
+        if ".." in args.previous_advisories.parts or str(args.previous_advisories).startswith(("//", "\\\\")):
+            parser.error("Supply a local previous OSV snapshot without parent traversal")
     risk.validate(parser, args)
     if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm or args.allow_cargo):
         parser.error("--offline cannot contact OSV, PyPI, npm or crates.io")

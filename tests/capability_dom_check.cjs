@@ -51,6 +51,7 @@ assert(visible().some(el => el.dataset.id === 'renv' && el.textContent.includes(
 assert(!visible().some(el => el.dataset.id === 'yarn'));
 byId('repair').click();
 assert(visible().some(el => el.dataset.id === 'python'));
+assert(visible().some(el => el.dataset.id === 'php' && el.textContent.includes('offline Composer')));
 assert(visible().every(el => el.dataset.repair === 'yes' && el.dataset.calls === 'yes'));
 search('  GeMfIlE.LoCk ');
 assert.equal(visible().length, 0);

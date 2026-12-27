@@ -69,6 +69,14 @@ BLOCKERS = {
     "maven_project_layout", "maven_invalid_pom", "maven_pom_hash_mismatch", "maven_jar_hash_mismatch",
     "maven_graph_incomplete", "maven_graph_changed", "maven_requirements_changed", "maven_not_patch_upgrade",
     "maven_inputs_changed", "maven_project_tests_blocked", "maven_project_tests_failed",
+    "composer_invalid_inputs", "composer_incomplete_inputs", "composer_requires_one_candidate",
+    "composer_requirements_changed", "composer_inputs_changed", "composer_parent_constraint",
+    "composer_release_mismatch", "composer_graph_changed", "composer_not_patch_upgrade",
+    "composer_platform_unsupported", "composer_package_missing", "composer_package_hash_mismatch",
+    "composer_resolution_failed", "composer_resolver_output", "composer_phar_digest",
+    "composer_feed_changed", "composer_invalid_manifest", "composer_invalid_package",
+    "composer_package_limit", "composer_unsafe_feed", "composer_graph_limit",
+    "composer_project_tests_failed", "composer_project_tests_blocked", "composer_resolver_timeout",
 }
 
 
@@ -119,7 +127,7 @@ def _packet(project, action, proposal, item, risks, checks):
         facts.append({"id": f"e{len(facts) + 1}", "kind": kind, "value": values})
 
     pkg = PackageURL.from_string(action["purl"])
-    if pkg.type not in ("pypi", "npm", "cargo", "golang", "maven", "nuget") or not pkg.version:
+    if pkg.type not in ("pypi", "npm", "cargo", "golang", "maven", "nuget", "composer") or not pkg.version:
         raise ValueError("Invalid plan identity")
     add("candidate", ecosystem=pkg.type, installed_version=_version(pkg.version, pkg.type),
         candidate_version=_version(action.get("candidate_version"), pkg.type),
@@ -127,7 +135,7 @@ def _packet(project, action, proposal, item, risks, checks):
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
     add("inventory", provider=_choice(project.get("provider"), (
-            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod",
+            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod", "composer",
             "maven-tree", "maven-repository", "nuget-assets", "maven", "nuget-xml", "nuget", "gradle")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
@@ -163,6 +171,15 @@ def _packet(project, action, proposal, item, risks, checks):
         if type(pairs) is int and 2 <= pairs <= 64:
             add("maven_pin", managed_version=proposal["strategy"] == "maven_transitive_management",
                 release_pairs=pairs, archives_verified=True)
+    if (pkg.type == project.get("provider") == "composer"
+            and proposal.get("strategy") == "composer_locked_patch"
+            and item.get("status") == proposal.get("status") == "proposed"
+            and proposal.get("verification") == "verified_composer_archives"
+            and proposal.get("archive_verified") is True and rescan.get("status") == "passed"):
+        parents, packages = proposal.get("incoming_requirements"), proposal.get("packages_checked")
+        if type(parents) is int and type(packages) is int and 1 <= parents <= packages <= 128:
+            add("composer_lock", incoming_requirements=parents, installed_packages=packages,
+                both_graphs_resolved=True, requirements_changed=False)
     if (pkg.type == "nuget" and project.get("provider") == "nuget"
             and proposal.get("strategy") in ("nuget_direct_pin", "nuget_transitive_pin")
             and item.get("status") == proposal.get("status") == "proposed"
@@ -205,13 +222,56 @@ def _packet(project, action, proposal, item, risks, checks):
     return {"scope": "ci_update_evidence_only", "includes_code": False, "evidence": facts}
 
 
-def _read(path, *, optional=False):
+def _read(path, *, optional=False, expected=None):
     check_path(path, allow_missing=optional)
-    if optional and not path.exists():
+    if optional and expected is None and not path.exists():
         return {}
     if path.stat().st_nlink != 1:
         raise ValueError("Linked report file")
-    return _document(path)[0]
+    data, actual = _document(path)
+    if expected is not None and actual != expected:
+        raise ValueError("CI artifact changed")
+    return data
+
+
+def _composer_proposal(summary, project, proposal, checks, directory):
+    """Reconcile the update facts with the two inventories and test results."""
+    if (proposal.get("provider") != "composer" or not project.get("proposal_sha256")
+            or proposal["status"] != project["update"] or len(proposal["actions"]) > 1):
+        raise ValueError("Inconsistent Composer update")
+    if proposal["status"] != "proposed":
+        if proposal["apply_eligible"] is not False or any(a["status"] != "blocked" for a in proposal["actions"]):
+            raise ValueError("Inconsistent blocked update")
+        return
+    item, = proposal["actions"]
+    before = _read(directory / "sbom.json", expected=project["sbom_sha256"])
+    after = _read(directory / "proposed-sbom.json")
+    target = PackageURL.from_string(item["purl"])._replace(version=item["candidate_version"]).to_string()
+    component, = [c for c in before["components"] if c["purl"] == item["purl"]]
+    parents = sum(component["bom-ref"] in edge["dependsOn"] for edge in before["dependencies"])
+    component.update(purl=target, version=item["candidate_version"])
+    rescan = proposal["rescan"]
+    status = checks.get("status", "not_run")
+    previous = sorted({(f["purl"], f["cve"]) for f in _read(directory / "findings.json")})
+    removed = [{"purl": p, "advisory": a} for p, a in previous if p == item["purl"]]
+    remaining = [{"purl": p, "advisory": a} for p, a in previous if p != item["purl"]]
+    if (item["target_purl"] != target or item["status"] != "proposed" or before != after
+            or not removed or removed != rescan["removed"] or remaining != rescan["remaining"]
+            or parents != proposal["incoming_requirements"]
+            or proposal["packages_checked"] != len(before["components"])
+            or proposal["packages_checked"] != project["instances"]
+            or proposal["packages_checked"] != rescan["versions_checked"]
+            or proposal["before_sha256"] != project["input_sha256"]
+            or proposal["project_sha256"] != project["manifest_sha256"]
+            or proposal["manifest_sha256"] != summary["releases"]["composer"]["sha256"]
+            or proposal["after_sha256"] != rescan["input_sha256"] or rescan["status"] != "passed"
+            or summary.get("verification", "not_run") != status or proposal["project_tests"] != status
+            or status not in {"not_run", "passed"} or proposal["apply_eligible"] is not (status == "passed")):
+        raise ValueError("Inconsistent Composer evidence")
+    if status == "passed" and (checks["verified_inputs"] != summary["verified_inputs"]
+                               or any(checks[s]["status"] != "passed" or checks[s]["exit_code"] != 0
+                                      for s in ("before", "after"))):
+        raise ValueError("Inconsistent Composer checks")
 
 
 def _packets(root, limit):
@@ -235,7 +295,9 @@ def _packets(root, limit):
             raise ValueError("Invalid plan")
         packages = set(project["packages"])
         build_actions = None
-        proposal = _read(directory / "proposal.json", optional=True)
+        proposal = _read(directory / "proposal.json", optional=True, expected=project.get("proposal_sha256"))
+        if project.get("provider") == "composer" and (proposal or "proposal_sha256" in project):
+            _composer_proposal(summary, project, proposal, checks, directory)
         actions = {a["purl"]: a for a in proposal.get("actions", []) if a.get("purl")}
         risks = defaultdict(list)
         for risk in _read(directory / "open-risks.json"):
@@ -247,13 +309,14 @@ def _packets(root, limit):
             purl = action["purl"]
             if purl not in packages:
                 raise ValueError("Plan identity outside CI inventory")
-            if purl.startswith(("pkg:maven/", "pkg:nuget/")):
+            if purl.startswith(("pkg:maven/", "pkg:nuget/", "pkg:composer/")):
                 # Do not let an edited plan attribute a relationship, context or
                 # version hint to the original export without matching findings.
                 if build_actions is None:
                     from scripts.remediation import build_plan
                     findings = _read(directory / "findings.json")
-                    built = build_plan([f for f in findings if f["purl"].startswith(("pkg:maven/", "pkg:nuget/"))])
+                    built = build_plan([f for f in findings if f["purl"].startswith(
+                        ("pkg:maven/", "pkg:nuget/", "pkg:composer/"))])
                     build_actions = {a["purl"]: a for a in built["actions"]}
                 expected = build_actions.get(purl)
                 if not expected or any(expected[k] != action.get(k) for k in (

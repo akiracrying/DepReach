@@ -106,6 +106,83 @@ class Signals:
                 "missing_scores": missing, "fail_on_kev": fail_on_kev, "triggered": triggered}
 
 
+def _saved_sources(sources, max_days):
+    """Reconstruct the original UTC assessment day. A later review must not age a saved scan."""
+    from scripts import risk_data, risk_fetch
+    from scripts.risk_data import _require
+
+    _require(type(max_days) is int and 0 <= max_days <= 3650)
+    _require(type(sources) is dict and sources and sources.keys() <= {"kev", "epss"})
+    dates = set()
+    for key, info in sources.items():
+        fields = {"source", "date", "sha256", "version", "records", "transport", "age_days", "stale"}
+        _require(type(info) is dict and info["source"] == key and info["transport"] in ("local", "https"))
+        if info["transport"] == "https":
+            fields.add("source_url")
+            _require(info["source_url"] == (risk_fetch._KEV_URL if key == "kev" else risk_fetch._EPSS_URL))
+        _require(info.keys() == fields and re.fullmatch("[0-9a-f]{64}", info["sha256"]))
+        maximum = risk_data._MAX_KEV_RECORDS if key == "kev" else risk_data._MAX_EPSS_RECORDS
+        _require(type(info["records"]) is int and 1 <= info["records"] <= maximum)
+        risk_data.check_version(key, info["version"], info["date"])
+        age = info["age_days"]
+        _require(type(age) is int and age >= 0 and info["stale"] is (age > max_days))
+        dates.add(date.fromisoformat(info["date"]).toordinal() + age)
+    _require(len(dates) == 1 and dates.pop() <= datetime.now(timezone.utc).date().toordinal())
+
+
+def restore(report, rows):
+    """Validate saved signal evidence for CI policy replay, without fetching either source."""
+    from scripts.risk_data import _day, _require
+
+    if "risk" not in report:
+        _require(all("risk" not in row for row in rows))
+        return None
+    risk = report["risk"]
+    sources = risk["sources"]
+    _saved_sources(sources, risk["max_age_days"])
+    _require(type(risk["fail_on_kev"]) is bool and (not risk["fail_on_kev"] or "kev" in sources))
+    kev, scores, counts = {}, {}, {}
+    scored, missing = set(), set()
+    for row in rows:
+        evidence = row["risk"]
+        cves = _identifiers(row)
+        _require(evidence["cves"] == cves and type(evidence["kev"]["matches"]) is list)
+        for match in evidence["kev"]["matches"]:
+            key, added = match["cve"], _day(match["date_added"])
+            _require("kev" in sources and added <= sources["kev"]["date"] and kev.setdefault(key, added) == added)
+        epss = evidence["epss"]
+        n = epss["scored"]
+        _require(type(n) is int and 0 <= n <= len(cves) and counts.setdefault(tuple(cves), n) == n)
+        if n:
+            _require("epss" in sources and n <= sources["epss"]["records"] and epss["cve"] in cves)
+            if n == len(cves):
+                scored.update(cves)
+            else:
+                scored.add(epss["cve"])
+            pair = epss["max_probability"], epss["percentile"]
+            _require(all(type(v) is float and 0 <= v <= 1 for v in pair))
+            _require(scores.setdefault(epss["cve"], pair) == pair)
+        else:
+            missing.update(cves)
+    records = sources.get("epss", {}).get("records", 0)
+    _require(len(kev) <= sources.get("kev", {}).get("records", 0)
+             and len(scored) <= records and scored.isdisjoint(missing))
+    for cves, n in counts.items():
+        known = len(scored.intersection(cves))
+        _require(known <= n <= len(cves) - len(missing.intersection(cves))
+                 and len(scored) + n - known <= records)
+    # Only the highest score per finding survives export. Other scores may be
+    # known from sibling findings. Never invent them to recreate a full feed.
+    signals = Signals(sources, kev if "kev" in sources else None,
+                      scores if "epss" in sources else None, risk["max_age_days"])
+    for row in rows:
+        expected = signals.evidence(row)
+        count = row["risk"]["epss"]["scored"]
+        expected["epss"]["scored"] = count
+        _require(expected == row["risk"])
+    return signals
+
+
 def markdown(report):
     if not (signals := report.get("risk")):
         return []

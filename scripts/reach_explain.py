@@ -4,6 +4,7 @@ The operator supplies a trusted CI output. These checks bind saved records to
 one another. They cannot authenticate the report or re-create a source capture.
 """
 from collections import Counter
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -404,11 +405,12 @@ def _typescript_review(summary, project, review):
     _same(target, {key: summary[key] for key in target})
 
 
-def _packets(root, limit, *, return_records=False):
-    budget = fleet_sources.Budget()
-    reader = fleet_sources._Reader(root, budget)
+def _packets(root, limit, *, return_records=False, reader_factory=None):
+    if reader_factory is None:
+        reader_factory = partial(fleet_sources._Reader, budget=fleet_sources.Budget())
+    reader = reader_factory(root)
     summary, summary_digest = reader(root / "summary.json")
-    fleet_sources._preflight(summary, budget)
+    fleet_sources._preflight(summary, reader.budget)
     _check(not ({"inventory_reused", "unconfirmed", "delivery", "verification", "inventory_precedes_update"}
                 & summary.keys()) and not summary["applied"])
     _, boms, *_ = watch._load(root, read=reader)
@@ -421,7 +423,7 @@ def _packets(root, limit, *, return_records=False):
         _check(catalogs.setdefault(project["provider"], identity) == identity)
         manifest = project["manifest"]
         directory = root / f"project-{number:04d}"
-        local = fleet_sources._Reader(directory, budget)
+        local = reader_factory(directory)
         findings, _ = local(directory / "findings.json")
         reader.states.update(local.states)
         end = start + project["findings"]

@@ -43,6 +43,7 @@ _REQUIRED_MODULES = (
     "swift_build", "swift_graph",
     "swift_review", "swift_sil",
     "hex_lock",
+    "mix_build",
     "rebar_lock", "rebar_build",
     "beam_file", "erlang_review", "shadow_erlang",
     "r_review", "r_syntax", "shadow_r",

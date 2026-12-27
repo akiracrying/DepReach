@@ -126,6 +126,7 @@ _RUNTIME_FILES = {
     "scripts/swift_build.py", "scripts/swift_graph.py",
     "scripts/swift_review.py", "scripts/swift_sil.py",
     "scripts/hex_lock.py",
+    "scripts/mix_build.py",
     "scripts/rebar_lock.py", "scripts/rebar_build.py",
     "scripts/beam_file.py", "scripts/erlang_review.py", "scripts/shadow_erlang.py",
     "scripts/r_review.py", "scripts/r_syntax.py", "scripts/shadow_r.py",

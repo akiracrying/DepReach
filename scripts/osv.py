@@ -10,13 +10,15 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 from semver import Version as SemVer
 
+from scripts import wordpress_version
+
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
               "vcpkg": "vcpkg", "cran": "CRAN", "julia": "Julia", "hackage": "Hackage",
               "opam": "opam", "github": "GitHub Actions",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam", "deb", "apk"})
+_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam", "deb", "apk", "generic"})
 
 
 def _plain_semver(pkg):
@@ -177,7 +179,7 @@ def public_github_purl(pkg, purl):
 
 
 def _scope_gap(package):
-    profile = "bioconductor" if package.type == "generic" else package.type
+    profile = package.namespace if package.type == "generic" else package.type
     return f"osv_{profile}_scope_unresolved"
 
 
@@ -240,7 +242,7 @@ def supported_coordinate(pkg, purl):
                     and pkg.version.isprintable() and pkg.to_string() == purl)
     if pkg.type == "generic":
         from scripts.bioconductor import public_purl
-        return public_purl(pkg, purl)
+        return public_purl(pkg, purl) or wordpress_version.public_purl(pkg, purl)
     if pkg.type == "github":
         return public_github_purl(pkg, purl)
     if pkg.type == "cran":
@@ -292,6 +294,8 @@ def package_key(package):
         # A generic PURL by itself cannot identify an OSV ecosystem.
         if not supported_coordinate(package, package.to_string()):
             raise ValueError("Unsupported generic package")
+        if package.namespace == "wordpress":
+            return _key(wordpress_version.ECOSYSTEMS[package.qualifiers["extension"]], package.name)
         return _key("Bioconductor", package.name)
     sep = ":" if package.type == "maven" else "/"
     name = sep.join(filter(None, (package.namespace, package.name)))
@@ -355,8 +359,9 @@ _NUMERIC_ORDER = {"Packagist": _composer_version, "RubyGems": _gem_version}
 
 def _scoped_reference(raw, ecosystem):
     """Keep the identity visible even if a PURL qualifier is malformed."""
-    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|gem|github|cran|deb|apk|generic/bioconductor)/", raw,
-                                                re.IGNORECASE | re.ASCII):
+    if not isinstance(raw, str) or not re.match(
+            r"pkg:/*(?:composer|gem|github|cran|deb|apk|generic/(?:bioconductor|wordpress))/", raw,
+            re.IGNORECASE | re.ASCII):
         return None
     try:
         base = re.split(r"[@?#]", raw, maxsplit=1)[0]
@@ -385,6 +390,12 @@ def _scoped_reference(raw, ecosystem):
             # Only a warning. A match still requires the approved release and channel.
             if package.namespace == "bioconductor":
                 return _key("Bioconductor", package.name)
+            if package.namespace == "wordpress" and len(raw) <= 1024:
+                kind = PackageURL.from_string(raw).qualifiers.get("extension")
+                if kind in wordpress_version.ECOSYSTEMS:
+                    return _key(wordpress_version.ECOSYSTEMS[kind], package.name)
+                if ecosystem in wordpress_version.ECOSYSTEMS.values():
+                    return _key(ecosystem, package.name)
             return None
         return package_key(package)
     except ValueError:
@@ -408,6 +419,8 @@ def _registry_order(ecosystem):
     """Use one version parser for explicit releases and ECOSYSTEM events."""
     if ecosystem == "GitHub Actions":
         return _github_version
+    if ecosystem in wordpress_version.ECOSYSTEMS.values():
+        return wordpress_version.key
     if ecosystem in ("CRAN", "Bioconductor"):
         from scripts.renv_version import key
     elif ecosystem == "Julia":
@@ -476,6 +489,10 @@ def _range(interval, ecosystem, version):
             from scripts.cabal_version import key as cabal_key
             if len(cabal_key(raw)) != 3:
                 raise ValueError("Ambiguous Cabal version in SemVer range")
+        if ecosystem in wordpress_version.ECOSYSTEMS.values() and kind == "SEMVER":
+            # Only numeric triples have a common order in SemVer and this PHP subset.
+            if len(wordpress_version.key(raw)) != 3:
+                raise ValueError("Ambiguous WordPress version in SemVer range")
         if ecosystem == "opam" and kind == "SEMVER":
             # opam orders revisions and build suffixes differently from SemVer.
             if len(raw) > 256 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", raw):
@@ -570,7 +587,7 @@ def _match_rows(rows, package):
             except (ValueError, TypeError):
                 # OSV can include release versions alongside a commit range.
                 if (interval.get("type") != "GIT" or not versions or ecosystem in _NUMERIC_ORDER
-                        or ecosystem == "GitHub Actions"):
+                        or ecosystem == "GitHub Actions" or ecosystem in wordpress_version.ECOSYSTEMS.values()):
                     gaps.add("osv_range_unresolved")
                 continue
             match |= applies
@@ -657,6 +674,9 @@ class OsvIndex:
                 pkg = affected.get("package", {})
                 key = _key(pkg.get("ecosystem"), pkg.get("name"))
                 per_package[key].append(affected)
+                if key[0] == "WordPress":
+                    # A slug alone is ambiguous even if only one kind was installed.
+                    self._scope_conflicts.update((scope, key[1]) for scope in wordpress_version.ECOSYSTEMS.values())
                 # Also warn the package named only by a conflicting affected
                 # PURL. The normal index follows the OSV ecosystem and name.
                 other = _scoped_reference(pkg.get("purl"), key[0])
@@ -683,7 +703,7 @@ class OsvIndex:
         if package.type == "vcpkg":
             from scripts.vcpkg_osv import scoped
             records = scoped(records, package, issues)
-        local_order = package.type in _REGISTRY_TYPES or key[0] == "Bioconductor"
+        local_order = package.type in _REGISTRY_TYPES
         registry_scoped = local_order or package.type in ("composer", "gem", "github")
         if registry_scoped:
             records = _registry_records(records, package, issues)

@@ -39,6 +39,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert _ROWS["php"]["repair"]
     assert _ROWS["ruby"]["repair"]
     assert "Dart-only" in _ROWS["pub"]["repair"]
+    assert "offline Yarn" in _ROWS["yarn"]["repair"]
     assert {"--gem-ruby", "--gem-releases", "--gem-archives"} <= flags
     assert {"--github-actions", "--actions-releases"} <= flags
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
@@ -130,10 +131,10 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     ]
     assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
     assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
-    for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
+    for name in ("bun.lock", "poetry.lock", "Pipfile.lock",
                  "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None
-    for name in ("uv.lock", "pnpm-lock.yaml"):
+    for name in ("uv.lock", "pnpm-lock.yaml", "yarn.lock"):
         assert _INPUTS[name]["repair"] and _INPUTS[name]["calls"] is None
     assert _INPUTS["npm-shrinkwrap.json"] is _INPUTS["package-lock.json"]
     assert "JavaScript" in _ROWS["npm"]["calls"] and "TypeScript" in _ROWS["npm"]["limits"]

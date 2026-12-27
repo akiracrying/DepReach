@@ -117,6 +117,9 @@ against approved gem archives, every parent and an isolated RubyGems resolver.
 For Dart applications, [check a Pub patch](docs/AUTOFIX.md#dart-pub-patch-updates)
 against approved pub.dev archives. Every parent must accept the change
 and both project snapshots must pass before applying it.
+For [Yarn Classic](docs/AUTOFIX.md#yarn-classic-patch-updates), check a direct
+or transitive patch against every selector with an approved archive set,
+two frozen offline installs of anonymous metadata and isolated project tests.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

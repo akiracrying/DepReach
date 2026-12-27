@@ -280,7 +280,7 @@ and real reviewer outcomes.
 
 Start with trusted [CI proposal directories](AUTOFIX.md#verified-proposals)
 created by this build. You can compare exact Python pins, npm lockfiles,
-Cargo, Composer, Bundler and Pub proposals together. Store both outputs outside all
+Cargo, Composer, Bundler, Pub and Yarn Classic proposals together. Store both outputs outside all
 the input directories. No checkout or API key is needed for a preview.
 
 ```bash
@@ -356,14 +356,15 @@ Inspect `entries[].body`. Evidence is restricted to structured fields from
 the plan, metadata checks, rescan, open risks and application tests. Requests
 exclude code, paths, package names, free-form descriptions, URLs and owners.
 Use the one-based project and action indices to locate an item locally.
-For Maven, NuGet, Composer, Bundler and Pub, DepReach recomputes the plan evidence from the saved
+For Maven, NuGet, Composer, Bundler, Pub and Yarn, DepReach recomputes the plan evidence from the saved
 project findings. It refuses inconsistent advice before contacting a
 provider. The `build_export` evidence gives counts of direct dependencies
 above affected packages, alternate routes and Maven scopes or NuGet targets.
 For a [Composer patch](AUTOFIX.md#composer-patch-updates),
-[Bundler patch](AUTOFIX.md#bundler-patch-updates) or
-[Dart Pub patch](AUTOFIX.md#dart-pub-patch-updates), `composer_lock`,
-`bundler_lock` or `pub_lock` reports the number of incoming requirements and selected packages after
+[Bundler patch](AUTOFIX.md#bundler-patch-updates),
+[Dart Pub patch](AUTOFIX.md#dart-pub-patch-updates) or
+[Yarn Classic patch](AUTOFIX.md#yarn-classic-patch-updates), `composer_lock`,
+`bundler_lock`, `pub_lock` or `yarn_lock` reports the number of incoming requirements and selected packages after
 both resolutions and the rescan. DepReach checks the proposal digest,
 target, component graph and project test status before building the request.
 Package and target names stay local. Protect the original report directory.

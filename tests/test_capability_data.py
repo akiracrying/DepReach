@@ -103,6 +103,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert _INPUTS["cabal-plan.json"]["review_flags"] == [
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",
     ]
+    assert "--apk-build" in _INPUTS["apk-installed"]["runtime"]
+    assert _INPUTS["apk-installed"]["id"] == "apk" and not _ROWS["apk"]["calls"]
+    assert _ROWS["apk"]["repair"] is None
     assert "--dpkg-build" in _INPUTS["dpkg-status"]["runtime"]
     assert _INPUTS["dpkg-status"]["id"] == "dpkg" and not _ROWS["dpkg"]["calls"]
     assert _ROWS["dpkg"]["repair"] is None

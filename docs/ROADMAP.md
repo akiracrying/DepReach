@@ -144,12 +144,22 @@ shared CI reports and offline matrix alongside each adapter.
 [input checks](CI.md#protect-approved-build-inputs) revalidate approved
 bytes even if a replacement preserves the file size and modification time.
 [Debian status exports](DPKG.md) retain source identities and distinct
-binary paths for each architecture. The [next coverage milestone](BACKLOG.md#language-and-platform-coverage)
-extends image inventory to Alpine origins and distribution-specific versions.
+binary paths for each architecture. [Alpine exports](APK.md) preserve
+subpackage paths and check the approved origin in its release branch.
 Do not install packages or run scripts from scanned images.
-Use these additional inputs to test changes over time and determine which
-unresolved reviews to investigate first. Keep automatic writes limited to
+The [next milestones](BACKLOG.md#language-and-platform-coverage) check
+the KEV and EPSS snapshots behind saved reports and help prioritize
+unresolved reviews. Keep automatic writes limited to
 package managers with an independently reproducible offline resolution.
+
+The [next language group](BACKLOG.md#additional-languages-and-dependency-paths)
+starts with Zig and Crystal. Record which source and content the build
+selected before matching an advisory. Use an approved local catalog
+when the registry lacks a reliable public mapping. Extend existing
+inventory support in Deno, Lua and Perl with reviewed calls. Cover
+WordPress extensions separately from Composer, and give Scala builds
+an sbt route to the JVM checks. Each profile needs a conflicting or
+unused dependency case alongside a confirmed path.
 
 ### Optional AI in shadow mode
 

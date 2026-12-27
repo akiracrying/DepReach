@@ -1,7 +1,7 @@
 """Discover projects, match advisories and prepare updates without running project code."""
 import argparse
-import json
 import hashlib
+import json
 import os
 import platform
 import re
@@ -19,7 +19,7 @@ from scripts.ci_html import jvm_method_summary, jvm_review_notes, write_report
 from scripts.ci_proposals import prepare
 from scripts.discovery import EXCLUDED, MAX_FILES, RepositoryEntryLimit, check_path, discover, load_inventory
 from scripts.osv import LEVELS
-from scripts.polyglot import LOCAL_CATALOGS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
+from scripts.polyglot import LOCAL_CATALOGS, OS_EXPORTS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.sarif_report import vulns_to_sarif
@@ -70,14 +70,14 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
         shared = None
         if findings and findings[0].get("source") == "purl":
             shared = provider.paths(paths, sorted(locations), len(findings))
-        elif findings and getattr(paths, "provider", None) == "dpkg":
+        elif findings and getattr(paths, "provider", None) in OS_EXPORTS:
             # One source advisory can expand into thousands of binary paths.
             shared = []
             for ref in sorted(locations):
                 path = paths.path(ref)
                 path_budget -= len(findings) * len(json.dumps(path, separators=(",", ":")))
                 if path_budget < 0:
-                    raise ValueError("Debian dependency paths exceed the report budget")
+                    raise ValueError("Binary dependency paths exceed the report budget")
                 shared.append(path)
         for finding in findings:
             row = {**finding, "component_refs": sorted(locations), "manifest": manifest,
@@ -470,9 +470,11 @@ def _markdown(report):
                       f"{counts['unverified']} unverified constraints"]
         if project.get("provider") in LOCAL_CATALOGS and report["advisories"]["source"] == "purl":
             lines.append("Local advisory catalog · Exact matches only. Missing records leave coverage gaps.")
-        if counts := project.get("dpkg_counts"):
-            release = project.get("dpkg_build", {}).get("release", "unverified")
-            lines += ["", f"Debian {release} · {counts['approved']} of {counts['installed']} installed binaries approved · "
+        adapter = project.get("provider")
+        if adapter in OS_EXPORTS and (counts := project.get(adapter + "_counts")):
+            release = project.get(adapter + "_build", {}).get("release", "unverified")
+            installed = counts.get("installed", counts["records"])
+            lines += ["", f"{OS_EXPORTS[adapter]} {release} · {counts['approved']} of {installed} installed binaries approved · "
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} missing · "
                       f"{counts['ambiguous']} ambiguous · {counts['unrooted']} without a root path.",
                       "Source advisories alone cannot confirm affected binary contents or runtime use."]
@@ -1446,6 +1448,8 @@ def main(argv=None):
                         help="Directory of approved Gleam 1.19.2 modules compiled for Erlang/OTP 27")
     parser.add_argument("--gleam-reviewed-targets", type=Path, action="append",
                         help="Bind a Gleam main/0 and reviewed functions to selected public Hex packages")
+    parser.add_argument("--apk-build", type=Path, action="append",
+                        help="External approval of an Alpine release, installed packages, source origins and roots")
     parser.add_argument("--dpkg-build", type=Path, action="append",
                         help="External approval of a Debian release, installed binaries, source versions and roots")
     parser.add_argument("--opam-build", type=Path, action="append",

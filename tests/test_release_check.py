@@ -55,6 +55,7 @@ _REQUIRED_MODULES = (
     "cabal_build", "cabal_plan", "cabal_version",
     "opam_build", "opam_switch", "opam_version",
     "conan_build", "conan_graph",
+    "cpp_elf", "cpp_ir", "cpp_review", "shadow_cpp",
     "vcpkg_status", "vcpkg_build",
     "vcpkg_osv",
     "rust_calls", "rust_inputs", "rust_review",

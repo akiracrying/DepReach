@@ -480,6 +480,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'{len(build["edges"])} package edges</p>'
                          '<p>Policy covers the full lock inventory. Package paths cannot identify '
                          'which modules the application imports or calls.</p>')
+        if calls := project.get("cpp_calls"):
+            parts.append(f'<p>Clang · Linux x86-64 · {_tag(calls["status"])} · '
+                         f'{len(calls["objects"])} reviewed objects · {_text(calls["visited"])} functions visited</p>')
         if calls := project.get("swift_calls"):
             parts.append(f'<p>Swift static calls · {_tag(calls["status"])} · '
                          f'{_text(calls["modules"])} SIL modules · {_text(calls["visited"])} of '
@@ -716,7 +719,7 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
-    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang", "Elixir", "R", "Julia"} else "main"
+    start = "main" if language in {"Go", "Rust", "Dart"} else "the reviewed entry"
     message = {
         "reachable": f"A static path connects {start} to a reviewed function in this build.",
         "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
@@ -732,6 +735,14 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "C and C++":
+                owner = _text(node["component_ref"] or "Application")
+                site = f' · Call at IR line {_text(node["call_line"])}' if node["call_line"] else ""
+                parts.append(f'<li><code>{_text(node["symbol"])}</code> · '
+                             f'{_text(node["object"])}.ll line {_text(node["line"])}{site}'
+                             f'<br><span class="sub">{owner} · Object offset {_text(node["offset"])} · SHA-256 '
+                             f'<code>{_text(node["object_sha256"])}</code></span></li>')
+                continue
             if language == "Julia":
                 symbol = f'{_text(node["module"])}.{_text(node["symbol"])}/{_text(node["arity"])}'
                 owner = _text(node["component_ref"] or "Application")
@@ -944,6 +955,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(elixir, "Elixir"))
     if julia := row.get("julia_call_evidence"):
         body.append(_source_calls(julia, "Julia"))
+    if cpp := row.get("cpp_call_evidence"):
+        body.append(_source_calls(cpp, "C and C++"))
     if r_calls := row.get("r_call_evidence"):
         body.append(_source_calls(r_calls, "R"))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")

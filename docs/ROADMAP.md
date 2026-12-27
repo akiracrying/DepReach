@@ -123,8 +123,8 @@ now covers [Deno v5 selections](DENO_LOCK.md) for approved npm
 instances and [approved local advisories](PURL_ADVISORIES.md) for CocoaPods,
 CPAN and LuaRocks. Objective-C and Swift projects can use the
 [CocoaPods lock reader](COCOAPODS.md). [Perl snapshots](CARTON.md)
-link modules to their approved CPAN distributions. Next, support
-LuaRocks locks. Preserve versions, build selections and
+link modules to their approved CPAN distributions. [LuaRocks locks](LUAROCKS.md)
+separate runtime, build and test selections. Preserve versions, build selections and
 origin. When a public advisory service does not identify a package
 unambiguously, disclose the gap and support separately approved, exact
 local records. Never map a similarly named package from another registry.

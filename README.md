@@ -218,6 +218,7 @@ recommendation from an abstention or a rejected response.
 - **R** — Inspect [renv snapshots](docs/RENV_LOCK.md) for CRAN findings and recorded package parents. Supply approved direct dependencies to see paths from the project.
 - **Julia** — Follow [approved General packages](docs/JULIA_BUILD.md) from project roots to UUID-qualified dependencies, including releases that differ only by build number.
 - **Haskell** — Inspect [Cabal install plans](docs/CABAL_BUILD.md) by unit ID. Distinguish approved Hackage packages used by the application, setup scripts, build tools and tests.
+- **OCaml** — Check [opam switch selections](docs/OPAM_BUILD.md) against public metadata. Separate switch roots, compiler packages and pinned overrides.
 - **Elixir and Erlang** — Scan [public Hex packages in Mix locks](docs/HEX_LOCK.md) or [approve public Rebar3 pins and paths](docs/REBAR_LOCK.md). Application aliases stay private.
 - **Mobile projects** — Discover Dart, Flutter and Swift locks automatically. Trace [main and development paths](docs/PUB_BUILD.md) through a trusted Dart export or [SwiftPM package paths](docs/SWIFT_BUILD.md) with observed checkout revisions. For Dart, [check resolved calls](docs/DART_CALLS.md) from an application entry to an exact hosted function. For Swift, [follow compiled calls](docs/SWIFT_CALLS.md) to a reviewed overload. The [CI guide](docs/CI.md) covers supported sources and disclosure of repository names when OSV is selected.
 - **Vulnerability lookup** — Local VDB, offline OSV snapshots and opt-in OSV queries

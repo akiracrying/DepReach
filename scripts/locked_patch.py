@@ -92,6 +92,9 @@ class LockedPatch(PairedUpdate):
         proof.update(tools)
         return ((self.lock, raw, updated),), proof, manifest
 
+    def _input_digest(self, proof):
+        return proof["before_sha256"]
+
     def _propose(self, directory, bom, inventory, findings, options, provider, action):
         self.package = PackageURL.from_string(action["purl"])
         self.name = "/".join(filter(None, (self.package.namespace, self.package.name)))
@@ -103,7 +106,7 @@ class LockedPatch(PairedUpdate):
             self.block("candidate_has_findings")
             return
         proposals, proof, manifest = self._compute(self.releases)
-        if (proof["before_sha256"] != inventory["input_sha256"]
+        if (self._input_digest(proof) != inventory["input_sha256"]
                 or proof["project_sha256"] != inventory["manifest_sha256"]):
             raise ValueError(self.prefix + "_inputs_changed")
         self.evidence.update(proof, verification=f"verified_{self.prefix}_archives", archive_verified=True)

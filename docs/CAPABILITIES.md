@@ -23,7 +23,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | pipenv | [Python with Pipenv](CI.md) · `Pipfile.lock` | Exact index pins by group and marker | Unavailable | Unavailable |
 | pip-inspect | [Installed Python environment](CI.md) · `pip-inspect.json` | Requested roots and dependencies evaluated against the exported environment | Unavailable | Unavailable |
 | pnpm | [JavaScript with pnpm](AUTOFIX.md) · `pnpm-lock.yaml` | Lock v9 importers, versioned snapshots and peer contexts | Unavailable | One shared version in an eligible single-project lock with package.json |
-| yarn | [JavaScript with Yarn](CI.md) · `yarn.lock` | Classic or modern resolutions with package.json for direct dependencies | Unavailable | Unavailable |
+| yarn | [JavaScript with Yarn](CI.md) · `yarn.lock` | Classic or modern resolutions with package.json for direct dependencies | Unavailable | One Classic patch with approved npm archives, offline Yarn resolution and isolated project checks |
 | bun | [JavaScript with Bun](CI.md) · `bun.lock` | Text lock v1 with separate registry copies and recorded parent paths | Unavailable | Unavailable |
 | gomod | [Go module declarations](AUTOFIX.md) · `go.mod` | Direct requirements and recorded indirect versions | Unavailable | One eligible requirement with go.sum and approved module data |
 | maven | [Maven declarations](AUTOFIX.md) · `pom.xml` | Direct dependencies, simple local properties and managed versions | Unavailable | Single patch update in a supported JAR tree with a trusted local Maven repository |

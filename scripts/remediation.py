@@ -20,6 +20,7 @@ _COMPOSER_ALIAS = re.compile(r"[vV]?([0-9]+(?:\.[0-9]+){0,3})(?:[-._]?stable)?(?
 _COMPOSER_REF = re.compile(r"depreach:composer:([1-9][0-9]{0,3})")
 _GEM_REF = re.compile(r"depreach:bundler:([1-9][0-9]{0,3})")
 _PUB_REF = re.compile(r"depreach:pub:([1-9][0-9]{0,4})")
+_YARN_REF = re.compile(r"depreach:yarn:[0-9a-f]{64}")
 _GEM_RELEASE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/", "pkg:maven/", "pkg:nuget/",
                  "pkg:composer/", "pkg:gem/", "pkg:pub/")
@@ -416,10 +417,19 @@ def _lock_context(path, ref, purl, *, valid_ref, valid_package, limit):
             "root_dependency": steps[0]["purl"], "review_other_parents": bool(alternatives), "partial": True}
 
 
+def _yarn_package(package):
+    from scripts.yarn_packages import valid_name, valid_version
+
+    return (package.type == "npm" and not package.namespace and valid_name(package.name)
+            and valid_version(package.version))
+
+
 def _lock_instances(rows, purl):
     from scripts.ci_diff import _relative
 
-    if purl.startswith("pkg:gem/"):
+    if purl.startswith("pkg:npm/"):
+        filename, pattern, valid_package, limit = "yarn.lock", _YARN_REF, _yarn_package, 128
+    elif purl.startswith("pkg:gem/"):
         from scripts.ruby_inputs import _MAX_GEMS
         filename, pattern, valid_package, limit = "Gemfile.lock", _GEM_REF, _gem_package, _MAX_GEMS
     elif purl.startswith("pkg:pub/"):
@@ -431,7 +441,7 @@ def _lock_instances(rows, purl):
 
     def valid_ref(value):
         match = isinstance(value, str) and pattern.fullmatch(value)
-        return bool(match and int(match[1]) <= limit)
+        return bool(match and (pattern is _YARN_REF or int(match[1]) <= limit))
 
     observations, routes = {}, {}
     for row in rows:
@@ -480,7 +490,8 @@ def _instances(rows, purl):
     if purl.startswith("pkg:golang/"):
         yield from _go_instances(rows, purl)
         return
-    if purl.startswith(("pkg:composer/", "pkg:gem/", "pkg:pub/")):
+    if (purl.startswith(("pkg:composer/", "pkg:gem/", "pkg:pub/"))
+            or purl.startswith("pkg:npm/") and all(str(r.get("manifest")).split("/")[-1] == "yarn.lock" for r in rows)):
         yield from _lock_instances(rows, purl)
         return
     refs = set()

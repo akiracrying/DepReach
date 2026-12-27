@@ -128,6 +128,56 @@ def _saved_sources(sources, max_days):
         _require(type(age) is int and age >= 0 and info["stale"] is (age > max_days))
         dates.add(date.fromisoformat(info["date"]).toordinal() + age)
     _require(len(dates) == 1 and dates.pop() <= datetime.now(timezone.utc).date().toordinal())
+    # The same bytes cannot be both a KEV JSON catalog and an EPSS CSV or gzip.
+    _require(len({info["sha256"] for info in sources.values()}) == len(sources))
+
+
+def _check_score_counts(counts, scored, missing, records):
+    """Propagate forced EPSS membership without guessing scores or comparing every pair of rows."""
+    from scripts.risk_data import _require
+
+    _require(scored.isdisjoint(missing))
+    groups, needed, pending, ready = [], [], {}, set()
+    for cves, n in counts.items():
+        remaining = set(cves).difference(scored, missing)
+        need = n - len(scored.intersection(cves))
+        _require(0 <= need <= len(remaining))
+        if not remaining:
+            continue
+        i = len(groups)
+        groups.append(remaining)
+        needed.append(need)
+        for key in remaining:
+            pending.setdefault(key, []).append(i)
+        if need in (0, len(remaining)):
+            ready.add(i)
+
+    # When all or none of the remaining aliases must be scored, apply that
+    # decision to every group sharing them. Each membership is removed once.
+    while ready:
+        i = ready.pop()
+        present = needed[i] > 0
+        for key in list(groups[i]):
+            if present:
+                scored.add(key)
+            for other in pending.pop(key):
+                groups[other].remove(key)
+                needed[other] -= int(present)
+                size = len(groups[other])
+                _require(0 <= needed[other] <= size)
+                if size and other != i and needed[other] in (0, size):
+                    ready.add(other)
+
+    # Distinct winners can leave the same set of unresolved aliases.
+    residual = {}
+    minimum, covered = len(scored), set()
+    _require(minimum <= records)
+    for group, need in zip(groups, needed):
+        # A disjoint set needs its own records. For an overlap, only count
+        # scores that could not possibly come from any earlier group.
+        minimum += max(0, need - len(covered.intersection(group)))
+        covered.update(group)
+        _require(max(minimum, len(scored) + need) <= records and residual.setdefault(frozenset(group), need) == need)
 
 
 def restore(report, rows):
@@ -160,17 +210,16 @@ def restore(report, rows):
             else:
                 scored.add(epss["cve"])
             pair = epss["max_probability"], epss["percentile"]
-            _require(all(type(v) is float and 0 <= v <= 1 for v in pair))
+            # The daily CSV accepts at most fifteen fractional digits.
+            _require(all(type(v) is float and 0 <= v <= 1 and round(v, 15) == v for v in pair))
+            if pair[0] == 0:
+                # All scored aliases must tie. No earlier CVE could have lost this tie.
+                missing.update(cves[:cves.index(epss["cve"])])
             _require(scores.setdefault(epss["cve"], pair) == pair)
         else:
             missing.update(cves)
-    records = sources.get("epss", {}).get("records", 0)
-    _require(len(kev) <= sources.get("kev", {}).get("records", 0)
-             and len(scored) <= records and scored.isdisjoint(missing))
-    for cves, n in counts.items():
-        known = len(scored.intersection(cves))
-        _require(known <= n <= len(cves) - len(missing.intersection(cves))
-                 and len(scored) + n - known <= records)
+    _require(len(kev) <= sources.get("kev", {}).get("records", 0))
+    _check_score_counts(counts, scored, missing, sources.get("epss", {}).get("records", 0))
     # Only the highest score per finding survives export. Other scores may be
     # known from sibling findings. Never invent them to recreate a full feed.
     signals = Signals(sources, kev if "kev" in sources else None,

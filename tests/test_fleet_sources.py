@@ -96,10 +96,14 @@ def test_pending_without_severity_never_inherits_a_signal(previous):
 
 
 def test_no_raw_diagnostics_on_incomplete_inventory(previous):
-    _edit(previous, "findings.json", lambda rows: rows[0].update(
-        risk={"kev": {"status": "unknown"}, "epss": {"status": "unknown", "max_probability": None}}))
+    from scripts import risk
+    signals = risk.load(SimpleNamespace(kev=_kev(previous.parent, age=15), epss=_epss(previous.parent),
+                                        risk_max_age_days=14))
+    _edit(previous, "findings.json", signals.enrich)
+    findings = read(previous / "findings.json")
     summary = read(previous / "summary.json")
-    summary.update(status="incomplete", exit_code=3, applied=["private-file"], risk={"coverage": "partial"},
+    summary["policy"]["require_complete"] = True
+    summary.update(status="incomplete", exit_code=3, applied=["private-file"], risk=signals.summarize(findings, findings),
                    skipped=[{"path": "private-file", "reason": "private-lookup-failure"}])
     summary["projects"][0].update(lookup_issues=["private-token"], inventory_reasons=["private-message"])
     write(previous / "summary.json", summary)

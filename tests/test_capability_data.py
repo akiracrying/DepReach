@@ -35,14 +35,14 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
-        "renv",
+        "hex", "renv",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
         assert set(row["review_flags"]) <= flags
         assert bool(row["review_flags"]) == bool(row["calls"])
         if row["calls"]:
-            adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang", "renv": "r"}.get(key, key)
+            adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang", "hex": "elixir", "renv": "r"}.get(key, key)
             assert f"--{adapter}-reviewed-targets" in row["review_flags"]
         else:
             assert row["extra"] is None
@@ -73,6 +73,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     }
     assert _INPUTS["rebar.lock"] is not _INPUTS["mix.lock"]
     assert "--mix-build" in _INPUTS["mix.lock"]["runtime"]
+    assert set(_INPUTS["mix.lock"]["review_flags"]) == {
+        "--mix-build", "--elixir-beams", "--elixir-reviewed-targets",
+    }
     assert set(_INPUTS["rebar.lock"]["review_flags"]) == {
         "--rebar-build", "--erlang-beams", "--erlang-reviewed-targets",
     }
@@ -86,7 +89,7 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert "--opam-build" in _INPUTS["opam-switch.export"]["runtime"]
     assert _INPUTS["vcpkg.json"] is not _INPUTS["conan.lock"]
     assert "--vcpkg-status" in _INPUTS["vcpkg.json"]["runtime"]
-    for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock", "mix.lock",
+    for name in ("yarn.lock", "bun.lock", "poetry.lock", "Pipfile.lock",
                  "vcpkg.json", "Manifest.toml", "cabal-plan.json", "opam-switch.export",
                  "packages.config", "sbom.json"):
         assert _INPUTS[name]["calls"] is None and _INPUTS[name]["repair"] is None

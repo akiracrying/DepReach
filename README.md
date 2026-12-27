@@ -96,6 +96,8 @@ to check an exact method on the approved JARs in classpath order.
 With a selected classpath, [trace Java, Kotlin and Scala bytecode](docs/JVM_CALLS.md)
 to a reviewed method descriptor. Inspect synthetic methods, bridges and
 default argument helpers alongside overloads and unresolved dispatch.
+For [compiled Clojure](docs/JVM_CALLS.md#compiled-clojure), compare direct
+links through `invokeStatic` with unresolved function calls and namespace loads.
 For a selected NuGet target, [review managed calls](docs/DOTNET_CALLS.md)
 from an explicit `Main` using a capture of the application's IL.
 For Rust, [compare Cargo's selection](docs/CARGO_BUILD.md) with the full

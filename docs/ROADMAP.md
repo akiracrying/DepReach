@@ -70,7 +70,9 @@ missing parent from an unreachable function. A private mirror, a local
 checkout or a different registry with the same package name must never be
 silently treated as the public package.
 
-Extend call review to compiled Clojure, Erlang and selected R functions
+[Compiled Clojure](JVM_CALLS.md#compiled-clojure) uses exact bytecode
+links and keeps dynamic function selection and namespace loading visible.
+Extend call review to Erlang and selected R functions
 only where build evidence can identify both the installation and the
 target. Track direct calls and uncertain dispatch separately. Compare the
 expanded inventory profiles with fixed offline controls and carry one

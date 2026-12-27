@@ -77,6 +77,13 @@ BLOCKERS = {
     "composer_feed_changed", "composer_invalid_manifest", "composer_invalid_package",
     "composer_package_limit", "composer_unsafe_feed", "composer_graph_limit",
     "composer_project_tests_failed", "composer_project_tests_blocked", "composer_resolver_timeout",
+    "gem_incomplete_inputs", "gem_requires_one_candidate", "gem_invalid_inputs", "gem_unsafe_feed",
+    "gem_parent_constraint", "gem_requirements_changed", "gem_manifest_mismatch", "gem_unsupported_manifest",
+    "gem_checksum_mismatch", "gem_invalid_lock", "gem_not_patch_upgrade", "gem_resolution_failed",
+    "gem_package_missing", "gem_package_hash_mismatch", "gem_package_limit", "gem_invalid_package",
+    "gem_invalid_manifest", "gem_feed_changed", "gem_inputs_changed", "gem_release_mismatch",
+    "gem_graph_changed", "gem_project_tests_failed", "gem_project_tests_blocked", "gem_resolver_changed",
+    "gem_project_layout",
 }
 
 
@@ -127,7 +134,7 @@ def _packet(project, action, proposal, item, risks, checks):
         facts.append({"id": f"e{len(facts) + 1}", "kind": kind, "value": values})
 
     pkg = PackageURL.from_string(action["purl"])
-    if pkg.type not in ("pypi", "npm", "cargo", "golang", "maven", "nuget", "composer") or not pkg.version:
+    if pkg.type not in ("pypi", "npm", "cargo", "golang", "maven", "nuget", "composer", "gem") or not pkg.version:
         raise ValueError("Invalid plan identity")
     add("candidate", ecosystem=pkg.type, installed_version=_version(pkg.version, pkg.type),
         candidate_version=_version(action.get("candidate_version"), pkg.type),
@@ -135,7 +142,7 @@ def _packet(project, action, proposal, item, risks, checks):
     relations = Counter(_choice(row.get("relationship"), ("direct", "transitive"))
                         for row in action.get("instances", []))
     add("inventory", provider=_choice(project.get("provider"), (
-            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod", "composer",
+            "pinned_requirements", "npm", "pnpm", "cargo", "go-list", "gomod", "composer", "bundler",
             "maven-tree", "maven-repository", "nuget-assets", "maven", "nuget-xml", "nuget", "gradle")),
         completeness=_choice(project.get("completeness"), ("complete", "partial")),
         lookup_gaps=_count(project.get("lookup_issues")), inventory_gaps=_count(project.get("inventory_reasons")),
@@ -171,14 +178,14 @@ def _packet(project, action, proposal, item, risks, checks):
         if type(pairs) is int and 2 <= pairs <= 64:
             add("maven_pin", managed_version=proposal["strategy"] == "maven_transitive_management",
                 release_pairs=pairs, archives_verified=True)
-    if (pkg.type == project.get("provider") == "composer"
-            and proposal.get("strategy") == "composer_locked_patch"
+    if ((pkg.type, project.get("provider")) in (("gem", "bundler"), ("composer", "composer"))
+            and proposal.get("strategy") == project["provider"] + "_locked_patch"
             and item.get("status") == proposal.get("status") == "proposed"
-            and proposal.get("verification") == "verified_composer_archives"
+            and proposal.get("verification") == f"verified_{pkg.type}_archives"
             and proposal.get("archive_verified") is True and rescan.get("status") == "passed"):
         parents, packages = proposal.get("incoming_requirements"), proposal.get("packages_checked")
         if type(parents) is int and type(packages) is int and 1 <= parents <= packages <= 128:
-            add("composer_lock", incoming_requirements=parents, installed_packages=packages,
+            add(project["provider"] + "_lock", incoming_requirements=parents, installed_packages=packages,
                 both_graphs_resolved=True, requirements_changed=False)
     if (pkg.type == "nuget" and project.get("provider") == "nuget"
             and proposal.get("strategy") in ("nuget_direct_pin", "nuget_transitive_pin")
@@ -234,14 +241,34 @@ def _read(path, *, optional=False, expected=None):
     return data
 
 
-def _composer_proposal(summary, project, proposal, checks, directory):
+def _locked_proposal(summary, project, proposal, checks, directory):
     """Reconcile the update facts with the two inventories and test results."""
-    if (proposal.get("provider") != "composer" or not project.get("proposal_sha256")
+    provider = project["provider"]
+    if (proposal.get("provider") != provider or not project.get("proposal_sha256")
             or proposal["status"] != project["update"] or len(proposal["actions"]) > 1):
-        raise ValueError("Inconsistent Composer update")
+        raise ValueError("Inconsistent lock update")
     if proposal["status"] != "proposed":
         if proposal["apply_eligible"] is not False or any(a["status"] != "blocked" for a in proposal["actions"]):
             raise ValueError("Inconsistent blocked update")
+        return
+    if provider == "bundler":
+        from scripts import repair_changes, repair_checks, repair_rank
+        # An applied run can be explained, but it is no longer a ranking candidate.
+        if not summary["applied"]:
+            repair_rank.collect([directory.parent], 1)
+        else:
+            if summary["applied"] != ["Gemfile.lock"] or summary.get("verification") != "passed":
+                raise ValueError("Inconsistent Bundler update")
+            from scripts import watch
+            watch._load(directory.parent)
+            findings = _read(directory.parent / "findings.json", expected=summary["findings_sha256"])
+            repair_rank._same(findings, _read(directory / "findings.json"))
+            repair_rank._release(summary, project, proposal, project["proposal_sha256"])
+            repair_checks.validate(summary, checks, [(project, proposal)])
+            repair_changes.validate(project, findings, proposal,
+                                    _read(directory / "plan.json"),
+                                    _read(directory / "sbom.json", expected=project["sbom_sha256"]),
+                                    _read(directory / "proposed-sbom.json"))
         return
     item, = proposal["actions"]
     before = _read(directory / "sbom.json", expected=project["sbom_sha256"])
@@ -263,15 +290,15 @@ def _composer_proposal(summary, project, proposal, checks, directory):
             or proposal["packages_checked"] != rescan["versions_checked"]
             or proposal["before_sha256"] != project["input_sha256"]
             or proposal["project_sha256"] != project["manifest_sha256"]
-            or proposal["manifest_sha256"] != summary["releases"]["composer"]["sha256"]
+            or proposal["manifest_sha256"] != summary["releases"][provider]["sha256"]
             or proposal["after_sha256"] != rescan["input_sha256"] or rescan["status"] != "passed"
             or summary.get("verification", "not_run") != status or proposal["project_tests"] != status
             or status not in {"not_run", "passed"} or proposal["apply_eligible"] is not (status == "passed")):
-        raise ValueError("Inconsistent Composer evidence")
+        raise ValueError("Inconsistent lock evidence")
     if status == "passed" and (checks["verified_inputs"] != summary["verified_inputs"]
                                or any(checks[s]["status"] != "passed" or checks[s]["exit_code"] != 0
                                       for s in ("before", "after"))):
-        raise ValueError("Inconsistent Composer checks")
+        raise ValueError("Inconsistent lock checks")
 
 
 def _packets(root, limit):
@@ -296,11 +323,16 @@ def _packets(root, limit):
         packages = set(project["packages"])
         build_actions = None
         proposal = _read(directory / "proposal.json", optional=True, expected=project.get("proposal_sha256"))
-        if project.get("provider") == "composer" and (proposal or "proposal_sha256" in project):
-            _composer_proposal(summary, project, proposal, checks, directory)
+        if project.get("provider") in ("composer", "bundler") and (proposal or "proposal_sha256" in project):
+            _locked_proposal(summary, project, proposal, checks, directory)
         actions = {a["purl"]: a for a in proposal.get("actions", []) if a.get("purl")}
         risks = defaultdict(list)
-        for risk in _read(directory / "open-risks.json"):
+        recorded_risks = _read(directory / "open-risks.json", expected=project.get("open_risks_sha256"))
+        if project.get("provider") == "bundler" and proposal:
+            from scripts.mitigations import open_risks
+            if recorded_risks != open_risks(_read(directory / "findings.json"), plan):
+                raise ValueError("Inconsistent Bundler risks")
+        for risk in recorded_risks:
             risks[risk["purl"]].append(risk)
         for index, action in enumerate(plan["actions"], 1):
             if len(packets) >= limit:
@@ -309,14 +341,14 @@ def _packets(root, limit):
             purl = action["purl"]
             if purl not in packages:
                 raise ValueError("Plan identity outside CI inventory")
-            if purl.startswith(("pkg:maven/", "pkg:nuget/", "pkg:composer/")):
+            if purl.startswith(("pkg:maven/", "pkg:nuget/", "pkg:composer/", "pkg:gem/")):
                 # Do not let an edited plan attribute a relationship, context or
                 # version hint to the original export without matching findings.
                 if build_actions is None:
                     from scripts.remediation import build_plan
                     findings = _read(directory / "findings.json")
                     built = build_plan([f for f in findings if f["purl"].startswith(
-                        ("pkg:maven/", "pkg:nuget/", "pkg:composer/"))])
+                        ("pkg:maven/", "pkg:nuget/", "pkg:composer/", "pkg:gem/"))])
                     build_actions = {a["purl"]: a for a in built["actions"]}
                 expected = build_actions.get(purl)
                 if not expected or any(expected[k] != action.get(k) for k in (

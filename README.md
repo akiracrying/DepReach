@@ -141,6 +141,8 @@ The [CI command and GitHub Action](docs/CI.md) discover multiple projects,
 export CycloneDX, JSON and SARIF, and support base versus head comparison.
 Provide SPDX or CycloneDX from a build, and optionally
 [prioritize findings with KEV and EPSS](docs/CI.md#prioritize-findings-with-kev-and-epss).
+Keep the original feeds to [verify saved scores and KEV decisions](docs/CI.md#verify-saved-kev-and-epss-evidence)
+before a daily recheck or a fleet review.
 Use [`depreach init`](docs/CI.md#generate-a-pipeline) to generate a pinned
 GitHub or GitLab pipeline. With a trusted build that bundles its Action
 revision, [preview the complete GitHub setup](docs/CI.md#start-with-one-command)

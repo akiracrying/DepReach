@@ -1414,6 +1414,76 @@ The generator keeps this gate in the pull request job. Use `--new-only`
 to also restrict the severity policy to new findings. Daily, manual and
 draft jobs without a base do not inherit the change gate.
 
+## Verify saved KEV and EPSS evidence
+
+Keep the original KEV catalog and EPSS file together with the original
+OSV snapshot in a protected store. Use a separate directory for the
+reports. The following example audits yesterday's evidence before asking
+what changed today.
+
+```bash
+depreach watch retained/scan -o retained/audited --offline \
+  --previous-advisories trusted/osv-original.json --advisories trusted/osv-new.json \
+  --previous-kev trusted/kev-original.json --previous-epss trusted/epss-original.csv.gz \
+  --kev trusted/kev-new.json --epss trusted/epss-new.csv.gz
+```
+
+The previous and current flags serve separate purposes. The previous
+files must reproduce the historical assessment. Only the current files
+can enrich the new findings. Omit `--kev` and `--epss` to leave the
+new run without signals. A previous KEV policy never becomes a watch
+event gate. Unconfirmed findings cannot carry a previous score into the
+current queue.
+
+To compare services that used the same original feeds, place one complete
+report directory per service under `runs`.
+
+```bash
+depreach fleet runs -o fleet-audited \
+  --verify-kev trusted/kev-original.json --verify-epss trusted/epss-original.csv.gz
+```
+
+- Verification is optional. When requested, supply the exact set of
+  sources enabled in the original run. For a KEV-only scan, pass just
+  `--previous-kev` or `--verify-kev`. For a fleet with different
+  daily snapshots, verify each cohort separately.
+- Use regular local files without links or parent traversal, outside
+  the reports and output. Preserve exact bytes, including gzip headers.
+  Supply a `.gz` suffix for a compressed EPSS file. The KEV JSON limit
+  is 128 MiB. EPSS allows 144 MiB uncompressed or 64 MiB compressed and
+  at most two million scores. The original delivery may have used HTTPS.
+  Verification reads local files only.
+- A digest, source date, version, record count or per-finding mismatch
+  stops watch with exit 4 before the next provider is queried. An invalid
+  fleet service is unavailable with exit 4. Valid services remain visible.
+  An unreadable or changed shared feed blocks the entire fleet review.
+  Look for `previous_risk_sha256` in `watch.json` or
+  `verified_risk_sha256` on each verified service in `fleet.json`.
+- With or without these files, the readers check saved signal metadata,
+  aliases, scores, partial coverage and the original KEV decision. They
+  preserve the original UTC age calculation. A successful replay of an
+  old snapshot says nothing about today's exposure. Without the files,
+  consistency alone cannot confirm a missing CVE, the exact source bytes
+  or changes to scores hidden behind the recorded maximum.
+- Without originals, fleet also checks reports that claim the same
+  snapshot digest against each other. When their metadata or recorded
+  evidence conflicts, every service using that digest is unavailable
+  with `conflicting_risk_evidence`. Supply the original files to identify
+  which services reproduce them. Different observation dates, transports
+  and age limits are allowed.
+- For risk-enabled comparisons retain `base/summary.json` and
+  `base/findings.json`. New comparisons bind the base summary with
+  `risk_base_sha256`. Older comparisons can lack this digest. DepReach
+  checks the saved observations on both sides and rebuilds the comparison
+  from them. For `--new-only`, a new installation of an already known
+  vulnerable package can trigger the original gate. An unchanged copy
+  alone cannot. A saved `diff.json` cannot authorize a different outcome.
+
+Authenticate the artifact store separately. Replacing a complete report
+and its hashes is outside the protection of internal consistency checks.
+The verification flags above are CLI options. Keep current and archived
+inputs distinct in the CI job that supplies them.
+
 ## Compare saved reports across services
 
 Use `fleet` in an aggregation job after collecting the latest trusted
@@ -1466,6 +1536,8 @@ including its summary, is outside that protection. Limit input to 100 services,
 file and 256 MiB read in total. The HTML marks any display truncation at
 2,000 groups, 5,000 rows or 8 MiB. Keep JSON and HTML private as they include
 service names, package identities and manifest paths.
+Replayed base projects and observations share these limits. They never
+increase the displayed count of current findings.
 
 Try `depreach demo --extended -o .depreach-ci/demo` and open
 `.depreach-ci/demo/fleet/index.html` for a disconnected example
@@ -1768,7 +1840,9 @@ Reusing `retained/scan` would compare against the original state again.
 Supply the desired switches on every run.
 
 Use `--require-complete` to stop on partial inventory, gaps in requested
-risk signals or unconfirmed findings. Exit 3 takes precedence over event
+risk signals, unconfirmed findings or an inventory that predates an applied
+change. Repeated rechecks cannot verify a changed checkout. Run `ci` on
+the updated files to replace the inventory. Exit 3 takes precedence over event
 matches. Check data availability and retry from the last trusted observation
 before accepting an incomplete run as a new baseline. Invalid inputs and
 provider or export errors that prevent comparison return 4. An event gate

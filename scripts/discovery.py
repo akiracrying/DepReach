@@ -158,6 +158,9 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
     return sorted(inputs, key=lambda p: p.as_posix()), sorted(gaps, key=lambda i: i["path"])
 
 
+_RETAIN_PARENTS = {"hex", "renv", "julia", "opam", "deno", *polyglot.LOCAL_CATALOGS}
+
+
 class DependencyPaths:
     """One shortest recorded path per component, with reachable alternate parents."""
     def __init__(self, bom, *, provider=None):
@@ -178,7 +181,7 @@ class DependencyPaths:
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
-        if provider in ("hex", "renv", "julia", "opam", "deno", "purl"):
+        if provider in _RETAIN_PARENTS:
             # Retain known package parents even outside the approved application roots.
             for parent, children in edges.items():
                 if parent in self.components:
@@ -211,9 +214,9 @@ class DependencyPaths:
         if self.provider == "github-actions" and ref in self.components:
             action = {p["name"].removeprefix("depreach:"): p["value"] for p in self.components[ref]["properties"]}
             result["github_action"] = {**action, "line": int(action["line"])}
-        if self.provider == "purl" and ref in self.components:
-            from scripts.purl_build import details
-            result["purl_selection"] = details(self.components[ref])
+        if self.provider in polyglot.LOCAL_CATALOGS and ref in self.components:
+            key = "purl_selection" if self.provider == "purl" else self.provider
+            result[key] = polyglot.snapshot_module(self.provider).details(self.components[ref])
         if self.provider == "deno" and ref in self.components:
             result["deno"] = self.deno[ref].copy()
         if self.provider == "opam" and ref in self.components:
@@ -246,7 +249,7 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
-            if self.provider in ("hex", "renv", "julia", "opam", "deno", "purl") and ref in self.parents:
+            if self.provider in _RETAIN_PARENTS and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
                     {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]

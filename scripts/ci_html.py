@@ -402,6 +402,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if "purl_build" not in project:
                 parts.append('<p>Supply <code>--purl-build</code> and <code>--offline --purl-advisories</code> '
                              'to check approved versions.</p>')
+        if counts := project.get("cocoapods_counts"):
+            parts.append(f'<p>CocoaPods · {_text(counts["approved"])} of {_text(counts["specs"])} specs approved · '
+                         f'{_text(counts["subspecs"])} subspecs · {_text(counts["external"])} external specs · '
+                         f'{_text(counts["roots"])} roots · {_text(counts["edges"])} links · '
+                         f'{_text(counts["missing"])} omitted links · '
+                         f'{_text(counts["unverified"])} unverified constraints</p>')
+            if "cocoapods_build" not in project:
+                parts.append('<p>Supply <code>--cocoapods-build</code> and <code>--offline --purl-advisories</code> '
+                             'to check approved specs.</p>')
         if counts := project.get("deno_counts"):
             parts.append(f'<p>Deno · {_text(counts["approved"])} of {_text(counts["npm"])} npm instances approved · '
                          f'{_text(counts["roots"])} roots · {_text(counts["edges"])} required links · '
@@ -1045,6 +1054,10 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
                        f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
+        if pod := path.get("cocoapods"):
+            scope = "Declared root" if pod["root"] else "Selected spec"
+            context = (f'<strong>CocoaPods · {scope}</strong><br>'
+                       f'Spec checksum (SHA-1) <code>{_text(pod["spec_sha1"])}</code><br>')
         if deno := path.get("deno"):
             scope = "Approved root" if deno["root"] else "Selected instance"
             if deno["peer"]:
@@ -1108,6 +1121,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
             if "purl_selection" in path:
                 lock = "purl-inventory.json"
+            elif "cocoapods" in path:
+                lock = "Podfile.lock"
             label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
             context += f'<strong>{label}</strong><br>{listing}<br>'
         if matched:

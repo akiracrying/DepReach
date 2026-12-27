@@ -266,6 +266,21 @@ jobs:
           python -c "import tree_sitter_ruby"
           python -m pytest tests/test_ruby_inputs.py tests/test_ruby_calls_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+      - name: Compare lock selections and constraints with CocoaPods Core
+        if: matrix.python == '3.11'
+        run: |
+          export DEPREACH_RUBY_SMOKE_BINARY="$(command -v ruby)"
+          test -x "$DEPREACH_RUBY_SMOKE_BINARY"
+          core="$RUNNER_TEMP/cocoapods-core-1.17.0"
+          mkdir "$core"
+          curl --proto '=https' --fail --location --retry 3 --max-time 120 \
+            https://rubygems.org/gems/cocoapods-core-1.17.0.gem -o "$core/core.gem"
+          echo "a9e3d0dd36ab1b48935236d77a15cad9171217f13c6010c8e2ae3c0f455daf5b  $core/core.gem" | sha256sum --strict -c -
+          tar -xf "$core/core.gem" -C "$core" data.tar.gz
+          tar -xzf "$core/data.tar.gz" -C "$core" lib
+          export DEPREACH_COCOAPODS_LIB="$core/lib"
+          python -m pytest tests/test_cocoapods_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Trace compiled JVM calls for a selected Maven classpath
         if: matrix.python == '3.11'
         run: |
@@ -524,6 +539,7 @@ jobs:
           from scripts import opam_build, opam_switch, opam_version
           from scripts import deno_build, deno_lock
           from scripts import purl_catalog, purl_build
+          from scripts import cocoapods_lock, cocoapods_build
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

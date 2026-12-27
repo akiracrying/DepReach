@@ -121,8 +121,9 @@ risks remain and which tests actually ran.
 The [language queue](BACKLOG.md#compiler-evidence-and-package-coverage)
 now covers [Deno v5 selections](DENO_LOCK.md) for approved npm
 instances and [approved local advisories](PURL_ADVISORIES.md) for CocoaPods,
-CPAN and LuaRocks. Next, support native locks for Objective-C and Swift
-projects using CocoaPods, Perl and Lua. Preserve versions, build selections and
+CPAN and LuaRocks. Objective-C and Swift projects can use the
+[CocoaPods lock reader](COCOAPODS.md). Next, support native locks
+for Perl and Lua. Preserve versions, build selections and
 origin. When a public advisory service does not identify a package
 unambiguously, disclose the gap and support separately approved, exact
 local records. Never map a similarly named package from another registry.

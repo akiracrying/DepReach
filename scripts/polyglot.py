@@ -20,9 +20,10 @@ except ImportError:  # Python 3.10
 
 
 SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json",
-             "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json"}
+             "opam": "opam-switch.export", "deno": "deno.lock", "purl": "purl-inventory.json",
+             "cocoapods": "Podfile.lock"}
 SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
-LOCAL_CATALOGS = frozenset({"purl"})
+LOCAL_CATALOGS = frozenset({"purl", "cocoapods"})
 
 
 def snapshot_module(provider):
@@ -45,6 +46,9 @@ def snapshot_module(provider):
     if provider == "purl":
         from scripts import purl_build
         return purl_build
+    if provider == "cocoapods":
+        from scripts import cocoapods_build
+        return cocoapods_build
     raise ValueError("Unsupported snapshot adapter")
 
 

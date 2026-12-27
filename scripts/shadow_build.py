@@ -25,11 +25,12 @@ _PROFILES = {
     "dart": ("pub", "pubspec.lock", "pub", "dart_main_static_v1"),
     "swift": ("swift", "Package.resolved", "swift", "swift_sil_static_v1"),
     "erlang": ("rebar", "rebar.lock", "hex", "erlang_beam_static_v1"),
+    "r": ("renv", "renv.lock", "cran", "r_namespace_static_v1"),
 }
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
 _BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
 _MOBILE = {"dart", "swift"}
-_SELECTIONS = _MOBILE | {"erlang"}
+_SELECTIONS = _MOBILE | {"erlang", "r"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -184,9 +185,9 @@ def validate(summary, rows, boms):
     project, = summary["projects"]
     profile = _GRADLE if language == "jvm" and project["provider"] == "gradle" else _PROFILES[language]
     provider, manifest, package_type, scope = profile
-    # A Rebar receipt binds the selected graph at project level.
+    # Rebar and renv receipts bind the selected graph at project level.
     # Each finding carries the corresponding paths, without a second build object.
-    build = "rebar_build" if provider == "rebar" else _BUILD_INPUTS.get(provider)
+    build = provider + "_build" if provider in ("rebar", "renv") else _BUILD_INPUTS.get(provider)
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
            and {k for k in project if k.endswith("_build")} == ({build} if build else set())
@@ -223,6 +224,8 @@ def validate(summary, rows, boms):
             from scripts.shadow_dart import validate as validate_selection
         elif language == "erlang":
             from scripts.shadow_erlang import validate as validate_selection
+        elif language == "r":
+            from scripts.shadow_r import validate as validate_selection
         else:
             from scripts.shadow_swift import validate as validate_selection
         _selection_records(summary, project, rows, boms[manifest])

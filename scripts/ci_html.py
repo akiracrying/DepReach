@@ -387,6 +387,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'{_text(counts["missing_edges"])} missing links · {_text(counts["optional"])} optional</p>')
             if roots:
                 parts.append(f'<p>{len(roots)} approved roots. Installed files and runtime use remain unverified.</p>')
+                if calls := project.get("r_calls"):
+                    parts.append(f'<p>R {_text(calls["r_version"])} · {_tag(calls["status"])} · '
+                                 f'{len(calls["units"])} selected files · {_text(calls["visited"])} functions visited</p>')
             else:
                 parts.append('<p>Direct dependencies are unknown. Use <code>--renv-build</code> to approve roots.</p>')
         if counts := project.get("rebar_counts"):
@@ -658,7 +661,7 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
-    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang"} else "main"
+    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang", "R"} else "main"
     message = {
         "reachable": f"A static path connects {start} to a reviewed function in this build.",
         "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
@@ -674,6 +677,15 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "R":
+                symbol = _text(node["symbol"])
+                owner = _text(node["component_ref"] or "Application")
+                label = (" · Calls " + _text(node["namespace"]) + "::" if node["namespace"] else " · Local call")
+                site = f'{label} at line {_text(node["call_line"])}' if node["call_line"] else ""
+                parts.append(f'<li><code>{symbol}</code> · Defined at line {_text(node["line"])}{site}'
+                             f'<br><span class="sub">{owner} · Source SHA-256 '
+                             f'<code>{_text(node["sha256"])}</code></span></li>')
+                continue
             if language == "Erlang":
                 symbol = f'{_text(node["module"])}:{_text(node["function"])}/{_text(node["arity"])}'
                 site = (f' · {_text(node["opcode"])} at byte {_text(node["offset"])}'
@@ -864,6 +876,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_jvm_calls(jvm))
     if erlang := row.get("erlang_call_evidence"):
         body.append(_source_calls(erlang, "Erlang"))
+    if r_calls := row.get("r_call_evidence"):
+        body.append(_source_calls(r_calls, "R"))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")
     paths = row.get("installation_paths", row.get("dependency_paths", []))
     matches = set()

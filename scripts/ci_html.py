@@ -413,6 +413,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                              f'{_text(counts["tools"])} executable links</p>')
             else:
                 parts.append('<p>Supply <code>--cabal-build</code> to check approved Hackage units.</p>')
+            if calls := project.get("haskell_calls"):
+                parts.append(f'<p>Haskell · GHC Core · {_tag(calls["status"])} · '
+                             f'{len(calls["modules"])} selected modules · {_text(calls["visited"])} functions visited</p>')
         if counts := project.get("julia_counts"):
             parts.append(f'<p>Julia · {_text(counts["approved"])} of {_text(counts["entries"])} entries '
                          f'approved from General · {_text(counts["roots"])} direct packages · '
@@ -741,6 +744,12 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "Haskell":
+                symbol = f'{_text(node["module"])}.{_text(node["name"])}/{_text(node["arity"])}'
+                parts.append(f'<li><code>{symbol}</code> · {_text(node["unit_id"])} · {_text(node["component"])}'
+                             f'<br><span class="sub">GHC source fingerprint '
+                             f'<code>{_text(node["source_fingerprint"])}</code></span></li>')
+                continue
             if language == "C and C++":
                 owner = _text(node["component_ref"] or "Application")
                 site = f' · Call at IR line {_text(node["call_line"])}' if node["call_line"] else ""
@@ -961,6 +970,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(elixir, "Elixir"))
     if julia := row.get("julia_call_evidence"):
         body.append(_source_calls(julia, "Julia"))
+    if haskell := row.get("haskell_call_evidence"):
+        body.append(_source_calls(haskell, "Haskell"))
     if cpp := row.get("cpp_call_evidence"):
         body.append(_source_calls(cpp, "C and C++"))
     if r_calls := row.get("r_call_evidence"):

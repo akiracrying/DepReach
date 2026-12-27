@@ -18,6 +18,7 @@ _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
+_HASKELL = "tests/test_ci_haskell_calls.py::test_selected_haskell_calls"
 _CPP = "tests/test_ci_cpp_calls.py::test_selected_cpp_path"
 _DOTNET = "tests/test_ci_dotnet_calls.py::"
 _IL = _DOTNET + "test_review_does_not_override_open_risk_or_reachability"
@@ -171,6 +172,16 @@ CASES = {
                       "Two methods accept one argument and the call depends on runtime types."),
         "excluded": (_JULIA + "[other]", "unsupported",
                      "An unrelated advisory cannot borrow the reviewed method."),
+    },
+    "cabal": {
+        "positive": (_HASKELL + "[transitive]", "reachable",
+                     "A Haskell executable reaches the reviewed unit through a gateway library."),
+        "negative": (_HASKELL + "[unused]", "no_path_found",
+                     "The approved executable returns pure () without invoking the imported function."),
+        "uncertain": (_HASKELL + "[higher]", "unknown",
+                      "Passing a function as a value does not establish a direct call."),
+        "excluded": (_HASKELL + "[unrelated]", "unsupported",
+                     "The reviewed Haskell binding targets a different advisory."),
     },
     "rust": {
         "positive": (_FEATURE + "[True]", "reachable",

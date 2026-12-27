@@ -1,4 +1,4 @@
-"""Use trusted Ubuntu tools only on the authored, offline Cabal fixtures below."""
+"""Use trusted tools only on the authored, offline Cabal fixtures below."""
 import copy
 import itertools
 import json
@@ -35,10 +35,15 @@ main = do
 
 
 def _environment(root):
-    return {
+    env = {
         "HOME": str(root), "TMPDIR": str(root), "CABAL_DIR": str(root / "cabal"),
         "LC_ALL": "C.UTF-8", "PATH": os.pathsep.join((str(_GHC.parent), str(_CABAL.parent), "/usr/bin", "/bin")),
     }
+    if os.name == "nt":
+        env.update(SystemRoot=os.environ["SystemRoot"], TEMP=str(root), TMP=str(root),
+                   APPDATA=str(root), LOCALAPPDATA=str(root),
+                   PATH=os.pathsep.join((str(_GHC.parent), str(_CABAL.parent))))
+    return env
 
 
 def test_native_cabal_version_order_and_boundaries(tmp_path):

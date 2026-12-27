@@ -533,6 +533,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `bun.lock` v1 | [Bun dependency paths](#bun-dependency-paths) from text locks. Registry copies stay distinct. Binary `bun.lockb` is unsupported |
 | `deno.lock` v5 | [Deno selections](DENO_LOCK.md) with anonymous counts. Supply `--deno-build` to check approved npm versions, aliases and required paths. JSR packages and remote imports stay outside public npm lookup |
 | `purl-inventory.json` | [Approved package URLs](PURL_ADVISORIES.md) in a dedicated CycloneDX projection. Use `--purl-build` with `--offline --purl-advisories` for exact CocoaPods, CPAN and LuaRocks records. Missing entries leave gaps. |
+| `Podfile.lock` | [CocoaPods](COCOAPODS.md) for Objective-C and Swift. Supply `--cocoapods-build` with `--offline --purl-advisories` to check approved public specs. Local and private sources stay excluded. |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates). An eligible `composer.json` can establish [PHP dependency paths](#composer-dependency-paths) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |

@@ -46,14 +46,16 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 74 passing inventory controls |
+| Axis | Assertions in the 76 passing inventory controls |
 | --- | --- |
-| Version | 49 recorded in locks or exports, 8 declared, 13 withheld, 4 rejected inputs |
-| Advisory | 57 matched, 14 withheld, 3 unchecked |
-| Dependency path | 31 transitive, 4 direct, 22 unknown, 17 unchecked |
-| Call status in inventory | 56 unsupported, 18 unchecked |
+| Version | 50 recorded in locks or exports, 8 declared, 14 withheld, 4 rejected inputs |
+| Advisory | 58 matched, 15 withheld, 3 unchecked |
+| Dependency path | 32 transitive, 4 direct, 22 unknown, 18 unchecked |
+| Call status in inventory | 57 unsupported, 19 unchecked |
 
-These are authored examples across 37 inputs. The [local catalog](PURL_ADVISORIES.md)
+These are authored examples across 38 inputs. The [CocoaPods checks](COCOAPODS.md)
+distinguish a public subspec from a local one with the same name.
+The [local catalog](PURL_ADVISORIES.md)
 checks require an approved CPAN author and an exact version.
 The [Deno controls](DENO_LOCK.md)
 separate an approved transitive npm alias from an unverified registry.

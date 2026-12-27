@@ -80,10 +80,18 @@ class Selection:
         self.inputs.confirm()
         raw, _ = self.inputs.capture(path, inventory=True)
         spec, project_digest = self.inputs.capture(path.with_name("gleam.toml"), inventory=True)
+        declaration = _toml(spec)
         inv = polyglot._Inventory("gleam", include_dev=True)
         self.bom, self.inventory, self.build = project(
-            inv, _toml(raw), raw, declaration=(_toml(spec), project_digest), approval=self.inputs.document(approval))
+            inv, _toml(raw), raw, declaration=(declaration, project_digest), approval=self.inputs.document(approval))
+        self.target = declaration.get("target", "erlang")
+        self.compiler_requirement = declaration.get("gleam")
+        self.aliases = {item["name"]: item["bom-ref"] for item in self.bom["components"]
+                        if details(item)["scope"] in ("main", "both")}
         self.inputs.confirm()
+
+    def accepts_compiler(self, version):
+        return self.compiler_requirement is None or gleam_manifest._accepts(version, self.compiler_requirement)
 
     def scan(self):
         self.inputs.confirm()

@@ -31,6 +31,7 @@ _BUILD_REVIEWS = (
     ("swift", "swift_sil", "Package.resolved", "Swift static call review"),
     ("erlang", "erlang_beams", "rebar.lock", "Erlang static call review"),
     ("elixir", "elixir_beams", "mix.lock", "Elixir static call review"),
+    ("gleam", "gleam_beams", "manifest.toml", "Gleam static call review"),
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("julia", "julia_calls", "Manifest.toml", "Julia static call review"),
     ("haskell", "haskell_calls", "cabal-plan.json", "Haskell static call review"),
@@ -786,9 +787,9 @@ def _run(args, root, output):
                                            output, renv=args.inventory_capture)
                 stage = "discovery"
                 continue
-            if name in ("erlang", "elixir"):
+            if name in ("erlang", "elixir", "gleam"):
                 from scripts.erlang_review import Review
-                capture = "mix" if name == "elixir" else "rebar"
+                capture = {"erlang": "rebar", "elixir": "mix", "gleam": "gleam"}[name]
                 args.build_review = Review(inputs[0], getattr(args, option), getattr(args, name + "_reviewed_targets"),
                                            output, **{capture: args.inventory_capture})
                 stage = "discovery"
@@ -1424,6 +1425,10 @@ def main(argv=None):
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--gleam-build", type=Path, action="append",
                         help="External approval of gleam.toml, manifest.toml and public Hex package checksums")
+    parser.add_argument("--gleam-beams", type=Path, action="append",
+                        help="Directory of approved Gleam 1.19.2 modules compiled for Erlang/OTP 27")
+    parser.add_argument("--gleam-reviewed-targets", type=Path, action="append",
+                        help="Bind a Gleam main/0 and reviewed functions to selected public Hex packages")
     parser.add_argument("--opam-build", type=Path, action="append",
                         help="External approval of public opam metadata and optional switch edges")
     parser.add_argument("--ocaml-calls", type=Path, action="append",
@@ -1635,6 +1640,8 @@ def main(argv=None):
         option = adapter + "_build"
         if adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
             _build_review(parser, args, (option, "purl_advisories"))
+        elif adapter == "gleam" and (args.gleam_beams or args.gleam_reviewed_targets):
+            _build_review(parser, args, ("gleam_build", "gleam_beams", "gleam_reviewed_targets"))
         elif adapter == "renv" and (args.r_sources or args.r_calls or args.r_reviewed_targets):
             _build_review(parser, args, ("renv_build", "r_sources", "r_calls", "r_reviewed_targets"))
         elif adapter == "julia" and (args.julia_sources or args.julia_calls or args.julia_reviewed_targets):
@@ -1671,7 +1678,7 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "elixir", "r", "julia", "haskell", "ocaml", "cpp"} or (
+        if name in {"dart", "swift", "erlang", "elixir", "gleam", "r", "julia", "haskell", "ocaml", "cpp"} or (
                 name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"

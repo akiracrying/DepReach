@@ -19,6 +19,7 @@ _FILES = {
     "php": ("inventory/composer.json", "inventory/composer.lock", "sources/*.php"),
     "ruby": ("inventory/Gemfile.lock", "sources/*.rb"),
     "elixir": ("source/mix.exs", "source/mix.lock", "build.json", "modules/Elixir.Sample.Codec.beam"),
+    "gleam": ("inventory/gleam.toml", "inventory/manifest.toml", "approval.json", "modules/codec@decoder.beam"),
 }
 
 
@@ -35,6 +36,9 @@ def _arguments(root, language):
     if language == "ruby":
         from tests.test_ci_ruby_calls import _args
         return _args(root)
+    if language == "gleam":
+        from tests.gleam_calls_example import prepare
+        return prepare(root)
     assert language == "elixir"
     from tests.test_ci_elixir_calls import _prepare
     return _prepare(root)

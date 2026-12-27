@@ -45,6 +45,8 @@ search('deno.lock --deno-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
 search('manifest.toml --gleam-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['gleam']);
+search('Groovy --jvm-jars');
+assert.deepEqual(visible().map(el => el.dataset.id).sort(), ['gradle', 'jvm']);
 search('Manifest.toml --julia-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['julia']);
 search('purl-inventory.json --purl-build');

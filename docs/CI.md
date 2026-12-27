@@ -998,6 +998,8 @@ synthetic bridges and the limits of default argument analysis.
 For [compiled Clojure](JVM_CALLS.md#compiled-clojure), use the same flags
 and preserve the exact linking mode in the approved build. A Var lookup
 or a namespace load alone leaves the target unresolved.
+For [Groovy](JVM_CALLS.md#compiled-groovy), approve the exact compiled
+overload. Inspect generated method flags and dynamic call gaps separately.
 The inventory steps below work without JARs.
 
 For one NuGet restore, [review managed calls](DOTNET_CALLS.md) with

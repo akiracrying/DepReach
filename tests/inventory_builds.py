@@ -11,6 +11,7 @@ _JULIA = "tests/test_ci_julia_build.py::test_selected_general_uuid_and_rechecks"
 _CABAL = "tests/test_ci_cabal_build.py::test_selected_hackage_units_and_rechecks"
 _OPAM = "tests/test_ci_opam_build.py::test_selected_switch_and_rechecks"
 _DENO = "tests/test_ci_deno_build.py::test_selected_deno_instances_and_rechecks"
+_PURL = "tests/test_ci_purl_build.py::test_approved_packages_and_catalog"
 
 
 CASES = {
@@ -88,6 +89,12 @@ CASES = {
                      "Cabal keeps the application library path distinct from the build tool unit."),
         "guard": (_CABAL + "[patched]", "recorded", "matched", "unknown", "unsupported",
                   "The Cabal gateway selects a newer unit and leaves the older application unit unconnected."),
+    },
+    "purl": {
+        "positive": (_PURL + "[transitive]", "recorded", "matched", "transitive", "unsupported",
+                     "An approved CPAN distribution matches the exact author and version in a local catalog."),
+        "guard": (_PURL + "[raw]", "withheld", "withheld", "not_checked", "not_checked",
+                  "An unapproved CycloneDX export cannot identify the registries behind its package URLs."),
     },
     "deno": {
         "positive": (_DENO + "[conflicting]", "recorded", "matched", "transitive", "unsupported",

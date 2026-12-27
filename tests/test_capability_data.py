@@ -102,6 +102,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert "--deno-build" in _INPUTS["deno.lock"]["runtime"]
     assert _INPUTS["deno.lock"]["id"] == "deno"
     assert _INPUTS["deno.lock"]["calls"] is _INPUTS["deno.lock"]["repair"] is None
+    entry = _INPUTS["purl-inventory.json"]
+    assert entry["id"] == "purl" and "--purl-advisories" in entry["runtime"]
+    assert entry["calls"] is entry["repair"] is None
     assert _INPUTS["opam-switch.export"]["review_flags"] == [
         "--opam-build", "--ocaml-calls", "--ocaml-reviewed-targets",
     ]

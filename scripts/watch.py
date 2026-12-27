@@ -19,7 +19,7 @@ from scripts.inventory import target_environment
 from scripts.mitigations import validate_policy
 from scripts.npm_paths import instance_ref
 from scripts.package_metadata import _compatible_tags
-from scripts.polyglot import _ROOT, _cdx_package, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
+from scripts.polyglot import _ROOT, _cdx_package, LOCAL_CATALOGS, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.reachability_result import INVENTORY_VERSION, inventory_result
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.scan_summary import atomic_output, write_json
@@ -27,8 +27,8 @@ from scripts.watch_events import compare_project, previous_mitigations, severity
 
 
 # Deno's approved components use ordinary npm coordinates with either advisory source.
-_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS} - {"deno"}
-_INVENTORY_ONLY = {"rebar", "deno", *_SCOPED_OSV}
+_SCOPED_OSV = {"vcpkg", "github-actions", *SNAPSHOTS} - {"deno"} - LOCAL_CATALOGS
+_INVENTORY_ONLY = {"rebar", "deno", *_SCOPED_OSV, *LOCAL_CATALOGS}
 _SAVED_PATHS = {"hex", "conan", *_INVENTORY_ONLY}
 _SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS} | {"mix_build"}
 
@@ -400,7 +400,7 @@ def _observations(previous, summary, read, *, compare_projects=False):
         if project.get("status") != "scanned":
             continue
         values = grouped.pop(project["manifest"], [])
-        if summary["advisories"]["source"] == "osv":
+        if summary["advisories"]["source"] in ("osv", "purl"):
             _require(len({(row["purl"], row["cve"]) for row in values}) == len(values))
         checked = project["versions_checked"]
         _require(type(checked) is int and len({row["purl"] for row in values}) <= checked <= len(project["packages"]))
@@ -474,7 +474,7 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
     _require(isinstance(summary["skipped"], list))
     summary["skipped"] = [{"path": ci_diff._relative(item["path"]), "reason": _text(item["reason"])}
                           for item in summary["skipped"]]
-    _require(summary["advisories"]["source"] in ("osv", "vdb"))
+    _require(summary["advisories"]["source"] in ("osv", "vdb", "purl"))
     if "mitigations_sha256" in summary:
         _require(re.fullmatch(r"[a-f0-9]{64}", summary["mitigations_sha256"]))
     _require(isinstance(summary["projects"], list) and 0 < len(summary["projects"]) <= MAX_INPUTS)
@@ -577,6 +577,9 @@ def _load(previous, *, read=None, include_imports=False, replay=None):
         deno = project["provider"] == "deno"
         selected_osv = (deno or "mix_build" in project) and summary["advisories"]["source"] == "osv"
         actions = project["provider"] == "github-actions"
+        if project["provider"] in LOCAL_CATALOGS:
+            _require(row["source"] == summary["advisories"]["source"] == "purl"
+                     and "installation_paths" not in row and row["reachability"] == inventory_result())
         if actions or deno:
             _require("installation_paths" not in row and not any(k.endswith("_evidence") for k in row)
                      and row["reachability"] == inventory_result())
@@ -766,7 +769,10 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         changes, risks, missing = compare_project(
             by_project[manifest], findings, pending[manifest], plan,
             previous=mitigations[manifest], policy=policy, today=today,
-            old_complete=not project["lookup_issues"], complete=not gaps)
+            # A local record is exact even when another release has no entry.
+            # Compare the observed severities while retaining all report gaps.
+            old_complete=not project["lookup_issues"] or old["advisories"]["source"] == "purl",
+            complete=not gaps or provider.info["source"] == "purl")
         unconfirmed.extend(missing)
         events.update((event["id"], event) for event in changes)
         write_json(directory / "open-risks.json", risks)
@@ -834,7 +840,8 @@ def _markdown(report, watch):
              f'| {len(report["projects"])} | {report["versions_checked"]:d} | {report["findings"]:d} | '
              f'{len(watch["events"])} | {len(report["unconfirmed"])} |', ""]
     if previous := watch.get("previous_advisories"):
-        lines += [f"Previous OSV snapshot replayed · Versions checked {previous['versions_checked']} · "
+        kind = "local PURL" if previous.get("source") == "purl" else "OSV"
+        lines += [f"Previous {kind} snapshot replayed · Versions checked {previous['versions_checked']} · "
                   f"Findings reproduced {previous['findings']}", ""]
     if directory := report.get("project_directory"):
         lines += [f"This recheck covers only the saved inventory for service `{directory}`.", ""]
@@ -876,7 +883,15 @@ def _run(args, output):
         stage = "risk"
         signals = risk.load(args)
         stage = "advisories"
-        provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
+        if args.purl_advisories:
+            from scripts.build_calls import Inputs
+            from scripts.purl_catalog import Index
+            project, = before["summary"]["projects"]
+            _require(project["provider"] in LOCAL_CATALOGS and project["provider"] + "_build" in project)
+            catalog_inputs = Inputs(args.previous, output)
+            provider = Index(*catalog_inputs.document(args.purl_advisories))
+        else:
+            provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
         stage = "releases"
         registries = {"pypi": Releases(snapshot=args.releases, network=args.allow_pypi),
                       "npm": NpmReleases(snapshot=args.npm_releases, network=args.allow_npm)}
@@ -889,6 +904,8 @@ def _run(args, output):
         stage = "recheck"
         after, checks, events = _recheck(output, before, boms, provider, registries, pending=pending,
                                          mitigations=mitigations, policy=policy, signals=signals)
+        if args.purl_advisories:
+            catalog_inputs.confirm()
         stage = "comparison"
         for item in before["findings"]:
             item.pop("go_import_count", None)
@@ -930,10 +947,12 @@ def main(argv=None):
     parser.add_argument("previous", type=Path, help="Previous depreach ci or watch report directory")
     parser.add_argument("-o", "--output", required=True, type=Path, help="New report directory")
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--source", choices=("vdb", "osv"), default="vdb")
+    source.add_argument("--source", choices=("vdb", "osv"), help="Advisory provider (default VDB)")
     source.add_argument("--advisories", type=Path, help="Local OSV JSON snapshot")
+    source.add_argument("--purl-advisories", type=Path, action="append",
+                        help="External exact advisory catalog for an approved package URL inventory")
     parser.add_argument("--previous-advisories", type=Path, action="append",
-                        help="Replay the original OSV snapshot before consulting the new advisory source")
+                        help="Replay the original OSV or local PURL snapshot before consulting the new source")
     pypi = parser.add_mutually_exclusive_group()
     pypi.add_argument("--releases", type=Path, help="Local PyPI version metadata")
     pypi.add_argument("--allow-pypi", action="store_true", help="Send candidate names and versions to PyPI")
@@ -952,12 +971,17 @@ def main(argv=None):
     risk.add_arguments(parser, policy=False)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args(argv)
+    args.source = args.source or "vdb"
+    if args.purl_advisories:
+        if not args.offline or len(args.purl_advisories) != 1:
+            parser.error("Use --purl-advisories once with --offline")
+        args.purl_advisories = args.purl_advisories[0]
     if args.previous_advisories:
         if len(args.previous_advisories) != 1:
             parser.error("Supply --previous-advisories only once")
         args.previous_advisories = args.previous_advisories[0]
         if ".." in args.previous_advisories.parts or str(args.previous_advisories).startswith(("//", "\\\\")):
-            parser.error("Supply a local previous OSV snapshot without parent traversal")
+            parser.error("Supply a local previous advisory snapshot without parent traversal")
     risk.validate(parser, args)
     if args.offline and (args.source == "osv" or args.allow_pypi or args.allow_npm or args.allow_cargo):
         parser.error("--offline cannot contact OSV, PyPI, npm or crates.io")

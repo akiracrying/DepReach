@@ -44,7 +44,7 @@ _BUILD_REVIEWS = (
 _STATIC_SUMMARIES = ("static_evidence", "rust_calls", *(name + "_calls" for name, *_ in _BUILD_REVIEWS))
 _SARIF_FIELDS = ("dependency_paths", "aliases", "source", "risk", "test_evidence", "go_package_evidence",
                  "pub_build_evidence", "swift_build_evidence", "gradle_build_evidence",
-                 "cargo_build_evidence", "rust_call_evidence",
+                 "cargo_build_evidence", "rust_call_evidence", "purl_evidence",
                  *(name + "_call_evidence" for name, *_ in _BUILD_REVIEWS))
 
 
@@ -64,12 +64,15 @@ def _matches(bom, paths, provider, manifest, *, inventory_paths=False, inventory
         issues.update(gaps)
         if findings or not gaps:
             checked += 1
+        shared = None
+        if findings and findings[0].get("source") == "purl":
+            shared = provider.paths(paths, sorted(locations), len(findings))
         for finding in findings:
             row = {**finding, "component_refs": sorted(locations), "manifest": manifest,
                    "reachability": inventory_result()}
             field = "installation_paths" if not inventory_paths and purl.startswith("pkg:npm/") and manifest.endswith(
                 ("package-lock.json", "npm-shrinkwrap.json")) else "dependency_paths"
-            row[field] = paths.for_finding(row)
+            row[field] = shared if shared is not None else paths.for_finding(row)
             # The cached lookup may be shared by go.mod and several builds.
             # Bind a fresh assessment only to paths derived from a Go export.
             scope = row.pop("go_import_scope", None)
@@ -439,6 +442,11 @@ def _markdown(report):
             lines += ["", f"GitHub Actions · {len(actions['references'])} declarations · "
                       f"{counts['approved']} approved releases · {counts['unapproved']} unapproved commits · "
                       f"{counts['mutable']} mutable references. Execution unverified."]
+        if counts := project.get("purl_counts"):
+            lines += ["", f"Package URLs · {counts['approved']} of {counts['components']} components approved · "
+                      f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links"]
+            if report["advisories"]["source"] == "purl":
+                lines.append("Local advisory catalog · Exact matches only. Missing records leave coverage gaps.")
         if counts := project.get("deno_counts"):
             lines += ["", f"Deno · {counts['approved']} of {counts['npm']} npm instances approved · "
                       f"{counts['roots']} roots · {counts['edges']} required links · {counts['aliases']} aliases · "
@@ -894,7 +902,10 @@ def _run(args, root, output):
                     raise ValueError("Mitigation policy changed before scan")
                 validate_policy(policy)
             stage = "advisories"
-            if args.github_actions and not args.advisories and args.source != "osv":
+            if args.purl_advisories:
+                from scripts.purl_catalog import Index
+                provider = Index(*args.inventory_capture.inputs.document(args.purl_advisories))
+            elif args.github_actions and not args.advisories and args.source != "osv":
                 provider = actions_scan.ReferenceOnly()
             else:
                 provider = Advisories(args.source, snapshot=args.advisories, offline=args.offline)
@@ -1336,9 +1347,11 @@ def main(argv=None):
                         help="Require a matching root checker profile for an automatic GitHub draft")
     parser.add_argument("-o", "--output", type=Path, help="New artifact directory. Defaults to .depreach-ci/RUN.")
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--source", choices=("vdb", "osv"), default="vdb",
+    source.add_argument("--source", choices=("vdb", "osv"),
                         help="VDB by default. OSV sends package names and versions to api.osv.dev.")
     source.add_argument("--advisories", type=Path, help="Use a local OSV JSON record, array or vulns envelope")
+    source.add_argument("--purl-advisories", type=Path, action="append",
+                        help="External exact advisory catalog for approved package URLs. Requires --offline.")
     parser.add_argument("--offline", action="store_true", help="Never refresh VDB or contact data providers")
     parser.add_argument("--github-actions", action="store_true",
                         help="Read only workflow and action declarations, without running jobs or resolving tags")
@@ -1375,6 +1388,8 @@ def main(argv=None):
                         help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
     parser.add_argument("--vcpkg-build", type=Path, action="append",
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
+    parser.add_argument("--purl-build", type=Path, action="append",
+                        help="Approve exact public registry identities from one purl-inventory.json")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--opam-build", type=Path, action="append",
@@ -1537,7 +1552,10 @@ def main(argv=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    args.source = args.source or "vdb"
     validate_arguments(parser, args)
+    if args.purl_advisories and not (args.offline and args.purl_build):
+        parser.error("Use --purl-advisories with --offline and --purl-build")
     if args.github_actions or args.actions_releases:
         allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                    "github_actions", "actions_releases"}
@@ -1574,7 +1592,9 @@ def main(argv=None):
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
     for adapter in SNAPSHOTS:
         option = adapter + "_build"
-        if adapter == "renv" and (args.r_sources or args.r_calls or args.r_reviewed_targets):
+        if adapter == "purl" and args.purl_advisories:
+            _build_review(parser, args, ("purl_build", "purl_advisories"))
+        elif adapter == "renv" and (args.r_sources or args.r_calls or args.r_reviewed_targets):
             _build_review(parser, args, ("renv_build", "r_sources", "r_calls", "r_reviewed_targets"))
         elif adapter == "julia" and (args.julia_sources or args.julia_calls or args.julia_reviewed_targets):
             _build_review(parser, args, ("julia_build", "julia_sources", "julia_calls", "julia_reviewed_targets"))

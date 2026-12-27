@@ -445,7 +445,7 @@ def main():
   depreach ci [ROOT]             Discover projects and check dependency versions
   depreach capabilities [ID]     Compare adapter inputs, call reviews and repair support
   depreach evidence --help       Seal or verify reviewed inputs for an approved build
-  depreach rank RUN --help       Compare review priorities for recorded calls and targets
+  depreach rank RUN --help       Compare review priorities for calls, targets and repairs
   depreach doctor [ROOT]         Check local scan inputs and the automatic test profile
   depreach init [ROOT]           Generate a pinned GitHub or GitLab pipeline
   depreach demo -o DIR          Try the offline update and monitoring example

@@ -600,6 +600,9 @@ Inspect `project-*/proposal.json` and `proposed-sbom.json`. Look for
 `plan.json` preserves the initial, unverified hints. The Python preview
 diff omits comments and context to avoid disclosing incidental secrets.
 It is intended for review. The scanner computes the edited bytes separately.
+To [compare proposals](AI_REVIEW.md#compare-repair-proposals), preserve
+the complete CI directories and run `depreach rank reports/proposal --repairs -o reports/order.json`.
+The default comparison is offline and retains failed checks and open findings.
 
 | Update | Requirements for a staged change |
 |---|---|

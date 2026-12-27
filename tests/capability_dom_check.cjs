@@ -43,6 +43,8 @@ function search(query) {
 assert.equal(visible().length, all.length);
 search('deno.lock --deno-build --deno-reviewed-targets');
 assert.deepEqual(visible().map(el => el.dataset.id), ['deno']);
+search('wordpress-inventory.json --wordpress-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['wordpress']);
 search('apk-installed --apk-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['apk']);
 search('dpkg-status --dpkg-build');

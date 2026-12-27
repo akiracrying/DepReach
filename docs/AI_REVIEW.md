@@ -97,6 +97,7 @@ depreach rank reports/checked --dry-run --limit 12 \
 | [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) | `erlang` | Approved Rebar3 selection, BEAM digests, module ownership, function arities and call sites |
 | [Elixir](HEX_LOCK.md#review-compiled-elixir-calls) | `elixir` | Approved Mix production graph, BEAM ownership, function arities and call offsets |
 | [R](RENV_LOCK.md#review-r-namespace-calls) | `r` | Approved renv roots, CRAN versions, selected namespace exports, source digests and declaration and call lines |
+| [Julia](JULIA_BUILD.md#review-julia-module-calls) | `julia` | Approved General UUIDs, selected project edges, module digests, method arities and call sites |
 
 Use `project_index`, `finding_index` and `witness_index` to find the original
 steps under `<adapter>_call_evidence.witnesses` in the project findings.

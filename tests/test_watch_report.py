@@ -38,6 +38,7 @@ def fixture(root):
     (source / "requirements.txt").write_bytes(b"client==1.0\nbridge==2.0\nwaiting==1.0\n")
     records = [_advisory("client", "LOW"), _advisory("waiting", "HIGH")]
     snapshot = _write(root / "db.json", records)
+    original = _write(root / "original.json", records)
     policy = _write(root / "policy.json", _policy("2099-12-31"))
     initial = root / "scan"
     options = ["--offline", "--advisories", snapshot, "--mitigations", policy]
@@ -50,7 +51,8 @@ def fixture(root):
         "urls": [{"filename": "client-1.1-py3-none-any.whl", "packagetype": "bdist_wheel", "yanked": False}],
     })
     out = root / "output"
-    assert watch.main([str(initial), *options, "--releases", registry, "-o", str(out)]) == 0
+    assert watch.main([str(initial), *options, "--previous-advisories", original,
+                       "--releases", registry, "-o", str(out)]) == 0
     _write(root / "db.json", [])
     assert watch.main([str(out), *options, "-o", str(root / "missing")]) == 0
     assert watch.main([str(root / "missing"), *options, "-o", str(root / "still-open")]) == 0

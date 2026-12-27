@@ -9,6 +9,7 @@ const w = report('output');
 const d = w.document;
 assert.equal(d.querySelector('h1').textContent.trim(), 'Saved SBOM recheck');
 assert.match(d.querySelector('#watch-scope').textContent, /checkout/i);
+assert.match(d.querySelector('#watch-replay').textContent, /Previous OSV snapshot replayed.*3.*2/);
 assert.deepEqual(counters(d), [3, 2, 6, 1]);
 const changes = [...d.querySelectorAll('#watch-changes .watch-event')];
 assert.deepEqual(changes.map(item => item.dataset.kind).sort(), [
@@ -35,6 +36,7 @@ w.close();
 
 const pending = report('still-open');
 const doc = pending.document;
+assert.equal(doc.querySelector('#watch-replay'), null);
 assert.deepEqual(counters(doc), [3, 0, 0, 3]);
 assert.equal(doc.querySelectorAll('#search, #level, .finding, #no-match').length, 0);
 assert.equal(doc.querySelectorAll('.unconfirmed-finding').length, 3);

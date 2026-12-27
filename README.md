@@ -106,6 +106,8 @@ With approved source and per-crate compiler features, [trace Rust calls](docs/RU
 from `main` to an advisory-specific function.
 For Composer applications, [trace PHP static calls](docs/PHP_CALLS.md)
 through PSR-4 classes tied to reviewed package revisions.
+In a separate trusted job, [check a Composer patch](docs/AUTOFIX.md#composer-patch-updates)
+against all parents and compare the original and updated projects in isolation.
 For Bundler projects, [trace Ruby singleton methods](docs/RUBY_CALLS.md)
 across approved versions on the pure Ruby platform.
 

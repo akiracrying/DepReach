@@ -302,6 +302,12 @@ jobs:
           export DEPREACH_GO_SMOKE_BINARY="$(command -v go)"
           test -x "$DEPREACH_GO_SMOKE_BINARY"
           python -m pytest tests/test_isolated_tests.py::test_linux_docker_smoke tests/test_flag_smoke.py tests/test_go_fix_smoke.py tests/test_nuget_smoke.py tests/test_maven_smoke.py tests/test_pnpm_image.py -q -rs
+          export DEPREACH_PHP_SMOKE_BINARY=/usr/bin/php
+          export DEPREACH_COMPOSER_PHAR="$RUNNER_TEMP/composer-2.11.4.phar"
+          curl --proto '=https' --fail --location --retry 3 --max-time 120 \
+            https://getcomposer.org/download/2.11.4/composer.phar -o "$DEPREACH_COMPOSER_PHAR"
+          echo "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de  $DEPREACH_COMPOSER_PHAR" | sha256sum --strict -c -
+          python -m pytest tests/test_composer_osv.py tests/test_composer_resolver_native.py tests/test_composer_fix_native.py -q -rs
       - name: Check built-in Python verification with synthetic wheels and no registry access inside the test containers
         if: matrix.python == '3.11'
         env:
@@ -426,6 +432,7 @@ jobs:
           from scripts import beam_file, erlang_review, shadow_erlang
           from scripts import renv_build, renv_lock, renv_version
           from scripts import r_review, r_syntax, shadow_r
+          from scripts import composer_contract, composer_fix, composer_packages, composer_resolver
           from scripts import julia_build, julia_manifest, julia_version, snapshot_graph
           from scripts import cabal_build, cabal_plan, cabal_version
           from scripts import opam_build, opam_switch, opam_version

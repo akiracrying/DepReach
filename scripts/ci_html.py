@@ -135,7 +135,7 @@ def _sources(summary, *, risk_sources=None):
         name = source.get("source", key)
         label = {"osv": "OSV", "pypi": "PyPI", "vdb": "VDB", "npm": "npm",
                  "cargo": "crates.io", "go": "Go modules", "maven": "Maven repository",
-                 "nuget": "NuGet repository"}.get(name, "Unknown")
+                 "nuget": "NuGet repository", "packagist": "Packagist"}.get(name, "Unknown")
         parts.append(f'<div class="source"><strong>{purpose} · {label}</strong> {_tag(source.get("mode"))}')
         if source.get("update"):
             parts.append(' Database refresh ' + _tag(source["update"]))
@@ -251,6 +251,14 @@ def _proposal(evidence, eligible):
         if not eligible:
             parts.append('<p>Check both builds and their tests in a trusted <code>--verify-image</code> '
                          'before applying the change.</p>')
+    elif evidence.get("verification") == "verified_composer_archives":
+        parts.append(f'<p>Composer · Verified SHA-256 archives for {_text(evidence["packages_checked"])} installed '
+                     'packages and the candidate. Both graphs resolved offline with unchanged requirements.</p>'
+                     f'<p>Parent constraints checked · {_text(evidence["incoming_requirements"])} · '
+                     f'Project tests {_tag(evidence.get("project_tests", "not_run"))}</p>')
+        if not eligible:
+            parts.append('<p>Check both locked projects with a trusted <code>--verify-image</code> '
+                         'before changing <code>composer.lock</code>.</p>')
     elif evidence.get("verification") == "verified_nuget_archives":
         pin = ("Promote a transitive package to an exact direct reference"
                if evidence.get("strategy") == "nuget_transitive_pin" else "Update an exact direct reference")
@@ -298,7 +306,7 @@ def _proposal(evidence, eligible):
                 evidence.get("transitive_resolution") in ("uv_offline", "closed_go_requirements")
                 or evidence.get("status") == "requires_wheel_validation"
                 or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin",
-                                                "maven_direct_pin", "maven_transitive_management")):
+                                                "maven_direct_pin", "maven_transitive_management", "composer_locked_patch")):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

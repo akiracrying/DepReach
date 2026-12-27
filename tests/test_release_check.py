@@ -61,6 +61,7 @@ _REQUIRED_MODULES = (
     "reach_explain", "reach_guidance",
     "python_graph", "python_environment",
     "nuget_contract", "nuget_packages", "nuget_fix", "paired_update",
+    "composer_contract", "composer_fix", "composer_packages", "composer_resolver",
     "analysis_session", "bom", "cache", "composition_analysis", "dependency_sources", "detect_type", "reachability",
     "ci_data", "ci_diff", "ci_html", "scan_summary", "html_report", "sarif_report", "reachability_result",
     "discovery", "inventory", "polyglot", "python_locks", "remediation", "package_metadata", "update_db",

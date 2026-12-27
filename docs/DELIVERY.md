@@ -90,6 +90,7 @@ always identifies the accepted commit on `main`.
 |---|---|---|
 | Analysis | Focused tests, Python 3.10–3.12 matrix and offline corpus | Zero incorrect conclusions and decision coverage of at least 0.70 on determinate labels. Explain changed abstentions per case. |
 | JS/TS | Node 22 and 24, authored module resolution, scope and value checks | Both versions pass and evidence is retained. Include the Linux symlink case. |
+| Composer | Pinned Composer 2.11.4 and a local Linux checker image | Confirm exact lock bytes for direct and transitive patches. Reject mismatched parents, a failed baseline and a failing candidate. Verify ordinary scans work without PHP. |
 | Reports | DOM tests with and without D3, manual narrow and wide views | Filters and evidence panels work. Untrusted input displays as text. |
 | AI | Mock transports and `--dry-run` | Ordinary tests send no provider requests. Model errors preserve the scanner verdict and exit code. Authorize and budget live checks separately. |
 | Distribution | Build a wheel from the sdist, check metadata strictly and install outside the repository without extras | `pip check`, both CLI help commands, `python -m scripts.npm_inventory --help` and model catalog loading succeed. Archives exclude development agent configuration. |

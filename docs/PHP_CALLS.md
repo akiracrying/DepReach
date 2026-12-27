@@ -4,6 +4,9 @@ This development feature follows a reviewed public static entry through
 PSR-4 classes to a reviewed method in a locked package. Start with one
 consistent `composer.json` and `composer.lock`. The ordinary
 [Composer inventory](CI.md) works without PHP sources.
+Use a separate [Composer patch job](AUTOFIX.md#composer-patch-updates)
+to test one compatible lock change. Review calls again after updating
+because a new package revision requires fresh source approval.
 
 ## Prepare a review outside the checkout
 

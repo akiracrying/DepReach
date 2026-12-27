@@ -170,11 +170,16 @@ Inspect `entries[].body`. Evidence is restricted to structured fields from
 the plan, metadata checks, rescan, open risks and application tests. Requests
 exclude code, paths, package names, free-form descriptions, URLs and owners.
 Use the one-based project and action indices to locate an item locally.
-For Maven and NuGet, DepReach recomputes the plan evidence from the saved
+For Maven, NuGet and Composer, DepReach recomputes the plan evidence from the saved
 project findings. It refuses inconsistent advice before contacting a
 provider. The `build_export` evidence gives counts of direct dependencies
 above affected packages, alternate routes and Maven scopes or NuGet targets.
-Package and target names stay local. Keep both report files in trusted storage.
+For a [Composer patch](AUTOFIX.md#composer-patch-updates), `composer_lock`
+reports the number of incoming requirements and selected packages after
+both resolutions and the rescan. DepReach checks the proposal digest,
+target, component graph and project test status before building the request.
+Package and target names stay local. Protect the original report directory.
+Consistent changes to every saved file can defeat local consistency checks.
 To request opinions, supply a model available to your account, configure
 the provider credential, remove `--dry-run` and choose a new output file.
 

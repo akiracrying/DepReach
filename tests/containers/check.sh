@@ -4,6 +4,26 @@ test -w .
 test ! -e .env
 test ! -e stamp
 touch stamp
+if test -f composer-contract.txt; then
+    test ! -w /input
+    test ! -e /input/.env
+    for file in composer.json composer.lock composer-contract.txt; do
+        test -f "/input/$file"
+        test ! -w "/input/$file"
+        cmp "$file" "/input/$file"
+    done
+    read -r expected_project old_lock new_lock mode < composer-contract.txt
+    project="$(sha256sum composer.json)"
+    lock="$(sha256sum composer.lock)"
+    test "${project%% *}" = "$expected_project"
+    case "${lock%% *}/$mode" in
+        "$old_lock/baseline") exit 47 ;;
+        "$old_lock/accept"|"$old_lock/reject") exit 0 ;;
+        "$new_lock/reject") exit 48 ;;
+        "$new_lock/accept") exit 0 ;;
+        *) exit 1 ;;
+    esac
+fi
 if test -f maven-contract.txt; then
     test ! -w /input
     test ! -e /input/.env

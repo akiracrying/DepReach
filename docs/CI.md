@@ -1433,6 +1433,26 @@ versions. A hash binds artifacts within a run. Authenticate and protect the
 artifact store separately. Watch cannot infer new deployments or local edits.
 New runs also bind the findings and open risk files by SHA-256.
 
+Before a lookup, watch checks each current finding against the advisory
+source in `summary.json`. It checks the severity, the score range of 0 to 10
+when a score exists, and the list of references. OSV references use the
+scanner's sorted, unique HTTPS format. VDB can preserve decimal strings,
+duplicate references and absent metrics. VDB severity `NONE` does not
+produce a severity change and appears as `UNKNOWN` in fleet summaries.
+
+The inventory verdict carries `analyzer_version: inventory-only-v1`,
+`status: unsupported` and `is_reachable: null`. Any reviewed call paths
+remain separate. Older inventory rows with a Python analyzer version
+can still be rechecked. Reports that predate both digest fields can
+omit severity. An unusable legacy level does not trigger a comparison.
+Previously unconfirmed findings can also omit a level.
+
+A malformed current observation stops the run before opening an advisory
+provider. Look for exit code 4 and `error.stage` set to `previous_report`
+in `watch.json`. Restore the original report or run a fresh scan.
+Recomputing a digest cannot fix an invalid finding. These checks cannot
+detect every internally consistent replacement of an entire report.
+
 When a run has a [mitigation policy](AUTOFIX.md#when-there-is-no-verified-update),
 pass `--mitigations trusted/mitigations.json` on every recheck. Supply
 the current approved policy even when it changed. Omission stops the run

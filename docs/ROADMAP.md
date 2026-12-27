@@ -100,9 +100,11 @@ separate registry releases and channel indexes from CRAN names in mixed
 R graphs. [C and C++ reviews](CPP_CALLS.md) compare approved compiler IR
 and ELF relocations for Linux x86-64 host objects.
 [Repair priorities](AI_REVIEW.md#compare-repair-proposals) compare
-proposals from Python, npm, Cargo, Composer and Bundler with recorded test outcomes.
+proposals from Python, npm, Cargo, Composer, Bundler and Pub with recorded test outcomes.
 [Bundler patches](AUTOFIX.md#bundler-patch-updates) require approved gem
 archives, two native resolutions and project checks before application.
+[Dart Pub patches](AUTOFIX.md#dart-pub-patch-updates) compare every parent
+and SDK constraint using an isolated Pub cache and approved package archives.
 [Haskell IO calls](CABAL_BUILD.md#review-haskell-io-calls) use GHC Core
 bindings with exact Cabal executable and library units.
 [OCaml calls](OPAM_BUILD.md#review-typed-ocaml-calls) follow typed applications
@@ -134,6 +136,15 @@ lazy arguments and module boundaries. A reference to a symbol does not
 establish that a function runs. Compare every new adapter with an unused
 dependency, an unresolvable call and a contradictory export. Extend the
 shared CI reports and offline matrix alongside each adapter.
+
+The [next coverage milestones](BACKLOG.md#language-and-platform-coverage)
+start with Gleam on Hex, compiled Gleam on Erlang and Groovy on the JVM.
+For Linux containers, start with exported Debian and Alpine package records.
+Carry the distribution release and source identity through advisory matching.
+Do not install packages or run scripts from scanned images.
+Use these additional inputs to test changes over time and determine which
+unresolved reviews to investigate first. Keep automatic writes limited to
+package managers with an independently reproducible offline resolution.
 
 ### Optional AI in shadow mode
 

@@ -49,7 +49,7 @@ def valid_repair_features(flags):
             and flags.keys() == {"ecosystem", "changes", "instances", "removed", "remaining", "high",
                                  "transitive", "before", "after", "joint"}
             and all(type(flags[k]) is str for k in ("ecosystem", "before", "after"))
-            and flags["ecosystem"] in ("python", "npm", "cargo", "composer", "bundler")
+            and flags["ecosystem"] in ("python", "npm", "cargo", "composer", "bundler", "pub")
             and all(type(flags[k]) is int for k in ("changes", "instances", "removed", "remaining", "high"))
             and 1 <= flags["changes"] <= flags["instances"] <= 100
             and 1 <= flags["removed"] <= 100 and 0 <= flags["high"] <= flags["removed"]

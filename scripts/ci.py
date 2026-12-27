@@ -91,6 +91,8 @@ def _options(args):
                    target_os=args.target_os, target_cpu=args.target_cpu, node_version=args.node_version, libc=args.libc)
     if args.gem_releases:
         options["bind_gemfile"] = True
+    if args.pub_releases:
+        options["bind_pubspec"] = True
     return options
 
 
@@ -211,7 +213,7 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
                "instances": len(bom["components"]), "versions_checked": checked,
                "packages": sorted({c["purl"] for c in bom["components"] if c.get("purl")}),
                "lookup_issues": sorted(gaps), "findings": len(rows), "update": status}
-    if (args.composer_releases or args.gem_releases) and not baseline:
+    if (args.composer_releases or args.gem_releases or args.pub_releases) and not baseline:
         summary["proposal_sha256"] = hashlib.sha256((directory / "proposal.json").read_bytes()).hexdigest()
     if inventory["provider"] == "npm" and inventory["reasons"]:
         summary["npm_gap_ids"] = npm_gap_ids(data["issues"])
@@ -413,7 +415,7 @@ def _summarize(report, rows, args, *, diff=None):
           or report.get("verification") in ("failed", "blocked")
           or report.get("migration", {}).get("status") == "blocked"
           or report.get("mitigation_control", {}).get("status") == "blocked"
-          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer", "bundler")
+          or any(p.get("provider") in ("gomod", "nuget", "maven-repository", "maven", "composer", "bundler", "pub")
                  and p.get("update") == "blocked" for p in scanned)
           or (uncertain and (args.new_only or args.require_complete))):
         report.update(status="incomplete", exit_code=3)
@@ -859,6 +861,12 @@ def _run(args, root, output):
         if args.uv_resolver and (inputs != [root / "uv.lock"] or report["skipped"]):
             raise ValueError("An explicit uv update requires one complete root project")
         args.paired_update = None
+        if args.pub_releases:
+            from scripts.pub_fix import Update
+            stage = "pub_inputs"
+            if inputs != [root / "pubspec.lock"] or report["skipped"]:
+                raise ValueError("A Dart Pub update requires a single root lock")
+            args.paired_update = Update(args, root, output)
         if args.gem_releases:
             from scripts.gem_fix import Update
             stage = "gem_inputs"
@@ -1505,6 +1513,12 @@ def main(argv=None):
                         help="External directory of approved pure-Ruby .gem archives")
     parser.add_argument("--gem-ruby", type=Path, action="append",
                         help="Absolute path to trusted Ruby for offline RubyGems resolution")
+    parser.add_argument("--pub-releases", type=Path, action="append",
+                        help="External approved pub.dev names, versions and SHA-256 digests")
+    parser.add_argument("--pub-archives", type=Path, action="append",
+                        help="External directory of approved public .tar.gz archives for Dart Pub")
+    parser.add_argument("--pub-dart", type=Path, action="append",
+                        help="Absolute path to the trusted Dart SDK executable for offline resolution")
     parser.add_argument("--maven-repo", type=Path, help="Absolute path to a separate local Maven repository")
     parser.add_argument("--maven-releases", type=Path, help="Absolute path to trusted POM and JAR SHA-256 records")
     npm = parser.add_mutually_exclusive_group()
@@ -1697,6 +1711,9 @@ def main(argv=None):
     if args.gem_releases or args.gem_archives or args.gem_ruby:
         from scripts import gem_fix
         gem_fix.validate(parser, args)
+    if args.pub_releases or args.pub_archives or args.pub_dart:
+        from scripts import pub_fix
+        pub_fix.validate(parser, args)
     risk.validate(parser, args)
     args.uv_resolver = _uv_options(parser, args)
     if args.go_proxy or args.go_releases or args.allow_go:
@@ -1799,7 +1816,7 @@ def main(argv=None):
         args.project_directory = args.scan_directory
         _scope_root(parser, args)
     if (args.apply or args.verify_image) and not (args.go_proxy or args.allow_go or args.nuget_feed or args.maven_repo
-                                                 or args.composer_releases or args.gem_releases
+                                                 or args.composer_releases or args.gem_releases or args.pub_releases
                                                  or args.mitigation_rule
                                                  or args.releases or args.allow_pypi or args.npm_releases
                                                  or args.allow_npm or args.cargo_releases or args.allow_cargo):

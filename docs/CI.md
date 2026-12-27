@@ -956,6 +956,11 @@ A separate [Bundler patch job](AUTOFIX.md#bundler-patch-updates)
 can verify the entire lock and rescan a single patch using approved
 archives and a trusted Ruby executable. Test both snapshots before applying.
 
+For Dart, use a separate [Pub patch job](AUTOFIX.md#dart-pub-patch-updates)
+with `--pub-releases`, `--pub-archives` and `--pub-dart`. Inspect the
+approved requirement graph and the rescan before testing the change.
+An ordinary Pub scan needs no SDK. The patch job does not support Flutter.
+
 ### Maven and NuGet build exports
 
 The development CLI also supports a [JVM bytecode review](JVM_CALLS.md)

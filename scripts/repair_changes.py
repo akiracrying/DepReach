@@ -14,7 +14,8 @@ from scripts.remediation import build_plan, version_hint
 from scripts.watch_events import severity
 
 
-_KINDS = {"pinned_requirements": "pypi", "npm": "npm", "composer": "composer", "cargo": "cargo", "bundler": "gem"}
+_KINDS = {"pinned_requirements": "pypi", "npm": "npm", "composer": "composer", "cargo": "cargo",
+          "bundler": "gem", "pub": "pub"}
 _GAPS = {"pypi": ["transitive_closure_not_established"], "npm": [],
          "gem": ["bundler_platform_selection_unknown", "version_ranges_not_validated"],
          "composer": ["composer_platform_not_verified"], "cargo": ["cargo_features_and_target_unknown"]}
@@ -144,6 +145,13 @@ def _actions(project, proposal, plan, copies, edges):
         else:
             gem = provider == "bundler"
             tools = ("ruby",) if gem else ("resolver", "php")
+            if provider == "pub":
+                from scripts.pub_packages import bounds, satisfies
+                tools = ("dart", "dartaotruntime", "dartdev")
+                sdk = proposal["sdk_constraint"]
+                _require(bounds(sdk)[0][0] >= 3 and not sdk.startswith("^")
+                         and satisfies(proposal["dart_version"], sdk) and _DIGEST.fullmatch(proposal["project_sha256"])
+                         and project["manifest"] == "pubspec.lock" and project["instances"] <= 128)
             _require(strategy == provider + "_locked_patch" and proposal["provider"] == provider
                      and proposal["project_sha256"] == project["manifest_sha256"]
                      and proposal["verification"] == f"verified_{_KINDS[provider]}_archives"
@@ -187,7 +195,7 @@ def _actions(project, proposal, plan, copies, edges):
             if not parent or item["role"] == "leaf":
                 npm_fix._candidate(action, {})
             _npm_action(item, package, strategy, refs, edges, copies[actions[0]["purl"]])
-        else:
+        elif provider != "pub":
             if provider == "cargo":
                 cargo_fix._candidate(action)
             count = sum(bool(refs.intersection(children)) for children in edges.values())
@@ -232,14 +240,21 @@ def _pins(bom, graph, refs):
 
 def _validate(project, findings, proposal, plan, before, after):
     kind = _KINDS[project["provider"]]
+    if kind == "pub":
+        from scripts.pub_fix import validate_selection
+        # A plain Pub lock omits transitive edges. Verify every parent against
+        # the concrete graph used in both isolated resolutions.
+        gaps = validate_selection(before, after, proposal)
+    else:
+        gaps = _GAPS[kind]
     _require(project["update"] == proposal["status"] == "proposed" and project["status"] == "scanned"
              and type(proposal["schema_version"]) is int and proposal["schema_version"] == 1
              and proposal["before_sha256"] != proposal["after_sha256"]
              and _DIGEST.fullmatch(proposal["before_sha256"]) and _DIGEST.fullmatch(proposal["after_sha256"])
              and _DIGEST.fullmatch(project["input_sha256"]) and _DIGEST.fullmatch(proposal["rescan"]["input_sha256"])
              and project["input_sha256"] != proposal["rescan"]["input_sha256"]
-             and project["lookup_issues"] == [] and project["inventory_reasons"] == _GAPS[kind]
-             and project["completeness"] == ("partial" if _GAPS[kind] else "complete"))
+             and project["lookup_issues"] == [] and project["inventory_reasons"] == gaps
+             and project["completeness"] == ("partial" if gaps else "complete"))
     # npm's inventory hashes bind package.json, the lock and target options.
     # Proposal digests cover only the lock. The report binds both sets of hashes.
     if kind != "npm":
@@ -311,7 +326,7 @@ def _validate(project, findings, proposal, plan, before, after):
                    "removed": removed, "remaining": remaining,
                    **({"pin_graph": rescan["pin_graph"]} if "pin_graph" in project else {})})
     direct = set(edges.get(root, []))
-    if kind != "pypi" or "pin_graph" in project:
+    if kind not in ("pypi", "pub") or "pin_graph" in project:
         _require(before["metadata"]["component"]["bom-ref"] == root and changed_refs <= _reachable(edges, [root]))
     return {"changes": len(changes), "removed": len(removed), "remaining": len(remaining), "high": high,
             "transitive": bool(edges and changed_refs - direct), "instances": len(changed_refs)}

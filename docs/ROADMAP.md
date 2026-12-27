@@ -91,9 +91,10 @@ the native comparison results separate by platform.
 F# and Visual Basic alongside C#. [Mix production approvals](HEX_LOCK.md#approve-a-production-selection)
 bind public Hex paths to the selected application aliases.
 [Elixir calls](HEX_LOCK.md#review-compiled-elixir-calls) follow compiled
-functions through that selection. The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
-starts with Julia source calls, followed by
-GitHub Actions inventory, distinct Bioconductor release identity and
+functions through that selection. [Julia module calls](JULIA_BUILD.md#review-julia-module-calls)
+bind source bytes and method arities to approved General packages.
+The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+covers GitHub Actions inventory, distinct Bioconductor release identity and
 compiled C and C++ call evidence. For each language compare a real
 toolchain on authored projects with an offline regression set. Record
 the exact input family, missing edges, unsupported calls and test

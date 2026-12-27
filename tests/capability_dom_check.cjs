@@ -49,6 +49,7 @@ assert(visible().some(el => el.dataset.id === 'swift' && el.textContent.includes
 assert(visible().some(el => el.dataset.id === 'rebar' && el.textContent.includes('--erlang-beams')));
 assert(visible().some(el => el.dataset.id === 'hex' && el.textContent.includes('--elixir-beams')));
 assert(visible().some(el => el.dataset.id === 'renv' && el.textContent.includes('--r-sources')));
+assert(visible().some(el => el.dataset.id === 'julia' && el.textContent.includes('--julia-sources')));
 assert(!visible().some(el => el.dataset.id === 'yarn'));
 byId('repair').click();
 assert(visible().some(el => el.dataset.id === 'python'));

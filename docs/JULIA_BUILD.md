@@ -86,9 +86,106 @@ consistency cannot authenticate a replacement of the entire directory.
   three-part versions with optional prerelease and build identifiers.
 - Path checkouts, repository overrides, standard library entries without
   a source tree and unapproved releases stay outside public lookups.
-  The scanner never claims to verify the local installation or to have
-  evaluated a function call. Coverage remains partial. Reachability is
+  The inventory alone cannot verify a local installation or a function
+  call. Coverage remains partial. Inventory reachability stays
   `unsupported` with `is_reachable: null`.
 
 The native tests use a separate Julia 1.13.5 installation and authored
 fixtures to compare package identities, direct dependencies and ordering.
+
+## Review Julia module calls
+
+Use the approved environment above with an explicit application entry and
+one module per selected package. For example, `Demo.start(x)` calls
+`Gateway.forward(x)`. A private helper in `Gateway` calls the exported
+`Codec_jll.encode(x)`. A review of `encode(x, y)` covers a different
+method. The package path is identical in both cases.
+
+In a trusted job, verify the source files against the selected application
+revision and approved package trees. Copy the original bytes into a
+separate `units` directory. Keep the following `selection.json` outside
+the scanned project. Replace the illustrative owners with the exact PURLs
+from your inventory. The application has a null owner.
+
+```json
+{
+  "schema": 1,
+  "units": [
+    {"file": "Demo.jl", "purl": null},
+    {"file": "Gateway.jl", "purl": "pkg:julia/Gateway@2.0.0?uuid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+    {"file": "Codec_jll.jl", "purl": "pkg:julia/Codec_jll@1.2.3%2B1?uuid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}
+  ]
+}
+```
+
+Run the [capture tool](../tools/julia_capture/capture.py) from a trusted
+source checkout or the source distribution. Set `JULIA` to the absolute
+path of a trusted Julia 1.13.5 executable. Use a fresh output file.
+
+```sh
+python -I tools/julia_capture/capture.py --julia "$JULIA" \
+  --sources units --selection selection.json --output calls.json
+```
+
+The tool checks syntax without loading the modules or expanding macros.
+It exports token classes and one-based inclusive UTF-8 byte ranges for
+the original bytes, including any CRLF line endings in the offsets. Keep
+the export private. The scanner independently checks the token ranges,
+module grammar, source digests and package edges without starting Julia.
+
+Have a reviewer confirm which exported method the advisory covers.
+Protect `review.json` independently of the untrusted branch. Replace
+the placeholders below with lowercase SHA-256 digests of the exact files.
+The review binds the approval, capture and chosen entry and target. The
+capture binds the intermediate files. Hashes alone cannot authenticate
+who approved the mapping or establish that a file came from a registry.
+
+```json
+{
+  "format": "depreach.julia.review",
+  "schema_version": 1,
+  "julia_build_sha256": "<approval.json digest>",
+  "calls_sha256": "<calls.json digest>",
+  "entry": {"symbol": "start", "arity": 1, "sha256": "<Demo.jl digest>"},
+  "targets": [
+    {
+      "purl": "pkg:julia/Codec_jll@1.2.3%2B1?uuid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "advisory": "TEST-Julia",
+      "symbol": "encode",
+      "arity": 1,
+      "sha256": "<Codec_jll.jl digest>"
+    }
+  ]
+}
+```
+
+```sh
+depreach ci inventory --julia-build approval.json --julia-sources units \
+  --julia-calls calls.json --julia-reviewed-targets review.json \
+  --offline --advisories advisories.json --fail-on any -o reports/julia-calls
+depreach rank reports/julia-calls --dry-run -o reports/julia-rank.json
+```
+
+Inspect `julia_call_evidence` in JSON and SARIF or open `index.html`.
+Each step records the exact module, symbol, arity, declaration line and
+outgoing call line. Policy still uses the advisory match. A finding gives
+exit code 1 with the example policy. The optional [ranking preview](AI_REVIEW.md)
+can use a witnessed path without sending source or package names.
+`watch` rechecks the inventory and drops the previous call review.
+
+The profile accepts one conventional module per file, explicit `import`
+and `export` declarations, simple positional methods and one statement
+per line. Qualified calls need a direct dependency, an import and an
+exported method. A unique untyped method of the right arity can yield
+`reachable`. This describes static calls only. A complete walk without
+the selected target yields `no_path_found` within this subset.
+Typed dispatch, ambiguous overloads, shadowing, macro calls and unverified
+returns can leave the result `unknown`. An unmatched advisory is
+`unsupported`. Both preserve `is_reachable: null`. An invalid selection,
+unsupported module syntax or stale digest stops the scan before lookup.
+
+Limits include 128 files, 1 MiB per file, 8 MiB total, 100,000 significant
+tokens, 20,000 methods, 32 formal parameters, 256 review targets, 64
+call edges per path and eight witnesses per finding. Inspect the reported
+gaps before interpreting a partial walk. Dynamic package loading, extension
+activation, runtime method selection and exploitability remain unverified.

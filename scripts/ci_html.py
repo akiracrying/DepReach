@@ -388,6 +388,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          'The manifest cannot prove which code runs.</p>')
             if "julia_build" not in project:
                 parts.append('<p>Supply <code>--julia-build</code> to check approved public versions.</p>')
+            if calls := project.get("julia_calls"):
+                parts.append(f'<p>Julia {_text(calls["julia_version"])} · {_tag(calls["status"])} · '
+                             f'{len(calls["units"])} selected modules · {_text(calls["visited"])} methods visited</p>')
         if counts := project.get("renv_counts"):
             roots = project.get("renv_build", {}).get("roots", [])
             parts.append(f'<p>R · renv · {_text(counts["public"])} of {_text(counts["packages"])} records '
@@ -681,7 +684,7 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
-    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang", "Elixir", "R"} else "main"
+    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang", "Elixir", "R", "Julia"} else "main"
     message = {
         "reachable": f"A static path connects {start} to a reviewed function in this build.",
         "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
@@ -697,6 +700,14 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "Julia":
+                symbol = f'{_text(node["module"])}.{_text(node["symbol"])}/{_text(node["arity"])}'
+                owner = _text(node["component_ref"] or "Application")
+                site = f' · Call at line {_text(node["call_line"])}' if node["call_line"] else ""
+                parts.append(f'<li><code>{symbol}</code> · Defined at line {_text(node["line"])}{site}'
+                             f'<br><span class="sub">{owner} · Source SHA-256 '
+                             f'<code>{_text(node["sha256"])}</code></span></li>')
+                continue
             if language == "R":
                 symbol = _text(node["symbol"])
                 owner = _text(node["component_ref"] or "Application")
@@ -899,6 +910,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(erlang, "Erlang"))
     if elixir := row.get("elixir_call_evidence"):
         body.append(_source_calls(elixir, "Elixir"))
+    if julia := row.get("julia_call_evidence"):
+        body.append(_source_calls(julia, "Julia"))
     if r_calls := row.get("r_call_evidence"):
         body.append(_source_calls(r_calls, "R"))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")

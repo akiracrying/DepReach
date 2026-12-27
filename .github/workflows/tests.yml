@@ -231,7 +231,8 @@ jobs:
           test -x "$DEPREACH_JAVAC_BINARY"
           export DEPREACH_JVM_TOOLCHAIN="$RUNNER_TEMP/jvm-tools"
           python -m tests.jvm_toolchain "$DEPREACH_JVM_TOOLCHAIN"
-          python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py -q -rs
+          python -m pytest tests/test_jvm_calls_native.py tests/test_jvm_languages_native.py \
+            tests/test_jvm_clojure_native.py -q -rs
       - name: Compare Gradle runtime paths with an offline Maven fixture
         if: matrix.python == '3.11'
         run: |

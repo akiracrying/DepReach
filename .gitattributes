@@ -5,3 +5,4 @@ tools/dart_capture/pubspec.yaml text eol=lf
 tools/dart_capture/pubspec.lock text eol=lf
 tools/r_capture/capture.py text eol=lf
 tools/julia_capture/capture.py text eol=lf
+tools/ghc_capture/Main.hs text eol=lf

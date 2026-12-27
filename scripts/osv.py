@@ -16,7 +16,7 @@ ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io"
               "opam": "opam", "github": "GitHub Actions",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam", "deb"})
+_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam", "deb", "apk"})
 
 
 def _plain_semver(pkg):
@@ -136,6 +136,23 @@ def public_deb_purl(pkg, purl):
     return purl == pkg.to_string()
 
 
+def public_apk_purl(pkg, purl):
+    """Only Alpine origins scoped to an approved stable release can be queried."""
+    from scripts.alpine_version import key, valid_name, valid_release
+
+    if (pkg.type != "apk" or pkg.namespace != "alpine" or pkg.subpath or not valid_name(pkg.name)
+            or pkg.qualifiers.keys() != {"arch", "distro"} or pkg.qualifiers["arch"] != "source"):
+        return False
+    distro = pkg.qualifiers["distro"]
+    if not distro.startswith("alpine-") or not valid_release(distro.removeprefix("alpine-")):
+        return False
+    try:
+        key(pkg.version)
+    except ValueError:
+        return False
+    return purl == pkg.to_string()
+
+
 def valid_github_version(value):
     """Only approved stable releases have a comparable Actions version."""
     return (type(value) is str
@@ -170,11 +187,12 @@ def _registry_records(records, package, issues):
     full = package.to_string()
     accepted = (base, full)
     key = None
-    if package.type == "deb":
-        # Debian:<release> already binds the distro. The source architecture
+    if package.type in {"deb", "apk"}:
+        # The OSV ecosystem already binds the distro. The source architecture
         # remains mandatory on any PURL supplied by an advisory.
         source = package._replace(qualifiers={"arch": "source"})
         accepted += (source._replace(version=None).to_string(), source.to_string())
+    if package.type == "deb":
         from scripts.debian_version import SERIES
         if series := SERIES.get(package.qualifiers["distro"]):
             named = package._replace(qualifiers={"arch": "source", "distro": series})
@@ -235,6 +253,8 @@ def supported_coordinate(pkg, purl):
         return public_opam_purl(pkg, purl)
     if pkg.type == "deb":
         return public_deb_purl(pkg, purl)
+    if pkg.type == "apk":
+        return public_apk_purl(pkg, purl)
     if pkg.type == "vcpkg":
         from scripts.vcpkg_osv import coordinate
         return coordinate(pkg, purl)
@@ -260,6 +280,10 @@ def _key(ecosystem, name):
 
 
 def package_key(package):
+    if package.type == "apk":
+        if not public_apk_purl(package, package.to_string()):
+            raise ValueError("Unsupported Alpine origin")
+        return _key("Alpine:v" + package.qualifiers["distro"].removeprefix("alpine-"), package.name)
     if package.type == "deb":
         if not public_deb_purl(package, package.to_string()):
             raise ValueError("Unsupported Debian source package")
@@ -331,12 +355,21 @@ _NUMERIC_ORDER = {"Packagist": _composer_version, "RubyGems": _gem_version}
 
 def _scoped_reference(raw, ecosystem):
     """Keep the identity visible even if a PURL qualifier is malformed."""
-    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|gem|github|cran|deb|generic/bioconductor)/", raw,
+    if not isinstance(raw, str) or not re.match(r"pkg:/*(?:composer|gem|github|cran|deb|apk|generic/bioconductor)/", raw,
                                                 re.IGNORECASE | re.ASCII):
         return None
     try:
         base = re.split(r"[@?#]", raw, maxsplit=1)[0]
         package = PackageURL.from_string(base)
+        if package.type == "apk":
+            from scripts.alpine_version import valid_release
+            if package.namespace != "alpine" or len(raw) > 1024:
+                return None
+            distro = PackageURL.from_string(raw).qualifiers.get("distro", "")
+            release = distro.removeprefix("alpine-")
+            if distro.startswith("alpine-") and valid_release(release):
+                return _key("Alpine:v" + release, package.name)
+            return _key(ecosystem, package.name) if ecosystem.startswith("Alpine:v") else None
         if package.type == "deb":
             from scripts.debian_version import RELEASES, valid_release
             # Warn the source named by a contradictory PURL, too. Never use
@@ -387,6 +420,10 @@ def _registry_order(ecosystem):
         from scripts.debian_version import key, valid_release
         if not valid_release(ecosystem.removeprefix("Debian:")):
             return None
+    elif ecosystem.startswith("Alpine:v"):
+        from scripts.alpine_version import key, valid_release
+        if not valid_release(ecosystem.removeprefix("Alpine:v")):
+            return None
     else:
         return None
     return key
@@ -397,6 +434,8 @@ def _range(interval, ecosystem, version):
     kind = interval.get("type")
     if ecosystem.startswith("Debian:") and kind != "ECOSYSTEM":
         raise ValueError("Debian versions require ECOSYSTEM ranges")
+    if ecosystem.startswith("Alpine:") and kind != "ECOSYSTEM":
+        raise ValueError("Alpine versions require ECOSYSTEM ranges")
     if kind == "ECOSYSTEM" and ecosystem == "PyPI":
         parse = Version
     elif kind == "ECOSYSTEM" and ecosystem == "Maven":

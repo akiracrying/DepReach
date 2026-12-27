@@ -15,6 +15,7 @@ from scripts.ci_explain import _outputs
 
 _POLICY = "review-priority-v1"
 _BATCH_POLICY = "review-priority-batch-v1"
+_UNRESOLVED_POLICY = "unresolved-priority-v1"
 _INDEX = {"entry_index", "project_index", "finding_index", "instance_index", "target_index", "witness_index"}
 
 
@@ -87,6 +88,47 @@ def _batch(roots, limit):
     return runs, sorted(candidates, key=_priority), dict(omitted), evidence
 
 
+def _unresolved(roots, limit):
+    """Keep unknown findings distinct from recorded paths and unsupported profiles."""
+    from scripts import unresolved_rank
+
+    runs, candidates, omitted, evidence = unresolved_rank.collect(roots, limit)
+    _require(len(runs) == len(roots) and len(candidates) <= limit and re.fullmatch(r"[a-f0-9]{64}", evidence))
+    selected, totals, seen = Counter(), Counter(), set()
+    for candidate in candidates:
+        positions = ("run_index", "project_index", "finding_index")
+        _require(candidate.keys() == {*positions, "binding_sha256", "features"}
+                 and all(type(candidate[k]) is int and 1 <= candidate[k] <= 2**31 - 1 for k in positions)
+                 and candidate["run_index"] <= len(runs)
+                 and re.fullmatch(r"[a-f0-9]{64}", candidate["binding_sha256"])
+                 and shadow_provider.valid_unresolved_features(candidate["features"]))
+        key = tuple(candidate[k] for k in positions)
+        _require(key not in seen)
+        seen.add(key)
+        selected[key[0]] += 1
+    for index, run in enumerate(runs, 1):
+        counts = run["omitted"]
+        _require(run.keys() == {"run_index", "scan_exit_code", "policy", "kev_triggered", "findings",
+                                "unresolved", "candidates", "omitted"}
+                 and all(type(run[k]) is int and run[k] >= 0 for k in
+                         ("run_index", "scan_exit_code", "findings", "unresolved", "candidates"))
+                 and run["run_index"] == index and run["scan_exit_code"] in (0, 1, 3)
+                 and run["candidates"] == selected[index]
+                 and counts.keys() <= {"witnessed", "no_path_found", "unsupported", "inventory_only", "limit"}
+                 and all(type(n) is int and n > 0 for n in counts.values())
+                 and run["findings"] == selected[index] + sum(counts.values())
+                 and run["unresolved"] == selected[index] + counts.get("limit", 0))
+        policy = run["policy"]
+        _require(policy.keys() == {"fail_on", "require_complete", "new_only", "triggered"}
+                 and policy["fail_on"] in ("never", "any", "high", "critical")
+                 and type(policy["require_complete"]) is type(policy["triggered"]) is bool
+                 and policy["new_only"] is False
+                 and (run["kev_triggered"] is None or type(run["kev_triggered"]) is bool))
+        totals.update(counts)
+    _require(dict(totals) == omitted)
+    return runs, candidates, omitted, evidence
+
+
 def _baseline(args):
     if args.repairs:
         from scripts import repair_rank
@@ -94,10 +136,12 @@ def _baseline(args):
         policy, scope, extra = repair_rank.POLICY, "repair_priority", {"scan_exit_codes": codes}
         exit_code = codes[0]
         fingerprint = _hash([policy, codes, candidates, omitted, evidence])
-    elif args.compare_run:
-        runs, candidates, omitted, evidence = _batch([args.run, *args.compare_run], args.limit)
+    elif args.unresolved or args.compare_run:
+        collect = _unresolved if args.unresolved else _batch
+        runs, candidates, omitted, evidence = collect([args.run, *args.compare_run], args.limit)
         codes = [run["scan_exit_code"] for run in runs]
-        policy, scope = _BATCH_POLICY, "review_priority"
+        policy, scope = ((_UNRESOLVED_POLICY, "unresolved_priority") if args.unresolved
+                         else (_BATCH_POLICY, "review_priority"))
         extra = {"scan_exit_codes": codes, "runs": runs}
         exit_code = codes[0]
         fingerprint = _hash([policy, runs, candidates, omitted, evidence])
@@ -110,7 +154,7 @@ def _baseline(args):
     ordered = [dict(item, id=f"c{i}", evidence_id=f"e{i}")
                for i, item in enumerate(candidates, 1)]
     ids = [row["id"] for row in ordered]
-    if not args.repairs and not args.compare_run:
+    if policy == _POLICY:
         fingerprint = _hash([policy, exit_code, ordered, omitted])
     return {"format": "depreach.rank", "schema_version": 1, "policy": policy, **extra,
             "scan_unchanged": True, "scan_exit_code": exit_code, "advisory_only": True, "includes_code": False,
@@ -155,7 +199,8 @@ def _compare(args, report):
             return {"status": "error", "reason": answer["reason"]}
         ids = report["baseline_order"]
         order = answer["order"]
-        allowed = shadow_provider.REPAIR_CHECKS if args.repairs else shadow_provider.NEXT_CHECKS
+        allowed = (shadow_provider.REPAIR_CHECKS if args.repairs else
+                   shadow_provider.UNRESOLVED_CHECKS if args.unresolved else shadow_provider.NEXT_CHECKS)
         if (status == "completed" and answer.keys() == {"status", "order", "next_check"}
                 and type(order) is list and len(order) == len(ids) and set(order) == set(ids)
                 and answer["next_check"] in allowed):
@@ -195,7 +240,10 @@ def _run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach rank", description=__doc__, allow_abbrev=False)
     parser.add_argument("run", type=Path, help="Trusted saved CI report with reviewed call evidence or repair proposals")
-    parser.add_argument("--repairs", action="store_true", help="Compare review priorities for recorded repair proposals")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--repairs", action="store_true", help="Compare review priorities for recorded repair proposals")
+    scope.add_argument("--unresolved", action="store_true",
+                       help="Prioritize findings with an unknown call result and recorded limitations")
     parser.add_argument("--compare-run", type=Path, action="append", default=[],
                         help="Additional trusted CI report for calls or repairs. Repeat up to 15 times")
     parser.add_argument("--catalog", type=Path, help="Exact Python or npm catalog to include unconfirmed pairs")
@@ -214,7 +262,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if len(args.compare_run) > 15:
         parser.error("Use --compare-run at most 15 times.")
-    if args.catalog and (args.repairs or args.compare_run):
+    if args.catalog and (args.repairs or args.compare_run or args.unresolved):
         parser.error("Use --catalog only for call review in a single run.")
     if args.live and not args.model:
         parser.error("--live requires --model")

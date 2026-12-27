@@ -24,6 +24,22 @@ interpreter, architecture and system libraries to the destination. Transfer
 checksums independently of the payload. Supply the advisory database,
 update caches and test images separately.
 
+## Maven test cache on Ubuntu
+
+The Python 3.11 test job prepares Maven Dependency Plugin 3.9.0 in a
+separate temporary repository. The seed project has no application
+dependencies. After a successful seed, only a push to the default branch
+can save this directory. The save step precedes the synthetic build
+checks. Keep credentials, settings, private dependencies and project
+artifacts out of the directory.
+
+Branch and pull request jobs use the pinned restore action and the same
+plugin, OS and architecture key. An exact hit runs the seed offline.
+A partial hit stops the job. A cache miss allows a fresh download with
+bounded retries on HTTP 429. Change the key version when changing the
+seed inputs or replacing a broken cache. See the [GitHub cache scope
+rules](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
+
 ## Who owns each decision
 
 The parent Codex session reads [AGENTS.md](../AGENTS.md), coordinates the

@@ -62,7 +62,7 @@ def _alternatives(raw, data, plan, options, provider, registry, direct, *, npm, 
 
 def _rescan(path, updated, before, evidence, options, provider, directory, source_findings, *,
             pin_manifest=None, pin_lookup=None, uv_manifest=None, uv_expected=None, pnpm_manifest=None,
-            nuget_project=None, composer_manifest=None, gem_manifest=None):
+            nuget_project=None, composer_manifest=None, gem_manifest=None, pub_manifest=None):
     """Reparse the resulting bytes and check every installed copy against the same source."""
     with TemporaryDirectory(prefix="depreach-stage-") as temp:
         target = Path(temp) / path.name
@@ -81,7 +81,15 @@ def _rescan(path, updated, before, evidence, options, provider, directory, sourc
             target.with_name("composer.json").write_bytes(composer_manifest)
         if gem_manifest is not None:
             target.with_name("Gemfile").write_bytes(gem_manifest)
+        if pub_manifest is not None:
+            target.with_name("pubspec.yaml").write_bytes(pub_manifest)
         after, coverage, _, _ = load_inventory(target, pin_lookup=pin_lookup, **options)
+        if pub_manifest is not None:
+            from scripts.pub_fix import validate_selection
+            if (coverage["provider"] != "pub" or coverage.get("manifest_sha256") != evidence["project_sha256"]
+                    or coverage["input_sha256"] != evidence["after_sha256"]):
+                raise ValueError("pub_graph_changed")
+            validate_selection(before, after, evidence)
         if gem_manifest is not None:
             if (coverage["provider"] != "bundler" or coverage.get("manifest_sha256") != evidence["project_sha256"]
                     or coverage["input_sha256"] != evidence["after_sha256"]):
@@ -126,6 +134,7 @@ def verify_inventory(before, after, coverage, evidence, provider, directory, sou
     proposed = Counter(c["purl"] for c in after["components"])
     expected = Counter(changes.get(c["purl"], c["purl"]) for c in before["components"])
     allowed = {"composer": {"composer_platform_not_verified"},
+               "pub": {"pub_sdk_constraints_not_verified", "pub_transitive_paths_unknown"},
                "bundler": {"bundler_platform_selection_unknown", "version_ranges_not_validated"},
                "cargo": {"cargo_features_and_target_unknown"},
                "gomod": {"go_requirements_are_minimum_versions", "go_indirect_paths_unknown"}}.get(
@@ -137,7 +146,7 @@ def verify_inventory(before, after, coverage, evidence, provider, directory, sou
     if (not changes or proposed != expected or set(changes) & set(proposed)
             or set(coverage["reasons"]) - allowed):
         raise ValueError("Unexpected update scope")
-    if coverage["provider"] in {"npm", "cargo", "gomod", "composer", "bundler"}:
+    if coverage["provider"] in {"npm", "cargo", "gomod", "composer", "bundler", "pub"}:
         by_ref = {c["bom-ref"]: c["purl"] for c in after["components"]}
         if any(by_ref.get(c["bom-ref"]) != changes.get(c["purl"], c["purl"]) for c in before["components"]):
             raise ValueError("Unexpected installation change")

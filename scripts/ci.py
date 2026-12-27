@@ -30,6 +30,7 @@ _BUILD_REVIEWS = (
     ("dart", "dart_calls", "pubspec.lock", "Dart static call review"),
     ("swift", "swift_sil", "Package.resolved", "Swift static call review"),
     ("erlang", "erlang_beams", "rebar.lock", "Erlang static call review"),
+    ("r", "r_calls", "renv.lock", "R static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
     ("php", "php_sources", "composer.lock", "PHP static call review"),
@@ -675,6 +676,12 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "r":
+                from scripts.r_review import Review
+                args.build_review = Review(inputs[0], args.r_sources, args.r_calls, args.r_reviewed_targets,
+                                           output, renv=args.inventory_capture)
+                stage = "discovery"
+                continue
             if name == "erlang":
                 from scripts.erlang_review import Review
                 args.build_review = Review(inputs[0], args.erlang_beams, args.erlang_reviewed_targets,
@@ -1253,6 +1260,12 @@ def main(argv=None):
                         help="External approval of General package UUIDs and trees in one Julia environment")
     parser.add_argument("--renv-build", type=Path, action="append",
                         help="External approval of direct CRAN roots for one renv.lock")
+    parser.add_argument("--r-sources", type=Path, action="append",
+                        help="Directory of selected R application and CRAN package source files")
+    parser.add_argument("--r-calls", type=Path, action="append",
+                        help="Protected R 4.5 parser export of the selected sources and namespace exports")
+    parser.add_argument("--r-reviewed-targets", type=Path, action="append",
+                        help="Bind an R entry and reviewed CRAN functions to one approved renv snapshot")
     parser.add_argument("--rebar-build", type=Path, action="append",
                         help="External approval of public Hex applications and optional edges for one rebar.lock")
     parser.add_argument("--erlang-beams", type=Path, action="append",
@@ -1387,7 +1400,9 @@ def main(argv=None):
         _build_review(parser, args, ("vcpkg_status", "vcpkg_build"))
     for adapter in SNAPSHOTS:
         option = adapter + "_build"
-        if getattr(args, option):
+        if adapter == "renv" and (args.r_sources or args.r_calls or args.r_reviewed_targets):
+            _build_review(parser, args, ("renv_build", "r_sources", "r_calls", "r_reviewed_targets"))
+        elif getattr(args, option):
             _build_review(parser, args, (option,))
     if args.erlang_beams or args.erlang_reviewed_targets:
         _build_review(parser, args, ("rebar_build", "erlang_beams", "erlang_reviewed_targets"))
@@ -1411,7 +1426,7 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang"} or (name == "jvm" and args.gradle_graph):
+        if name in {"dart", "swift", "erlang", "r"} or (name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

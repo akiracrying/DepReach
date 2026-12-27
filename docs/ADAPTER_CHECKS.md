@@ -60,7 +60,8 @@ negative input, an uncertain case and an excluded case.
 | Dart with Pub | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | SwiftPM | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Erlang with Rebar3 | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **48** | **22** | **14** | **12** | **0** | **0** | **0** |
+| R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| **Total** | **52** | **24** | **15** | **13** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -83,6 +84,8 @@ use a captured call format and hashed UTF-8 fixtures with UTF-16 offsets.
 The SwiftPM controls use authored raw SIL and separate checkout approvals.
 The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) use
 authored BEAM bytes and a reviewed graph of application aliases.
+The [R controls](RENV_LOCK.md#review-r-namespace-calls) compare namespace
+calls with an unused target and a nested call passed as a lazy argument.
 Independent native checks compare real compiler output
 or interpreter traces on authored fixtures. See the [roadmap](ROADMAP.md)
 for independent application labels and release criteria.

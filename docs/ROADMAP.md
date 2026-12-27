@@ -74,9 +74,9 @@ silently treated as the public package.
 links and keeps dynamic function selection and namespace loading visible.
 [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) follows direct calls
 to approved Hex applications in selected OTP 27 modules.
-Extend call review to selected R functions
-only where build evidence can identify both the installation and the
-target. Track direct calls and uncertain dispatch separately. Compare the
+[R namespace calls](RENV_LOCK.md#review-r-namespace-calls) connect selected
+application sources to reviewed CRAN exports. Keep uncertain dispatch and
+lazy arguments visible in the same report. Compare the
 expanded inventory profiles with fixed offline controls and carry one
 additional lock family through an isolated update, regression checks and
 a fresh scan. A failed check or an unresolved copy keeps the risk open.

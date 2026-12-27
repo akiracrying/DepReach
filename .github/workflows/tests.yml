@@ -380,6 +380,18 @@ jobs:
           export DEPREACH_LUAROCKS_SRC="$core/luarocks-3.13.0/src"
           python -m pytest tests/test_luarocks_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
+      - name: Check Crystal production paths using Shards 0.20.0 and local manifests
+        if: matrix.python == '3.11'
+        run: |
+          archive="$RUNNER_TEMP/crystal-1.22.3.tar.gz"
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://github.com/crystal-lang/crystal/releases/download/1.22.3/crystal-1.22.3-1-linux-x86_64-bundled.tar.gz -o "$archive"
+          echo "140302ecb6316b6202895caf3a4764810a0d60b0ca2d81c8156891171dc2ff60  $archive" | sha256sum --strict -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" ./crystal-1.22.3-1/bin/shards
+          export DEPREACH_SHARDS_BINARY="$RUNNER_TEMP/crystal-1.22.3-1/bin/shards"
+          echo "436937f24f126cd3521a5bbaa69e63481781f0d20404b655ba19364de89c83d7  $DEPREACH_SHARDS_BINARY" | sha256sum --strict -c -
+          python -m pytest tests/test_shards_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare selected archive contents with Zig 0.15.2 on authored local packages
         if: matrix.python == '3.11'
         run: |
@@ -679,6 +691,7 @@ jobs:
           from scripts import carton_lock, carton_build
           from scripts import luarocks_lock, luarocks_build
           from scripts import zig_manifest, zig_archive, zig_build
+          from scripts import shards_lock, shards_build
           from scripts import vcpkg_build, vcpkg_status
           assert files("scripts").joinpath("gradle_capture.gradle").read_bytes()
           for checker in (isolated_tests._NODE_CHECKER, isolated_tests._CHECKER):

@@ -158,11 +158,11 @@ use a separate queue for unknown results across languages. Keep unsupported
 findings and the original CI decisions visible.
 
 [Zig](ZIG.md) now checks source archives against the selected commit,
-native package hash and a separate archive digest. Continue the
-[language work](BACKLOG.md#additional-languages-and-dependency-paths)
-with Crystal Shards. Record which source and content the build
-selected before matching an advisory. Use an approved local catalog
-when the registry lacks a reliable public mapping. Extend existing
+native package hash and a separate archive digest. [Crystal Shards](SHARDS.md)
+checks production dependencies against approved manifests and selected
+Git commits. Both use an approved local advisory catalog. The
+[next language work](BACKLOG.md#additional-languages-and-dependency-paths)
+starts with Deno call paths. Extend existing
 inventory support in Deno, Lua and Perl with reviewed calls. Cover
 WordPress extensions separately from Composer, and give Scala builds
 an sbt route to the JVM checks. Each profile needs a conflicting or

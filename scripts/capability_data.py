@@ -222,6 +222,7 @@ CAPABILITIES = (
          calls="Dart main to reviewed top-level functions in hosted packages",
          review_flags=("--pub-deps", "--pub-build", "--dart-calls", "--dart-sources", "--dart-reviewed-targets"),
          runtime="Approved pub export, Dart 3.14.5 analyzer capture and source snapshot",
+         repair="One Dart-only patch with approved pub.dev archives, offline Pub resolution and isolated project checks",
          guide="docs/DART_CALLS.md"),
     _row("swift", "Swift Package Manager", ["Package.resolved"],
          "Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths",

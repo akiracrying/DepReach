@@ -38,6 +38,7 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     flags = set(re.findall(r"--[a-z][a-z-]+", capsys.readouterr().out))
     assert _ROWS["php"]["repair"]
     assert _ROWS["ruby"]["repair"]
+    assert "Dart-only" in _ROWS["pub"]["repair"]
     assert {"--gem-ruby", "--gem-releases", "--gem-archives"} <= flags
     assert {"--github-actions", "--actions-releases"} <= flags
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags

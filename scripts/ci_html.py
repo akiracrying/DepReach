@@ -252,9 +252,13 @@ def _proposal(evidence, eligible):
         if not eligible:
             parts.append('<p>Check both builds and their tests in a trusted <code>--verify-image</code> '
                          'before applying the change.</p>')
-    elif evidence.get("verification") in ("verified_composer_archives", "verified_gem_archives"):
+    elif evidence.get("verification") in ("verified_composer_archives", "verified_gem_archives", "verified_pub_archives"):
         gem = evidence["verification"] == "verified_gem_archives"
         label, lock = ("Bundler", "Gemfile.lock") if gem else ("Composer", "composer.lock")
+        if evidence["verification"] == "verified_pub_archives":
+            label, lock = "Dart Pub", "pubspec.lock"
+            parts.append(f'<p>Dart {_text(evidence["dart_version"])} · Public pub.dev releases only. '
+                         'The resolved parent graph is recorded in proposal.json.</p>')
         parts.append(f'<p>{label} · Verified SHA-256 archives for {_text(evidence["packages_checked"])} installed '
                      'packages and the candidate. Both graphs resolved offline with unchanged requirements.</p>'
                      f'<p>Parent constraints checked · {_text(evidence["incoming_requirements"])} · '
@@ -313,7 +317,7 @@ def _proposal(evidence, eligible):
                 or evidence.get("status") == "requires_wheel_validation"
                 or evidence.get("strategy") in ("pnpm_frozen_graph", "nuget_direct_pin", "nuget_transitive_pin",
                                                 "maven_direct_pin", "maven_transitive_management",
-                                                "composer_locked_patch", "bundler_locked_patch")):
+                                                "composer_locked_patch", "bundler_locked_patch", "pub_locked_patch")):
             parts.append(f' → <code>{_text(action["target_purl"])}</code> ' + _tag("preview"))
         else:
             reasons = action.get("reasons", [])

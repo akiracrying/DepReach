@@ -36,6 +36,7 @@ SUITES = {
     "jvm_calls_native": 17, "jvm_clojure_native": 7, "jvm_gradle_native": 8, "jvm_languages_native": 14,
     "maven_restore": 2, "mix_native": 9, "native_exports": 2, "native_version_order": 2, "nuget_restore": 2,
     "opam_native": 2, "php_calls_native": 13, "pub_native": 10, "python_coverage_smoke": 2,
+    "pub_resolver_native": 12, "pub_fix_native": 10,
     "r_calls_native": 10, "r_bioc_native": 12, "rebar_native": 7, "renv_native": 2,
     "ruby_calls_native": 13, "ruby_inputs": 1,
     "rust_calls_native": 6, "swift_calls_native": 9, "swift_native": 7, "uv_smoke": 1, "vcpkg_native": 4,

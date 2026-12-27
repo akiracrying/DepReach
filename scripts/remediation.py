@@ -14,14 +14,15 @@ from scripts import composer_graph, go_list, maven_tree, maven_version, nuget_as
 from scripts.npm_paths import instance_ref
 
 _BUILD = {"maven": maven_version.key, "nuget": nuget_version.key}
-_NATIVE = _BUILD.keys() | {"composer", "gem"}
+_NATIVE = _BUILD.keys() | {"composer", "gem", "pub"}
 _BUILD_RELEASE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){0,3}")
 _COMPOSER_ALIAS = re.compile(r"[vV]?([0-9]+(?:\.[0-9]+){0,3})(?:[-._]?stable)?(?:\+[^\s]+)?", re.I | re.ASCII)
 _COMPOSER_REF = re.compile(r"depreach:composer:([1-9][0-9]{0,3})")
 _GEM_REF = re.compile(r"depreach:bundler:([1-9][0-9]{0,3})")
+_PUB_REF = re.compile(r"depreach:pub:([1-9][0-9]{0,4})")
 _GEM_RELEASE = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 PLAN_PREFIXES = ("pkg:pypi/", "pkg:npm/", "pkg:cargo/", "pkg:golang/", "pkg:maven/", "pkg:nuget/",
-                 "pkg:composer/", "pkg:gem/")
+                 "pkg:composer/", "pkg:gem/", "pkg:pub/")
 
 # Exclude VDB's unfixed and not-affected sentinels. An affected range alone
 # (especially an inclusive bound) is never an instruction to upgrade.
@@ -36,7 +37,7 @@ def _identity(purl):
     package = PackageURL.from_string(purl)
     if (package.type not in {"pypi", "npm", "cargo", "golang", *_NATIVE} or not package.version
             or (package.type in {"pypi", "cargo"} and package.namespace)):
-        raise ValueError("A versioned PyPI, npm, Cargo, Go, Maven, NuGet, Composer or RubyGems package URL is required")
+        raise ValueError("A versioned PyPI, npm, Cargo, Go, Maven, NuGet, Composer, RubyGems or Pub package URL is required")
     return package
 
 
@@ -120,7 +121,24 @@ def _gem_hint(package, hint):
     return None
 
 
-def _gem_evidence(row, package):
+def _pub_package(package):
+    from scripts.pub_packages import valid_name, valid_version
+
+    return (package.type == "pub" and not package.namespace and valid_name(package.name)
+            and valid_version(package.version) and osv.supported_coordinate(package, package.to_string()))
+
+
+def _pub_hint(package, hint):
+    from scripts.pub_packages import valid_version
+
+    if _pub_package(package) and valid_version(hint):
+        current, target = Version(package.version), Version(hint)
+        if target > current and target.release[:2] == current.release[:2] and target not in _SENTINELS:
+            return hint
+    return None
+
+
+def _locked_evidence(row, package):
     """Reconstruct OSV fixes for the installed release. Ignore unrelated branch endpoints."""
     records = row.get("source_records")
     aliases = row.get("aliases", [])
@@ -151,11 +169,11 @@ def _gem_evidence(row, package):
     return versions == sorted(fixes)
 
 
-def _gem_conflicts(groups):
-    """A pure-Ruby lock has one ordinal per gem name and one release per ordinal."""
+def _lock_conflicts(groups):
+    """A selected lock has one ordinal per name and one release per ordinal."""
     slots, conflicted = {}, set()
     for (package, _), rows in groups.items():
-        if package.type != "gem":
+        if package.type not in ("gem", "pub"):
             continue
         for row in rows:
             manifest = row.get("manifest")
@@ -175,6 +193,8 @@ def _build_key(package):
     try:
         if package.type == "gem" and not package.namespace:
             return package.type, None, package.name, osv._gem_version(package.version)
+        if package.type == "pub" and _pub_package(package):
+            return package.type, None, package.name, package.version
         if package.type == "composer":
             # Compare stable aliases to veto an already affected target. Only
             # the strict three-part format above can supply a candidate.
@@ -223,6 +243,8 @@ def version_hint(purl, prefix, hint):
                 return _composer_hint(package, hint)
             if package.type == "gem":
                 return _gem_hint(package, hint)
+            if package.type == "pub":
+                return _pub_hint(package, hint)
             if package.type in _BUILD:
                 return _build_hint(package, hint)
             return _go_hint(package, hint)
@@ -400,6 +422,9 @@ def _lock_instances(rows, purl):
     if purl.startswith("pkg:gem/"):
         from scripts.ruby_inputs import _MAX_GEMS
         filename, pattern, valid_package, limit = "Gemfile.lock", _GEM_REF, _gem_package, _MAX_GEMS
+    elif purl.startswith("pkg:pub/"):
+        from scripts.pub_lock import _MAX_PACKAGES
+        filename, pattern, valid_package, limit = "pubspec.lock", _PUB_REF, _pub_package, _MAX_PACKAGES
     else:
         filename, pattern = "composer.lock", _COMPOSER_REF
         valid_package, limit = _composer_package, composer_graph._MAX_PACKAGES
@@ -420,6 +445,14 @@ def _lock_instances(rows, purl):
                     and len(refs) == len(paths) == 1 and valid_ref(refs[0]) and "installation_paths" not in row):
                 context = _lock_context(paths[0], refs[0], purl, valid_ref=valid_ref,
                                         valid_package=valid_package, limit=limit)
+                if pattern is _PUB_REF:
+                    # A raw Pub lock only names direct declarations. The
+                    # offline resolver verifies transitive parents separately.
+                    if paths[0] == {"component_ref": refs[0], "status": "unknown", "steps": [],
+                                    "reasons": ["no_dependency_path_from_root"]}:
+                        context = {"relationship": "unknown", "partial": True}
+                    elif context and (context["relationship"] != "direct" or context["review_other_parents"]):
+                        context = {}
                 if context:
                     route = refs[0], paths[0], context
         except (ValueError, TypeError):
@@ -447,7 +480,7 @@ def _instances(rows, purl):
     if purl.startswith("pkg:golang/"):
         yield from _go_instances(rows, purl)
         return
-    if purl.startswith(("pkg:composer/", "pkg:gem/")):
+    if purl.startswith(("pkg:composer/", "pkg:gem/", "pkg:pub/")):
         yield from _lock_instances(rows, purl)
         return
     refs = set()
@@ -553,7 +586,7 @@ def build_plan(findings, requirements=None):
         for key in ("component_refs", "installation_paths", "dependency_paths", "vdb_fix_versions", "osv_fix_versions"):
             if not isinstance(row.get(key, []), list):
                 raise ValueError(f"{key} must be an array")
-        group = _package_key(package), row["purl"] if package.type in ("composer", "gem") else _version_key(package)
+        group = _package_key(package), row["purl"] if package.type in ("composer", "gem", "pub") else _version_key(package)
         groups[group].append(row)
         source = row.get("source", "vdb")
         known_source = source in ("osv", "vdb")
@@ -563,7 +596,7 @@ def build_plan(findings, requirements=None):
         hints = {version_hint(row["purl"], prefix, v) for v in row.get(field, [])}
         if package.type == "composer" and (not known_source or {"osv_fix_versions", "vdb_fix_versions"} <= row.keys()):
             hints.clear()
-        if package.type == "gem" and not _gem_evidence(row, package):
+        if package.type in ("gem", "pub") and not _locked_evidence(row, package):
             hints.clear()
         evidence[group].append({"id": row.get("cve"), field: sorted(hints - {None})})
         # Compare advice across native aliases while retaining each spelling's
@@ -584,7 +617,7 @@ def build_plan(findings, requirements=None):
         from scripts.hashed_pins import parse_hashed
         hashed = parse_hashed(requirements)
     actions = []
-    gem_conflicts = _gem_conflicts(groups)
+    conflicts = _lock_conflicts(groups)
     for group, rows in sorted(groups.items(), key=lambda pair: pair[1][0]["purl"]):
         identity = group[0]
         purl = rows[0]["purl"]
@@ -595,15 +628,16 @@ def build_plan(findings, requirements=None):
         action = {"purl": purl, "advisories": evidence[group], "instances": list(_instances(rows, purl)),
                   "candidate_version": None, "verification": "not_run"}
         actions.append(action)
-        if package.type == "gem" and key not in incomplete:
-            # Bundler ordinals are local to one lock. A path from one project
+        if package.type in ("gem", "pub") and key not in incomplete:
+            # Ordinals are local to one lock. A path from one project
             # cannot establish the version or root selected by another.
             labels = [label for row in rows for label in (row["cve"], *row.get("aliases", []))]
-            if (len(action["instances"]) != 1 or action["instances"][0]["relationship"] == "unknown"
+            if (len(action["instances"]) != 1 or not action["instances"][0].get("partial")
                     or any(row.get("manifest") != rows[0].get("manifest") for row in rows)
-                    or rows[0]["manifest"] in gem_conflicts or len(set(labels)) != len(labels)):
+                    or rows[0]["manifest"] in conflicts or len(set(labels)) != len(labels)):
+                lock = "Gemfile.lock" if package.type == "gem" else "pubspec.lock"
                 action.update(status="no_version_evidence",
-                              next_action="Reconcile the Gemfile.lock installation paths and advisory evidence.")
+                              next_action=f"Reconcile the {lock} installation paths and advisory evidence.")
                 continue
         if key in incomplete:
             action.update(status="no_version_evidence",
@@ -625,6 +659,9 @@ def build_plan(findings, requirements=None):
         if package.type == "composer":
             action["next_action"] = ("Check composer.json and every parent requirement. Verify the release, "
                                      "resolve the lock in isolation, test both versions and rescan all packages.")
+        elif package.type == "pub":
+            action["next_action"] = ("Check pubspec.yaml and every parent requirement. Verify public archives, "
+                                     "resolve both locks offline, run project tests and rescan all packages.")
         elif package.type == "gem":
             action["next_action"] = ("Check Gemfile and every parent requirement. Verify all gem archives, "
                                      "resolve both locks in isolation, run tests and rescan all gems.")

@@ -1,6 +1,7 @@
 """Shared, conservative reachability semantics for every output format."""
 
 ANALYZER_VERSION = "python-static-v4.11"
+INVENTORY_VERSION = "inventory-only-v1"
 STATUSES = {"reachable", "no_path_found", "unknown", "unsupported"}
 
 
@@ -16,6 +17,11 @@ def result(status="unknown", *, reasons=(), paths=(), **details):
         "analyzer_version": ANALYZER_VERSION,
         **details,
     }
+
+
+def inventory_result():
+    """Keep package inventory separate from every optional call analysis."""
+    return result("unsupported", reasons=["inventory_only"], analyzer_version=INVENTORY_VERSION)
 
 
 def reachability_status(report):

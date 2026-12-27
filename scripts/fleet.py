@@ -48,8 +48,33 @@ def _unavailable(name, reason):
             "verification": None, "draft": None, "summary_sha256": None, "reasons": [reason]}
 
 
-def _load(source, names, expected):
+def _conflicts(cohorts):
+    """Without originals there is no preferred service when the same bytes disagree."""
+    from scripts import risk
+
+    conflicts = set()
+    unchecked = risk.Signals({}, None, None, 0).evidence({})
+    for members in cohorts.values():
+        if len(members) < 2:
+            continue
+        _, source, days, _ = members[0]
+        channel = source["source"]
+        # Age, threshold and transport can differ between otherwise consistent scans.
+        fields = ("source", "date", "version", "records")
+        try:
+            if any(info[k] != source[k] for _, info, _, _ in members for k in fields):
+                raise ValueError("Conflicting snapshot metadata")
+            rows = [{"aliases": row["cves"], "risk": {**unchecked, "cves": row["cves"], channel: row[channel]}}
+                    for _, _, _, evidence in members for row in evidence]
+            risk.restore({"risk": {"sources": {channel: source}, "max_age_days": days, "fail_on_kev": False}}, rows)
+        except ValueError:
+            conflicts.update(name for name, *_ in members)
+    return conflicts
+
+
+def _load(source, names, expected, *, snapshots=None):
     budget, services, occurrences = Budget(), [], []
+    cohorts = defaultdict(list) if snapshots is None else None
     labels = Counter(name.casefold() for name in names)
     invalid = 0
     for name in names:
@@ -58,12 +83,16 @@ def _load(source, names, expected):
             services.append(_unavailable(f"invalid#{invalid}", "invalid_service_name"))
             continue
         try:
-            service, rows = load_service(source / name, name, budget)
+            service, rows = load_service(source / name, name, budget, snapshots=snapshots, cohorts=cohorts)
         except ValueError:
             services.append(_unavailable(name, "invalid_service_report"))
         else:
             services.append(service)
             occurrences.extend(rows)
+    if cohorts and (conflicts := _conflicts(cohorts)):
+        services = [_unavailable(s["name"], "conflicting_risk_evidence") if s["name"] in conflicts else s
+                    for s in services]
+        occurrences = [row for row in occurrences if row["service"] not in conflicts]
     for missing in sorted(set(expected) - set(names)):
         services.append(_unavailable(missing, "missing_service_report"))
     return services, occurrences
@@ -124,6 +153,8 @@ def _report(services, occurrences, args):
 def _markdown(report):
     """Keep arbitrary strings from the input artifacts out of workflow summaries."""
     c = report["counts"]
+    verified = sum("verified_risk_sha256" in service for service in report["services"])
+    replay = f"Services with original risk evidence reproduced · {verified}\n\n" if verified else ""
     return (
         "## DepReach fleet\n\n"
         f"**{report['status'].replace('_', ' ')}** · exit {report['exit_code']} · "
@@ -132,6 +163,7 @@ def _markdown(report):
         f"{c['unavailable']} unavailable · {c['projects']} projects\n\n"
         f"{c['findings']} current findings · {c['unconfirmed']} unconfirmed · {c['groups']} groups\n\n"
         f"Current groups include {c['kev']} listed in KEV and {c['critical']} critical.\n\n"
+        f"{replay}"
         "Open index.html for service details. Re-scan after applying updates. "
         "These saved inventories describe scan inputs and may predate deployment.\n")
 
@@ -143,18 +175,41 @@ def main(argv=None):
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never",
                         help="Apply a fresh policy to current findings only")
     parser.add_argument("--require-complete", action="store_true", help="Block on partial coverage")
+    parser.add_argument("--verify-kev", type=Path, action="append",
+                        help="Verify every service against a shared original KEV catalog")
+    parser.add_argument("--verify-epss", type=Path, action="append",
+                        help="Verify every service against a shared original EPSS CSV or CSV.gz")
     parser.add_argument("--expect-service", action="append", default=[], metavar="NAME",
                         help="Require a folder with this exact name, repeat for each expected service")
     args = parser.parse_args(argv)
     expected = args.expect_service
+    for key in ("verify_kev", "verify_epss"):
+        if values := getattr(args, key):
+            if len(values) != 1:
+                parser.error("Supply --" + key.replace("_", "-") + " only once")
+            setattr(args, key, values[0])
     if (len(expected) > _MAX_SERVICES or any(not _valid_name(n) for n in expected)
             or len({n.casefold() for n in expected}) != len(expected)):
         parser.error("Use up to 100 distinct portable service labels")
     try:
         source, output = args.reports.absolute(), args.output.absolute()
         names = _paths(source, output, expected)
-        report = _report(*_load(source, names, expected), args)
+        snapshots = None
+        if args.verify_kev or args.verify_epss:
+            from scripts.risk_replay import Snapshots
+            try:
+                snapshots = Snapshots(args.verify_kev, args.verify_epss, outside=(source, output))
+            except ValueError:
+                print("DepReach could not read the original risk snapshots", file=sys.stderr)
+                return 4
+        report = _report(*_load(source, names, expected, snapshots=snapshots), args)
         page = fleet_html.render(report)
+        if snapshots is not None:
+            try:
+                snapshots.confirm()
+            except ValueError:
+                print("The original risk snapshots changed during fleet review", file=sys.stderr)
+                return 4
         output.mkdir(mode=0o700, parents=True, exist_ok=False)
         for name, body in (("summary.md", _markdown(report)), ("index.html", page)):
             with atomic_output(output / name) as temporary:

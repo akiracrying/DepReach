@@ -31,6 +31,7 @@ _REQUIRED_MODULES = (
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
     "repair_changes", "repair_checks", "repair_rank",
     "advisory_source", "advisory_replay",
+    "risk_comparison", "risk_replay",
     "python_alternatives",
     "shadow_build", "shadow_bytecode", "shadow_source",
     "shadow_dart", "shadow_swift",

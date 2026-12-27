@@ -1347,6 +1347,9 @@ def _watch_overview(parts, summary, watch):
                          ("Changes", len(events)), ("Unconfirmed findings", len(pending))):
         parts.append(f'<div><small>{label}</small><strong>{_text(count)}</strong></div>')
     parts.append('</div>')
+    if verified := watch.get("previous_risk_sha256"):
+        names = " and ".join(key.upper() for key in ("kev", "epss") if key in verified)
+        parts.append(f'<p id="watch-risk-replay">Previous {names} evidence reproduced from the original snapshots.</p>')
     if previous := watch.get("previous_advisories"):
         kind = "local PURL" if previous.get("source") == "purl" else "OSV"
         parts.append(f'<p id="watch-replay">Previous {kind} snapshot replayed · '

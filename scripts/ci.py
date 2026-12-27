@@ -1012,6 +1012,9 @@ def _run(args, root, output):
             if "mitigations_sha256" in report:
                 base_report["mitigations_sha256"] = report["mitigations_sha256"]
             write_json(output / "base/summary.json", base_report)
+            if args.signals is not None:
+                # Bind the original comparison scope, including unchanged KEV findings.
+                report["risk_base_sha256"] = hashlib.sha256((output / "base/summary.json").read_bytes()).hexdigest()
             if base_report["errors"]:
                 report["errors"].append({"stage": stage, "kind": "base_scan_failed"})
             _summarize(report, rows, args)

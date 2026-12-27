@@ -10,7 +10,7 @@ KIT = "pkg:cocoapods/ExampleKit@1.2.3#Core"
 CODEC = "pkg:cpan/Example-Codec@1.02?author=DEMO"
 LUA = "pkg:luarocks/example@1.0-1"
 REGISTRIES = {"cocoapods": "https://cdn.cocoapods.org/", "cpan": "https://www.cpan.org/",
-              "luarocks": "https://luarocks.org"}
+              "luarocks": "https://luarocks.org", "github": "https://github.com"}
 
 
 def record(purl=CODEC):

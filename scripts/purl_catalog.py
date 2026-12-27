@@ -12,7 +12,7 @@ from scripts.review_catalog import _ID, _SHA, _exact, _reference, _text
 
 
 REGISTRIES = {"cocoapods": "https://cdn.cocoapods.org/", "cpan": "https://www.cpan.org/",
-              "luarocks": "https://luarocks.org"}
+              "luarocks": "https://luarocks.org", "github": "https://github.com"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SUBSPEC = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
 _AUTHOR = re.compile(r"[A-Z][A-Z0-9]*")
@@ -41,7 +41,13 @@ def coordinate(purl):
         raise ValueError("Invalid local package URL") from None
     _require(pkg.type in REGISTRIES and pkg.to_string() == purl and _text(pkg.name, 214, _NAME)
              and _text(pkg.version, 256) and not _MUTABLE.search(pkg.version))
-    if pkg.type == "cocoapods":
+    if pkg.type == "github":
+        from scripts.actions_yaml import valid_repository
+        # A reviewed source commit is distinct from an Actions release.
+        _require(pkg.namespace and valid_repository(f"{pkg.namespace}/{pkg.name}")
+                 and not pkg.qualifiers and not pkg.subpath
+                 and re.fullmatch(r"[a-f0-9]{40}", pkg.version) and pkg.version != "0" * 40)
+    elif pkg.type == "cocoapods":
         _require(not pkg.namespace and not pkg.qualifiers and _POD_VERSION.fullmatch(pkg.version))
         if pkg.subpath:
             _require(_text(pkg.subpath, 512) and all(_text(part, 128, _SUBSPEC)

@@ -211,6 +211,11 @@ offline and keeps the original CI result intact. The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.
 
+To [compare proposed fixes](docs/AI_REVIEW.md#compare-repair-proposals)
+across CI runs, use `depreach rank reports/api --repairs --compare-run reports/web -o reports/repairs.json --html reports/repairs.html`.
+The report keeps the original exit codes, open findings and test results
+visible. It never applies a change.
+
 ## Features
 
 - **SBOM** — CycloneDX via cyclonedx-py for Python; an additional npm lockfile command preserves installation instances

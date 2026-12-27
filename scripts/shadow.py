@@ -51,21 +51,32 @@ def _priority(item):
 
 
 def _baseline(args):
-    exit_code, candidates, omitted = shadow_candidates.collect(args.run, args.limit, catalog=args.catalog)
-    _require(type(exit_code) is int and exit_code in (0, 1, 3) and len(candidates) <= args.limit)
-    for candidate in candidates:
-        _validate(candidate)
+    if args.repairs:
+        from scripts import repair_rank
+        codes, candidates, omitted, evidence = repair_rank.collect([args.run, *args.compare_run], args.limit)
+        policy, scope, extra = repair_rank.POLICY, "repair_priority", {"scan_exit_codes": codes}
+        exit_code = codes[0]
+        fingerprint = _hash([policy, codes, candidates, omitted, evidence])
+    else:
+        exit_code, candidates, omitted = shadow_candidates.collect(args.run, args.limit, catalog=args.catalog)
+        _require(type(exit_code) is int and exit_code in (0, 1, 3) and len(candidates) <= args.limit)
+        for candidate in candidates:
+            _validate(candidate)
+        _require(all(k in {"unreviewed_finding", "unconfirmed_target", "limit"} and type(n) is int and n >= 0
+                     for k, n in omitted.items()))
+        candidates = sorted(candidates, key=_priority)
+        policy, scope, extra = _POLICY, "review_priority", {}
     _require(len({item["binding_sha256"] for item in candidates}) == len(candidates))
-    _require(all(k in {"unreviewed_finding", "unconfirmed_target", "limit"} and type(n) is int and n >= 0
-                 for k, n in omitted.items()))
     ordered = [dict(item, id=f"c{i}", evidence_id=f"e{i}")
-               for i, item in enumerate(sorted(candidates, key=_priority), 1)]
+               for i, item in enumerate(candidates, 1)]
     ids = [row["id"] for row in ordered]
-    return {"format": "depreach.rank", "schema_version": 1, "policy": _POLICY,
+    if not args.repairs:
+        fingerprint = _hash([policy, exit_code, ordered, omitted])
+    return {"format": "depreach.rank", "schema_version": 1, "policy": policy, **extra,
             "scan_unchanged": True, "scan_exit_code": exit_code, "advisory_only": True, "includes_code": False,
-            "scope": "review_priority", "candidates": ordered, "omitted": dict(omitted),
+            "scope": scope, "candidates": ordered, "omitted": dict(omitted),
             "baseline_order": ids, "proposed_order": list(ids), "positions_changed": 0,
-            "input_sha256": _hash([_POLICY, exit_code, ordered, omitted]),
+            "input_sha256": fingerprint,
             "provider": args.provider, "model": args.model, "dry_run": not args.live,
             "requests": 0, "input_chars": 0, "reserved_output_tokens": 0, "elapsed_ms": 0}
 
@@ -104,9 +115,10 @@ def _compare(args, report):
             return {"status": "error", "reason": answer["reason"]}
         ids = report["baseline_order"]
         order = answer["order"]
+        allowed = shadow_provider.REPAIR_CHECKS if args.repairs else shadow_provider.NEXT_CHECKS
         if (status == "completed" and answer.keys() == {"status", "order", "next_check"}
                 and type(order) is list and len(order) == len(ids) and set(order) == set(ids)
-                and answer["next_check"] in shadow_provider.NEXT_CHECKS):
+                and answer["next_check"] in allowed):
             return {"status": "completed", "proposed_order": list(order), "next_check": answer["next_check"],
                     "positions_changed": sum(x != y for x, y in zip(ids, order))}
     except Exception:
@@ -121,9 +133,11 @@ def _run(args):
     destinations = [args.output.absolute()]
     if args.html:
         destinations.append(args.html.absolute())
-    root = args.run.resolve(strict=True)
-    for path in destinations:
-        _require(not path.resolve().is_relative_to(root))
+    for source in [args.run, *args.compare_run]:
+        _require(".." not in source.parts and not str(source).startswith(("//", "\\\\")))
+        root = source.resolve(strict=True)
+        for path in destinations:
+            _require(not path.resolve().is_relative_to(root))
     report = _baseline(args)
     with _outputs(*destinations) as streams:
         result = _compare(args, report)
@@ -140,7 +154,10 @@ def _run(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach rank", description=__doc__, allow_abbrev=False)
-    parser.add_argument("run", type=Path, help="Trusted saved CI report with reviewed call evidence")
+    parser.add_argument("run", type=Path, help="Trusted saved CI report with reviewed call evidence or repair proposals")
+    parser.add_argument("--repairs", action="store_true", help="Compare review priorities for recorded repair proposals")
+    parser.add_argument("--compare-run", type=Path, action="append", default=[],
+                        help="Additional trusted repair report, up to 15 times with --repairs")
     parser.add_argument("--catalog", type=Path, help="Exact Python or npm catalog to include unconfirmed pairs")
     parser.add_argument("--output", "-o", required=True, type=Path, help="New ranking JSON outside the original report")
     parser.add_argument("--html", type=Path, help="New standalone HTML comparison")
@@ -155,6 +172,8 @@ def main(argv=None):
     parser.add_argument("--max-total-tokens", type=int, default=1024)
     parser.add_argument("--timeout", type=int, default=30)
     args = parser.parse_args(argv)
+    if args.repairs and args.catalog or args.compare_run and not args.repairs or len(args.compare_run) > 15:
+        parser.error("Use --compare-run only with --repairs, up to 15 times. Omit --catalog for repairs.")
     if args.live and not args.model:
         parser.error("--live requires --model")
     if args.model is None:
@@ -169,6 +188,7 @@ def main(argv=None):
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, RuntimeError, OverflowError):
         print("DepReach could not validate the review inputs or reserve new ranking outputs.", file=sys.stderr)
         return 4
+    exits = ", ".join(map(str, result.get("scan_exit_codes", [result["scan_exit_code"]])))
     print(f"DepReach rank {result['status']} | candidates {len(result['candidates'])} | "
-          f"positions changed {result['positions_changed']} | original scan exit {result['scan_exit_code']}")
+          f"positions changed {result['positions_changed']} | original scan exit {exits}")
     return 0

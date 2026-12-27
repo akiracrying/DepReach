@@ -32,6 +32,7 @@ SUITES = {
     "julia_calls_native": 25,
     "haskell_calls_native": 23,
     "ocaml_calls_native": 34,
+    "deno_calls_native": 30,
     "deno_native": 16,
     "cocoapods_native": 19,
     "carton_native": 20,

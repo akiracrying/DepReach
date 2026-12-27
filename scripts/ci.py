@@ -32,6 +32,7 @@ _BUILD_REVIEWS = (
     ("swift", "swift_sil", "Package.resolved", "Swift static call review"),
     ("erlang", "erlang_beams", "rebar.lock", "Erlang static call review"),
     ("elixir", "elixir_beams", "mix.lock", "Elixir static call review"),
+    ("deno", "deno_sources", "deno.lock", "Deno static call review"),
     ("gleam", "gleam_beams", "manifest.toml", "Gleam static call review"),
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("julia", "julia_calls", "Manifest.toml", "Julia static call review"),
@@ -790,6 +791,12 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "deno":
+                from scripts.deno_review import Review
+                args.build_review = Review(inputs[0], args.deno_sources, args.deno_reviewed_targets,
+                                           output, deno=args.inventory_capture)
+                stage = "discovery"
+                continue
             if name == "cpp":
                 from scripts.cpp_review import Review
                 args.build_review = Review(args.inventory_capture, args.cpp_objects, args.cpp_reviewed_targets)
@@ -1470,6 +1477,10 @@ def main(argv=None):
                         help="External directory of SHA-256 addressed Zig archives for --zig-build")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
+    parser.add_argument("--deno-sources", type=Path, action="append",
+                        help="External Deno 2.9.10 entry and approved npm ESM source snapshot")
+    parser.add_argument("--deno-reviewed-targets", type=Path, action="append",
+                        help="Bind Deno call targets to exact npm instances, source bytes and advisory IDs")
     parser.add_argument("--gleam-build", type=Path, action="append",
                         help="External approval of gleam.toml, manifest.toml and public Hex package checksums")
     parser.add_argument("--gleam-beams", type=Path, action="append",
@@ -1703,6 +1714,8 @@ def main(argv=None):
             _build_review(parser, args, ("shards_build", "purl_advisories"))
         elif adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
             _build_review(parser, args, (option, "purl_advisories"))
+        elif adapter == "deno" and (args.deno_sources or args.deno_reviewed_targets):
+            _build_review(parser, args, ("deno_build", "deno_sources", "deno_reviewed_targets"))
         elif adapter == "gleam" and (args.gleam_beams or args.gleam_reviewed_targets):
             _build_review(parser, args, ("gleam_build", "gleam_beams", "gleam_reviewed_targets"))
         elif adapter == "renv" and (args.r_sources or args.r_calls or args.r_reviewed_targets):
@@ -1741,19 +1754,21 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "elixir", "gleam", "r", "julia", "haskell", "ocaml", "cpp"} or (
+        if name in {"dart", "swift", "erlang", "elixir", "gleam", "deno", "r", "julia", "haskell", "ocaml", "cpp"} or (
                 name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):
             _build_review(parser, args, (option, catalog))
-    for language in ("Rust", "PHP", "Ruby"):
-        extra = language.lower()
-        if getattr(args, extra + "_reviewed_targets"):
+    for language in ("Rust", "PHP", "Ruby", "Deno"):
+        if getattr(args, language.lower() + "_reviewed_targets"):
+            extra = "node" if language == "Deno" else language.lower()
+            grammars = ("javascript", "typescript") if extra == "node" else (extra,)
             from importlib import import_module
             try:
                 import_module("tree_sitter")
-                import_module("tree_sitter_" + extra)
+                for grammar in grammars:
+                    import_module("tree_sitter_" + grammar)
             except ImportError:
                 parser.error(f"{language} source review requires the depreach[{extra}] extra")
     if args.verify_go:

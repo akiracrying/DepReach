@@ -16,6 +16,7 @@ _DART = "tests/test_adapter_controls.py::test_dart_application_review"
 _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
+_DENO = "tests/test_ci_deno_calls.py::test_reviewed_deno_path"
 _GLEAM = "tests/test_ci_gleam_calls.py::test_reviewed_gleam_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
@@ -82,6 +83,16 @@ CASES = {
                       "The receiver and function of a dynamic apply are unknown."),
         "excluded": (_ELIXIR + "[other-unsupported]", "unsupported",
                      "The approved codec function belongs to a different advisory."),
+    },
+    "deno": {
+        "positive": (_DENO + "[reachable-reachable]", "reachable",
+                     "A named ESM import calls a transitive npm function through an approved alias."),
+        "negative": (_DENO + "[unused-no_path_found]", "no_path_found",
+                     "The approved lock contains the package but the entry never imports or calls it."),
+        "uncertain": (_DENO + "[dynamic-unknown]", "unknown",
+                      "A dynamic import prevents a conclusion about the target."),
+        "excluded": (_DENO + "[other-unsupported]", "unsupported",
+                     "The approved target belongs to another advisory."),
     },
     "gleam": {
         "positive": (_GLEAM + "[reachable-reachable]", "reachable",

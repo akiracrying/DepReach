@@ -156,9 +156,10 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         _require(include_dev)
         vcpkg_build.validate_saved(project, bom)
     snapshot = None
+    manifest_name = project.get("manifest", "").rsplit("/", 1)[-1]
     for adapter, filename in SNAPSHOTS.items():
         selected = project["provider"] == adapter
-        _require(selected == (project["manifest"].rsplit("/", 1)[-1] == filename)
+        _require(selected == (manifest_name == filename)
                  and selected == (adapter + "_counts" in project)
                  and selected == (adapter + "_graph_sha256" in project)
                  and (selected or adapter + "_build" not in project))

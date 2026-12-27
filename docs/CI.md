@@ -534,7 +534,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `vcpkg.json` | [Approved vcpkg installations](VCPKG_BUILD.md) with triplets, features and per-port revisions. Provide `--vcpkg-status`, `--vcpkg-build` and OSV data |
 | `mix.lock` | [Elixir and Erlang Hex packages](HEX_LOCK.md) on hex.pm with required lock edges. Application roots and optional edges remain unresolved |
 | `rebar.lock` | [Erlang Rebar3 pins](REBAR_LOCK.md) and levels. Use `--rebar-build` for approved public Hex versions and optional parent edges. Without approval the report contains only counts and gaps. An approved graph and selected OTP 27 modules enable [compiled Erlang call review](REBAR_LOCK.md#review-compiled-erlang-calls). |
-| `renv.lock` | [R package snapshots](RENV_LOCK.md) and required edges for public CRAN pins. Optional `--renv-build` identifies approved project roots. Supply OSV data |
+| `renv.lock` | [R package snapshots](RENV_LOCK.md) and required edges for public CRAN pins. Supply OSV data. Optional `--renv-build` identifies approved project roots. [Review namespace calls](RENV_LOCK.md#review-r-namespace-calls) with selected sources and a protected R 4.5 parse export. |
 | `Manifest.toml` | [Julia v2 manifests](JULIA_BUILD.md) and aggregate counts. Supply `Project.toml`, `--julia-build` and OSV data for approved General versions and dependency paths |
 | `cabal-plan.json` | [Cabal plan export](CABAL_BUILD.md) and aggregate counts. Supply `--cabal-build` and OSV data for approved Hackage unit paths and build roles |
 | `opam-switch.export` | [OCaml opam switch](OPAM_BUILD.md) selection counts. Supply `--opam-build` and OSV data for reviewed public versions and optional parent edges |

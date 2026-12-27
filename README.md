@@ -204,7 +204,7 @@ and counts when live review is enabled.
 The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
 This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
-for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift and Erlang. The default preview is
+for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang and R. The default preview is
 offline and keeps the original CI result intact. The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.
@@ -217,7 +217,7 @@ recommendation from an abstention or a rejected response.
 - **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
 - **Reviewed Python targets** — Trace direct calls through [hash-verified wheels](docs/PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci) from an explicit entry point. Optionally compare [function body lines recorded by tests](docs/PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage). The scan never installs those wheels.
 - **C and C++** — Compare [Conan host and build paths](docs/CONAN_BUILD.md) for approved ConanCenter recipe revisions and exact binary configurations. Inspect [vcpkg installations](docs/VCPKG_BUILD.md) by triplet, port revision and installed features.
-- **R** — Inspect [renv snapshots](docs/RENV_LOCK.md) for CRAN findings and recorded package parents. Supply approved direct dependencies to see paths from the project.
+- **R** — Inspect [renv snapshots](docs/RENV_LOCK.md) for CRAN findings and recorded package parents. Approve direct dependencies to see project paths. With a protected R 4.5 parse export, [trace namespace calls](docs/RENV_LOCK.md#review-r-namespace-calls) and see where lazy evaluation prevents a conclusion.
 - **Julia** — Follow [approved General packages](docs/JULIA_BUILD.md) from project roots to UUID-qualified dependencies, including releases that differ only by build number.
 - **Haskell** — Inspect [Cabal install plans](docs/CABAL_BUILD.md) by unit ID. Distinguish approved Hackage packages used by the application, setup scripts, build tools and tests.
 - **OCaml** — Check [opam switch selections](docs/OPAM_BUILD.md) against public metadata. Separate switch roots, compiler packages and pinned overrides.

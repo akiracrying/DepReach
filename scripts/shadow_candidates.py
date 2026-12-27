@@ -231,8 +231,13 @@ class _BatchReader(fleet_sources._Reader):
 
 def collect_batch(roots, limit):
     """Validate all runs under one budget. Keep a separate bounded pool per run."""
+    return validated_batch(roots, limit, minimum=2, projector=_project)
+
+
+def validated_batch(roots, limit, *, minimum, projector):
+    """Project complete, checked records and bind every artifact even when the queue is full."""
     try:
-        _check(isinstance(roots, (list, tuple)) and 2 <= len(roots) <= 16
+        _check(isinstance(roots, (list, tuple)) and minimum <= len(roots) <= 16
                and type(limit) is int and 1 <= limit <= 32)
         _check(all(isinstance(root, Path) and ".." not in root.parts and not str(root).startswith(("//", "\\\\"))
                    for root in roots))
@@ -247,7 +252,7 @@ def collect_batch(roots, limit):
             identity = _digest(summary)
             _check(identity not in seen)
             seen.add(identity)
-            pools.append(_project(records, limit))
+            pools.append(projector(records, limit))
             batch.budget.projects += len(summary["projects"])
             batch.budget.occurrences += summary["findings"]
             evidence.append({path.relative_to(root).as_posix(): value for path, value in digests.items()})

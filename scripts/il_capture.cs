@@ -117,10 +117,12 @@ internal static class Capture
         readonly string hash;
         readonly Guid mvid;
         readonly int? entry;
+        readonly bool moduleInitializer;
         readonly Dictionary<MethodDefinitionHandle, Method> methods = new();
         readonly HashSet<string> initializers = new(StringComparer.Ordinal);
         public readonly string Id;
         public Guid Mvid => mvid;
+        public int EntrySchema { get; }
 
         string Text(StringHandle handle)
         {
@@ -145,6 +147,12 @@ internal static class Capture
             entry = cor.EntryPointTokenOrRelativeVirtualAddress == 0 ? null : cor.EntryPointTokenOrRelativeVirtualAddress;
             Check((tfm == null) == (entry == null));
             if (tfm != null) VerifyFramework(tfm);
+
+            // The global initializer can run before any ordinary method in
+            // this module. Its synthetic owner is outside the symbol model.
+            var globals = md.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(1));
+            Check(Text(globals.Name) == "<Module>" && globals.Namespace.IsNil);
+            moduleInitializer = globals.GetMethods().Any(m => Text(md.GetMethodDefinition(m).Name) == ".cctor");
 
             var owners = new HashSet<string>(StringComparer.Ordinal);
             foreach (var t in md.TypeDefinitions)
@@ -173,9 +181,45 @@ internal static class Capture
             Check(methods.Count > 0);
             if (entry != null)
             {
+                // Only the CLI header selects the entry. A method named Main
+                // elsewhere in the image does not make it an additional root.
                 var main = methods.Values.Single(m => m.Token == entry);
-                Check(main.Id.Name == "Main" && main.Id.Signature is
+                Check(Identifier.IsMatch(main.Id.Name) && main.Id.Signature is
                     "static Void()" or "static Void(String[])" or "static Int32()" or "static Int32(String[])");
+                var def = main.Def;
+                const MethodAttributes forbidden = MethodAttributes.Abstract | MethodAttributes.Virtual |
+                    MethodAttributes.PinvokeImpl | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName;
+                const MethodImplAttributes unsupported = MethodImplAttributes.CodeTypeMask |
+                    MethodImplAttributes.ManagedMask | MethodImplAttributes.InternalCall | MethodImplAttributes.ForwardRef;
+                Check(def.RelativeVirtualAddress != 0 && (def.Attributes & forbidden) == 0
+                      && (def.ImplAttributes & unsupported) == MethodImplAttributes.IL
+                      && !main.Type.HasFlag(TypeAttributes.Interface));
+                CheckEntryAttributes(def.GetCustomAttributes());
+                for (var owner = def.GetDeclaringType(); !owner.IsNil; )
+                {
+                    var type = md.GetTypeDefinition(owner);
+                    CheckEntryAttributes(type.GetCustomAttributes());
+                    owner = type.GetDeclaringType();
+                }
+                EntrySchema = main.Id.Name == "Main" ? 1 : 2;
+            }
+        }
+
+        void CheckEntryAttributes(CustomAttributeHandleCollection attributes)
+        {
+            Check(attributes.Count <= 256);
+            foreach (var handle in attributes)
+            {
+                var ctor = md.GetCustomAttribute(handle).Constructor;
+                if (ctor.Kind != HandleKind.MemberReference) continue;
+                var parent = md.GetMemberReference((MemberReferenceHandle)ctor).Parent;
+                if (parent.Kind != HandleKind.TypeReference) continue;
+                var type = md.GetTypeReference((TypeReferenceHandle)parent);
+                if (Text(type.Namespace) == "System.Runtime.CompilerServices")
+                    Check(Text(type.Name) is not ("CompilerGeneratedAttribute" or "AsyncStateMachineAttribute"
+                        or "IteratorStateMachineAttribute" or "AsyncIteratorStateMachineAttribute"));
+                if (Text(type.Namespace) == "System.Runtime.InteropServices")
+                    Check(Text(type.Name) != "UnmanagedCallersOnlyAttribute");
             }
         }
 
@@ -314,7 +358,7 @@ internal static class Capture
         {
             foreach (var method in methods.Values)
             {
-                if (initializers.Contains(method.Id.Owner)) method.Gaps.Add("class_initialization");
+                if (moduleInitializer || initializers.Contains(method.Id.Owner)) method.Gaps.Add("class_initialization");
                 var def = method.Def;
                 if (def.RelativeVirtualAddress == 0 || def.Attributes.HasFlag(MethodAttributes.PinvokeImpl)
                     || (def.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL)
@@ -460,7 +504,7 @@ internal static class Capture
             byte[] output = new byte[16 * MiB];
             using var buffer = new MemoryStream(output, true);
             JsonSerializer.Serialize(buffer, new {
-                format = "depreach.dotnet.il", schema_version = 1, input_sha256 = Digest(assets),
+                format = "depreach.dotnet.il", schema_version = images[0].EntrySchema, input_sha256 = Digest(assets),
                 target, assemblies = images.Select(image => image.Export())
             });
             Check(buffer.Position < 16 * MiB);

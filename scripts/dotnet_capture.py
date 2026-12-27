@@ -19,6 +19,7 @@ _PRIMITIVES = frozenset("Boolean Char SByte Byte Int16 UInt16 Int32 UInt32 Int64
                          "String IntPtr UIntPtr Object".split())
 _MAIN = frozenset(f"static {result}({args})" for result in ("Void", "Int32") for args in ("", "String[]"))
 _SYMBOL = {"owner", "name", "signature"}
+ENTRY_SCOPES = {1: "dotnet_entry_static_v1", 2: "dotnet_entry_static_v2"}
 
 
 def _check(ok):
@@ -28,11 +29,16 @@ def _check(ok):
 
 def _headers(il, review, input_digest, il_digest):
     common = {"schema_version", "format", "target"}
+    version = il["schema_version"]
+    _check(type(version) is int and version in ENTRY_SCOPES)
+    review_keys = common | {"il_sha256", "entry_sha256", "libraries", "targets"}
+    if version == 2:
+        review_keys.add("entry")
     _check(_exact(il, common | {"input_sha256", "assemblies"})
-           and _exact(review, common | {"il_sha256", "entry_sha256", "libraries", "targets"}))
+           and _exact(review, review_keys))
     for doc, kind in ((il, "il"), (review, "review")):
         _check(doc["format"] == "depreach.dotnet." + kind and type(doc["schema_version"]) is int
-               and doc["schema_version"] == 1)
+               and doc["schema_version"] == version)
     _check(_text(input_digest, 64, _SHA) and input_digest == il["input_sha256"]
            and _text(il_digest, 64, _SHA) and il_digest == review["il_sha256"])
     target = il["target"]
@@ -52,10 +58,18 @@ def _assembly(identity):
     return name, version
 
 
+def _identifier(value):
+    # Match the IL reader's UTF-16 letter/digit categories without Python's XID normalization.
+    return (0 < len(value) <= 256 and not value[0].isdecimal()
+            and all(ord(c) <= 0xFFFF and (c == "_" or c.isalpha() or c.isdecimal()) for c in value))
+
+
 def _symbol(method):
     owner, name, signature = (method[k] for k in ("owner", "name", "signature"))
-    _check(_text(owner, 512) and all(len(part) <= 256 and part.isidentifier() for part in re.split(r"[.+]", owner)))
-    _check(_text(name, 256) and (name in (".ctor", ".cctor") or name.isidentifier()))
+    _check(_text(owner, 512))
+    outer, *nested = owner.split("+")
+    _check(len(nested) < 32 and all(_identifier(part) for part in outer.split(".") + nested))
+    _check(_text(name, 256) and (name in (".ctor", ".cctor") or _identifier(name)))
     _check(_text(signature, 1024) and signature.endswith(")"))
     kind, _, tail = signature[:-1].partition(" ")
     result, opening, args = tail.partition("(")
@@ -68,6 +82,13 @@ def _symbol(method):
     elif name == ".cctor":
         _check(signature == "static Void()")
     return owner, name, signature
+
+
+def entry_scope(method):
+    """The PE token chooses the method. Its spelling determines the approval format."""
+    _, name, signature = _symbol(method)
+    _check(name not in (".ctor", ".cctor") and signature in _MAIN)
+    return ENTRY_SCOPES[1 if name == "Main" else 2]
 
 
 def _declarations(il, review):
@@ -104,7 +125,11 @@ def _declarations(il, review):
             _check(type(calls) is list and len(calls) <= remaining and (not calls or "missing_body" not in gaps))
             remaining -= len(calls)
             if token == row["entry"]:
-                _check(key[2] == "Main" and key[3] in _MAIN and "missing_body" not in gaps)
+                _check("missing_body" not in gaps and entry_scope(method) == ENTRY_SCOPES[il["schema_version"]])
+                if il["schema_version"] == 2:
+                    approved = review["entry"]
+                    _check(_exact(approved, _SYMBOL | {"token"}) and type(approved["token"]) is int
+                           and all(approved[k] == method[k] for k in approved))
                 entry = key
             methods[key] = method
     _check(entry is not None)

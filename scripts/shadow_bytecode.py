@@ -137,7 +137,7 @@ class _IL:
         self.mvids, self.digests, self.tokens, self.methods = {}, {}, {}, {}
         entry = stats["entry"]
         self.entry = self.method(entry)
-        _check(entry["name"] == "Main" and entry["signature"] in dotnet_capture._MAIN
+        _check(stats["scope"] == dotnet_capture.entry_scope(entry)
                and entry["offset"] is None and entry["opcode"] is None)
 
     def method(self, step):

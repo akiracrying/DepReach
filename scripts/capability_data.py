@@ -46,7 +46,7 @@ CAPABILITIES = (
     _row("dotnet", ".NET restore", ["project.assets.json"],
          "NuGet assets by framework and runtime target",
          "Only one selected target is reviewed. Indirect calls can leave gaps.",
-         calls="Explicit managed Main to approved assembly methods",
+         calls="Managed entry token to approved assembly methods in C#, F# and Visual Basic builds",
          review_flags=("--dotnet-il", "--dotnet-reviewed-targets"),
          runtime=".NET 8 SDK capture from matching runtime DLLs",
          guide="docs/DOTNET_CALLS.md"),

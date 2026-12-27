@@ -3,7 +3,9 @@
 The development CLI can trace calls from a managed executable to a reviewed
 method on one selected target of a [NuGet restore](CI.md#maven-and-nuget-build-exports).
 The example below follows `Demo.Program.Main` through `Sample.Bridge` to
-`Lib.Codec.Encode` in the runtime DLL of `Sample.Codec`.
+`Lib.Codec.Encode` in the runtime DLL of `Sample.Codec`. The same
+capture tool handles [F# and Visual Basic entries](#f-and-visual-basic-entries).
+The selected method comes from the executable's CLI header.
 
 ## Prepare a capture in a trusted build
 
@@ -109,6 +111,48 @@ A static path cannot establish production execution or exploitability.
 `--require-complete` also treats incomplete call review as a gap. Invalid
 inputs cause scan error 4. A watch recheck does not replay method evidence.
 
+## F# and Visual Basic entries
+
+Follow the same build and capture procedure. Keep the original casing
+from the compiled metadata. For a method named exactly `Main`, the tool
+emits schema 1 and the approval above still applies. For another supported
+identifier it emits schema 2. Use a schema 2 approval with all the fields
+shown above plus an `entry` object. For example, the following fields
+describe the [F# fixture](../tests/test_fsharp_calls_native.py).
+
+```json
+{
+  "schema_version": 2,
+  "entry": {
+    "owner": "Demo.Program",
+    "name": "main",
+    "signature": "static Int32(String[])",
+    "token": 100663299
+  }
+}
+```
+
+Check these values independently against the application DLL for this
+build. The decimal token is a MethodDef in that module. Rebuilding can
+change it. Require the exact method, owner, signature and token, along with
+the application and capture digests. A different entry, wrong case or
+mismatched schema stops the scan. The HTML overview shows the selected
+method even when no witness is available.
+
+The F# fixture selects `main` with `[<EntryPoint>]`. It calls a helper
+that forwards to the dependency and then to `Encode(Int32)`. Another method
+named `Main` calls `Encode(String)` but has no path from the selected
+entry. The [Visual Basic fixture](../tests/test_vb_calls_native.py) uses
+`StartupObject` to select one module, with both `Main` and `mAiN` spellings
+tested in separate builds. Both languages also have an interface call
+whose runtime target remains unknown.
+
+The evidence uses compiled names. It cannot infer source language,
+reconstruct optimized-away helpers or establish that a method ran.
+In particular, an SDK runtime dependency such as `FSharp.Core` can remain
+in the inventory without being a reviewed DLL. Calls into unmodeled
+assemblies may leave gaps. Update the capture after changing the build.
+
 ## Supported scope
 
 - NuGet version 3 assets with a complete restore graph and explicit
@@ -117,13 +161,14 @@ inputs cause scan error 4. A watch recheck does not replay method evidence.
   file list. Reference assemblies and compile-only assets are ineligible.
   An explicit assembly version must match metadata independently of
   package and file versions. Conflicting runtime DLL names are rejected.
-- One explicit static `Main` returning `Void` or `Int32` with no parameters
-  or a single `String[]`. The initial method profile accepts primitive
-  signatures and supported arrays. Compiler-generated or asynchronous
-  entry wrappers, generics and complex signatures have limited coverage.
+- One explicit managed entry returning `Void` or `Int32` with no parameters
+  or a single `String[]`. The method must be static with an ordinary
+  identifier. Marked compiler-generated and asynchronous entry wrappers
+  are excluded. The initial method profile accepts primitive signatures
+  and supported arrays. Generics and complex signatures have limited coverage.
 - Ordinary IL successors, direct calls, constructors and supported concrete
   calls. Reflection, unresolved dispatch, indirect calls, unsupported
-  references, static field initialization and exception handlers leave
+  references, module and static field initialization and exception handlers leave
   gaps. Full stack verification, loader behavior, transitive type
   initialization and native code are outside the model.
 - Up to 64 dependency assemblies, 32 MiB per DLL and 128 MiB total.

@@ -14,8 +14,9 @@ from scripts.remediation import build_plan, version_hint
 from scripts.watch_events import severity
 
 
-_KINDS = {"pinned_requirements": "pypi", "npm": "npm", "composer": "composer", "cargo": "cargo"}
+_KINDS = {"pinned_requirements": "pypi", "npm": "npm", "composer": "composer", "cargo": "cargo", "bundler": "gem"}
 _GAPS = {"pypi": ["transitive_closure_not_established"], "npm": [],
+         "gem": ["bundler_platform_selection_unknown", "version_ranges_not_validated"],
          "composer": ["composer_platform_not_verified"], "cargo": ["cargo_features_and_target_unknown"]}
 PROVIDERS = frozenset(_KINDS)
 _DIGEST = re.compile(r"[a-f0-9]{64}")
@@ -141,12 +142,20 @@ def _actions(project, proposal, plan, copies, edges):
         if provider == "cargo":
             _require(strategy is None and proposal["manifest_sha256"] == project["manifest_sha256"])
         else:
-            _require(strategy == "composer_locked_patch" and proposal["provider"] == "composer"
+            gem = provider == "bundler"
+            tools = ("ruby",) if gem else ("resolver", "php")
+            _require(strategy == provider + "_locked_patch" and proposal["provider"] == provider
                      and proposal["project_sha256"] == project["manifest_sha256"]
-                     and proposal["verification"] == "verified_composer_archives"
+                     and proposal["verification"] == f"verified_{_KINDS[provider]}_archives"
                      and proposal["archive_verified"] is True
+                     and proposal["previous_archive_sha256"] != proposal["candidate_archive_sha256"]
                      and all(_DIGEST.fullmatch(proposal[k + "_sha256"]) for k in
-                             ("previous_archive", "candidate_archive", "resolver", "php", "manifest")))
+                             ("previous_archive", "candidate_archive", *tools, "manifest")))
+            if gem:
+                _require(re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", proposal["ruby_version"])
+                         and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}", proposal["rubygems_version"])
+                         and _DIGEST.fullmatch(proposal["project_sha256"])
+                         and project["instances"] <= 128 and project["manifest"] == "Gemfile.lock")
             _same(proposal["packages_checked"], project["instances"])
             plan = {key: action for key, action in plan.items() if action["status"] == "review_candidate"}
     _require([a["purl"] for a in (actions[:1] if parent else actions)] == list(plan))
@@ -245,6 +254,9 @@ def _validate(project, findings, proposal, plan, before, after):
                  and not pkg.qualifiers and not pkg.subpath)
         if kind == "pypi":
             _require(ref == f"python:{pkg.name}@{pkg.version}")
+        if kind == "gem":
+            _require(ref == f"depreach:bundler:{len(refs) + 1}" and not pkg.namespace and purl not in copies
+                     and component["name"] == pkg.name and project["manifest_sha256"] is not None)
         refs.add(ref)
         copies[purl].add(ref)
     _same(project["instances"], len(refs))

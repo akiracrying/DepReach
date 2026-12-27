@@ -90,6 +90,10 @@ The Ubuntu Python 3.11 [test job](../.github/workflows/tests.yml) requires
 all suites designated in [the native registry](../tests/native_checks.py)
 with `--require-native`. Other jobs, including the Node 24 TypeScript
 comparison and distribution previews, have independent results.
+The [Bundler repair checks](AUTOFIX.md#bundler-patch-updates) include
+numeric RubyGems comparisons, native resolution and a Linux checker
+that validates the two lock snapshots and simulates test outcomes.
+They do not count as additional call-path decisions.
 On pushes to the default branch and `codex/ci-*`, download the
 `depreach-inventory-matrix-<attempt>` artifact within seven days.
 The artifact contains only the three report files for authored fixtures.

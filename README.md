@@ -110,6 +110,8 @@ In a separate trusted job, [check a Composer patch](docs/AUTOFIX.md#composer-pat
 against all parents and compare the original and updated projects in isolation.
 For Bundler projects, [trace Ruby singleton methods](docs/RUBY_CALLS.md)
 across approved versions on the pure Ruby platform.
+You can also [verify a Bundler patch](docs/AUTOFIX.md#bundler-patch-updates)
+against approved gem archives, every parent and an isolated RubyGems resolver.
 
 When no fix exists, record a [time-limited mitigation](docs/AUTOFIX.md#when-there-is-no-verified-update).
 A separate run can [test and disable one approved feature flag](docs/AUTOFIX.md#disable-one-reviewed-feature-flag).

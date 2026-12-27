@@ -78,6 +78,7 @@ CAPABILITIES = (
          calls="Explicit singleton methods in reviewed classes or modules",
          review_flags=("--ruby-sources", "--ruby-reviewed-targets"),
          extra="ruby", runtime="One pure Ruby platform, RubyGems.org releases and approved definitions",
+         repair="One locked patch with checksummed gems, offline RubyGems resolution and isolated project checks",
          guide="docs/RUBY_CALLS.md"),
     _row("uv", "Python with uv", ["uv.lock"],
          "Recorded edges, groups and extras with pyproject.toml",

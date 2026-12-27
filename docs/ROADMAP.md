@@ -100,18 +100,34 @@ separate registry releases and channel indexes from CRAN names in mixed
 R graphs. [C and C++ reviews](CPP_CALLS.md) compare approved compiler IR
 and ELF relocations for Linux x86-64 host objects.
 [Repair priorities](AI_REVIEW.md#compare-repair-proposals) compare
-proposals from Python, npm, Cargo and Composer with recorded test outcomes.
-The
-[next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
-extends isolated patch checks. For each language compare a real
+proposals from Python, npm, Cargo, Composer and Bundler with recorded test outcomes.
+[Bundler patches](AUTOFIX.md#bundler-patch-updates) require approved gem
+archives, two native resolutions and project checks before application.
+The [next delivery queue](BACKLOG.md#more-languages-and-review-evidence)
+checks advisory provenance across stored reports. For each language compare a real
 toolchain on authored projects with an offline regression set. Record
 the exact input family, missing edges, unsupported calls and test
 platforms. A package version alone cannot establish call coverage.
 
 Use the same distinction when comparing proposed repairs. Measure how
 often a reviewer can select a compatible candidate, how many original
-risks remain and which tests actually ran. Add another isolated lock
-update once the current controls can demonstrate these outcomes.
+risks remain and which tests actually ran.
+
+### Further language coverage
+
+The [language queue](BACKLOG.md#compiler-evidence-and-package-coverage)
+prioritizes reproducible call checks for Haskell and OCaml, then package
+selection for Deno, Objective-C and Swift projects using CocoaPods,
+Perl and Lua. Preserve ecosystem-specific versions, build selections and
+origin. When a public advisory service does not identify a package
+unambiguously, disclose the gap and support separately approved, exact
+local records. Never map a similarly named package from another registry.
+
+Use compiler output from authored builds to test higher-order calls,
+lazy arguments and module boundaries. A reference to a symbol does not
+establish that a function runs. Compare every new adapter with an unused
+dependency, an unresolvable call and a contradictory export. Extend the
+shared CI reports and offline matrix alongside each adapter.
 
 ### Optional AI in shadow mode
 

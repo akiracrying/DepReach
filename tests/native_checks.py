@@ -23,7 +23,8 @@ SUITES = {
     "composer_native": 4, "composer_osv": 1, "composer_resolver_native": 12, "conan_native": 8,
     "cpp_calls_native": 40,
     "dart_calls_native": 12, "dotnet_calls_native": 15, "elixir_calls_native": 23, "erlang_calls_native": 23,
-    "fsharp_calls_native": 9, "il_entry_native": 6, "vb_calls_native": 9,
+    "fsharp_calls_native": 9, "gem_fix_native": 10, "gem_osv": 1, "gem_resolver_native": 14,
+    "il_entry_native": 6, "vb_calls_native": 9,
     "go_calls_native": 14, "go_native": 1, "gradle_native": 5, "hex_native": 3, "julia_native": 3,
     "julia_calls_native": 25,
     "jvm_calls_native": 17, "jvm_clojure_native": 7, "jvm_gradle_native": 8, "jvm_languages_native": 14,
@@ -36,6 +37,7 @@ SUITES = {
 _FOCUS = {
     "bun_image": {"test_native_bun_distinguishes_direct_and_transitive_packages"},
     "composer_osv": {"test_native_composer_numeric_ordering"},
+    "gem_osv": {"test_native_rubygems_numeric_ordering"},
     "go_native": {"test_go_list_tracks_imports_with_unchanged_module_files"},
     "maven_restore": {"test_offline_maven_plugin_agrees_with_resolved_and_updated_trees"},
     "native_exports": {"test_maven_tree_from_an_offline_local_repository", "test_nuget_restore_from_an_offline_local_feed"},

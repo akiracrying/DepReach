@@ -1,4 +1,5 @@
 """Explanations are separate, bounded opinions. No provider traffic in this suite."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -64,10 +65,20 @@ def run(tmp_path):
     risks = read(project / "open-risks.json")
     risks[0].update(mitigation_status="active", mitigation={"owner": SECRET, "measures": [SECRET],
                                                             "reference": "https://example.invalid/" + SECRET})
-    write(project / "open-risks.json", risks)
+    risk_file = write(project / "open-risks.json", risks)
+    summary = read(report / "summary.json")
+    summary["projects"][0]["open_risks_sha256"] = hashlib.sha256(risk_file.read_bytes()).hexdigest()
+    write(report / "summary.json", summary)
     write(report / "verification.json", {"status": "blocked", "before": {"status": "failed", "command": [SECRET]},
                                          "after": {"status": "not_run"}, "image": SECRET})
     return report
+
+
+def test_changed_risk_count_stops_explanation_before_provider(run, monkeypatch):
+    calls = mock_provider(monkeypatch, "openai", {})
+    write(run / "project-0001/open-risks.json", [])
+    assert ci_explain.main(command(run)) == 4
+    assert not calls and not (run.parent / "explanation.json").exists()
 
 
 def command(run, provider="openai", *options):

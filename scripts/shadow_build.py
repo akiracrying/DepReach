@@ -26,12 +26,13 @@ _PROFILES = {
     "swift": ("swift", "Package.resolved", "swift", "swift_sil_static_v1"),
     "erlang": ("rebar", "rebar.lock", "hex", "erlang_beam_static_v1"),
     "elixir": ("hex", "mix.lock", "hex", "elixir_beam_static_v1"),
+    "julia": ("julia", "Manifest.toml", "julia", "julia_module_static_v1"),
     "r": ("renv", "renv.lock", "cran", "r_namespace_static_v1"),
 }
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
 _BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
 _MOBILE = {"dart", "swift"}
-_SELECTIONS = _MOBILE | {"erlang", "elixir", "r"}
+_SELECTIONS = _MOBILE | {"erlang", "elixir", "r", "julia"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -76,7 +77,7 @@ def _row(language, stats, row, paths, package_type, gradle):
     pkg = PackageURL.from_string(row["purl"])
     _check(pkg.type == package_type and row["package"] == package_key(pkg)[1]
            and pkg.version and pkg.version == row["installed_version"]
-           and not pkg.subpath and not pkg.qualifiers)
+           and not pkg.subpath and (pkg.qualifiers.keys() == {"uuid"} if language == "julia" else not pkg.qualifiers))
     build = _BUILD_INPUTS.get(paths.provider)
     _check({k for k in row if k.endswith("_build_evidence")} == ({build + "_evidence"} if build else set())
            and ("go_package_evidence" not in row or language == "go"))
@@ -115,8 +116,8 @@ def _row(language, stats, row, paths, package_type, gradle):
         # The approved build can resolve a transitive path absent from the lock.
         # Its edges, membership and witness ownership are checked by the adapter.
         connected = set(refs)
-    elif language == "elixir":
-        # Mix validates every selected instance against the rooted graph.
+    elif language in ("elixir", "julia"):
+        # The approved selection binds every reviewed instance to the rooted graph.
         # A dependency path beyond the display limit can still have a short call witness.
         connected = set(refs) & paths.previous.keys()
     elif gradle is not None:
@@ -190,9 +191,9 @@ def validate(summary, rows, boms):
     project, = summary["projects"]
     profile = _GRADLE if language == "jvm" and project["provider"] == "gradle" else _PROFILES[language]
     provider, manifest, package_type, scope = profile
-    # Rebar, Mix and renv receipts bind the selected graph at project level.
+    # These receipts bind the selected graph at project level.
     # Each finding carries the corresponding paths, without a second build object.
-    receipts = {"rebar": "rebar_build", "hex": "mix_build", "renv": "renv_build"}
+    receipts = {"rebar": "rebar_build", "hex": "mix_build", "renv": "renv_build", "julia": "julia_build"}
     build = receipts.get(provider, _BUILD_INPUTS.get(provider))
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
@@ -216,7 +217,7 @@ def validate(summary, rows, boms):
     if provider == "gradle" or language in _SELECTIONS:
         _check(summary["include_dev"] is True and "project_directory" not in summary
                and project["update"] == "not_requested"
-               and (language == "elixir" or project["manifest_sha256"] is None)
+               and (language in ("elixir", "julia") or project["manifest_sha256"] is None)
                and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
     if provider == "gradle":
         from scripts import gradle_build
@@ -234,6 +235,8 @@ def validate(summary, rows, boms):
             from scripts.shadow_dart import validate as validate_selection
         elif language in ("erlang", "elixir"):
             from scripts.shadow_erlang import validate as validate_selection
+        elif language == "julia":
+            from scripts.shadow_julia import validate as validate_selection
         elif language == "r":
             from scripts.shadow_r import validate as validate_selection
         else:

@@ -11,6 +11,7 @@ include tools/dart_capture/pubspec.yaml tools/dart_capture/pubspec.lock
 recursive-include tools/dart_capture/bin *.dart
 recursive-include tools/dart_capture/lib *.dart
 include tools/r_capture/capture.py
+include tools/julia_capture/capture.py
 recursive-include docs *.md
 recursive-include tests *.py *.json *.cjs *.mjs
 prune .agents

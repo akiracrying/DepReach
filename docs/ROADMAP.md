@@ -165,11 +165,13 @@ Git commits. Both use an approved local advisory catalog.
 from reviewed JS and TS entries to approved npm instances.
 [WordPress inventories](WORDPRESS.md) distinguish public plugin releases
 from themes with the same slug, even for inactive installations.
+[Lua call paths](LUAROCKS.md#review-runtime-calls) connect literal
+imports to reviewed exports of approved runtime rocks. Add independent
+validation of saved Lua call evidence before enabling ranking.
 The [next language work](BACKLOG.md#additional-languages-and-dependency-paths)
-extends existing inventory support in Lua and Perl with reviewed calls.
-Give Scala builds an sbt route to the JVM checks.
-Each profile needs a conflicting or
-unused dependency case alongside a confirmed path.
+connects sbt runtime classpaths to JVM checks and extends Perl inventory
+support with reviewed calls. Each profile needs a conflicting or unused
+dependency case alongside a confirmed path.
 
 ### Optional AI in shadow mode
 

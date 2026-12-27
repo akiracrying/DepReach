@@ -29,7 +29,8 @@ _OPTIONAL = {"npm", "typescript", "deno", "rust", "php", "ruby"}
 @pytest.fixture(scope="module")
 def reports(tmp_path_factory):
     runs = make_runs(tmp_path_factory.mktemp("authored"))
-    assert set(CASES) <= _LANGUAGES.keys()
+    # Lua uses a positive-only PURL catalog. Its call receipts cannot be ranked yet.
+    assert set(CASES) - _LANGUAGES.keys() == {"luarocks"}
     assert _LANGUAGES.keys() - runs.keys() <= _OPTIONAL
     return runs
 

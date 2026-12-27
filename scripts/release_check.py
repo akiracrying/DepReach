@@ -106,6 +106,7 @@ _RUNTIME_FILES = {
     "scripts/review_files.py", "scripts/review_provenance.py",
     "scripts/shadow.py", "scripts/shadow_candidates.py", "scripts/shadow_html.py", "scripts/shadow_provider.py",
     "scripts/repair_changes.py", "scripts/repair_checks.py", "scripts/repair_rank.py",
+    "scripts/advisory_source.py", "scripts/advisory_replay.py",
     "scripts/python_alternatives.py",
     "scripts/shadow_build.py", "scripts/shadow_bytecode.py", "scripts/shadow_source.py",
     "scripts/shadow_dart.py", "scripts/shadow_swift.py",

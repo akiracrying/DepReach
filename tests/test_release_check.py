@@ -30,6 +30,7 @@ _REQUIRED_MODULES = (
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
     "repair_changes", "repair_checks", "repair_rank",
+    "advisory_source", "advisory_replay",
     "python_alternatives",
     "shadow_build", "shadow_bytecode", "shadow_source",
     "shadow_dart", "shadow_swift",

@@ -946,6 +946,10 @@ source revisions. The full lock remains in scope for policy.
 For one pure Ruby Bundler selection, [review Ruby singleton methods](RUBY_CALLS.md)
 with `--ruby-reviewed-targets` and `--ruby-sources`. Install the `ruby`
 extra to parse the approved definitions without loading the gems.
+RubyGems numeric advisory ranges compare trailing zeros consistently.
+A separate [Bundler patch job](AUTOFIX.md#bundler-patch-updates)
+can verify the entire lock and rescan a single patch using approved
+archives and a trusted Ruby executable. Test both snapshots before applying.
 
 ### Maven and NuGet build exports
 

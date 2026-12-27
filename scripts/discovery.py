@@ -330,7 +330,8 @@ def _pin_graph(bom, meta, raw, roots, pin_lookup):
 
 
 def load_inventory(path, *, include_dev, python_version, target_os=None, target_cpu=None,
-                   node_version=None, libc=None, pin_lookup=None, capture_supply=False, workspace_paths=None):
+                   node_version=None, libc=None, pin_lookup=None, capture_supply=False, workspace_paths=None,
+                   bind_gemfile=False):
     """Return sanitized CycloneDX, coverage, paths, and optional private update inputs."""
     reader = _reader(path.name)
     check_path(path)
@@ -419,9 +420,10 @@ def load_inventory(path, *, include_dev, python_version, target_os=None, target_
             bom["depreach"]["reasons"] = sorted(set(reasons) | {issue})
     else:
         bom = polyglot.read_lock(path, include_dev=include_dev)
-        if path.name == "Cargo.lock":
+        if path.name == "Cargo.lock" or (bind_gemfile and path.name == "Gemfile.lock"):
+            companion = "Cargo.toml" if path.name == "Cargo.lock" else "Gemfile"
             try:
-                project = declaration_bytes(path.with_name("Cargo.toml"), 1024 * 1024)
+                project = declaration_bytes(path.with_name(companion), 1024 * 1024)
             except FileNotFoundError:
                 pass
             else:

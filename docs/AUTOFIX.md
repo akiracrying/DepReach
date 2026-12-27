@@ -32,6 +32,92 @@ modifies project files nor proves compatibility. Review the direct
 dependency, resolve in a trusted build, run tests, refresh the export
 and rescan. The risk remains open until reassessed.
 
+## Bundler patch updates
+
+Start with `depreach ci work -o reports/inventory`. A RubyGems finding
+can include a fixed release on the installed major and minor branch.
+Check `project-0001/plan.json` for direct or transitive paths and
+other parents. A missing fix leaves the risk open. The ordinary scan
+needs no Ruby executable.
+
+Use a dedicated offline job to check one direct or transitive update
+in a single root `Gemfile.lock`. Keep the approved Ruby interpreter,
+OSV snapshot, release list and archives outside the project and reports.
+Use absolute paths and provision the toolchain separately from the checkout.
+
+```sh
+depreach ci /work/app --offline --advisories /trusted/osv.json \
+  --gem-ruby /usr/bin/ruby --gem-releases /trusted/gems.json \
+  --gem-archives /trusted/archives -o /reports/preview
+```
+
+The approved list includes every locked version and the proposed
+replacement. Use independently verified digests. Both hashes below
+are placeholders for an example with a single direct dependency.
+
+```json
+{
+  "schema_version": 1,
+  "packages": [
+    {"name": "leaf", "version": "1.2.0", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"name": "leaf", "version": "1.2.1", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
+  ]
+}
+```
+
+Keep exactly one `<sha256>.gem` file per record in the archive directory.
+The inventory must have one `ruby` platform, only RubyGems.org releases,
+complete `CHECKSUMS` entries and numeric `x.y.z` versions. DepReach
+accepts a small ASCII Gemfile with blank lines, a literal source and
+one literal root requirement per line, for example
+
+```ruby
+source "https://rubygems.org"
+gem "leaf", "~> 1.2"
+```
+
+Comments, groups, dynamic expressions, platform variants, local overrides,
+`gems.rb`, `gems.locked`, `.bundle` and `vendor/cache` block this
+profile. The graph is limited to 128 packages and 2,048 edges. Each
+`.gem` must be a regular USTAR archive with matching metadata and
+file inventory. Native extensions, executables, plugins and ambiguous
+paths are unsupported. Allow up to 256 release records, 16 MiB per
+archive, 32 MiB expanded per package and a 128 MiB batch budget.
+Metadata must start with `--- !ruby/object:Gem::Specification` and use
+the plain integer `4` for `specification_version`. Quote single-part
+and two-part version strings such as `'0'` and `'1.10'`. A YAML
+number can lose version precision. Ruby symbols are restricted to
+dependency types. The parser reads the supported fields without creating
+objects from Ruby tags.
+
+DepReach compares the checksums in the lock, approved release list and
+archives, and compares every requirement with the locked graph. It
+passes only synthetic names, numeric versions and constraints to a
+trusted RubyGems resolver in a temporary directory. The old and new
+selections must satisfy the running Ruby and RubyGems versions and all
+parent constraints. No Gemfile, gemspec or gem code is executed during
+resolution. The selected package must retain its dependencies. The
+proposed lock changes only the selected version and its checksum.
+DepReach checks the interpreter path, file identity and SHA-256 before
+and after each resolution. Protect the entire toolchain and its libraries
+against concurrent writes throughout the job.
+
+Inspect `proposal.json`, `proposed-sbom.json` and the rescan under
+`project-0001`. The original scan stays partial. A clean candidate
+can leave unrelated findings open. A blocked update returns 3 and
+keeps the original findings. To test, repeat the command with a new
+output directory and `--verify-image` set to a trusted local checker
+image ID. Supply your test suite and offline dependencies in that
+image. Both project snapshots must pass. Check that the suite actually
+uses the corresponding locked dependencies. DepReach records the
+custom checker's exit status and cannot verify its internal assertions.
+
+Only a fresh invocation with both `--verify-image` and `--apply`
+may edit the lock. The scan policy, project tests, verified snapshots,
+archive hashes and repeated native resolution must still agree. A
+missing release, a conflicting secondary parent or changed inputs
+withhold the edit. Review the diff and run a new scan after applying.
+
 ## Composer patch updates
 
 Start with a [Composer scan](CI.md#composer-dependency-paths). The plan

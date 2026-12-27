@@ -95,6 +95,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
         "--renv-build", "--r-sources", "--r-calls", "--r-reviewed-targets",
     }
     assert "--julia-build" in _INPUTS["Manifest.toml"]["runtime"]
+    gleam = _INPUTS["manifest.toml"]
+    assert gleam["id"] == "gleam" and "--gleam-build" in gleam["runtime"]
+    assert gleam["calls"] is gleam["repair"] is None
     assert "--cabal-build" in _INPUTS["cabal-plan.json"]["runtime"]
     assert _INPUTS["cabal-plan.json"]["review_flags"] == [
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",

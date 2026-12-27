@@ -160,6 +160,21 @@ jobs:
           sudo apt-get "${apt_options[@]}" update -qq
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             elixir r-base-core ghc cabal-install rsync bubblewrap ocaml libcompiler-libs-ocaml-dev
+      - name: Compare approved Hex graphs with offline Gleam trees
+        if: matrix.python == '3.11'
+        run: |
+          set -euo pipefail
+          url=https://github.com/gleam-lang/gleam/releases/download/v1.19.2/gleam-v1.19.2-x86_64-unknown-linux-musl.tar.gz
+          digest=2ba2afb66ca9f6dcc01a4a6e9169b6942963bad6483bec9571ddc078cfe6f41f
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 --max-time 180 \
+            "$url" -o "$RUNNER_TEMP/gleam.tar.gz"
+          echo "$digest  $RUNNER_TEMP/gleam.tar.gz" | sha256sum --strict -c -
+          mkdir "$RUNNER_TEMP/gleam-bin"
+          tar -xzf "$RUNNER_TEMP/gleam.tar.gz" -C "$RUNNER_TEMP/gleam-bin" gleam
+          export DEPREACH_GLEAM_BINARY="$RUNNER_TEMP/gleam-bin/gleam"
+          test "$("$DEPREACH_GLEAM_BINARY" --version)" = "gleam 1.19.2"
+          python -m pytest tests/test_gleam_native.py -q -rs \
+            -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Compare approved npm aliases with an offline Deno graph
         if: matrix.python == '3.11'
         run: |
@@ -581,6 +596,7 @@ jobs:
           from scripts import ocaml_review, shadow_ocaml
           from scripts import opam_build, opam_switch, opam_version
           from scripts import deno_build, deno_lock
+          from scripts import gleam_build, gleam_manifest
           from scripts import purl_catalog, purl_build
           from scripts import cocoapods_lock, cocoapods_build
           from scripts import carton_lock, carton_build

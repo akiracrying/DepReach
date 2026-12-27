@@ -47,6 +47,7 @@ _REQUIRED_MODULES = (
     "renv_lock", "renv_version", "renv_build",
     "julia_build", "julia_version", "julia_manifest", "snapshot_graph",
     "cabal_build", "cabal_plan", "cabal_version",
+    "opam_build", "opam_switch", "opam_version",
     "conan_build", "conan_graph",
     "vcpkg_status", "vcpkg_build",
     "vcpkg_osv",

@@ -13,9 +13,10 @@ from semver import Version as SemVer
 ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "golang": "Go", "cargo": "crates.io",
               "pub": "Pub", "swift": "SwiftURL", "hex": "Hex", "conan": "ConanCenter",
               "vcpkg": "vcpkg", "cran": "CRAN", "julia": "Julia", "hackage": "Hackage",
+              "opam": "opam",
               "composer": "Packagist", "nuget": "NuGet", "gem": "RubyGems", "maven": "Maven"}
 LEVELS = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage"})
+_REGISTRY_TYPES = frozenset({"cran", "julia", "hackage", "opam"})
 
 
 def _plain_semver(pkg):
@@ -99,17 +100,25 @@ def public_julia_purl(pkg, purl):
     return purl == pkg.to_string()
 
 
-def public_hackage_purl(pkg, purl):
-    """Keep the original Hackage name and reject private sources or rewritten paths."""
-    from scripts.cabal_version import key, valid_name
-
-    if pkg.type != "hackage" or pkg.namespace or pkg.qualifiers or pkg.subpath or not valid_name(pkg.name):
+def _public_release_purl(pkg, purl, kind, valid_name, key):
+    """Keep exact public names and reject private sources or rewritten paths."""
+    if pkg.type != kind or pkg.namespace or pkg.qualifiers or pkg.subpath or not valid_name(pkg.name):
         return False
     try:
         key(pkg.version)
     except ValueError:
         return False
     return purl == pkg.to_string()
+
+
+def public_hackage_purl(pkg, purl):
+    from scripts.cabal_version import key, valid_name
+    return _public_release_purl(pkg, purl, "hackage", valid_name, key)
+
+
+def public_opam_purl(pkg, purl):
+    from scripts.opam_version import key, valid_name
+    return _public_release_purl(pkg, purl, "opam", valid_name, key)
 
 
 def _registry_records(records, package, issues):
@@ -146,6 +155,8 @@ def supported_coordinate(pkg, purl):
         return public_julia_purl(pkg, purl)
     if pkg.type == "hackage":
         return public_hackage_purl(pkg, purl)
+    if pkg.type == "opam":
+        return public_opam_purl(pkg, purl)
     if pkg.type == "vcpkg":
         from scripts.vcpkg_osv import coordinate
         return coordinate(pkg, purl)
@@ -220,6 +231,8 @@ def _registry_order(ecosystem):
         from scripts.julia_version import key
     elif ecosystem == "Hackage":
         from scripts.cabal_version import key
+    elif ecosystem == "opam":
+        from scripts.opam_version import key
     else:
         return None
     return key
@@ -262,6 +275,10 @@ def _range(interval, ecosystem, version):
             from scripts.cabal_version import key as cabal_key
             if len(cabal_key(raw)) != 3:
                 raise ValueError("Ambiguous Cabal version in SemVer range")
+        if ecosystem == "opam" and kind == "SEMVER":
+            # opam orders revisions and build suffixes differently from SemVer.
+            if len(raw) > 256 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", raw):
+                raise ValueError("Ambiguous opam version in SemVer range")
         return parse(raw.removeprefix("v") if ecosystem == "Go" else raw)
 
     target = key(version)

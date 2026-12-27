@@ -407,6 +407,10 @@ def _markdown(report):
              "", f"Application checks · {report.get('verification', 'not_run')}",
              "", "View summary.json for paths, gaps and project artifacts."]
     for project in report.get("projects", []):
+        if counts := project.get("opam_counts"):
+            lines += ["", f"OCaml · opam · {counts['approved']} of {counts['installed']} installed entries approved · "
+                      f"{counts['approved_roots']} switch roots · {counts['edges']} approved links · "
+                      f"{counts['pinned']} pins excluded"]
         if counts := project.get("cabal_counts"):
             lines += ["", f"Cabal · {counts['approved']} Hackage units of {counts['units']} total · "
                       f"{counts['roots']} selected roots · {counts['setup']} setup links · "
@@ -1229,6 +1233,8 @@ def main(argv=None):
                         help="External snapshot of the installed vcpkg status database for one root vcpkg.json")
     parser.add_argument("--vcpkg-build", type=Path, action="append",
                         help="External approval of Microsoft registry ports, triplets, features and direct roots")
+    parser.add_argument("--opam-build", type=Path, action="append",
+                        help="External approval of public opam metadata and optional switch edges")
     parser.add_argument("--cabal-build", type=Path, action="append",
                         help="External approval of Hackage units and local roots in one cabal-plan.json")
     parser.add_argument("--julia-build", type=Path, action="append",

@@ -162,11 +162,13 @@ native package hash and a separate archive digest. [Crystal Shards](SHARDS.md)
 checks production dependencies against approved manifests and selected
 Git commits. Both use an approved local advisory catalog.
 [Deno call paths](DENO_LOCK.md#review-deno-esm-calls) follow named imports
-from reviewed JS and TS entries to approved npm instances. The
-[next language work](BACKLOG.md#additional-languages-and-dependency-paths)
-starts with WordPress extensions. Extend existing inventory support
-in Lua and Perl with reviewed calls, and give Scala builds
-an sbt route to the JVM checks. Each profile needs a conflicting or
+from reviewed JS and TS entries to approved npm instances.
+[WordPress inventories](WORDPRESS.md) distinguish public plugin releases
+from themes with the same slug, even for inactive installations.
+The [next language work](BACKLOG.md#additional-languages-and-dependency-paths)
+extends existing inventory support in Lua and Perl with reviewed calls.
+Give Scala builds an sbt route to the JVM checks.
+Each profile needs a conflicting or
 unused dependency case alongside a confirmed path.
 
 ### Optional AI in shadow mode

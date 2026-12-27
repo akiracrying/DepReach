@@ -46,14 +46,18 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 90 passing inventory controls |
+| Axis | Assertions in the 92 passing inventory controls |
 | --- | --- |
-| Version | 57 recorded in locks or exports, 8 declared, 21 withheld, 4 rejected inputs |
-| Advisory | 65 matched, 22 withheld, 3 unchecked |
-| Dependency path | 39 transitive, 4 direct, 22 unknown, 25 unchecked |
-| Call status in inventory | 64 unsupported, 26 unchecked |
+| Version | 58 recorded in locks or exports, 8 declared, 22 withheld, 4 rejected inputs |
+| Advisory | 66 matched, 23 withheld, 3 unchecked |
+| Dependency path | 40 transitive, 4 direct, 22 unknown, 26 unchecked |
+| Call status in inventory | 65 unsupported, 27 unchecked |
 
-These are authored examples across 45 inputs. The [Crystal checks](SHARDS.md)
+These are authored examples across 46 inputs. The [WordPress checks](WORDPRESS.md)
+compare an approved inactive plugin with a theme of the same name and
+an unapproved inventory. A separate set of 17 native tests checks release
+ordering and advisory boundaries against PHP.
+The [Crystal checks](SHARDS.md)
 compare an approved production graph with a flat lock. The 26 native
 checks use Shards 0.20.0 on authored local metadata.
 The [Zig checks](ZIG.md)

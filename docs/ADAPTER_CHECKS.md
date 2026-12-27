@@ -138,7 +138,9 @@ negative input, an uncertain case and an excluded case.
 | Elixir with Mix | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Julia with General | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **60** | **28** | **17** | **15** | **0** | **0** | **0** |
+| C and C++ with Conan | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| C and C++ with vcpkg | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| **Total** | **68** | **32** | **19** | **17** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -166,6 +168,9 @@ The [R controls](RENV_LOCK.md#review-r-namespace-calls) compare namespace
 calls with an unused target and a nested call passed as a lazy argument.
 The [Julia controls](JULIA_BUILD.md#review-julia-module-calls) compare a
 direct method call with a different arity and ambiguous type dispatch.
+The [C and C++ controls](CPP_CALLS.md) use synthetic ELF objects and
+matching IR. The dedicated Clang suite compares real object metadata,
+IR and assembly from offline authored fixtures without linking them.
 Independent native checks compare real compiler output
 or interpreter traces on authored fixtures. See the [roadmap](ROADMAP.md)
 for independent application labels and release criteria.

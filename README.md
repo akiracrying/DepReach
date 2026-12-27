@@ -206,7 +206,7 @@ and counts when live review is enabled.
 The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
 This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
-for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, R and Julia. The default preview is
+for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, R, Julia, C and C++. The default preview is
 offline and keeps the original CI result intact. The [offline priority
 checks](docs/AI_REVIEW.md#compare-priorities-offline) separate an incorrect
 recommendation from an abstention or a rejected response.
@@ -218,7 +218,7 @@ recommendation from an abstention or a rejected response.
 - **Evidence in Actions** — Use [one external JSON file](docs/CI.md#attach-reviewed-evidence) to attach a catalog, local archives, entry points and optional test coverage to a read-only scan.
 - **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
 - **Reviewed Python targets** — Trace direct calls through [hash-verified wheels](docs/PYTHON_REACHABILITY.md#reviewed-python-targets-in-ci) from an explicit entry point. Optionally compare [function body lines recorded by tests](docs/PYTHON_REACHABILITY.md#compare-a-reviewed-target-with-test-coverage). The scan never installs those wheels.
-- **C and C++** — Compare [Conan host and build paths](docs/CONAN_BUILD.md) for approved ConanCenter recipe revisions and exact binary configurations. Inspect [vcpkg installations](docs/VCPKG_BUILD.md) by triplet, port revision and installed features.
+- **C and C++** — Compare [Conan host and build paths](docs/CONAN_BUILD.md) for approved ConanCenter recipe revisions and exact binary configurations. Inspect [vcpkg installations](docs/VCPKG_BUILD.md) by triplet, port revision and installed features. [Trace direct Clang calls](docs/CPP_CALLS.md) to exact reviewed symbols in selected Linux x86-64 objects.
 - **R** — Inspect [renv snapshots](docs/RENV_LOCK.md) for CRAN and [approved Bioconductor releases](docs/RENV_LOCK.md#approve-a-bioconductor-release). With a protected R 4.5 parse export, [trace namespace calls](docs/RENV_LOCK.md#review-r-namespace-calls) across registries and see where lazy evaluation prevents a conclusion.
 - **GitHub Actions** — Inspect [workflow and composite dependencies](docs/GITHUB_ACTIONS.md) with `depreach ci . --github-actions --offline`. Match reviewed commits to public releases and see which declarations still use mutable refs.
 - **Julia** — Follow [approved General packages](docs/JULIA_BUILD.md) from project roots to UUID-qualified dependencies. [Review direct method calls](docs/JULIA_BUILD.md#review-julia-module-calls) by module, symbol and argument count. Ambiguous type dispatch stays visible.

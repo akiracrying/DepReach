@@ -226,7 +226,7 @@ def _expand(references, fetch, issues, deadline, grouped):
             if not packages:
                 issues[key].add("osv_package_mismatch")
                 continue
-            cost = size * (len(grouped[key]) if key[0] == "vcpkg" else 1)
+            cost = size * (len(grouped[key]) if key[0] in ("vcpkg", "Julia") else 1)
             if cost > match_budget:
                 issues[key].add("osv_detail_expansion_limit")
                 continue
@@ -271,7 +271,7 @@ def batch_lookup(purls, *, fetch):
     references = _collect(list(grouped), fetch, issues, deadline)
     records = _expand(references, fetch, issues, deadline, grouped)
     for key, originals in grouped.items():
-        if key[0] == "vcpkg":
+        if key[0] in ("vcpkg", "Julia"):
             # One upstream query can cover several differently affected installations.
             for purl in originals:
                 output[purl] = _match(purl, records[key], set(issues[key]))

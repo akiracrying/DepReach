@@ -351,6 +351,15 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if counts := project.get("julia_counts"):
+            parts.append(f'<p>Julia · {_text(counts["approved"])} of {_text(counts["entries"])} entries '
+                         f'approved from General · {_text(counts["roots"])} direct packages · '
+                         f'{_text(counts["edges"])} required links · {_text(counts["missing_roots"])} missing roots · '
+                         f'{_text(counts["missing_edges"])} missing links</p>')
+            parts.append(f'<p>{_text(counts["weak"])} weak dependencies · {_text(counts["extensions"])} extensions. '
+                         'The manifest cannot prove which code runs.</p>')
+            if "julia_build" not in project:
+                parts.append('<p>Supply <code>--julia-build</code> to check approved public versions.</p>')
         if counts := project.get("renv_counts"):
             roots = project.get("renv_build", {}).get("roots", [])
             parts.append(f'<p>R · renv · {_text(counts["public"])} of {_text(counts["packages"])} records '
@@ -859,7 +868,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             listing = ", ".join(_text(item["purl"], 400) for item in parents)
             if omitted := path.get("omitted_locked_parents"):
                 listing += f' and {_text(omitted)} more'
-            lock = "renv.lock" if row["purl"].startswith("pkg:cran/") else "mix.lock"
+            lock = {"cran": "renv.lock", "julia": "Manifest.toml"}.get(
+                row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
             context = f'<strong>Recorded parents in {lock}</strong><br>{listing}<br>'
         if matched:
             context = '<strong>Matched OSV package</strong><br>'

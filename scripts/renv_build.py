@@ -7,18 +7,13 @@ from packageurl import PackageURL
 from scripts import polyglot, renv_lock, renv_version
 from scripts.build_calls import Inputs, require
 from scripts.discovery import DependencyPaths
-from scripts.go_graph import _cyclic
 from scripts.osv import public_cran_purl
 from scripts.review_catalog import _SHA, _exact, _text
+from scripts.snapshot_graph import digest as _digest, validate_links
 
 
 _ROOT = polyglot._ROOT
 _COUNTS = {"packages", "public", "other", "edges", "missing_edges", "optional"}
-
-
-def _digest(bom, digest, counts, reasons, build):
-    data = json.dumps([bom, digest, counts, reasons, build], sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def project(inv, doc, raw, *, approval=None):
@@ -89,34 +84,19 @@ def validate_saved(saved, bom, include_dev):
             and ("no_versioned_components" in reasons) == (not refs)
             and ("renv_roots_unknown" in reasons) == ("renv_build" not in saved))
     build = saved.get("renv_build")
+    roots = []
     if "renv_build" in saved:
         require(include_dev and saved["manifest"] == "renv.lock"
                 and _exact(build, {"schema", "lock_sha256", "build_sha256", "roots"})
                 and type(build["schema"]) is int and build["schema"] == 1
                 and build["lock_sha256"] == saved["input_sha256"] and _text(build["build_sha256"], 64, _SHA))
         roots = build["roots"]
-        require(type(roots) is list and 0 < len(roots) <= len(refs)
-                and all(_text(r, 64) and r in refs for r in roots) and roots == sorted(set(roots)))
-        inv.edges[_ROOT].update(roots)
-    remaining = counts["edges"]
-    require(type(bom["dependencies"]) is list and len(bom["dependencies"]) <= len(refs) + 1)
-    for edge in bom["dependencies"]:
-        parent, children = edge["ref"], edge["dependsOn"]
-        if parent == _ROOT:
-            continue
-        require(_text(parent, 64) and parent in refs and type(children) is list and 0 < len(children) <= remaining)
-        remaining -= len(children)
-        for child in children:
-            require(_text(child, 64) and child in refs and child != parent)
-            inv.link(parent, [child])
-    require(not _cyclic({ref: inv.edges.get(ref, ()) for ref in refs | {_ROOT}}))
+        require(roots)
+    validate_links(inv, bom, refs, counts["edges"], roots)
     require(("renv_unverified_package" in reasons) == bool(counts["other"])
             and ("renv_optional_dependencies" in reasons) == bool(counts["optional"])
             and (not refs or "renv_registry_unknown" not in reasons)
             and (not counts["missing_edges"] or set(reasons) & {
                 "renv_missing_dependency", "renv_dependency_unmodeled", "renv_dependency_conflict",
                 "renv_version_mismatch"}))
-    expected = inv.export(b"")
-    expected.pop("depreach")
-    require(remaining == 0 and expected == bom and saved["renv_graph_sha256"] == _digest(
-        expected, saved["input_sha256"], counts, reasons, build))
+    require(saved["renv_graph_sha256"] == _digest(bom, saved["input_sha256"], counts, reasons, build))

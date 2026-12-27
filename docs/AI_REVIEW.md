@@ -135,6 +135,55 @@ target installation. The original lock assessment stays visible. A
 development-only Pub package, a different Swift revision or an indirect
 call without a witness cannot supply a candidate.
 
+### Compare call reviews across CI runs
+
+Use one trusted report directory per service or build. This example combines
+two compiler jobs with a service that records Python or npm calls.
+
+```sh
+depreach rank reports/compiler --compare-run reports/library \
+  --compare-run reports/service --limit 12 --dry-run \
+  -o reports/team.json --html reports/team.html
+```
+
+Supply 2–16 distinct reports in the order you want to allocate places.
+The comparison uses witnessed calls only. Omit `--catalog` and `--repairs`.
+Without API credentials you can inspect the complete proposed request in
+the HTML preview. A live comparison requires `--live` and an explicit
+model. It uses at most one request for the entire queue. Run numbers,
+exit codes, hashes and omissions stay local.
+
+Each run provides its first `--limit` witnesses in report order. DepReach
+sorts each pool by the usual priority and takes one candidate per run
+per round until the global limit is reached. The selected calls are then
+sorted together. Run number breaks feature ties before project number.
+With a limit of two, a first run with two copies and a second run with one
+witness contribute one candidate each. If the limit is smaller than the
+number of eligible runs, earlier inputs get the available places.
+
+The local JSON uses policy `review-priority-batch-v1`. Look up
+`run_index` in `runs` for the selected count, original exit code and
+omissions, including reports with no candidates. Numbering starts at one.
+`scan_exit_codes` follows argument order. The compatibility field
+`scan_exit_code` gives the first result only. Preserve every original
+scan as a separate CI gate. A successful ranking command never clears a
+failed scan.
+
+All reports must pass validation before a request. The batch shares
+limits of 256 MiB read, 32 MiB per file, 5,000 projects and 20,000
+findings. Duplicate summaries, including reformatted copies, are rejected.
+After a live attempt DepReach checks all consumed JSON files again, even
+for runs over the limit. A mismatch prevents both outputs.
+
+Both single and combined call review require original CI reports.
+Rechecks, comparisons against a base, supply-chain gates, migration and
+mitigation controls, applied changes, delivery and verification runs
+belong to other workflows. DepReach recomputes policy results, including
+the original age and coverage checks for KEV and EPSS when present.
+The highest EPSS score and counts survive export. The full score list
+and feed bytes do not. Consistency checks cannot authenticate a rewritten
+report or a snapshot. Restrict write access to CI evidence.
+
 ### Compare priorities offline
 
 From a development checkout, choose a fresh directory and run
@@ -144,27 +193,31 @@ python -m tests.rank_matrix --output reports/rank-controls
 ```
 
 Read `summary.md` for the comparison table and `summary.json` for the
-individual cases and denominators. Each of 12 profiles has a two-candidate
+individual cases and denominators. Each of 21 profiles has a two-candidate
 example and a fallback. The assigned review task asks for either the short
 or the long path first. A valid order can still prioritize the wrong case.
 
 | Outcome | Expected in the fixed set |
 | --- | ---: |
-| Orders compared | 12 |
-| Baseline first choice matches the assignment | 6 of 12 |
-| Scripted first choice matches the assignment | 6 of 12 |
-| Valid but incorrect first choice | 6 of 12 |
-| Explicit abstentions | 3 |
-| Rejected replies | 3 |
-| Simulated technical errors | 4 |
-| Intentional skips for zero or one candidate | 2 |
+| Orders compared | 21 |
+| Baseline first choice matches the assignment | 11 of 21 |
+| Scripted first choice matches the assignment | 11 of 21 |
+| Valid but incorrect first choice | 10 of 21 |
+| Explicit abstentions | 5 |
+| Rejected replies | 6 |
+| Simulated technical errors | 6 |
+| Intentional skips for zero or one candidate | 4 |
 
-These are regression controls. The 24 scenarios supply anonymous synthetic
+These are regression controls. The 42 scenarios supply anonymous synthetic
 candidates and scripted responses to the ranking command. They exercise
 ordering, validation and fallback without a model, keys or network access.
 They cannot estimate model quality. Separate end-to-end tests build reports
-from authored fixtures and check the exact outgoing fields and original CI
-result. A pilot needs independent labels and real reviewer outcomes.
+from [compiler fixtures](../tests/test_rank_compilers.py) and
+[mixed CI jobs](../tests/test_rank_batch.py), then check the exact outgoing
+fields and original CI results. CRAN and Bioconductor share the `r`
+adapter. Conan and vcpkg share `cpp`. The provider cannot distinguish
+those registries from the adapter name. A pilot needs independent labels
+and real reviewer outcomes.
 
 ## Compare repair proposals
 

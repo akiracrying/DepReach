@@ -23,7 +23,7 @@ _ECOSYSTEM = {
     "nuget-xml": "nuget", "gomod": "golang", "go-list": "golang", "gradle": "maven", "maven": "maven",
     "maven-tree": "maven", "maven-repository": "maven", "pub": "pub", "swift": "swift", "npm": "npm",
     "hex": "hex", "rebar": "hex", "conan": "conan", "vcpkg": "vcpkg", "renv": "cran",
-    "dpkg": "deb",
+    "dpkg": "deb", "apk": "apk",
     "julia": "julia", "cabal": "hackage", "opam": "opam", "github-actions": "github", "gleam": "hex",
     "pnpm": "npm", "yarn": "npm", "bun": "npm", "deno": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
     **dict.fromkeys(discovery.PYTHON, "pypi"),
@@ -163,7 +163,7 @@ class _Hints:
         applies, _, candidates = _match([record], pkg)
         # A server match can legitimately have no reproducible local match.
         server = self.mode == "network" and pkg.type not in (
-            "vcpkg", "cran", "generic", "julia", "hackage", "opam", "deb")
+            "vcpkg", "cran", "generic", "julia", "hackage", "opam", "deb", "apk")
         _check(record["matched"] is (server or applies))
         return candidates if record["matched"] else ()
 

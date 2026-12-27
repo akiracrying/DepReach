@@ -46,14 +46,18 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 80 passing inventory controls |
+| Axis | Assertions in the 82 passing inventory controls |
 | --- | --- |
-| Version | 52 recorded in locks or exports, 8 declared, 16 withheld, 4 rejected inputs |
-| Advisory | 60 matched, 17 withheld, 3 unchecked |
-| Dependency path | 34 transitive, 4 direct, 22 unknown, 20 unchecked |
-| Call status in inventory | 59 unsupported, 21 unchecked |
+| Version | 53 recorded in locks or exports, 8 declared, 17 withheld, 4 rejected inputs |
+| Advisory | 61 matched, 18 withheld, 3 unchecked |
+| Dependency path | 35 transitive, 4 direct, 22 unknown, 21 unchecked |
+| Call status in inventory | 60 unsupported, 22 unchecked |
 
-These are authored examples across 40 inputs. The [LuaRocks checks](LUAROCKS.md)
+These are authored examples across 41 inputs. The [Gleam checks](GLEAM.md)
+compare a shared Hex dependency with an unapproved lock. The native
+suite compares forward and reverse trees using synthetic Hex records
+and lets Gleam generate two lockfiles from local packages.
+The [LuaRocks checks](LUAROCKS.md)
 require explicit public origins and reviewed runtime edges.
 The [Carton checks](CARTON.md)
 separate module requirements from CPAN distribution releases.

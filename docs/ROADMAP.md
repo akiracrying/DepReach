@@ -138,7 +138,9 @@ dependency, an unresolvable call and a contradictory export. Extend the
 shared CI reports and offline matrix alongside each adapter.
 
 The [next coverage milestones](BACKLOG.md#language-and-platform-coverage)
-start with Gleam on Hex, compiled Gleam on Erlang and Groovy on the JVM.
+start with [Gleam on Hex](GLEAM.md), compiled Gleam on Erlang and Groovy on the JVM.
+Reconfirm approved input bytes across platforms, including replacements
+that preserve file size and modification time.
 For Linux containers, start with exported Debian and Alpine package records.
 Carry the distribution release and source identity through advisory matching.
 Do not install packages or run scripts from scanned images.

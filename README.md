@@ -213,7 +213,7 @@ and counts when live review is enabled.
 The development CLI also lets you [compare review priorities](docs/AI_REVIEW.md#compare-review-priorities)
 with `depreach rank reports/checked -o reports/priority.json --html reports/priority.html`.
 This includes [recorded build witnesses](docs/AI_REVIEW.md#rank-build-witnesses)
-for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, R, Julia, Haskell, OCaml, C and C++. The default preview is
+for Go, JVM, .NET, Rust, PHP, Ruby, Dart, Swift, Erlang, Elixir, Gleam, R, Julia, Haskell, OCaml, C and C++. The default preview is
 offline and keeps the original CI result intact. To [prioritize calls across CI runs](docs/AI_REVIEW.md#compare-call-reviews-across-ci-runs),
 add `--compare-run reports/web` for each additional service or language.
 The [offline priority
@@ -231,7 +231,7 @@ visible. It never applies a change.
 - **npm SCA preview** — `python -m scripts.npm_inventory --input APP --output NEW_REPORT_DIR --scan`. The [source audit](docs/NPM.md) verifies package bytes, parses JS/TS, resolves supported imports and identifies function targets. `--entry-file main.cjs` traces static call candidates. JS/TS advisory reachability remains unsupported
 - **Evidence in Actions** — Use [one external JSON file](docs/CI.md#attach-reviewed-evidence) to attach a catalog, local archives, entry points and optional test coverage to a read-only scan.
 - **Reviewed JS targets** — Match a verified per-installation static path to a [version-specific catalog](docs/NPM.md#reviewed-targets). Runtime conditions remain unassessed.
-- **Gleam** — Check [approved Hex releases](docs/GLEAM.md) in `manifest.toml`. Distinguish shared, main and development dependency paths, even when names differ from OTP applications.
+- **Gleam** — Check [approved Hex releases](docs/GLEAM.md) in `manifest.toml`. Distinguish shared, main and development dependency paths, even when names differ from OTP applications. Follow [compiled calls from `main/0`](docs/GLEAM.md#review-compiled-gleam-calls) on Erlang/OTP 27.
 - **Deno** — Follow [approved npm paths in Deno locks](docs/DENO_LOCK.md), including aliases and competing versions. See which peer instances share the same affected release.
 - **CocoaPods, CPAN and LuaRocks** — Match a [local advisory catalog](docs/PURL_ADVISORIES.md) against approved package URLs. Keep subspecs, authors and rockspec revisions distinct.
 - **Objective-C and Swift** — Read [CocoaPods locks](docs/COCOAPODS.md) without running a Podfile. Check the exact subspec reached through a public dependency and keep local copies separate.

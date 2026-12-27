@@ -34,7 +34,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | conan | [C and C++ · Conan](CONAN_BUILD.md) · `conan.lock` | Direct and transitive paths for approved ConanCenter host and build binaries | Direct Clang calls to reviewed C and C++ linker symbols in host packages | Unavailable |
 | vcpkg | [C and C++ · vcpkg](VCPKG_BUILD.md) · `vcpkg.json` | Direct and transitive paths for approved installations by triplet, port revision and features | Direct Clang calls to reviewed C and C++ linker symbols in installed ports | Unavailable |
 | hex | [Elixir and Erlang · Hex](HEX_LOCK.md) · `mix.lock` | Public Hex pins with required parents, plus production paths for an approved Mix selection | Direct Elixir calls from an exported entry to a reviewed module, function and arity | Unavailable |
-| gleam | [Gleam · Hex](GLEAM.md) · `manifest.toml` | Approved Hex releases, checksums and paths across main and development roots | Unavailable | Unavailable |
+| gleam | [Gleam · Hex](GLEAM.md) · `manifest.toml` | Approved Hex releases, checksums and paths across main and development roots | Direct calls from main/0 in approved Gleam 1.19.2 modules compiled for Erlang/OTP 27 | Unavailable |
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Direct local and remote calls from an exported Erlang function to a reviewed module, function and arity | Unavailable |
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | CRAN and approved Bioconductor versions, recorded parents and paths from reviewed roots | Direct R namespace and local calls to reviewed CRAN and Bioconductor exports | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Direct local and imported module calls to reviewed exported methods by arity | Unavailable |
@@ -239,7 +239,9 @@ Review options · `--mix-build` `--elixir-beams` `--elixir-reviewed-targets`
 
 Use --gleam-build with gleam.toml and the lowercase manifest.toml for public matching
 
-The lock omits transitive constraints. Local, Git and unapproved packages have no public identity.
+The lock omits transitive constraints. Calls exclude JavaScript, dev-only owners and undeclared links.
+
+Review options · `--gleam-build` `--gleam-beams` `--gleam-reviewed-targets`
 
 ### rebar
 

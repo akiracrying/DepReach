@@ -442,6 +442,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                          f'{_text(counts["unrooted"])} without an approved path</p>')
             if "gleam_build" not in project:
                 parts.append('<p>Supply <code>--gleam-build</code> to check public Hex releases and their parents.</p>')
+            elif calls := project.get("gleam_calls"):
+                parts.append(f'<p>Gleam {_text(calls["gleam_version"])} on OTP 27 · {_tag(calls["status"])} · '
+                             f'{len(calls["modules"])} BEAM modules · {_text(calls["visited"])} functions visited</p>')
             else:
                 parts.append('<p>Package requirements in the lock list names only. Installation is unverified.</p>')
         if counts := project.get("deno_counts"):
@@ -846,8 +849,8 @@ def _source_calls(data, language):
                              f'<br><span class="sub">{owner} · Source SHA-256 '
                              f'<code>{_text(node["sha256"])}</code></span></li>')
                 continue
-            if language in ("Erlang", "Elixir"):
-                separator = "." if language == "Elixir" else ":"
+            if language in ("Erlang", "Elixir", "Gleam"):
+                separator = ":" if language == "Erlang" else "."
                 symbol = f'{_text(node["module"])}{separator}{_text(node["function"])}/{_text(node["arity"])}'
                 site = (f' · {_text(node["opcode"])} at byte {_text(node["offset"])}'
                         if node["offset"] is not None else "")
@@ -1043,6 +1046,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_source_calls(erlang, "Erlang"))
     if elixir := row.get("elixir_call_evidence"):
         body.append(_source_calls(elixir, "Elixir"))
+    if gleam := row.get("gleam_call_evidence"):
+        body.append(_source_calls(gleam, "Gleam"))
     if julia := row.get("julia_call_evidence"):
         body.append(_source_calls(julia, "Julia"))
     if haskell := row.get("haskell_call_evidence"):

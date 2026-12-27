@@ -24,7 +24,7 @@ SUITES = {
     "cpp_calls_native": 40,
     "dart_calls_native": 12, "dotnet_calls_native": 15, "elixir_calls_native": 23, "erlang_calls_native": 23,
     "fsharp_calls_native": 9, "gem_fix_native": 10, "gem_osv": 1, "gem_resolver_native": 14,
-    "gleam_native": 18,
+    "gleam_native": 18, "gleam_calls_native": 20,
     "il_entry_native": 6, "vb_calls_native": 9,
     "go_calls_native": 14, "go_native": 1, "gradle_native": 5, "hex_native": 3, "julia_native": 3,
     "julia_calls_native": 25,

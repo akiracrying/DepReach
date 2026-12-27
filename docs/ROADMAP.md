@@ -137,10 +137,12 @@ establish that a function runs. Compare every new adapter with an unused
 dependency, an unresolvable call and a contradictory export. Extend the
 shared CI reports and offline matrix alongside each adapter.
 
+[Gleam on Hex](GLEAM.md) separates shared installation paths from
+[compiled Erlang calls](GLEAM.md#review-compiled-gleam-calls). The
+[input checks](CI.md#protect-approved-build-inputs) revalidate approved
+bytes even if a replacement preserves the file size and modification time.
 The [next coverage milestones](BACKLOG.md#language-and-platform-coverage)
-start with [Gleam on Hex](GLEAM.md), compiled Gleam on Erlang and Groovy on the JVM.
-Reconfirm approved input bytes across platforms, including replacements
-that preserve file size and modification time.
+start with static and dynamic Groovy calls on the JVM.
 For Linux containers, start with exported Debian and Alpine package records.
 Carry the distribution release and source identity through advisory matching.
 Do not install packages or run scripts from scanned images.

@@ -111,6 +111,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     carton = _INPUTS["cpanfile.snapshot"]
     assert carton["id"] == "carton" and "--carton-build" in carton["runtime"]
     assert carton["calls"] is carton["repair"] is None
+    rocks = _INPUTS["luarocks.lock"]
+    assert rocks["id"] == "luarocks" and "--luarocks-build" in rocks["runtime"]
+    assert rocks["calls"] is rocks["repair"] is None
     assert _INPUTS["opam-switch.export"]["review_flags"] == [
         "--opam-build", "--ocaml-calls", "--ocaml-reviewed-targets",
     ]

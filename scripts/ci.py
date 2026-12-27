@@ -445,6 +445,11 @@ def _markdown(report):
         if counts := project.get("purl_counts"):
             lines += ["", f"Package URLs · {counts['approved']} of {counts['components']} components approved · "
                       f"{counts['roots']} roots · {counts['edges']} links · {counts['missing']} omitted links"]
+        if counts := project.get("luarocks_counts"):
+            lines += ["", f"Lua · LuaRocks · {counts['approved']} of {counts['locked']} entries approved · "
+                      f"{counts['runtime']} runtime · {counts['build']} build · {counts['test']} test · "
+                      f"{counts['roots']} roots · {counts['edges']} reviewed edges · "
+                      f"{counts['missing']} unresolved requirements · {counts['undeclared']} missing dependency lists"]
         if counts := project.get("carton_counts"):
             lines += ["", f"Perl · Carton · {counts['approved']} of {counts['distributions']} distributions approved · "
                       f"{counts['provided']} modules provided · {counts['requirements']} requirements · "
@@ -1403,6 +1408,8 @@ def main(argv=None):
                         help="Approve public specs, subspecs and spec checksums from one Podfile.lock")
     parser.add_argument("--carton-build", type=Path, action="append",
                         help="Approve public CPAN distributions and module roots from one cpanfile.snapshot")
+    parser.add_argument("--luarocks-build", type=Path, action="append",
+                        help="Approve exact public LuaRocks revisions, roots and scoped links for one luarocks.lock")
     parser.add_argument("--deno-build", type=Path, action="append",
                         help="External approval of public npm instances and root specifiers in deno.lock v5")
     parser.add_argument("--opam-build", type=Path, action="append",

@@ -535,6 +535,7 @@ dependency edges and manually supplied mitigation text can be sensitive.
 | `purl-inventory.json` | [Approved package URLs](PURL_ADVISORIES.md) in a dedicated CycloneDX projection. Use `--purl-build` with `--offline --purl-advisories` for exact CocoaPods, CPAN and LuaRocks records. Missing entries leave gaps. |
 | `Podfile.lock` | [CocoaPods](COCOAPODS.md) for Objective-C and Swift. Supply `--cocoapods-build` with `--offline --purl-advisories` to check approved public specs. Local and private sources stay excluded. |
 | `cpanfile.snapshot` | [Perl and Carton](CARTON.md). Supply `--carton-build` with `--offline --purl-advisories` to check CPAN distributions. Approved roots and module requirements determine the paths. |
+| `luarocks.lock` | [Lua and LuaRocks](LUAROCKS.md). Use `--luarocks-build` with `--offline --purl-advisories` for exact public revisions. The approval supplies roots and requirements per scope. The lock alone supplies counts. |
 | `Cargo.lock`, `composer.lock`, `Gemfile.lock` | Recorded Rust, PHP and Ruby versions and available edges. An adjacent `Cargo.toml` is fingerprinted for [Rust updates](AUTOFIX.md#cargo-lock-updates). An eligible `composer.json` can establish [PHP dependency paths](#composer-dependency-paths) |
 | `go.mod` | Versioned module declarations. `go.sum` alone does not select versions |
 | `go-deps.json` | [Go package imports](#go-package-imports) from a build, with separate paths for packages in the same versioned module |

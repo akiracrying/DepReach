@@ -49,6 +49,8 @@ search('Podfile.lock --cocoapods-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['cocoapods']);
 search('cpanfile.snapshot --carton-build');
 assert.deepEqual(visible().map(el => el.dataset.id), ['carton']);
+search('luarocks.lock --luarocks-build');
+assert.deepEqual(visible().map(el => el.dataset.id), ['luarocks']);
 byId('clear').click();
 byId('calls').click();
 assert.deepEqual(visible(), all.filter(el => el.dataset.calls === 'yes'));

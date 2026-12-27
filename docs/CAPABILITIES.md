@@ -40,6 +40,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Direct local and imported module calls to reviewed exported methods by arity | Unavailable |
 | cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Direct IO calls from Main.main to reviewed Haskell functions in approved Cabal units | Unavailable |
 | deno | [Deno · npm](DENO_LOCK.md) · `deno.lock` | Version 5 locks with approved npm roots, required edges, aliases and peer identities | Unavailable | Unavailable |
+| shards | [Crystal · Shards](SHARDS.md) · `shard.lock` | Exact GitHub commits with production links from approved Shards manifests | Unavailable | Unavailable |
 | zig | [Zig](ZIG.md) · `build.zig.zon` | Approved GitHub commits, content hashes, dependency aliases and selected lazy edges | Unavailable | Unavailable |
 | luarocks | [Lua · LuaRocks](LUAROCKS.md) · `luarocks.lock` | Exact public revisions with approved roots and requirements in runtime, build and test scopes | Unavailable | Unavailable |
 | carton | [Perl · Carton](CARTON.md) · `cpanfile.snapshot` | Approved CPAN authors and distributions linked by module requirements | Unavailable | Unavailable |
@@ -283,6 +284,12 @@ Review options · `--cabal-build` `--haskell-calls` `--haskell-reviewed-targets`
 Use --deno-build for approved npm instances. No Deno installation required.
 
 Counts only without approval. JSR, remote modules and optional links are outside this graph.
+
+### shards
+
+Use --shards-build with --offline --purl-advisories. No Crystal installation required.
+
+A lock alone supplies counts. Local paths and development dependencies cannot establish production paths.
 
 ### zig
 

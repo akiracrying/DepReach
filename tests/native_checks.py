@@ -36,6 +36,7 @@ SUITES = {
     "cocoapods_native": 19,
     "carton_native": 20,
     "luarocks_native": 22,
+    "shards_native": 26,
     "zig_native": 18,
     "jvm_calls_native": 17, "jvm_clojure_native": 7, "jvm_gradle_native": 8, "jvm_languages_native": 14,
     "jvm_groovy_native": 20,

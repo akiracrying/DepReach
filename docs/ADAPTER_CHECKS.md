@@ -46,14 +46,17 @@ Each passing inventory test contributes one result to each axis. Counts
 within a row sum to the passing inventory checks. A failed, missing,
 skipped or incomplete test cannot earn credit for the expected behavior.
 
-| Axis | Assertions in the 88 passing inventory controls |
+| Axis | Assertions in the 90 passing inventory controls |
 | --- | --- |
-| Version | 56 recorded in locks or exports, 8 declared, 20 withheld, 4 rejected inputs |
-| Advisory | 64 matched, 21 withheld, 3 unchecked |
-| Dependency path | 38 transitive, 4 direct, 22 unknown, 24 unchecked |
-| Call status in inventory | 63 unsupported, 25 unchecked |
+| Version | 57 recorded in locks or exports, 8 declared, 21 withheld, 4 rejected inputs |
+| Advisory | 65 matched, 22 withheld, 3 unchecked |
+| Dependency path | 39 transitive, 4 direct, 22 unknown, 25 unchecked |
+| Call status in inventory | 64 unsupported, 26 unchecked |
 
-These are authored examples across 44 inputs. The [Zig checks](ZIG.md)
+These are authored examples across 45 inputs. The [Crystal checks](SHARDS.md)
+compare an approved production graph with a flat lock. The 26 native
+checks use Shards 0.20.0 on authored local metadata.
+The [Zig checks](ZIG.md)
 compare a shared transitive commit with an unapproved manifest. A separate
 suite runs 18 checks with Zig 0.15.2 on authored local archives.
 The [Alpine checks](APK.md)

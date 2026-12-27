@@ -61,6 +61,7 @@ _REQUIRED_MODULES = (
     "opam_build", "opam_switch", "opam_version",
     "deno_lock", "deno_build",
     "purl_catalog", "purl_build",
+    "cocoapods_lock", "cocoapods_build",
     "conan_build", "conan_graph",
     "cpp_elf", "cpp_ir", "cpp_review", "shadow_cpp",
     "vcpkg_status", "vcpkg_build",

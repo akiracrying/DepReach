@@ -30,14 +30,14 @@ def test_offline_matrix_scores_scripted_priorities_and_is_reproducible(tmp_path,
     assert rank_matrix.main(["--output", str(first)]) == 0
     files = _read(first)
     assert set(files) == {"summary.json", "summary.md"}
-    assert len(requests) == 22
+    assert len(requests) == 38
     report = json.loads(files["summary.json"])
-    assert report["passed"] is True and report["live_requests"] == 0
+    assert report["passed"] is report["profiles_match"] is True and report["live_requests"] == 0
     cases, totals = report["cases"], report["totals"]
     assert totals == {
-        "denominator": 24, "paired": 12, "baseline_correct": 6, "baseline_incorrect": 6,
-        "suggested_correct": 6, "suggested_incorrect": 6, "abstentions": 3,
-        "invalid": 3, "technical_errors": 4, "skipped": 2, "failed": 0,
+        "denominator": 42, "paired": 21, "baseline_correct": 11, "baseline_incorrect": 10,
+        "suggested_correct": 11, "suggested_incorrect": 10, "abstentions": 5,
+        "invalid": 6, "technical_errors": 6, "skipped": 4, "failed": 0,
     }
     assert len(cases) == totals["denominator"]
     counts = Counter(row["outcome"] for row in cases)
@@ -45,7 +45,23 @@ def test_offline_matrix_scores_scripted_priorities_and_is_reproducible(tmp_path,
     paired = [row for row in cases if row["outcome"] == "paired"]
     assert {row["profile"] for row in paired} == {
         "dart", "swift", "typescript", "gradle", "maven", "go", "npm", "python", "dotnet", "rust", "php", "ruby",
+        "erlang", "elixir", "r-cran", "r-bioconductor", "julia", "haskell", "ocaml", "cpp-conan", "cpp-vcpkg",
     }
+    assert Counter(row["profile"] for row in cases) == {row["profile"]: 2 for row in paired}
+    assert {row["case"] for row in cases if row["outcome"] == "invalid"} == {
+        "wrong_copy", "fabricated", "stale", "partial", "duplicate", "verdict",
+    }
+    adapters = {"npm": "javascript", "maven": "jvm", "gradle": "jvm", "r-cran": "r", "r-bioconductor": "r",
+                "cpp-conan": "cpp", "cpp-vcpkg": "cpp"}
+    for row, packet in zip((row for row in cases if row["outcome"] != "skipped"), requests, strict=True):
+        language = adapters.get(row["profile"], row["profile"])
+        assert packet.keys() == {"batch_id", "candidates"}
+        assert packet["candidates"] == [
+            {"id": f"c{i}", "evidence_id": f"e{i}",
+             "features": {"language": language, "depth": depth, "duplicates": False, "gaps": True,
+                          "path_status": "witnessed", "test_status": "absent"}}
+            for i, depth in enumerate((2, 5), 1)
+        ]
     assert {row["scan_exit_code"] for row in cases} == {0, 1, 3}
     for field in ("baseline", "suggested"):
         assert sum(row[field] == row["reference"] for row in paired) == totals[field + "_correct"]
@@ -56,7 +72,7 @@ def test_offline_matrix_scores_scripted_priorities_and_is_reproducible(tmp_path,
     assert b"No model was called" in files["summary.md"]
     with pytest.raises(SystemExit) as exc:
         rank_matrix.main(["--output", str(first)])
-    assert exc.value.code == 2 and _read(first) == files and len(requests) == 22
+    assert exc.value.code == 2 and _read(first) == files and len(requests) == 38
     assert rank_matrix.main(["--output", str(second)]) == 0 and _read(second) == files
 
 
@@ -86,6 +102,19 @@ def test_regressions_and_missing_controls_return_nonzero(tmp_path, monkeypatch, 
     report = json.loads((target / "summary.json").read_bytes())
     assert report["passed"] is False
     if damage == "missing_case":
-        assert report["totals"]["denominator"] == 22
+        assert report["totals"]["denominator"] == 40 and report["profiles_match"] is False
     else:
-        assert report["totals"]["failed"] == (3 if damage == "order" else 24)
+        assert report["totals"]["failed"] == (5 if damage == "order" else 42)
+
+
+@pytest.mark.parametrize("profile,adapter", [("cpp-conan", "cpp"), ("cpp-other", "cpp"), ("cpp-vcpkg", "go")])
+def test_equal_scores_cannot_hide_a_duplicate_replacement_or_wrong_adapter(tmp_path, monkeypatch, profile, adapter):
+    cases = rank_matrix._CASES
+    replacement = (profile, adapter, *cases[-1][2:])
+    monkeypatch.setattr(rank_matrix, "_CASES", (*cases[:-1], replacement))
+    target = tmp_path / "output"
+    assert rank_matrix.main(["--output", str(target)]) == 1
+    report = json.loads((target / "summary.json").read_bytes())
+    assert report["totals"] == rank_matrix._EXPECTED
+    assert report["profiles_match"] is report["passed"] is False
+    assert b"does not match the expected coverage" in (target / "summary.md").read_bytes()

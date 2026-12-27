@@ -27,20 +27,40 @@ _CASES = (
     ("rust", "rust", "long", "short", "timeout"),
     ("php", "php", "long", "long", "abstain"),
     ("ruby", "ruby", "short", "long", "missing"),
+    ("erlang", "erlang", "short", "short", "abstain"),
+    ("elixir", "elixir", "long", "short", "duplicate"),
+    ("r-cran", "r", "short", "long", "timeout"),
+    ("r-bioconductor", "r", "long", "long", "partial"),
+    ("julia", "julia", "short", "short", "missing"),
+    ("haskell", "haskell", "long", "long", "empty"),
+    ("ocaml", "ocaml", "short", "long", "abstain"),
+    ("cpp-conan", "cpp", "long", "short", "single"),
+    ("cpp-vcpkg", "cpp", "short", "short", "verdict"),
 )
+# Check coverage independently of aggregate scores. Registry and build
+# labels stay local even when two profiles share a provider adapter.
+_ADAPTERS = {
+    **{name: name for name in ("dart", "swift", "typescript", "python", "go", "dotnet", "rust", "php", "ruby",
+                               "erlang", "elixir", "julia", "haskell", "ocaml")},
+    "npm": "javascript", "maven": "jvm", "gradle": "jvm",
+    "r-cran": "r", "r-bioconductor": "r", "cpp-conan": "cpp", "cpp-vcpkg": "cpp",
+}
 _FALLBACKS = {
     "abstain": ("abstained", "abstentions"),
     "wrong_copy": ("invalid_provider_response", "invalid"),
     "fabricated": ("invalid_provider_response", "invalid"),
     "stale": ("invalid_provider_response", "invalid"),
+    "duplicate": ("invalid_provider_response", "invalid"),
+    "partial": ("invalid_provider_response", "invalid"),
+    "verdict": ("invalid_provider_response", "invalid"),
     "timeout": ("provider_unavailable", "technical_errors"),
     "missing": ("missing_credentials", "technical_errors"),
     "empty": ("no_candidates", "skipped"),
     "single": ("single_candidate", "skipped"),
 }
-_EXPECTED = {"denominator": 24, "paired": 12, "baseline_correct": 6, "baseline_incorrect": 6,
-             "suggested_correct": 6, "suggested_incorrect": 6, "abstentions": 3,
-             "invalid": 3, "technical_errors": 4, "skipped": 2, "failed": 0}
+_EXPECTED = {"denominator": 42, "paired": 21, "baseline_correct": 11, "baseline_incorrect": 10,
+             "suggested_correct": 11, "suggested_incorrect": 10, "abstentions": 5,
+             "invalid": 6, "technical_errors": 6, "skipped": 4, "failed": 0}
 
 
 def _check(ok):
@@ -74,6 +94,12 @@ def _transport(case):
             pairs[0]["id"] = "private invented candidate"
         elif case == "stale":
             reply["batch_id"] = "expired"
+        elif case == "duplicate":
+            pairs[1] = pairs[0].copy()
+        elif case == "partial":
+            pairs.pop()
+        elif case == "verdict":
+            reply["is_reachable"] = True
         try:
             return assess(reply, packet, None)
         except ValueError:
@@ -146,14 +172,18 @@ def evaluate():
                 totals[row["outcome"]] += 1
                 cases.append(row)
     counts = {key: totals[key] for key in _EXPECTED}
+    profiles_match = Counter(case[:2] for case in _CASES) == Counter(_ADAPTERS.items())
     return {"schema": 1, "scope": "synthetic_priority_controls", "live_requests": 0,
-            "passed": counts == _EXPECTED, "totals": counts, "cases": cases}
+            "profiles_match": profiles_match, "passed": profiles_match and counts == _EXPECTED,
+            "totals": counts, "cases": cases}
 
 
 def markdown(report):
     counts = report["totals"]
     lines = ["# Offline review priorities", "",
-             "All expected counts matched." if report["passed"] else "Some controls or counts failed.", "",
+             "All expected profiles and counts matched." if report["passed"] else
+             "Some controls or counts failed." if report["profiles_match"] else
+             "The profile and adapter list does not match the expected coverage.", "",
              "Synthetic candidates and scripted replies exercise the ranking contract. "
              "No model was called. These results cannot estimate model quality.", "",
              "The reference requests either a short two-step witness or a longer five-step witness first. "

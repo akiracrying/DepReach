@@ -46,6 +46,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | carton | [Perl · Carton](CARTON.md) · `cpanfile.snapshot` | Approved CPAN authors and distributions linked by module requirements | Unavailable | Unavailable |
 | cocoapods | [Objective-C and Swift · CocoaPods](COCOAPODS.md) · `Podfile.lock` | Approved public specs, subspecs, root constraints and dependency paths | Unavailable | Unavailable |
 | purl | [CocoaPods, CPAN, GitHub commits and LuaRocks](PURL_ADVISORIES.md) · `purl-inventory.json` | Approved CycloneDX components and links with exact registry and release matches | Unavailable | Unavailable |
+| wordpress | [WordPress · plugins and themes](WORDPRESS.md) · `wordpress-inventory.json` | Approved WordPress.org extensions, activation states and same-kind dependency paths | Unavailable | Unavailable |
 | apk | [Alpine Linux · apk](APK.md) · `apk-installed` | Approved installed subpackages, concrete dependencies and Alpine source advisories by release | Unavailable | Unavailable |
 | dpkg | [Debian · dpkg](DPKG.md) · `dpkg-status` | Approved installed binaries, multiarch dependency paths and release-specific Debian source advisories | Unavailable | Unavailable |
 | opam | [OCaml · opam](OPAM_BUILD.md) · `opam-switch.export` | Approved switch roots, public versions, compiler selections and optional reviewed edges | Direct typed OCaml applications from the Main initializer through approved switch packages | Unavailable |
@@ -324,6 +325,12 @@ Counts only without approval. Local, private and external sources are excluded.
 Use --purl-build with --offline --purl-advisories and an independent catalog.
 
 Counts only without approval. Absent catalog entries leave coverage incomplete.
+
+### wordpress
+
+Use --wordpress-build and OSV data. No site access or PHP interpreter required.
+
+Counts only without approval. Inactive installations are checked. Runtime use is unknown.
 
 ### apk
 

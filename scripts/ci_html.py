@@ -109,6 +109,14 @@ if(search && level){
 """
 
 
+def wordpress_summary(counts):
+    """Keep the approval denominator separate from counts of selected extensions."""
+    return (f"WordPress · {counts['approved']} of {counts['records']} extensions approved · "
+            f"Plugins {counts['plugins']} · Themes {counts['themes']} · Inactive {counts['inactive']} · "
+            f"Roots {counts['roots']} · Links {counts['edges']} · Unresolved {counts['missing']} · "
+            f"Without a root path {counts['unrooted']}")
+
+
 def _text(value, limit=512):
     plain = str(value if value is not None else "unknown")
     return html.escape(plain[:limit] + ("…" if len(plain) > limit else ""))
@@ -470,6 +478,12 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
                 parts.append('<p>Source advisories alone cannot confirm affected binary contents or runtime use.</p>')
             else:
                 parts.append(f'<p>Supply <code>--{adapter}-build</code> to check approved {distro} sources.</p>')
+        if counts := project.get("wordpress_counts"):
+            parts.append(f'<p>{_text(wordpress_summary(counts))}</p>')
+            if "wordpress_build" in project:
+                parts.append('<p>Inactive extensions are included. Activation status cannot establish runtime use.</p>')
+            else:
+                parts.append('<p>Supply <code>--wordpress-build</code> to check approved WordPress.org releases.</p>')
         if counts := project.get("gleam_counts"):
             parts.append(f'<p>Gleam · Hex · {_text(counts["approved"])} of {_text(counts["entries"])} '
                          f'packages approved · {_text(counts["main_roots"])} main roots · '
@@ -1141,6 +1155,10 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             explanation = " → ".join(_text(step["to"].removeprefix("go-import:"), 180) for step in steps[:24])
         elif adapter and steps:
             explanation = " → ".join(_installed_binary(step[adapter]) for step in steps[:24])
+        elif "wordpress" in path and steps:
+            explanation = " → ".join(
+                f'{_text(step["purl"].removeprefix("pkg:generic/wordpress/").partition("?")[0])} '
+                f'({_text(step["wordpress"]["status"])})' for step in steps[:24])
         else:
             explanation = " → ".join(_text(step["purl"], 180) for step in steps[:24]) if steps else _reasons(path["reasons"])
         if len(steps) > 24 or path.get("truncated"):
@@ -1158,6 +1176,10 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
             scope = "Approved root" if selection["root"] else "Selected instance"
             context = (f'<strong>{scope}</strong><br>'
                        f'Component reference SHA-256 <code>{_text(selection["ref_sha256"])}</code><br>')
+        if extension := path.get("wordpress"):
+            scope = "Approved root" if extension["root"] else "Installed extension"
+            context = (f'<strong>WordPress · {_text(extension["kind"])} · {_text(extension["status"])}</strong><br>'
+                       f'{scope}<br>')
         if shard := path.get("shards"):
             scope = "Production root" if shard["root"] else "Transitive package"
             context = (f'<strong>Crystal · {scope}</strong> · {_text(shard["name"])} {_text(shard["version"])}<br>'
@@ -1254,7 +1276,9 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 listing += f' and {_text(omitted)} more'
             lock = {"cran": "renv.lock", "generic": "renv.lock", "julia": "Manifest.toml", "npm": "deno.lock"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
-            if "gleam" in path:
+            if "wordpress" in path:
+                lock = SNAPSHOTS["wordpress"]
+            elif "gleam" in path:
                 lock = "manifest.toml"
             elif adapter:
                 lock = SNAPSHOTS[adapter]

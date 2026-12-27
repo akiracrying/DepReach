@@ -149,6 +149,7 @@ _RUNTIME_FILES = {
     "scripts/gleam_build.py", "scripts/gleam_manifest.py",
     "scripts/debian_version.py", "scripts/dpkg_build.py", "scripts/dpkg_status.py",
     "scripts/alpine_version.py", "scripts/apk_build.py", "scripts/apk_installed.py",
+    "scripts/wordpress_version.py", "scripts/wordpress_inventory.py", "scripts/wordpress_build.py",
     "scripts/purl_catalog.py", "scripts/purl_build.py",
     "scripts/cocoapods_lock.py", "scripts/cocoapods_build.py",
     "scripts/carton_lock.py", "scripts/carton_build.py",

@@ -104,6 +104,9 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert _INPUTS["cabal-plan.json"]["review_flags"] == [
         "--cabal-build", "--haskell-calls", "--haskell-reviewed-targets",
     ]
+    wp = _INPUTS["wordpress-inventory.json"]
+    assert wp["id"] == "wordpress" and "--wordpress-build" in wp["runtime"]
+    assert wp["calls"] is wp["repair"] is None
     assert "--apk-build" in _INPUTS["apk-installed"]["runtime"]
     assert _INPUTS["apk-installed"]["id"] == "apk" and not _ROWS["apk"]["calls"]
     assert _ROWS["apk"]["repair"] is None

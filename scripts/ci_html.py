@@ -395,6 +395,9 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             if build := project.get("rebar_build"):
                 scope = "Approved dependency edges" if build["graph"] else "Only level-zero links to the root"
                 parts.append(f'<p>{build["selected"]} approved public Hex instances · {scope}</p>')
+                if calls := project.get("erlang_calls"):
+                    parts.append(f'<p>Erlang/OTP 27 · {_tag(calls["status"])} · '
+                                 f'{len(calls["modules"])} BEAM modules · {_text(calls["visited"])} functions visited</p>')
             else:
                 parts.append('<p>The lock omits registry identity. Supply an external '
                              '<code>--rebar-build</code> approval to check public Hex packages.</p>')
@@ -655,7 +658,7 @@ def _go_scope(data, matches, *, reviewed=False):
 
 
 def _source_calls(data, language):
-    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift"} else "main"
+    start = "the reviewed entry" if language in {"PHP", "Ruby", "Swift", "Erlang"} else "main"
     message = {
         "reachable": f"A static path connects {start} to a reviewed function in this build.",
         "no_path_found": f"No path from {start} to a reviewed target was found within the selected call model.",
@@ -671,6 +674,14 @@ def _source_calls(data, language):
             parts.append(f'<p>Reviewed revision · <code>{_text(revision)}</code></p>')
         parts.append('<ol>')
         for node in witness["steps"]:
+            if language == "Erlang":
+                symbol = f'{_text(node["module"])}:{_text(node["function"])}/{_text(node["arity"])}'
+                site = (f' · {_text(node["opcode"])} at byte {_text(node["offset"])}'
+                        if node["offset"] is not None else "")
+                owner = _text(node["component_ref"] or "Application")
+                parts.append(f'<li><code>{symbol}</code>{site}<br><span class="sub">{owner} · BEAM SHA-256 '
+                             f'<code>{_text(node["beam_sha256"])}</code></span></li>')
+                continue
             unit = "SIL line" if language == "Swift" else "line"
             site = f' · Call at {unit} {_text(node["call_line"])}' if node["call_line"] else ""
             if language == "Rust":
@@ -851,6 +862,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
         body.append(_dotnet_calls(dotnet))
     if jvm := row.get("jvm_call_evidence"):
         body.append(_jvm_calls(jvm))
+    if erlang := row.get("erlang_call_evidence"):
+        body.append(_source_calls(erlang, "Erlang"))
     is_go_list = row["manifest"].split("/")[-1] == "go-deps.json" and row["purl"].startswith("pkg:golang/")
     paths = row.get("installation_paths", row.get("dependency_paths", []))
     matches = set()

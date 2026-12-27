@@ -24,10 +24,12 @@ _PROFILES = {
     "ruby": ("bundler", "Gemfile.lock", "gem", "ruby_singleton_static_v1"),
     "dart": ("pub", "pubspec.lock", "pub", "dart_main_static_v1"),
     "swift": ("swift", "Package.resolved", "swift", "swift_sil_static_v1"),
+    "erlang": ("rebar", "rebar.lock", "hex", "erlang_beam_static_v1"),
 }
 _GRADLE = ("gradle", "gradle.lockfile", "maven", "gradle_main_static_v1")
 _BUILD_INPUTS = {name: name + "_build" for name in ("cargo", "gradle", "pub", "swift")}
 _MOBILE = {"dart", "swift"}
+_SELECTIONS = _MOBILE | {"erlang"}
 _FIELDS = {"status", "is_reachable", "calls_evaluated", "runtime_proven", "reasons", "witnesses"}
 _WITNESS = {"advisory", "component_ref", "steps"}
 _VALUE = {"reachable": True, "no_path_found": False, "unknown": None, "unsupported": None}
@@ -42,8 +44,8 @@ def _policy(language, summary, project, rows):
     """Recompute the original single-build gate from saved facts on a fresh dictionary."""
     from scripts import ci, risk
 
-    # Mobile profiles derive inventory gaps from the selected packages below.
-    if language not in _MOBILE:
+    # These profiles derive inventory gaps from their validated build selections.
+    if language not in _SELECTIONS:
         gaps = ({"gradle_dependency_graph_unknown"} if project["provider"] == "gradle"
                 else set(_INVENTORY_GAPS[language]))
         if language == "php" and "composer_platform_requirement_unmodeled" in project["inventory_reasons"]:
@@ -95,6 +97,9 @@ def _row(language, stats, row, paths, package_type, gradle):
         _check(reasons == [f"no_reviewed_{language}_target"])
         return status
     expected = set(stats["reasons"])
+    if language == "erlang" and "unreviewed_instances" in reasons:
+        _check(len(refs) > 1)
+        expected.add("unreviewed_instances")
     if "call_witness_limit" in reasons:
         _check(len(witnesses) == 8)
         expected.add("call_witness_limit")
@@ -124,7 +129,7 @@ def _row(language, stats, row, paths, package_type, gradle):
     return status
 
 
-def _mobile_records(summary, project, rows, bom):
+def _selection_records(summary, project, rows, bom):
     """Recheck the advisory evidence before a recorded path can enter the queue."""
     from scripts.dependency_explain import _Hints
 
@@ -179,7 +184,9 @@ def validate(summary, rows, boms):
     project, = summary["projects"]
     profile = _GRADLE if language == "jvm" and project["provider"] == "gradle" else _PROFILES[language]
     provider, manifest, package_type, scope = profile
-    build = _BUILD_INPUTS.get(provider)
+    # A Rebar receipt binds the selected graph at project level.
+    # Each finding carries the corresponding paths, without a second build object.
+    build = "rebar_build" if provider == "rebar" else _BUILD_INPUTS.get(provider)
     _check(project["manifest"] == manifest and project["provider"] == provider
            and not {"static_evidence", "test_evidence"}.intersection(project)
            and {k for k in project if k.endswith("_build")} == ({build} if build else set())
@@ -196,7 +203,7 @@ def validate(summary, rows, boms):
     _check(stats["scope"] == scope and stats["runtime_proven"] is False
            and stats["reasons"] == sorted(set(stats["reasons"])))
     gradle = None
-    if provider == "gradle" or language in _MOBILE:
+    if provider == "gradle" or language in _SELECTIONS:
         _check(summary["include_dev"] is True and "project_directory" not in summary
                and project["update"] == "not_requested" and project["manifest_sha256"] is None
                and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
@@ -211,13 +218,15 @@ def validate(summary, rows, boms):
     _same(stats["counts"], counts)
     incomplete = stats["reasons"] or any(row[language + "_call_evidence"]["reasons"] for row in rows)
     _check(stats["status"] == ("incomplete" if incomplete else "analyzed"))
-    if language in _MOBILE:
+    if language in _SELECTIONS:
         if language == "dart":
-            from scripts.shadow_dart import validate as validate_mobile
+            from scripts.shadow_dart import validate as validate_selection
+        elif language == "erlang":
+            from scripts.shadow_erlang import validate as validate_selection
         else:
-            from scripts.shadow_swift import validate as validate_mobile
-        _mobile_records(summary, project, rows, boms[manifest])
-        validate_mobile(project, boms[manifest], rows)
+            from scripts.shadow_swift import validate as validate_selection
+        _selection_records(summary, project, rows, boms[manifest])
+        validate_selection(project, boms[manifest], rows)
     elif language in ("jvm", "dotnet"):
         from scripts import shadow_bytecode
         if provider == "maven-tree":

@@ -29,6 +29,7 @@ _BUILD_REVIEWS = (
     ("go", "go_calls", "go-deps.json", "Go static call review"),
     ("dart", "dart_calls", "pubspec.lock", "Dart static call review"),
     ("swift", "swift_sil", "Package.resolved", "Swift static call review"),
+    ("erlang", "erlang_beams", "rebar.lock", "Erlang static call review"),
     ("jvm", "jvm_jars", "maven-deps.json", "JVM static call review"),
     ("dotnet", "dotnet_il", "project.assets.json", ".NET static call review"),
     ("php", "php_sources", "composer.lock", "PHP static call review"),
@@ -201,6 +202,8 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
         summary[args.build_field] = call_summary
     if args.inventory_capture:
         args.inventory_capture.inputs.confirm()
+        if args.build_review:
+            args.build_review.confirm()
         summary[inventory["provider"] + "_build"] = args.inventory_capture.build
         write_json(directory / "findings.json", rows)
     if args.selection:
@@ -672,6 +675,12 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "erlang":
+                from scripts.erlang_review import Review
+                args.build_review = Review(inputs[0], args.erlang_beams, args.erlang_reviewed_targets,
+                                           output, rebar=args.inventory_capture)
+                stage = "discovery"
+                continue
             if name == "swift":
                 from scripts.swift_review import Review
                 args.build_review = Review(inputs[0], args.swift_sil, args.swift_reviewed_targets,
@@ -1246,6 +1255,10 @@ def main(argv=None):
                         help="External approval of direct CRAN roots for one renv.lock")
     parser.add_argument("--rebar-build", type=Path, action="append",
                         help="External approval of public Hex applications and optional edges for one rebar.lock")
+    parser.add_argument("--erlang-beams", type=Path, action="append",
+                        help="Directory of selected Erlang/OTP 27 BEAM modules for an approved Rebar3 build")
+    parser.add_argument("--erlang-reviewed-targets", type=Path, action="append",
+                        help="Bind an Erlang entry and exact module, function and arity targets to approved Hex apps")
     parser.add_argument("--gradle-graph", type=Path, action="append",
                         help="External Gradle runtimeClasspath export from a trusted root build")
     parser.add_argument("--gradle-build", type=Path, action="append",
@@ -1376,7 +1389,9 @@ def main(argv=None):
         option = adapter + "_build"
         if getattr(args, option):
             _build_review(parser, args, (option,))
-    if args.rebar_build:
+    if args.erlang_beams or args.erlang_reviewed_targets:
+        _build_review(parser, args, ("rebar_build", "erlang_beams", "erlang_reviewed_targets"))
+    elif args.rebar_build:
         _build_review(parser, args, ("rebar_build",))
     if args.gradle_graph or args.gradle_build:
         fields = ("gradle_graph", "gradle_build")
@@ -1396,7 +1411,7 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift"} or (name == "jvm" and args.gradle_graph):
+        if name in {"dart", "swift", "erlang"} or (name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"
         if getattr(args, option) or getattr(args, catalog):

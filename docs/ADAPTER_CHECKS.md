@@ -59,7 +59,8 @@ negative input, an uncertain case and an excluded case.
 | Ruby | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Dart with Pub | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | SwiftPM | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **44** | **20** | **13** | **11** | **0** | **0** | **0** |
+| Erlang with Rebar3 | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| **Total** | **48** | **22** | **14** | **12** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -80,6 +81,8 @@ decoded classes. The Gradle controls use authored class files and an
 approved runtime selection with a second copy in tests. The Dart controls
 use a captured call format and hashed UTF-8 fixtures with UTF-16 offsets.
 The SwiftPM controls use authored raw SIL and separate checkout approvals.
+The [Erlang controls](REBAR_LOCK.md#review-compiled-erlang-calls) use
+authored BEAM bytes and a reviewed graph of application aliases.
 Independent native checks compare real compiler output
 or interpreter traces on authored fixtures. See the [roadmap](ROADMAP.md)
 for independent application labels and release criteria.

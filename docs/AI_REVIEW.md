@@ -94,6 +94,7 @@ depreach rank reports/checked --dry-run --limit 12 \
 | [Ruby](RUBY_CALLS.md) | `ruby` | Selected gem, platform, class and singleton method |
 | [Dart](DART_CALLS.md) | `dart` | Hosted Pub versions, main and development paths, source digests, UTF-16 offsets and call edges |
 | [Swift](SWIFT_CALLS.md) | `swift` | SwiftPM checkout revisions, module ownership, SIL digests, symbols and direct calls |
+| [Erlang](REBAR_LOCK.md#review-compiled-erlang-calls) | `erlang` | Approved Rebar3 selection, BEAM digests, module ownership, function arities and call sites |
 
 Use `project_index`, `finding_index` and `witness_index` to find the original
 steps under `<adapter>_call_evidence.witnesses` in the project findings.

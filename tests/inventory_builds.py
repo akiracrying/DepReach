@@ -15,6 +15,7 @@ _PURL = "tests/test_ci_purl_build.py::test_approved_packages_and_catalog"
 _PODS = "tests/test_ci_cocoapods_build.py::test_public_subspec_paths"
 _CARTON = "tests/test_ci_carton_build.py::test_approved_distribution_paths"
 _ROCKS = "tests/test_ci_luarocks_build.py::test_approved_rock_paths"
+_GLEAM = "tests/test_ci_gleam_build.py::test_approved_hex_paths"
 
 
 CASES = {
@@ -66,6 +67,12 @@ CASES = {
         "guard": (_CHECK + "private_hex_package_is_not_the_public_release",
                   "withheld", "withheld", "not_checked", "not_checked",
                   "A private Hex package shares a public name and version but has no public identity."),
+    },
+    "gleam": {
+        "positive": (_GLEAM + "[shared]", "recorded", "matched", "transitive", "unsupported",
+                     "One Hex release is shared by a main parent and a development parent."),
+        "guard": (_GLEAM + "[raw]", "withheld", "withheld", "not_checked", "not_checked",
+                  "A Gleam manifest alone cannot establish the public registry or any package paths."),
     },
     "rebar": {
         "positive": (_REBAR + "[True]", "recorded", "matched", "transitive", "unsupported",

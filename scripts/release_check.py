@@ -143,6 +143,7 @@ _RUNTIME_FILES = {
     "scripts/cabal_build.py", "scripts/cabal_plan.py", "scripts/cabal_version.py",
     "scripts/opam_build.py", "scripts/opam_switch.py", "scripts/opam_version.py",
     "scripts/deno_lock.py", "scripts/deno_build.py",
+    "scripts/gleam_build.py", "scripts/gleam_manifest.py",
     "scripts/purl_catalog.py", "scripts/purl_build.py",
     "scripts/cocoapods_lock.py", "scripts/cocoapods_build.py",
     "scripts/carton_lock.py", "scripts/carton_build.py",

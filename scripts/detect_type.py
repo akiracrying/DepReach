@@ -62,7 +62,7 @@ def find_python_reqfiles(path):
         result.extend(os.path.join(root, name) for name in req_files if name in files)
     return result
 
-def find_files(src, src_ext_name, quick=False, filter_dirs=True):
+def find_files(src, src_ext_name, quick=False, filter_dirs=True, *, exact=False):
     """
     Method to find files with given extension
 
@@ -70,13 +70,14 @@ def find_files(src, src_ext_name, quick=False, filter_dirs=True):
     :param src_ext_name: type of source file
     :param quick: only return first match found
     :param filter_dirs: filter out ignored directories
+    :param exact: require the complete case-sensitive filename
     """
     result = []
     for root, dirs, files in os.walk(src):
         if filter_dirs:
             filter_ignored_dirs(dirs)
         for file in files:
-            if file == src_ext_name or file.endswith(src_ext_name):
+            if file == src_ext_name or (not exact and file.endswith(src_ext_name)):
                 result.append(os.path.join(root, file))
                 if quick:
                     return result
@@ -138,7 +139,9 @@ def detect_project_type(src_dir):
         project_types.append("luarocks")
     if find_files(src_dir, "cabal-plan.json", quick=True):
         project_types.append("haskell")
-    if find_files(src_dir, "Manifest.toml", quick=True):
+    if find_files(src_dir, "manifest.toml", quick=True, exact=True):
+        project_types.append("gleam")
+    if find_files(src_dir, "Manifest.toml", quick=True, exact=True):
         project_types.append("julia")
     if find_files(src_dir, "renv.lock", quick=True):
         project_types.append("r")

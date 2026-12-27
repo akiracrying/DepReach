@@ -23,7 +23,7 @@ _ECOSYSTEM = {
     "nuget-xml": "nuget", "gomod": "golang", "go-list": "golang", "gradle": "maven", "maven": "maven",
     "maven-tree": "maven", "maven-repository": "maven", "pub": "pub", "swift": "swift", "npm": "npm",
     "hex": "hex", "rebar": "hex", "conan": "conan", "vcpkg": "vcpkg", "renv": "cran",
-    "julia": "julia", "cabal": "hackage", "opam": "opam", "github-actions": "github",
+    "julia": "julia", "cabal": "hackage", "opam": "opam", "github-actions": "github", "gleam": "hex",
     "pnpm": "npm", "yarn": "npm", "bun": "npm", "deno": "npm", "pinned_requirements": "pypi", "pip-inspect": "pypi",
     **dict.fromkeys(discovery.PYTHON, "pypi"),
 }

@@ -161,7 +161,7 @@ class DependencyPaths:
         edges = {row["ref"]: row["dependsOn"] for row in bom["dependencies"]}
         self.parents = defaultdict(set)
         self.previous = {self.root: None}
-        if provider in ("hex", "renv", "julia"):
+        if provider in ("hex", "renv", "julia", "opam"):
             # Retain known package parents even outside the approved application roots.
             for parent, children in edges.items():
                 if parent in self.components:
@@ -183,6 +183,9 @@ class DependencyPaths:
 
     def path(self, ref):
         result = {"component_ref": ref, "status": "unknown", "steps": [], "reasons": []}
+        if self.provider == "opam" and ref in self.components:
+            from scripts.opam_build import details
+            result["opam"] = details(self.components[ref])
         if self.provider == "cabal" and ref in self.components:
             result["cabal"] = self.usage.details_for(ref)
         if self.provider == "vcpkg" and ref in self.components:
@@ -207,7 +210,7 @@ class DependencyPaths:
                     result["projection"] = "local_repository"
         if ref not in self.previous:
             result["reasons"].append("no_dependency_path_from_root")
-            if self.provider in ("hex", "renv", "julia") and ref in self.parents:
+            if self.provider in ("hex", "renv", "julia", "opam") and ref in self.parents:
                 parents = sorted(self.parents[ref])
                 result["locked_parents"] = [
                     {"component_ref": parent, "purl": self.components[parent]["purl"]} for parent in parents[:8]

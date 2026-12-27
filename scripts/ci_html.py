@@ -351,6 +351,16 @@ def _project(output, project, applied, risks, proposals, *, recheck=False):
             parts.append(f'<p>Go imports · {_text(imports["modules"])} modules · '
                          f'{_text(imports["connected_packages"])} of {_text(imports["external_packages"])} '
                          f'external packages linked · {_text(imports["missing_imports"])} missing imports</p>')
+        if counts := project.get("opam_counts"):
+            parts.append(f'<p>OCaml · opam · {_text(counts["approved"])} of {_text(counts["installed"])} installed '
+                         f'entries approved · {_text(counts["pinned"])} pins excluded · '
+                         f'{_text(counts["approved_compiler"])} of {_text(counts["compiler"])} compiler packages approved</p>')
+            if "opam_build" in project:
+                parts.append(f'<p>{_text(counts["approved_roots"])} approved switch roots · '
+                             f'{_text(counts["edges"])} approved links. A switch root identifies an explicit '
+                             'selection. Application use remains unknown.</p>')
+            else:
+                parts.append('<p>Supply <code>--opam-build</code> to check approved public versions.</p>')
         if counts := project.get("cabal_counts"):
             parts.append(f'<p>Haskell · Cabal · {_text(counts["approved"])} Hackage units of '
                          f'{_text(counts["units"])} total · {_text(counts["pre_existing"])} pre-existing · '
@@ -859,6 +869,12 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 explanation += " → " + _text(path["component_ref"].removeprefix("go-import:"), 1024)
         identity = row["purl"] if is_go_list and steps else path["component_ref"]
         context = ""
+        if opam := path.get("opam"):
+            scope = "Switch root" if opam["switch_root"] else "Installed selection"
+            if opam["compiler"]:
+                scope += " · Compiler package"
+            context = (f'<strong>opam · {scope}</strong><br>'
+                       f'Package metadata SHA-256 <code>{_text(opam["opam_sha256"])}</code><br>')
         if cabal := path.get("cabal"):
             roles = ", ".join(cabal["roles"]) or "unknown"
             context = (f'<strong>Cabal · {_text(cabal["component"])} · {_text(roles)}</strong><br>'
@@ -891,7 +907,8 @@ def _finding(row, risk, proposal, applied, *, recheck=False):
                 listing += f' and {_text(omitted)} more'
             lock = {"cran": "renv.lock", "julia": "Manifest.toml"}.get(
                 row["purl"].partition(":")[2].partition("/")[0], "mix.lock")
-            context = f'<strong>Recorded parents in {lock}</strong><br>{listing}<br>'
+            label = "Approved switch parents" if "opam" in path else f"Recorded parents in {lock}"
+            context += f'<strong>{label}</strong><br>{listing}<br>'
         if matched:
             context = '<strong>Matched OSV package</strong><br>'
         elif target := path.get("target"):

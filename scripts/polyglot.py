@@ -19,6 +19,24 @@ except ImportError:  # Python 3.10
     import tomli as tomllib
 
 
+SNAPSHOTS = {"renv": "renv.lock", "julia": "Manifest.toml", "cabal": "cabal-plan.json"}
+SNAPSHOT_FIELDS = tuple(name + suffix for name in SNAPSHOTS for suffix in ("_counts", "_graph_sha256"))
+
+
+def snapshot_module(provider):
+    """Resolve only built-in adapters, including when a report supplied the provider name."""
+    if provider == "renv":
+        from scripts import renv_build
+        return renv_build
+    if provider == "julia":
+        from scripts import julia_build
+        return julia_build
+    if provider == "cabal":
+        from scripts import cabal_build
+        return cabal_build
+    raise ValueError("Unsupported snapshot adapter")
+
+
 PROVIDERS = {
     "Cargo.lock": "cargo", "composer.lock": "composer", "packages.lock.json": "nuget",
     "go.mod": "gomod", "Gemfile.lock": "bundler", "gradle.lockfile": "gradle",
@@ -28,8 +46,7 @@ PROVIDERS = {
     "spdx.json": "spdx", "pubspec.lock": "pub", "Package.resolved": "swift",
     "mix.lock": "hex",
     "rebar.lock": "rebar",
-    "renv.lock": "renv",
-    "Manifest.toml": "julia",
+    **{filename: name for name, filename in SNAPSHOTS.items()},
 }
 _LIMIT = 16 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -151,7 +168,8 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
         raise ValueError("Dependency inventory exceeds 16 MiB")
     data = raw.decode("utf-8-sig")
     try:
-        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift", "maven-tree", "nuget-assets", "renv"):
+        if provider in ("composer", "nuget", "cyclonedx", "spdx", "swift", "maven-tree", "nuget-assets",
+                        "renv", "cabal"):
             data = _object(json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_constant))
             if provider == "cyclonedx" and (path.name in {"sbom.json", "bom.json"} or path.name.endswith(".sbom.json")):
                 if "spdxVersion" in data or "sbom" in data:
@@ -161,14 +179,8 @@ def read_lock(path: Path, *, include_dev=True, composer_manifest=None):
         elif provider in ("cargo", "julia"):
             data = tomllib.loads(data)
         inventory = _Inventory(provider, include_dev)
-        if provider == "julia":
-            from scripts.julia_build import project
-            result, metadata, _ = project(inventory, data, raw)
-            result["depreach"] = metadata
-            return result
-        if provider == "renv":
-            from scripts.renv_build import project
-            result, metadata, _ = project(inventory, data, raw)
+        if provider in SNAPSHOTS:
+            result, metadata, _ = snapshot_module(provider).project(inventory, data, raw)
             result["depreach"] = metadata
             return result
         if provider == "rebar":
@@ -494,7 +506,7 @@ def _cdx_package(row):
     version = row.get("version", package.version)
     if package.version and version != package.version:
         raise ValueError("CycloneDX package version disagrees with PURL")
-    if package.type in ("conan", "vcpkg", "julia"):
+    if package.type in ("conan", "vcpkg", "julia", "hackage"):
         # A third-party SBOM cannot establish the public registry or rule out overlays.
         return None
     if package.type == "cran":

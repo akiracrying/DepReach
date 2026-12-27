@@ -19,10 +19,16 @@ from scripts.inventory import target_environment
 from scripts.mitigations import validate_policy
 from scripts.npm_paths import instance_ref
 from scripts.package_metadata import _compatible_tags
-from scripts.polyglot import _ROOT, _cdx_package
+from scripts.polyglot import _ROOT, _cdx_package, SNAPSHOTS, SNAPSHOT_FIELDS, snapshot_module
 from scripts.remediation import PLAN_PREFIXES, build_plan
 from scripts.scan_summary import atomic_output, write_json
 from scripts.watch_events import compare_project, previous_mitigations, severity
+
+
+_SCOPED_OSV = {"vcpkg", *SNAPSHOTS}
+_INVENTORY_ONLY = {"rebar", *_SCOPED_OSV}
+_SAVED_PATHS = {"hex", "conan", *_INVENTORY_ONLY}
+_SNAPSHOT_BUILDS = {name + "_build" for name in SNAPSHOTS}
 
 
 def _require(condition):
@@ -149,20 +155,17 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         from scripts import vcpkg_build
         _require(include_dev)
         vcpkg_build.validate_saved(project, bom)
-    julia = project["provider"] == "julia"
-    _require(julia == (project.get("manifest", "").rsplit("/", 1)[-1] == "Manifest.toml")
-             and julia == ("julia_counts" in project) and julia == ("julia_graph_sha256" in project)
-             and (julia or "julia_build" not in project))
-    if julia:
-        from scripts import julia_build
-        julia_build.validate_saved(project, bom, include_dev)
-    renv = project["provider"] == "renv"
-    _require(renv == (project.get("manifest", "").rsplit("/", 1)[-1] == "renv.lock")
-             and renv == ("renv_counts" in project) and renv == ("renv_graph_sha256" in project)
-             and (renv or "renv_build" not in project))
-    if renv:
-        from scripts import renv_build
-        renv_build.validate_saved(project, bom, include_dev)
+    snapshot = None
+    manifest_name = project.get("manifest", "").rsplit("/", 1)[-1]
+    for adapter, filename in SNAPSHOTS.items():
+        selected = project["provider"] == adapter
+        _require(selected == (manifest_name == filename)
+                 and selected == (adapter + "_counts" in project)
+                 and selected == (adapter + "_graph_sha256" in project)
+                 and (selected or adapter + "_build" not in project))
+        if selected:
+            snapshot = snapshot_module(adapter)
+            snapshot.validate_saved(project, bom, include_dev)
     rebar = project["provider"] == "rebar"
     _require(rebar == (project.get("manifest", "").rsplit("/", 1)[-1] == "rebar.lock")
              and rebar == ("rebar_counts" in project)
@@ -222,8 +225,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         ref = _text(component["bom-ref"])
         _require(ref not in refs and component["type"] == "library")
         _require(bun == ref.startswith("depreach:bun:"))
-        _require(renv == ref.startswith("depreach:renv:"))
-        _require(julia == ref.startswith("depreach:julia:"))
+        for adapter in SNAPSHOTS:
+            _require((project["provider"] == adapter) == ref.startswith(f"depreach:{adapter}:"))
         refs.add(ref)
         if "purl" not in component:
             _require(not (node or assets or go_build or service_lock or bun or mix or conan or rebar or vcpkg)
@@ -236,8 +239,8 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
             pkg = conan_build.package(component)
         elif vcpkg:
             pkg = vcpkg_build.package(component)
-        elif julia:
-            pkg = julia_build.package(component)
+        elif snapshot and project["provider"] != "renv":
+            pkg = snapshot.package(component)
         else:
             pkg = _bun_package(component) if bun else _cdx_package(component)
         _require(pkg is not None and pkg.to_string() == component["purl"])
@@ -267,7 +270,7 @@ def _project_bom(bom, project, *, scoped=False, include_dev=True):
         by_package[component["purl"]].append(ref)
         kept = {key: component[key] for key in
                 ("type", "bom-ref", "name", "version", "group", "purl") if key in component}
-        if conan or gradle or rebar or vcpkg or julia:
+        if conan or gradle or rebar or vcpkg or (snapshot and "properties" in component):
             kept["properties"] = component["properties"]
         if pub_calls or swift_calls:
             prop, = component["properties"]
@@ -437,15 +440,15 @@ def _load(previous, *, read=None, include_imports=False):
         _require(project["sbom_sha256"] == checksum)
         boms[path], packages[path] = _project_bom(bom, project, scoped="project_directory" in summary,
                                                   include_dev=summary["include_dev"])
-        if project["provider"] in ("hex", "conan", "rebar", "vcpkg", "renv", "julia"):
+        if project["provider"] in _SAVED_PATHS:
             _require(summary["coverage"] == "partial")
-        if project["provider"] in ("rebar", "vcpkg", "renv", "julia"):
+        if project["provider"] in _INVENTORY_ONLY:
             _require("findings_sha256" in summary and type(summary["versions_checked"]) is int
                      and type(summary["projects_scanned"]) is int and type(summary["findings"]) is int
                      and type(project["findings"]) is int
                      and type(project["versions_checked"]) is int
                      and (project["lookup_issues"] or project["versions_checked"] == len(project["packages"])))
-        if (project["provider"] in ("vcpkg", "renv", "julia") and project["packages"]
+        if (project["provider"] in _SCOPED_OSV and project["packages"]
                 and summary["advisories"]["source"] != "osv"):
             _require(project["versions_checked"] == 0 and "vdb_unsupported_package" in project["lookup_issues"])
         if "rebar_build" in project:
@@ -453,7 +456,7 @@ def _load(previous, *, read=None, include_imports=False):
                      and len(summary["projects"]) == 1 and not summary["skipped"] and not summary["applied"]
                      and not summary.get("inventory_precedes_update")
                      and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
-        if project["provider"] in ("conan", "vcpkg") or "renv_build" in project or "julia_build" in project:
+        if project["provider"] in ("conan", "vcpkg") or not _SNAPSHOT_BUILDS.isdisjoint(project):
             _require(len(summary["projects"]) == 1 and not summary["skipped"] and not summary["applied"]
                      and not summary.get("inventory_precedes_update")
                      and all(summary[k] is None for k in ("target_os", "target_cpu", "node_version", "libc")))
@@ -478,7 +481,7 @@ def _load(previous, *, read=None, include_imports=False):
     projects = {p["manifest"]: p for p in summary["projects"]}
     # A rewritten top-level digest must not mask a disagreement with the
     # project's recorded advisory evidence, including severity and aliases.
-    snapshots = {path: p for path, p in projects.items() if p["provider"] in ("renv", "julia")}
+    snapshots = {path: p for path, p in projects.items() if p["provider"] in SNAPSHOTS}
     if snapshots:
         reported_rows = _by_project(rows)
         for path, project in snapshots.items():
@@ -488,18 +491,18 @@ def _load(previous, *, read=None, include_imports=False):
     for row, item in zip(rows, findings):
         name = item["manifest"]
         project = projects[name]
-        if project["provider"] in ("rebar", "vcpkg", "renv", "julia"):
+        if project["provider"] in _INVENTORY_ONLY:
             evidence = row["reachability"]
             _require(evidence["status"] == "unsupported" and evidence["is_reachable"] is None
                      and evidence["reasons"] == ["inventory_only"] and evidence["paths"] == [])
-            if project["provider"] in ("vcpkg", "renv", "julia"):
+            if project["provider"] in _SCOPED_OSV:
                 pkg = PackageURL.from_string(item["purl"])
                 records = row["source_records"]
                 _require(row["package"] == pkg.name and row["installed_version"] == pkg.version
                          and row["source"] == summary["advisories"]["source"] == "osv"
                          and type(records) is list and all(type(r["matched"]) is bool for r in records)
                          and any(r["matched"] for r in records))
-                if project["provider"] in ("renv", "julia"):
+                if project["provider"] in SNAPSHOTS:
                     from scripts.osv import _match
                     labels = {item["cve"], *item["aliases"]}
                     _require(len(labels) == 1 + len(item["aliases"]))
@@ -512,7 +515,7 @@ def _load(previous, *, read=None, include_imports=False):
                         if applies:
                             fixes.update(hints)
                     _require(sorted(fixes) == item["osv_fix_versions"])
-        if project["provider"] in ("hex", "conan", "rebar", "vcpkg", "renv", "julia"):
+        if project["provider"] in _SAVED_PATHS:
             if name not in inventory_paths:
                 inventory_paths[name] = DependencyPaths(boms[name], provider=project["provider"])
             expected = inventory_paths[name].for_finding(item)
@@ -533,7 +536,7 @@ def _load(previous, *, read=None, include_imports=False):
     for project in summary["projects"]:
         path = project["manifest"]
         _require(len(by_project[path]) == project["findings"])
-        if project["provider"] in ("rebar", "vcpkg", "renv", "julia"):
+        if project["provider"] in _INVENTORY_ONLY:
             _require(len({item["purl"] for item in by_project[path]}) <= project["versions_checked"])
         risks, checksum = read(previous / project["artifacts"] / "open-risks.json")
         _require(project.get("open_risks_sha256", checksum) == checksum)
@@ -672,8 +675,7 @@ def _recheck(output, before, boms, provider, registries, *, pending, mitigations
         if "composer_graph" in project:
             summary["composer_graph"] = project["composer_graph"]
         for field in ("conan_build", "rebar_build", "rebar_counts", "vcpkg_build",
-                      "renv_counts", "renv_build", "renv_graph_sha256",
-                      "julia_counts", "julia_build", "julia_graph_sha256"):
+                      *SNAPSHOT_FIELDS, *sorted(_SNAPSHOT_BUILDS)):
             if field in project:
                 summary[field] = project[field]
         if project["provider"] == "bun":

@@ -36,6 +36,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | rebar | [Erlang · Rebar3](REBAR_LOCK.md) · `rebar.lock` | Level-zero roots and optional approved dependency paths for public Hex packages | Unavailable | Unavailable |
 | renv | [R · renv](RENV_LOCK.md) · `renv.lock` | Public CRAN versions, recorded parents and optional paths from approved roots | Unavailable | Unavailable |
 | julia | [Julia · Pkg](JULIA_BUILD.md) · `Manifest.toml` | Direct project roots and required edges for approved General UUIDs and source trees | Unavailable | Unavailable |
+| cabal | [Haskell · Cabal](CABAL_BUILD.md) · `cabal-plan.json` | Hackage units, local roots and separate setup, tool, library, test and benchmark paths | Unavailable | Unavailable |
 | pub | [Dart and Flutter](DART_CALLS.md) · `pubspec.lock` | Direct hosted pins and optional selected main and development paths | Dart main to reviewed top-level functions in hosted packages | Unavailable |
 | swift | [Swift Package Manager](SWIFT_CALLS.md) · `Package.resolved` | Formats 1 to 3 with GitHub HTTPS releases and optional reviewed package paths | Direct Swift SIL calls from an approved entry to exact compiled symbols | Unavailable |
 | spdx | [SPDX](CI.md) · `spdx.json`, `*.spdx.json` | Versioned package URLs and explicit dependency relationships | Unavailable | Unavailable |
@@ -231,6 +232,12 @@ Private repositories, optional packages and unverified installations leave gaps.
 OSV data, Project.toml and --julia-build for public matching. No Julia installation required.
 
 Without approval only counts are available. Weak dependencies and extensions do not prove use.
+
+### cabal
+
+OSV data and --cabal-build for an exported plan. No GHC installation required.
+
+Pre-existing compiler units are excluded. Without approval only aggregate counts are available.
 
 ### pub
 

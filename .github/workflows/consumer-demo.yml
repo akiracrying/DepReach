@@ -1,0 +1,42 @@
+name: Autopilot release rehearsal (expected Critical refusal)
+'on':
+  push:
+    branches:
+    - codex/zc-01-consumer
+permissions:
+  contents: read
+  actions: read
+jobs:
+  allow:
+    uses: ./.github/workflows/depreach-sca.yml
+    with:
+      severity: HIGH
+  allow_publish_simulation:
+    needs: allow
+    runs-on: ubuntu-latest
+    steps:
+    - run: echo 'No publication, this is a dry run'
+  block:
+    uses: ./.github/workflows/depreach-sca.yml
+    with:
+      severity: CRITICAL
+  block_publish_simulation:
+    needs: block
+    runs-on: ubuntu-latest
+    steps:
+    - run: exit 1
+  verify_handoff:
+    if: '!cancelled()'
+    needs:
+    - allow
+    - block
+    - allow_publish_simulation
+    - block_publish_simulation
+    runs-on: ubuntu-latest
+    steps:
+    - env:
+        OUTCOMES: ${{ toJSON(needs) }}
+      shell: python -I {0}
+      run: "import os,json\nneeds=json.loads(os.environ[\"OUTCOMES\"])\nfor job in needs:\n    print(job,needs[job][\"result\"],needs[job][\"outputs\"].get(\"status\"))\nassert needs[\"allow\"][\"result\"\
+        ]==\"success\"\nassert needs[\"allow_publish_simulation\"][\"result\"]==\"success\"\nassert needs[\"block\"][\"result\"]==\"failure\"\nassert needs[\"block_publish_simulation\"][\"result\"]==\"\
+        skipped\"\nassert needs[\"block\"][\"outputs\"][\"status\"]==\"1\"\n"

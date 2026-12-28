@@ -1,0 +1,130 @@
+name: DepReach SCA
+'on':
+  workflow_call:
+    inputs:
+      severity:
+        type: string
+        required: true
+    outputs:
+      status:
+        value: ${{ jobs.depreach-sca.outputs.status }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  depreach-sca:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Create fictional dependency and local advisory
+      shell: python -I {0}
+      env:
+        SEVERITY: ${{ inputs.severity }}
+      run: "from pathlib import Path\nimport json, os\nassert os.environ[\"SEVERITY\"] in {\"CRITICAL\",\"HIGH\"}\nPath(\"requirements.txt\").write_text(\"fictional-pkg==1.0\\n\")\nadvisory = {\"id\":\"\
+        DEMO-1\",\"database_specific\":{\"severity\":os.environ[\"SEVERITY\"]},\n            \"affected\":[{\"package\":{\"ecosystem\":\"PyPI\",\"name\":\"fictional-pkg\"},\"versions\":[\"1.0\"]}]}\nPath(os.environ[\"\
+        RUNNER_TEMP\"],\"example.json\").write_text(json.dumps([advisory]))\n"
+    - name: Select trusted follow-ups
+      id: access
+      if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.server_url == 'https://github.com' && github.event.repository.fork == false && github.ref_type == 'branch'
+        && github.ref_name == github.event.repository.default_branch
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        LIVE: ${{ secrets.DEPREACH_AI_KEY != '' && vars.DEPREACH_AI_MODEL != '' }}
+        REVIEW: ${{ vars.DEPREACH_EVIDENCE_RUN_ID != '' || vars.DEPREACH_EVIDENCE_ARTIFACT_ID != '' || vars.DEPREACH_EVIDENCE_SHA256 != '' }}
+      run: '[[ -n "$DEFAULT_BRANCH" && "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]] || exit 0
+
+        printf "trusted=true\nlive=%s\nreview=%s\n" "$LIVE" "$REVIEW" >> "$GITHUB_OUTPUT"
+
+        '
+    - id: scan
+      name: Check dependencies and apply release policy
+      uses: akiracrying/DepReach@0adf90aaf2db50a6c10b162c7fc57213db470145
+      with:
+        fail-on: critical
+        source: vdb
+        sca-brief: 'true'
+        ai-mode: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review != 'true' && 'review' || 'preview' }}
+        ai-scope: auto
+        ai-provider: ${{ vars.DEPREACH_AI_PROVIDER || 'openai' }}
+        ai-model: ${{ vars.DEPREACH_AI_MODEL }}
+        ai-key: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review != 'true' && secrets.DEPREACH_AI_KEY || '' }}
+        advisories: ${{ runner.temp }}/example.json
+    - name: Require an approved evidence run, artifact and digest
+      shell: bash
+      env:
+        BUILD_RUN: ${{ vars.DEPREACH_EVIDENCE_RUN_ID }}
+        BUILD_ARTIFACT: ${{ vars.DEPREACH_EVIDENCE_ARTIFACT_ID }}
+        BUILD_SHA256: ${{ vars.DEPREACH_EVIDENCE_SHA256 }}
+      run: "[[ \"$BUILD_RUN\" =~ ^[1-9][0-9]{0,15}$ && \"$BUILD_ARTIFACT\" =~ ^[1-9][0-9]{0,15}$ &&\n   \"$BUILD_SHA256\" =~ ^[a-f0-9]{64}$ ]] || {\n  echo \"Set DEPREACH_EVIDENCE_RUN_ID, DEPREACH_EVIDENCE_ARTIFACT_ID\
+        \ and DEPREACH_EVIDENCE_SHA256.\" >&2\n  exit 1\n}\ntest ! -e \"$RUNNER_TEMP/depreach-reviewed\"\ntest ! -L \"$RUNNER_TEMP/depreach-reviewed\"\n"
+      id: approval
+      if: '!cancelled() && (steps.scan.outputs.exit-code == ''0'' || steps.scan.outputs.exit-code == ''1'' || steps.scan.outputs.exit-code == ''3'') && steps.access.outputs.review == ''true'''
+    - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+      with:
+        run-id: ${{ vars.DEPREACH_EVIDENCE_RUN_ID }}
+        artifact-ids: ${{ vars.DEPREACH_EVIDENCE_ARTIFACT_ID }}
+        merge-multiple: 'true'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/depreach-reviewed
+      id: restore
+      if: '!cancelled() && (steps.scan.outputs.exit-code == ''0'' || steps.scan.outputs.exit-code == ''1'' || steps.scan.outputs.exit-code == ''3'') && steps.access.outputs.review == ''true'' && steps.approval.outcome
+        == ''success'''
+    - id: calls
+      uses: akiracrying/DepReach@0adf90aaf2db50a6c10b162c7fc57213db470145
+      with:
+        reachability-dir: ${{ runner.temp }}/depreach-reviewed
+        evidence-run-id: ${{ vars.DEPREACH_EVIDENCE_RUN_ID }}
+        evidence-sha256: ${{ vars.DEPREACH_EVIDENCE_SHA256 }}
+        fail-on: critical
+        source: vdb
+        sca-brief: 'true'
+        ai-mode: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review == 'true' && 'review' || 'preview' }}
+        ai-scope: auto
+        ai-provider: ${{ vars.DEPREACH_AI_PROVIDER || 'openai' }}
+        ai-model: ${{ vars.DEPREACH_AI_MODEL }}
+        ai-key: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review == 'true' && secrets.DEPREACH_AI_KEY || '' }}
+      if: '!cancelled() && (steps.scan.outputs.exit-code == ''0'' || steps.scan.outputs.exit-code == ''1'' || steps.scan.outputs.exit-code == ''3'') && steps.access.outputs.review == ''true'' && steps.restore.outcome
+        == ''success'''
+    - name: Check report uploads
+      id: reports
+      if: '!cancelled()'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        TRUSTED: ${{ steps.access.outputs.trusted }}
+        SCAN_CODE: ${{ steps.scan.outputs.exit-code }}
+        CALL_CODE: ${{ steps.calls.outputs.exit-code }}
+        REPORT: ${{ steps.scan.outputs.artifact-id }}
+        CALLS: ${{ steps.calls.outputs.artifact-id }}
+        REVIEW: ${{ steps.access.outputs.review }}
+      run: "[[ \"$REPORT\" =~ ^[1-9][0-9]{0,15}$ ]] || { echo \"Missing scan report\" >&2; exit 1; }\nif [[ \"$REVIEW\" == true ]]; then\n  [[ \"$CALLS\" =~ ^[1-9][0-9]{0,15}$ ]] || { echo \"Missing call\
+        \ report\" >&2; exit 1; }\nfi\nif [[ \"$TRUSTED\" == true && \"$SCAN_CODE\" =~ ^[01]$ && ( \"$REVIEW\" != true || \"$CALL_CODE\" =~ ^[01]$ ) ]]; then\n  echo \"checked=true\" >> \"$GITHUB_OUTPUT\"\
+        \nfi\n"
+    - name: Check the installed action outputs and original decision
+      if: '!cancelled()'
+      shell: python -I {0}
+      env:
+        REPORT: ${{ steps.scan.outputs.report-path }}
+        SEVERITY: ${{ inputs.severity }}
+      run: 'import json,os
+
+        from pathlib import Path
+
+        report=Path(os.environ["REPORT"])
+
+        def read(name):return json.loads((report/name).read_bytes())
+
+        expected=int(os.environ["SEVERITY"]=="CRITICAL")
+
+        assert read("summary.json")["exit_code"]==read("sca-brief.json")["scan_exit_code"]==read("ai-review.json")["scan_exit_code"]==expected
+
+        assert read("ai-review.json")["dry_run"] is True and read("ai-review.json")["includes_code"] is False
+
+        assert read("sca-brief.json")["counts"]["affected_instances"]==1
+
+        print("Verified gate, brief and offline AI preview")
+
+        '
+    outputs:
+      status: ${{ steps.scan.outputs.exit-code }}

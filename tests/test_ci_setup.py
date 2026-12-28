@@ -206,7 +206,7 @@ def test_gitlab_custom_pipeline_is_not_parsed_or_modified(tmp_path, capsys):
     [], ["--action-sha", "main"], ["--action-sha", COMMIT[:-1]], ["--action-sha", "0" * 40],
     ["--action-sha", COMMIT + "\n"], [*GH, "--image", IMAGE], [*GH, "--draft-image", "sha256:" + "a" * 64],
     [*GH, "--new-only", "--draft-image", IMAGE], [*GH, "--fail-on", "medium"],
-    ["--platform", "gitlab"], [*GL, *GH], [*GL, "--new-only"], [*GL, "--draft-image", IMAGE],
+    ["--platform", "gitlab"], ["--platform", "gitlab", "--sca"], [*GL, *GH], [*GL, "--new-only"], [*GL, "--draft-image", IMAGE],
 ])
 def test_invalid_or_mixed_platform_inputs(tmp_path, args, monkeypatch):
     # This case represents a source checkout even when run from a stamped sdist.
@@ -224,7 +224,8 @@ def test_invalid_or_mixed_platform_inputs(tmp_path, args, monkeypatch):
     "registry/name@sha256:" + "0" * 64,
 ])
 def test_image_is_never_an_expression_tag_or_credential(tmp_path, capsys, image):
-    for option in (["--platform", "gitlab", "--image"], [*GH, "--draft-image"]):
+    for option in (["--platform", "gitlab", "--image"], ["--platform", "gitlab", "--sca", "--image"],
+                   [*GH, "--draft-image"]):
         with pytest.raises(SystemExit) as exc:
             ci_setup.main([str(tmp_path), *option, image, "--write"])
         output = capsys.readouterr()

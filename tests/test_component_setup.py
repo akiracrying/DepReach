@@ -156,6 +156,69 @@ def test_yaml_scalars_are_literal_node_directories_and_drafts_remain_opt_in(repo
     _assert_jobs(drafts, dict.fromkeys(names, "node:test"), daily=False)
 
 
+def test_sca_scopes_only_supported_services_and_writes_the_preview(repo, capsys):
+    from scripts.sca_workflow import CHECK, MAINTENANCE
+    from tests.test_mixed_components import _MOD
+
+    _python(repo / "backend/api", pins="demo==1.0\npytest==8.4.0\n", source=_PYTEST)
+    _npm(repo / "frontend/api")
+    (repo / "worker").mkdir()
+    (repo / "worker/go.mod").write_text(_MOD, encoding="utf-8")
+    args = [".", *GH, "--sca"]
+    preview, _ = _preview(repo, capsys, args)
+    scan, maintenance = preview
+    assert set(scan["jobs"]) == {"depreach-sca"}
+    drafts = [job for key, job in maintenance["jobs"].items() if key != "depreach-sca"]
+    assert len(drafts) == 2
+    inputs = {j["steps"][-2]["with"]["project-directory"]: j["steps"][-2]["with"] for j in drafts}
+    assert set(inputs) == {"backend/api", "frontend/api"}
+    assert inputs["backend/api"]["verify-python"] == "pytest"
+    assert inputs["frontend/api"]["verify-node"] == "true"
+    assert ci_setup.main([*args, "--write"]) == 0
+    capsys.readouterr()
+    assert [yaml.safe_load((repo / name).read_bytes()) for name in (CHECK, MAINTENANCE)] == preview
+    assert _preview(repo, capsys, args)[0] == preview
+
+
+@pytest.mark.parametrize("limit", ["MAX_FILES", "MAX_INPUTS"])
+def test_sca_does_not_fall_back_to_root_repair_after_discovery_limit(repo, capsys, monkeypatch, limit):
+    _python(repo / "api")
+    _python(repo / "worker")
+    monkeypatch.setattr("scripts.discovery." + limit, 1)
+    (check, maintenance), output = _preview(repo, capsys, [".", *GH, "--sca"])
+    assert set(check["jobs"]) == set(maintenance["jobs"]) == {"depreach-sca"}
+    assert "write" not in output.out
+    assert "Read-only maintenance" in output.err and "registry downloads" not in output.err
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_input_limit_is_distinct_from_entry_limit_with_or_without_selector(repo, monkeypatch, filtered):
+    from scripts import discovery
+
+    _python(repo / "api")
+    _python(repo / "worker")
+    monkeypatch.setattr(discovery, "MAX_INPUTS", 1)
+    select = (lambda path: path.name == "requirements.txt") if filtered else None
+    with pytest.raises(ValueError) as exc:
+        discovery.discover(repo, select=select)
+    assert type(exc.value) is discovery.RepositoryInputLimit
+    assert not isinstance(exc.value, discovery.RepositoryEntryLimit)
+
+
+@pytest.mark.parametrize("message", [
+    "Unsafe path: private-value", "Repository input limit exceeded", "Repository entry limit exceeded",
+])
+def test_sca_propagates_unrelated_discovery_errors_without_writing(repo, capsys, monkeypatch, message):
+    def unsafe(*args, **kwargs):
+        raise ValueError(message)
+
+    monkeypatch.setattr("scripts.discovery.discover", unsafe)
+    assert ci_setup.main([".", *GH, "--sca", "--write"]) == 4
+    result = capsys.readouterr()
+    assert not result.out and message not in result.err
+    assert "safe project directory" in result.err and not (repo / ".github").exists()
+
+
 @pytest.mark.parametrize("case", [
     "no_tests", "unknown_runner", "unsupported_lock", "missing_lock", "nested", "root", "same_directory",
     "bad name", "bad${{ runner.os }}", "too_deep", "too_many", "case_collision", "workspace",
@@ -178,6 +241,12 @@ def test_one_ambiguous_service_keeps_the_whole_generated_configuration_read_only
     elif case == "too_many":
         for i in range(7):
             _python(repo / f"worker-{i}")
+    (check, maintenance), sca = _preview(repo, capsys, [".", *GH, "--sca"])
+    assert set(check["jobs"]) == set(maintenance["jobs"]) == {"depreach-sca"}
+    assert "Read-only maintenance" in sca.err
+    assert "github-token" not in str(maintenance) and "write" not in sca.out
+    assert "github-draft" not in sca.out and "project-directory" not in sca.out
+    assert "private source" not in sca.out + sca.err and "runner.os" not in sca.out + sca.err
     (scan,), output = _preview(repo, capsys, DAILY)
     assert "Read-only" in output.err
     assert "private source" not in output.out + output.err and "runner.os" not in output.out + output.err

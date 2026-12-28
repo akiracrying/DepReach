@@ -1,4 +1,5 @@
 """Verify the public SCA entry point without provider, registry or GitHub writes."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -10,7 +11,9 @@ from scripts import action_explain, ci_setup, sca_brief
 from scripts.sca_workflow import CHECK, MAINTENANCE
 from tests.test_action import BRIEF, EXPLAIN, FINISH, SPEC, run_step, runner
 from tests.test_ci import read, write
+from tests.test_ci_profile import _npm, _python
 from tests.test_ci_setup import ACTION, CHECKOUT, GH
+from tests.test_doctor_components import _pnpm
 
 
 def generate(root, capsys, *args):
@@ -69,6 +72,96 @@ def test_one_public_check_pinned_permissions_and_maintenance(tmp_path, capsys, o
     assert draft["with"] == {"autofix": "true", "fail-on": "never", "source": source, "ai-mode": "preview",
                              "ai-scope": "auto", "github-token": "${{ github.token }}"}
     assert "steps.draft.outputs.artifact-id" in str(confirm)
+
+
+@pytest.mark.parametrize("setup", [_python, _npm, _pnpm])
+def test_root_keeps_runtime_checker_selection(tmp_path, capsys, setup):
+    setup(tmp_path)
+    _, maintenance = generate(tmp_path, capsys)
+    assert set(maintenance["jobs"]) == {"depreach-sca", "repair"}
+    repair = maintenance["jobs"]["repair"]
+    assert repair["concurrency"]["group"] == "depreach-verified-updates"
+    draft = repair["steps"][1]["with"]
+    assert draft["autofix"] == "true" and "project-directory" not in draft
+
+
+def _configure_service(job, env):
+    draft = job["steps"][-2]
+    assert draft["uses"] == ACTION and draft["id"] == "draft"
+    assert draft["with"].keys() <= SPEC["inputs"].keys()
+    for key, value in draft["with"].items():
+        if key == "github-token":
+            assert value == "${{ github.token }}"
+            continue
+        if key == "verify-image":
+            assert value == "${{ env.CHECK_IMAGE }}"
+            value = job["env"]["CHECK_IMAGE"]
+        env.setenv("REQUEST_DRAFT" if key == "github-draft" else key.replace("-", "_").upper(), value)
+
+
+def test_service_repairs_replay_scoped_action_with_distinct_reports(runner, capsys, monkeypatch):
+    _python(runner / "services/api")
+    _npm(runner / "web/api")
+    _pnpm(runner / "worker")
+    scan, maintenance = generate(runner, capsys, "--source", "osv", "--require-complete")
+    assert set(scan["jobs"]) == {"depreach-sca"} and "write" not in str(scan)
+    for step in scan["jobs"]["depreach-sca"]["steps"]:
+        if step.get("uses") == ACTION:
+            assert not {"project-directory", "github-draft", "github-token", "autofix"} & step["with"].keys()
+    assert scan["jobs"]["depreach-sca"]["steps"][2]["with"]["require-complete"] == "true"
+    assert set(maintenance["on"]) == {"schedule", "workflow_dispatch"}
+    assert maintenance["permissions"] == {"contents": "read", "actions": "read"}
+    jobs = maintenance["jobs"]
+    trusted = jobs["depreach-sca"]["if"]
+    assert "github.event.repository.fork == false" in trusted and "github.ref_type == 'branch'" in trusted
+    assert "github.ref_name == github.event.repository.default_branch" in trusted
+    assert len(jobs) == 4 and "repair" not in jobs
+    names = set()
+    for directory in ("services/api", "web/api", "worker"):
+        digest = hashlib.sha256(directory.encode()).hexdigest()
+        job = jobs["project_" + digest]
+        assert job["needs"] == "depreach-sca" and trusted in job["if"]
+        assert "needs.depreach-sca.outputs.checked == 'true'" in job["if"]
+        assert "vars.DEPREACH_REPAIRS != 'off'" in job["if"] and "!cancelled()" in job["if"]
+        assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
+        assert job["concurrency"] == {"group": "depreach-verified-updates-" + digest, "cancel-in-progress": False}
+        assert "secrets." not in str(job) and "autofix" not in str(job)
+        checkout, pull, draft, confirm = job["steps"]
+        assert checkout == {"uses": CHECKOUT, "with": {"persist-credentials": False}}
+        assert 'docker pull "$CHECK_IMAGE"' in pull["run"]
+        assert draft["with"]["ai-mode"] == "preview" and draft["with"]["source"] == "osv"
+        assert job["outputs"]["artifact"] == "${{ steps.draft.outputs.artifact-name }}"
+        assert confirm["if"] == "!cancelled()" and "steps.draft.outputs.artifact-id" in str(confirm)
+        with monkeypatch.context() as env:
+            env.setenv("GITHUB_EVENT_NAME", "schedule")
+            env.setenv("GITHUB_OUTPUT", str(runner.parent / digest))
+            _configure_service(job, env)
+            command, outputs = run_step(env, token="draft-test-token")
+        assert command[command.index("--project-directory") + 1] == directory
+        assert {"--github-draft", "--search-alternatives", "--verify-image"} <= set(command)
+        if directory == "services/api":
+            assert command[command.index("--verify-python") + 1] == "unittest"
+            assert "--allow-pypi" in command and "--allow-npm" not in command
+        else:
+            assert "--verify-node" in command and "--allow-npm" in command and "--allow-pypi" not in command
+        names.add(outputs["artifact"])
+    assert len(names) == 3
+
+
+@pytest.mark.parametrize("event,kind,ref", [
+    ("pull_request", "branch", "main"), ("push", "tag", "v1"), ("workflow_dispatch", "tag", "main"),
+    ("workflow_dispatch", "branch", "Main"), ("schedule", "branch", "other"),
+])
+def test_scoped_draft_rejected_outside_trusted_branch(runner, capsys, monkeypatch, event, kind, ref):
+    _python(runner / "api")
+    _, maintenance = generate(runner, capsys)
+    job, = [j for key, j in maintenance["jobs"].items() if key != "depreach-sca"]
+    _configure_service(job, monkeypatch)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_REF_TYPE", kind)
+    monkeypatch.setenv("GITHUB_REF_NAME", ref)
+    with pytest.raises(SystemExit):
+        run_step(monkeypatch, token="draft-test-token")
 
 
 @pytest.mark.parametrize("extra", [

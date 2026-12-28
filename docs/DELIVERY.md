@@ -40,36 +40,6 @@ bounded retries on HTTP 429. Change the key version when changing the
 seed inputs or replacing a broken cache. See the [GitHub cache scope
 rules](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 
-## Who owns each decision
-
-The parent Codex session reads [AGENTS.md](../AGENTS.md), coordinates the
-interfaces, assigns one writer per file and updates the [backlog](BACKLOG.md).
-Project profiles live in `.codex/agents/`. The
-[sprint skill](../.agents/skills/depreach-sprint/SKILL.md) runs on demand.
-A client with [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
-and [project skills](https://developers.openai.com/codex/skills/) can load
-them directly. If a profile is unavailable, the coordinator can give its
-instructions to an ordinary agent. GitHub and registry permissions remain
-under their respective owners' control.
-
-For example, after selecting a ready ticket, use a request such as
-
-> $depreach-sprint Take the next ready ticket. Show the acceptance criteria,
-> implement it, test a counterexample and prepare a PR summary. Keep changes local.
-
-| Role | Inputs | Deliverable |
-|---|---|---|
-| Coordinator | User goal, priority and available agents | Plan, file ownership, integrated result and evidence in the queue |
-| `dep_graph` | Manifest, environment and advisory snapshots | Components, edges, source identity, conflicts and tests |
-| `dep_reach` | Language, entry points, version and target | Supported paths, analysis limits and counterexamples |
-| `dep_integrations` | Finding schema and developer workflow | CLI, reports, policy, integrations and compatibility tests |
-| `dep_qa` | Original task, integrated diff and reference cases | Independent review and reproducible failures |
-| `dep_release` | Revision, version and platform matrix | Checked builds, artifact list and outstanding release gates |
-
-There is no background development schedule. A future weekly report on
-blocked tickets and changed metrics could use read-only GitHub access.
-Keep long-lived publishing credentials out of development sessions.
-
 ## Integrate a change
 
 1. **Check the queue and working tree.** For new work branch from current
@@ -113,8 +83,7 @@ always identifies the accepted commit on `main`.
 | Distribution | Build a wheel from the sdist, check metadata strictly and install outside the repository without extras | `pip check`, both CLI help commands, `python -m scripts.npm_inventory --help` and model catalog loading succeed. Archives exclude development agent configuration. |
 | Release candidate | Repeat the checks, install with `[node,php,ruby,rust]` and rescan fixed inputs using a recorded advisory snapshot | Version, commit, evidence and artifacts refer to the same candidate. |
 
-See the [local checks](../README.md#verification) and
-[engineering instructions](../AGENTS.md#checks). Use a new directory for
+See the [local checks](USAGE.md#verification). Use a new directory for
 each corpus run. Distinguish an incorrect result from unavailable data,
 network failures and permission failures.
 

@@ -997,7 +997,30 @@ def _run(args, root, output):
                 releases["cargo"] = CargoReleases(snapshot=args.cargo_releases, network=args.allow_cargo)
             if args.paired_update:
                 releases[args.paired_update.ecosystem] = args.paired_update.releases
-            rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
+            if getattr(args, "approved_evidence", None):
+                from tempfile import TemporaryDirectory
+                from scripts.review_provenance import confirm
+
+                # The single sealed project can produce findings, plans and other
+                # artifacts before the final receipt check. Publish them together
+                # only after the approved inputs have been rechecked.
+                stage = "evidence_provenance"
+                try:
+                    with TemporaryDirectory(dir=output) as temp:
+                        staging = Path(temp)
+                        rows, proposals = _scan_projects(args, root, staging, report, inputs,
+                                                         provider, releases, policy)
+                        verified = confirm(args, root, output)
+                        for directory in staging.iterdir():
+                            directory.rename(output / directory.name)
+                except (ValueError, OSError, RuntimeError):
+                    rows.clear()
+                    report["projects"].clear()
+                    raise
+                if not report["errors"]:
+                    report["evidence_provenance"] = verified
+            else:
+                rows, proposals = _scan_projects(args, root, output, report, inputs, provider, releases, policy)
             if args.github_actions:
                 stage = "github_actions"
                 try:
@@ -1014,17 +1037,6 @@ def _run(args, root, output):
                 for project in report["projects"]:
                     if project["status"] == "scanned":
                         write_json(output / project["artifacts"] / "findings.json", grouped[project["manifest"]])
-            if getattr(args, "approved_evidence", None):
-                from scripts.review_provenance import confirm
-                stage = "evidence_provenance"
-                try:
-                    verified = confirm(args, root, output)
-                except (ValueError, OSError, RuntimeError):
-                    rows.clear()
-                    report["projects"].clear()
-                    raise
-                if not report["errors"]:
-                    report["evidence_provenance"] = verified
             if args.paired_update:
                 proposals.extend(args.paired_update.proposals)
         if args.scan_directory:
@@ -1329,6 +1341,34 @@ def _build_review(parser, args, pair):
         parser.error(f"Provide {names} once each in a dedicated read-only scan of one build")
     for name in pair:
         setattr(args, name, getattr(args, name)[0])
+
+
+def _select_approved_build(parser, args):
+    """Resolve the pinned index to the existing sealed-directory arguments."""
+    if not (args.evidence_store or args.evidence_index_sha256):
+        return
+    fields = (args.evidence_store, args.evidence_index_sha256,
+              args.evidence_repository, args.evidence_revision)
+    if (not all(options and len(options) == 1 for options in fields)
+            or args.evidence_run_id or args.evidence_sha256 or args.reachability_dir or args.reviewed_evidence):
+        parser.error("Use --evidence-store with exactly one --evidence-index-sha256, "
+                     "--evidence-repository and --evidence-revision, without a separate build selection")
+    if args.output is None:
+        from tempfile import gettempdir
+        args.output = Path(gettempdir()) / ("depreach-" + uuid.uuid4().hex)
+
+    from scripts.review_store import select_build
+    try:
+        directory, run_id, digest = select_build(
+            args.evidence_store[0], root=args.root, output=args.output,
+            repository=args.evidence_repository[0], revision=args.evidence_revision[0],
+            index_sha256=args.evidence_index_sha256[0])
+    except ValueError:
+        parser.error("Cannot select a unique approved build. Check the external store, index digest and revision.")
+    args.evidence_store = args.evidence_index_sha256 = None
+    args.reachability_dir = [directory]
+    args.evidence_run_id = [run_id]
+    args.evidence_sha256 = [digest]
 
 
 def _configure_evidence(parser, args):
@@ -1657,6 +1697,10 @@ def main(argv=None):
                         help="External absolute JSON file with reviewed targets, archives and optional test evidence")
     parser.add_argument("--reachability-dir", type=Path, action="append",
                         help="Infer entry points using an external directory with reviewed.json and archives/")
+    parser.add_argument("--evidence-store", type=Path, action="append",
+                        help="Select a sealed build for the specified repository and revision from an external store")
+    parser.add_argument("--evidence-index-sha256", action="append",
+                        help="Independently approved SHA-256 of the store's index.json")
     add_arguments(parser)
     parser.add_argument("--python-coverage", type=Path, help="External coverage.py JSON report from a trusted test run")
     parser.add_argument("--python-coverage-root", type=Path, help="External installed package tree for the same run")
@@ -1682,6 +1726,7 @@ def main(argv=None):
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
     args.source = args.source or "vdb"
+    _select_approved_build(parser, args)
     validate_arguments(parser, args)
     if args.purl_advisories:
         selected = [k for k in LOCAL_CATALOGS if getattr(args, k + "_build")]

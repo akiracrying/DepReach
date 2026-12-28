@@ -80,6 +80,23 @@ scan blocking. For a new pipeline, append the same release job without
 the include. Setup never edits the parent or overwrites an existing
 include. Compare a fresh preview with local changes before updating.
 
+### Check the combined pipeline
+
+The generated job sets `inherit.default` and `inherit.variables` to
+`false`. It selects its own image, declares only its job report as an
+artifact and sets `dependencies: []`. It does not need the parent's
+default image, cache, artifact paths, `before_script` or `after_script`.
+This limits YAML inheritance. Project and runner settings, externally
+supplied variables and access controls still need separate review.
+
+Check for a second job named `depreach-sca` in the parent and other
+includes. Same-name definitions can change the combined job, including
+its commands and permissions. Resolve collisions before enabling the
+pipeline. Also check that `workflow: rules` allows each intended pipeline.
+An include cannot make a rejected pipeline run. Setup checks file paths
+and prints a fragment without reading the parent configuration. Inspect
+the merged configuration in your trusted GitLab environment.
+
 ## Migrate an existing depreach-review job
 
 Use previews only. Save the original job, its policy, operator edits and

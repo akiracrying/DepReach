@@ -871,3 +871,44 @@ def test_invalid_checkout_stops_before_changing_directory(tmp_path, capsys, case
             b"DepReach requires an absolute CI_PROJECT_DIR." if case in ("unset", "empty", "relative")
             else b"DepReach requires an accessible checkout directory.")
         assert snapshot(tmp_path) == before and not (root / ".depreach-ci").exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--ai-preview", "--include-tags"]])
+def test_sca_include_is_independent_of_parent_defaults(tmp_path, capsys, offline, extra):
+    standalone, _ = preview(tmp_path, capsys, *SCA, *extra)
+    parent = tmp_path / ".gitlab-ci.yml"
+    config = {
+        "include": [{"local": "/depreach.gitlab-ci.yml"}],
+        "default": {
+            "image": "example.invalid/team/parent-sentinel:local",
+            "before_script": ["echo before-sentinel"], "after_script": ["echo after-sentinel"],
+            "artifacts": {"paths": ["output-sentinel/"]}, "cache": {"paths": ["cache-sentinel/"]},
+        },
+        "variables": {"PARENT_SETTING": "value-sentinel"},
+        "workflow": {"rules": [{"if": "$CI_COMMIT_BRANCH"}]},
+        "build": {"stage": "build", "script": ["echo build-sentinel"]},
+    }
+    parent.write_text(yaml.safe_dump(config), encoding="utf-8")
+    before = parent.read_bytes()
+    options = [*SCA, *extra]
+    expected, output = preview(tmp_path, capsys, *options)
+    assert ci_setup.main([str(tmp_path), *options, "--write"]) == 0
+    written = capsys.readouterr()
+    assert written.out.strip() == "Created depreach.gitlab-ci.yml" and "sentinel" not in written.err
+    include = tmp_path / config["include"][0]["local"].lstrip("/")
+    assert parent.read_bytes() == before and yaml.safe_load(include.read_bytes()) == expected
+    assert "sentinel" not in output.out + output.err
+    reference = standalone["depreach-sca"]
+    assert expected == {"depreach-sca": {**reference, "stage": ".pre"}}
+    job = expected["depreach-sca"]
+    assert job["inherit"] == {"default": False, "variables": False}
+    assert job["image"] == {"name": IMAGE, "entrypoint": [""]} and job["dependencies"] == []
+    assert job["artifacts"] == {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"}
+    assert not {"cache", "before_script", "after_script", "extends", "services"} & job.keys()
+
+    # A same-name job in the parent is not detected or repaired by generation.
+    config["depreach-sca"] = {"before_script": ["echo collision-sentinel"]}
+    parent.write_text(yaml.safe_dump(config), encoding="utf-8")
+    original = snapshot(tmp_path)
+    repeated, _ = preview(tmp_path, capsys, *options)
+    assert repeated == expected and snapshot(tmp_path) == original

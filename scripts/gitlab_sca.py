@@ -20,7 +20,8 @@ env -i HOME="$work" XDG_CACHE_HOME="$work/cache" VDB_HOME="$work/vdb" VDB_CACHE=
 _PREVIEW = f"""\
 if ! {_PYTHON}depreach explain "$report" --scope dependencies \\
   --provider deepseek --model synthetic-offline-preview --dry-run \\
-  --output "$report/deepseek-preview.json" --html "$report/deepseek-preview.html" >/dev/null 2>&1; then
+  --output "$report/deepseek-preview.json" --html "$report/deepseek-preview.html" >/dev/null 2>&1 ||
+   [ ! -s "$report/deepseek-preview.json" ] || [ ! -s "$report/deepseek-preview.html" ]; then
   echo "DepReach dependency preview unavailable. The scan result is unchanged." >&2
 fi
 """

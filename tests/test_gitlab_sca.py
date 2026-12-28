@@ -105,9 +105,9 @@ def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
 
 
 @pytest.mark.parametrize("threshold,strict,code", [("never", False, 0), ("high", False, 1), ("never", True, 3)])
-def test_offline_brief_preserves_scan_result(fixture, threshold, strict, code, offline):
+def test_offline_brief_and_preview_preserve_scan_result(fixture, threshold, strict, code, offline, capsys, monkeypatch):
     source, output, _, db = fixture
-    report = output / "report"
+    report = source / ".depreach-ci/42"
     args = [str(source), "--output", str(report), "--offline", "--advisories", str(db), "--fail-on", threshold]
     if strict:
         args.append("--require-complete")
@@ -121,6 +121,41 @@ def test_offline_brief_preserves_scan_result(fixture, threshold, strict, code, o
     assert brief["coverage"] == "partial"
     assert "TEST-CONTAINER-1" not in (report / "sca-brief.md").read_text(encoding="utf-8")
 
+    before = snapshot(report)
+    capsys.readouterr()
+    workflow, _ = preview(source, capsys, *SCA, "--ai-preview")
+    script, = workflow["depreach-sca"]["script"]
+    assert script.count("env -i HOME=") == script.count("/opt/depreach/bin/python -I -B -m ") == 3
+    assert script.index('exit "$status"') < script.index("require_reports sca-brief.json") < script.index(
+        "depreach explain") < script.rindex('exit "$status"')
+    command = script.split("-m depreach explain ", 1)[1].split(" >/dev/null", 1)[0]
+    argv = shlex.split(command.replace("\\\n", " "))
+    assert argv[-4:] == ["--output", "$report/deepseek-preview.json", "--html", "$report/deepseek-preview.html"]
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(ci_explain, "_ask", lambda *a, **kw: pytest.fail("No live model calls"))
+
+    def explain(directory):
+        return ci_explain.main([arg.replace("$report", str(directory)) for arg in argv])
+
+    assert explain(report) == 0
+    data = read(report / "deepseek-preview.json")
+    assert data["scan_exit_code"] == code and data["dry_run"] is True and data["scan_unchanged"] is True
+    assert data["entries"] and data["model"] == "synthetic-offline-preview"
+    page = report / "deepseek-preview.html"
+    assert page.stat().st_size and "TEST-CONTAINER-1" not in page.read_text(encoding="utf-8")
+    assert snapshot(report) == {**before, page: page.read_bytes(),
+                                report / "deepseek-preview.json": (report / "deepseek-preview.json").read_bytes()}
+
+    # Damage a copy after the brief has been written. The optional command must
+    # refuse it without changing the saved status, brief or other evidence.
+    broken = shutil.copytree(report, output / "broken", ignore=shutil.ignore_patterns("deepseek-preview.*"))
+    (broken / "findings.json").write_bytes(b"malformed-sentinel")
+    damaged = snapshot(broken)
+    assert explain(broken) == 4 and snapshot(broken) == damaged
+    logs = capsys.readouterr()
+    assert "malformed-sentinel" not in logs.out + logs.err
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX job on Linux")
 @pytest.mark.parametrize("case,expected", [
@@ -132,6 +167,8 @@ def test_generated_shell(fixture, capsys, case, expected):
     args = ["--fail-on", "high" if case == "blocked" else "never"]
     if case == "incomplete":
         args.append("--require-complete")
+    if case in ("scan-error", "no-report", "brief-error", "no-brief"):
+        args.append("--ai-preview")
     workflow, _ = preview(source, capsys, *SCA, *args)
     script, = workflow["depreach-sca"]["script"]
     # Replace the image interpreter with the installed CLI and a trusted snapshot.
@@ -144,6 +181,10 @@ echo 'scanned-text-sentinel' >&2
 test -z "${{IF_LEAKED-}}" || exit 91
 case "$4" in
   depreach)
+    if [ "$5" = explain ]; then
+      touch {shlex.quote(str(output / "preview-attempted"))}
+      exit 93
+    fi
     case {case} in
       scan-error) exit 7 ;;
       no-report) exit 0 ;;
@@ -166,6 +207,7 @@ esac
     logs = result.stdout + result.stderr
     assert result.returncode == expected, logs
     assert b"scanned-text-sentinel" not in logs and b"TEST-CONTAINER-1" not in logs
+    assert not (output / "preview-attempted").exists()
     assert (output / "attempted").exists() is (case not in ("scan-error", "no-report"))
     if expected in (0, 1, 3):
         report = source / ".depreach-ci/42"

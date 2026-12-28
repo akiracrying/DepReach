@@ -3,16 +3,19 @@ from datetime import datetime, timezone
 from heapq import nsmallest
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
 from scripts import ci_explain, fleet_sources, mitigations, reach_explain, remediation, repair_rank, shadow_build, watch
 from scripts.build_calls import require
+from scripts.ci_data import _unique
 from scripts.mitigations import _identifier
 from scripts.osv import LEVELS
 
 
 _LIMIT = 100
+_MAX_BRIEF_BYTES = 8 * 1024 * 1024
 _ACTIONS = {
     "contain": "Consider a temporary restriction on access to the affected feature. "
                "Reproduce the affected behavior in isolation and test the control against that case and normal use. "
@@ -64,6 +67,14 @@ def _validate_risks(summary, rows, plan, risks):
         reach_explain._same(saved, risk)
 
 
+def _action(fix, candidate):
+    if fix == "no_fix_available":
+        return "contain"
+    if fix == "conflicting":
+        return "resolve_conflict"
+    return "verify_update" if candidate else "check_upstream"
+
+
 def _entries(root, reader, summary, rows, analysis):
     if not summary["projects"]:
         require(not rows and summary["exit_code"] == 3 and not summary["versions_checked"])
@@ -90,9 +101,7 @@ def _entries(root, reader, summary, rows, analysis):
             purl, advisory = row["purl"], row["cve"]
             risk = index[purl, _identifier(advisory)]
             fix = risk["fix_status"]
-            action = ("contain" if fix == "no_fix_available" else
-                      "resolve_conflict" if fix == "conflicting" else
-                      "verify_update" if risk["candidate_version"] else "check_upstream")
+            action = _action(fix, risk["candidate_version"])
             review = row[language + "_call_evidence"] if language else row.get("reviewed_static_evidence")
             witnessed = {path["component_ref"] for path in review["witnesses"]} if review else set()
             level = watch.severity(row) or "UNKNOWN"
@@ -162,6 +171,96 @@ def _brief(root, reader, analysis=None):
             "guidance": _ACTIONS}
 
 
+_UNAVAILABLE = "Brief unavailable or invalid. Inspect the job evidence"
+_REACHABILITY = {"unknown": None, "unsupported": None, "reviewed_static_path": None,
+                 "reachable": True, "no_path_found": False}
+
+
+def _validate_decision(brief):
+    """Check the v1 decision inputs. This cannot authenticate the original scan."""
+    require(type(brief) is dict and brief["format"] == "depreach.sca-brief"
+            and type(brief["schema_version"]) is int and brief["schema_version"] == 1
+            and brief["advisory_only"] is True and type(brief["policy_triggered"]) is bool
+            and re.fullmatch("[0-9a-f]{64}", brief["summary_sha256"]))
+    code = brief["scan_exit_code"]
+    require(type(code) is int and code in (0, 1, 3)
+            and brief["coverage"] in ("complete_for_inputs", "partial", "unknown")
+            and brief["verification"] in ("not_run", "passed", "failed", "blocked"))
+    rows, counts, omitted = brief["entries"], brief["counts"], brief["omitted"]
+    total = counts["affected_instances"]
+    require(type(total) is int and total >= 0 and type(omitted) is int
+            and type(rows) is list and len(rows) == min(total, _LIMIT) and len(rows) + omitted == total)
+    # Both severity and KEV gates require a finding with at least one installation.
+    # Incomplete checks take precedence over either gate in ci._summarize.
+    require(not brief["policy_triggered"] or (code != 0 and total > 0))
+    require(code != 1 or total > 0)
+    require(brief["verification"] not in ("failed", "blocked") or code == 3)
+    visible = dict.fromkeys(("critical", "critical_with_path", "inconclusive", *_ACTIONS), 0)
+    for row in rows:
+        status, fix, candidate = row["status"], row["fix_status"], row["candidate_version"]
+        require(row["runtime_proven"] is False and row["is_reachable"] is _REACHABILITY[status]
+                and row["severity"] in LEVELS)
+        require(fix in ("unknown", "conflicting", "no_fix_available", "candidate", "fix_available")
+                and (candidate is None or (type(candidate) is str and candidate))
+                and (fix != "candidate" or candidate) and (not candidate or fix not in ("unknown", "no_fix_available")))
+        action = _action(fix, candidate)
+        require(row["action"] == action)
+        visible[action] += 1
+        visible["inconclusive"] += status in ("unknown", "unsupported")
+        visible["critical"] += row["severity"] == "CRITICAL"
+        visible["critical_with_path"] += row["severity"] == "CRITICAL" and status in _PATHS
+    for name, value in visible.items():
+        require(type(counts[name]) is int and value <= counts[name] <= value + omitted)
+    require(sum(counts[key] for key in _ACTIONS) == total
+            and counts["critical_with_path"] <= counts["critical"])
+
+
+NEXT_STEPS = {
+    "omitted": "Review all findings in the full report",
+    "failed": "Investigate the failed or blocked checks",
+    "mixed": "Test a temporary restriction, check evidence gaps and rescan all affected copies",
+    "incomplete": "Resolve gaps in the scan",
+    "resolve_conflict": "Reconcile conflicting fix evidence with the upstream advisory",
+    "contain": "Test a temporary restriction in isolation and set a review deadline",
+    "inconclusive": "Review the missing path evidence",
+    "check_upstream": "Check upstream for a fixed version",
+    "passed": "Review the tested change and rescan all affected copies after merging",
+    "verify_update": "Verify the proposed update in isolation",
+    "review": "Review the scan and policy evidence",
+}
+
+
+def next_step(brief):
+    """Return one fixed suggestion for a parsed brief, without changing the CI decision."""
+    try:
+        _validate_decision(brief)
+    except (KeyError, TypeError, ValueError):
+        return _UNAVAILABLE
+    if brief["omitted"]:
+        return NEXT_STEPS["omitted"]
+    if brief["verification"] in ("failed", "blocked"):
+        return NEXT_STEPS["failed"]
+    counts = brief["counts"]
+    # A passing update check cannot cover a separate finding without a patch.
+    if brief["verification"] == "passed" and counts["contain"]:
+        return NEXT_STEPS["mixed"]
+    if brief["coverage"] != "complete_for_inputs" or brief["scan_exit_code"] == 3:
+        return NEXT_STEPS["incomplete"]
+    if counts["resolve_conflict"]:
+        return NEXT_STEPS["resolve_conflict"]
+    if counts["contain"]:
+        return NEXT_STEPS["contain"]
+    if counts["inconclusive"]:
+        return NEXT_STEPS["inconclusive"]
+    if counts["check_upstream"]:
+        return NEXT_STEPS["check_upstream"]
+    if counts["verify_update"]:
+        if brief["verification"] == "passed":
+            return NEXT_STEPS["passed"]
+        return NEXT_STEPS["verify_update"]
+    return NEXT_STEPS["review"]
+
+
 def _markdown(brief):
     # No paths, model text, package identifiers or advisory strings in the job summary.
     counts = brief["counts"]
@@ -179,7 +278,11 @@ def _markdown(brief):
     if brief["coverage"] != "complete_for_inputs" or brief["scan_exit_code"] == 3:
         lines.append("Resolve incomplete checks and inventory gaps before relying on this scan.")
     if brief["delivery"]:
-        lines.append("Review the draft and test evidence. Rescan after merging before closing the risk.")
+        lines.append("Review the draft and the before and after checks in `verification.json`. "
+                     "A draft does not close the risk. Rescan after merging. "
+                     "Check the new scan's `summary.json` and `findings.json` for remaining risks.")
+        if counts["affected_instances"] > 1:
+            lines.append("Check which copies the draft changes. Each affected installation needs separate evidence.")
     if brief["verification"] in ("failed", "blocked"):
         lines.append("Update verification did not pass. Keep the original dependencies and inspect "
                      "`verification.json` before retrying.")
@@ -192,9 +295,37 @@ def _markdown(brief):
     return "\n".join(lines)
 
 
+def _reject_number(_):
+    # Version 1 uses integer counters and indexes only.
+    raise ValueError
+
+
+def next_step_main(args):
+    """Read only stdin for both CLI entry points. Never echo an unexpected argument."""
+    if len(args) == 1 and args[0] in ("-h", "--help"):
+        print("usage: depreach next-step < sca-brief.json\n\n"
+              "Read one UTF-8 brief (up to 8 MiB) from stdin and suggest a review step offline.\n"
+              "Exit 0 for advice or 4 for invalid input. The original scan exit code still applies.")
+        return 0
+    try:
+        require(not args)
+        raw = sys.stdin.buffer.read(_MAX_BRIEF_BYTES + 1)
+        require(len(raw) <= _MAX_BRIEF_BYTES)
+        brief = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                           parse_constant=_reject_number, parse_float=_reject_number)
+        suggestion = next_step(brief)
+    except (AttributeError, OSError, RecursionError, TypeError, ValueError):
+        suggestion = _UNAVAILABLE
+    print(suggestion)
+    return 4 if suggestion == _UNAVAILABLE else 0
+
+
 def main(argv=None):
     try:
-        arg, = sys.argv[1:] if argv is None else argv
+        args = sys.argv[1:] if argv is None else argv
+        if "--next-step" in args:
+            return next_step_main(args[1:] if args[0] == "--next-step" else args)
+        arg, = args
         root = Path(arg)
         require(root.is_absolute() and ".." not in root.parts and not str(root).startswith(("//", "\\\\")))
         reader = fleet_sources._Reader(root, fleet_sources.Budget())

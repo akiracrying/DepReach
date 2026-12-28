@@ -50,12 +50,14 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.gitlab_layout and (args.platform != "gitlab" or not args.sca or args.write):
+        parser.error("--gitlab-layout requires --platform gitlab --sca without --write.")
     if args.include_tags and not (args.platform == "gitlab" and args.sca):
         parser.error("--include-tags requires --platform gitlab --sca.")
     if args.sca:
         allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
         if args.platform == "gitlab":
-            allowed.update(("image", "ai_preview", "ai_scope", "include_tags"))
+            allowed.update(("image", "ai_preview", "ai_scope", "include_tags", "gitlab_layout"))
             if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
                 parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
         else:
@@ -584,6 +586,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
+    parser.add_argument("--gitlab-layout", choices=("standalone", "include"),
+                        help="Preview a standalone pipeline or local include with --platform gitlab --sca. "
+                             "Cannot be combined with --write.")
     parser.add_argument("--allow-go", action="store_true",
                         help="Use only the public Go update profile with --sca, --autopilot or --autofix. "
                              "Trusted jobs may send module names and versions to proxy.golang.org and sum.golang.org.")
@@ -659,6 +664,11 @@ def main(argv=None):
         if not stat.S_ISDIR(root.lstat().st_mode):
             raise ValueError("Expected project directory")
         included = args.platform == "gitlab" and _existing(root / _GITLAB)
+        if args.gitlab_layout:
+            # Preview a different layout without bypassing the existing destination checks.
+            if included and args.gitlab_layout == "standalone":
+                _existing(root / _INCLUDE)
+            included = args.gitlab_layout == "include"
         workflows = _workflows(args, root, included)
         # A stale draft workflow may still have write permissions even
         # after a repository loses its eligible checker profile.
@@ -680,6 +690,9 @@ def main(argv=None):
                 # protect files that appear after preflight.
                 _save_new(root / filename, text.encode("utf-8"))
                 print(f"Created {filename}")
+            elif args.gitlab_layout and hasattr(sys.stdout, "buffer"):
+                # Match the generated file even when stdout translates LF to CRLF.
+                sys.stdout.buffer.write(text.encode("utf-8"))
             else:
                 if number:
                     print("---")
@@ -690,6 +703,8 @@ def main(argv=None):
             print("Merge this local entry into the include list in .gitlab-ci.yml.\n"
                   f"include:\n  - local: '/{_INCLUDE}'", file=sys.stderr)
         return 0
+    except yaml.YAMLError:
+        print("DepReach init could not render workflow YAML.", file=sys.stderr)
     except FileExistsError:
         print("DepReach init will not overwrite an existing workflow.", file=sys.stderr)
     except (OSError, ValueError, RuntimeError):

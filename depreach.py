@@ -396,6 +396,9 @@ def run(
 
 def main():
     """CLI entry point for installed and module invocations."""
+    if sys.argv[1:2] == ["next-step"]:
+        from scripts.sca_brief import next_step_main
+        return next_step_main(sys.argv[2:])
     if sys.argv[1:2] == ["capabilities"]:
         from scripts.capabilities import main as capabilities
         return capabilities(sys.argv[2:])
@@ -443,6 +446,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Other commands (use --help with each command for options)
   depreach ci [ROOT]             Discover projects and check dependency versions
+  depreach next-step             Suggest a review step from a local brief on stdin
   depreach capabilities [ID]     Compare adapter inputs, call reviews and repair support
   depreach evidence --help       Seal or verify reviewed inputs for an approved build
   depreach rank RUN --help       Compare review priorities for calls, targets and repairs

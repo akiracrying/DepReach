@@ -2,11 +2,15 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import io
+import json
 import shutil
+import sys
 
 import pytest
 
 from scripts import ci, mitigations, sca_brief
+from scripts.sca_brief import next_step
 from tests.test_ci import advisory, docker, npm, read, repo, run, write
 from tests.test_ci_evidence_bundle import _cli, bundle, offline, project
 from tests.test_ci_explain import snapshot
@@ -19,12 +23,165 @@ from tests.test_gitlab_sca import _scan_args
 pytestmark = pytest.mark.usefixtures("offline")
 
 
+def test_offline_decision_rejects_missing_or_inconsistent_brief(repo):
+    _, out, _ = run(repo)
+    data, _ = _brief(out)
+    assert data["omitted"] == 0 and len(data["entries"]) == 1
+    assert next_step(data) == "Resolve gaps in the scan"
+    hostile = "private-service <script>"
+    row, = data["entries"]
+    for invalid in (None, {}, [], hostile, dict(data, summary_sha256=hostile),
+                    dict(data, entries=[dict(row, action="contain")]),
+                    dict(data, entries=[dict(row, status=hostile)]),
+                    dict(data, entries=[dict(row, runtime_proven=True)]),
+                    dict(data, entries=[dict(row, candidate_version=None)]),
+                    dict(data, schema_version=True), dict(data, entries=[]),
+                    dict(data, entries=[hostile]), dict(data, counts=None), dict(data, omitted=True),
+                    dict(data, omitted=-1), dict(data, omitted=1), dict(data, verification=hostile),
+                    dict(data, counts=dict(data["counts"], inconclusive=2))):
+        assert next_step(invalid) == "Brief unavailable or invalid. Inspect the job evidence"
+
+
+def _stdin(monkeypatch, capsys, raw, *args):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8"))
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["scripts.sca_brief", "--next-step", *args])
+    code = sca_brief.main()
+    output = capsys.readouterr()
+    assert output.err == ""
+    return code, output.out
+
+
+def test_next_step_rejects_contradictory_gate_fields_and_preserves_kev(repo, capsys, monkeypatch):
+    from tests.test_ci_risk import _kev
+
+    db = repo.parent / "db.json"
+    record = advisory()
+    record["aliases"] = ["CVE-2025-999999"]
+    write(db, [record])
+    code, out, summary = run(repo, "--kev", str(_kev(repo.parent)), "--fail-on-kev", name="kev")
+    assert code == 1 and summary["risk"]["triggered"] and not summary["policy"]["triggered"]
+    kev, _ = _brief(out)
+    code, partial, summary = run(repo, "--fail-on", "high", "--require-complete", name="partial")
+    assert code == 3 and summary["policy"]["triggered"]
+    triggered, _ = _brief(partial)
+    write(db, [])
+    code, clear, _ = run(repo, name="empty")
+    assert code == 0
+    empty, _ = _brief(clear)
+    originals = {path: snapshot(path) for path in (out, partial, clear)}
+    for path in originals:
+        valid = read(path / "sca-brief.json")
+        assert _stdin(monkeypatch, capsys, (path / "sca-brief.json").read_bytes()) == (0, next_step(valid) + "\n")
+    for invalid in (dict(triggered, scan_exit_code=0), dict(empty, policy_triggered=True, scan_exit_code=3),
+                    dict(empty, scan_exit_code=1), dict(kev, verification="failed"),
+                    dict(kev, verification="blocked"), dict(kev, scan_exit_code=0, verification="failed"),
+                    dict(kev, scan_exit_code=0, verification="blocked")):
+        assert next_step(invalid) == sca_brief._UNAVAILABLE
+        assert _stdin(monkeypatch, capsys, json.dumps(invalid).encode()) == (4, sca_brief._UNAVAILABLE + "\n")
+    assert all(snapshot(path) == old for path, old in originals.items())
+
+
+def test_next_step_reads_one_bounded_document_without_opening_a_report(repo, monkeypatch, capsys):
+    _, out, _ = run(repo)
+    data, _ = _brief(out)
+    raw = json.dumps(data).encode()
+    original = snapshot(out)
+    monkeypatch.setenv("DEPREACH_CALLS_ROOT", str(repo))
+    monkeypatch.setattr(sca_brief.fleet_sources, "_Reader", lambda *a: pytest.fail("Opened a directory"))
+    limit = len(raw) + 32
+    monkeypatch.setattr(sca_brief, "_MAX_BRIEF_BYTES", limit)
+    assert _stdin(monkeypatch, capsys, raw.ljust(limit)) == (0, next_step(data) + "\n")
+    refused = (4, "Brief unavailable or invalid. Inspect the job evidence\n")
+    for invalid in (b"", b"\xff", raw[:-1], raw + b"{}", raw.ljust(limit + 1), b"[]", b"null",
+                    b'{"schema_version":1,' + raw[1:], b'{"x":{"a":1,"a":2},' + raw[1:],
+                    b'{"x":NaN,' + raw[1:], b'{"x":1e999,' + raw[1:],
+                    json.dumps(dict(data, schema_version=2)).encode(), b"private-service"):
+        assert _stdin(monkeypatch, capsys, invalid) == refused
+    assert _stdin(monkeypatch, capsys, raw, str(out)) == refused
+    assert _stdin(monkeypatch, capsys, raw, "--next-step") == refused
+    assert snapshot(out) == original
+
+
+def test_read_only_stdin_needs_no_checkout_or_provider(repo, monkeypatch, capsys):
+    code, out, _ = run(repo, "--fail-on", "high")
+    assert code == 1
+    _brief(out)
+    artifact = repo.parent / "review-\u00e9" / "sca-brief.json"
+    artifact.parent.mkdir()
+    shutil.copyfile(out / artifact.name, artifact)
+    work = repo.parent / "agent-\u03c0"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("DEPREACH_CALLS_ROOT", str(work / "missing-checkout"))
+    for name in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "private-synthetic-value")
+    original = snapshot(repo.parent)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("The stdin reader must not open files")
+
+    capsys.readouterr()
+    with artifact.open("r", encoding="utf-8") as stream, monkeypatch.context() as isolated:
+        isolated.setattr(sys, "stdin", stream)
+        for target in ("builtins.open", "io.open", "os.open"):
+            isolated.setattr(target, forbidden)
+        assert sca_brief.main(["--next-step"]) == 0
+        assert capsys.readouterr() == ("Resolve gaps in the scan\n", "")
+        stream.close()
+        assert sca_brief.main(["--next-step"]) == 4
+        assert capsys.readouterr() == (sca_brief._UNAVAILABLE + "\n", "")
+    assert not list(work.iterdir()) and snapshot(repo.parent) == original
+
+
+def test_next_step_accepts_utf8_with_lf_or_crlf_and_only_json_whitespace(repo, monkeypatch, capsys):
+    _, out, _ = run(repo)
+    data, _ = _brief(out)
+    data["entries"][0]["advisory"] = "private-\u00e9-\U0001f34e"
+    raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    for ending in (b"\n", b"\r\n"):
+        stream = raw.replace(b"\n", ending) + ending
+        assert _stdin(monkeypatch, capsys, stream + b" \t") == (0, "Resolve gaps in the scan\n")
+    for invalid in (b"\xef\xbb\xbf" + raw, b" \r\n\t", raw + b"\nprivate", raw + b"\x00", raw + b"\xc2\xa0"):
+        assert _stdin(monkeypatch, capsys, invalid) == (4, sca_brief._UNAVAILABLE + "\n")
+
+
+@pytest.mark.parametrize("ecosystem,expected", [
+    ("PyPI", "Resolve gaps in the scan"),
+    ("npm", "Review the missing path evidence"),
+])
+def test_next_step_consumes_original_blocked_scan_bytes(repo, monkeypatch, capsys, ecosystem, expected):
+    from tests.test_ci_risk import _project as npm_project
+
+    root = repo
+    if ecosystem == "npm":
+        root = repo.parent / "private-service"
+        npm_project(root, nested=True)
+    record = advisory(ecosystem)
+    record.update(id="PRIVATE-123", aliases=[], database_specific={"severity": "CRITICAL"})
+    db = write(repo.parent / "db.json", [record])
+    out = repo.parent / "report"
+    assert _cli(monkeypatch, root, db, out, "--fail-on", "critical") == 1
+    data, _ = _brief(out)
+    assert data["policy_triggered"] and data["scan_exit_code"] == 1
+    assert data["counts"]["inconclusive"] == (2 if ecosystem == "npm" else 1)
+    original = snapshot(out)
+    raw = original[out / "sca-brief.json"]
+    assert b"PRIVATE-123" in raw and b"demo" in raw
+    assert _stdin(monkeypatch, capsys, raw) == (0, expected + "\n")
+    for unavailable in (b"", raw[:-1], original[out / "summary.json"]):
+        assert _stdin(monkeypatch, capsys, unavailable) == (4, sca_brief._UNAVAILABLE + "\n")
+    assert snapshot(out) == original
+
+
 def _brief(out):
     original = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
     assert sca_brief.main([str(out)]) == 0
     assert all(p.read_bytes() == data for p, data in original.items())
     data = read(out / "sca-brief.json")
     assert data["summary_sha256"] == sha256(original[out / "summary.json"]).hexdigest()
+    assert next_step(data) != sca_brief._UNAVAILABLE
+    assert data == read(out / "sca-brief.json")
     assert data["scan_exit_code"] == read(out / "summary.json")["exit_code"]
     return data, (out / "sca-brief.md").read_text(encoding="utf-8")
 
@@ -37,6 +194,8 @@ def test_advisory_only_inventory(repo, threshold, code):
     data, page = _brief(out)
     assert data["policy_triggered"] is bool(code)
     assert data["counts"]["inconclusive"] == 2
+    assert next_step(dict(data, coverage="unknown")) == "Resolve gaps in the scan"
+    assert "A draft does not close the risk" not in page and "separate evidence" not in page
     assert data["counts"]["critical_with_path"] == 0
     assert {e["project_index"] for e in data["entries"]} == {1, 2}
     assert all(e["status"] == "unsupported" and e["is_reachable"] is None for e in data["entries"])
@@ -81,6 +240,19 @@ def test_critical_reviewed_call_preserves_gate_and_distinguishes_evidence(
     assert all((entry["fix_status"], entry["action"], entry["candidate_version"]) ==
                (status, action, candidate) for entry in data["entries"])
     assert data["counts"][action] == len(data["entries"])
+    # Hold inventory coverage constant to exercise each fix decision independently.
+    complete = dict(data, coverage="complete_for_inputs", guidance={"contain": "private-team"})
+    expected = {"contain": "Test a temporary restriction in isolation and set a review deadline",
+                "resolve_conflict": "Reconcile conflicting fix evidence with the upstream advisory",
+                "check_upstream": "Check upstream for a fixed version",
+                "verify_update": "Verify the proposed update in isolation"}
+    if bundle.ecosystem == "npm" and action in ("check_upstream", "verify_update"):
+        assert next_step(complete) == "Review the missing path evidence"
+    else:
+        assert next_step(complete) == expected[action]
+        if action == "verify_update":
+            tested = dict(complete, verification="passed", policy_triggered=False, scan_exit_code=0)
+            assert next_step(tested) == "Review the tested change and rescan all affected copies after merging"
     assert data["guidance"][action] in page
     assert all(text not in page for key, text in data["guidance"].items() if key != action)
     assert "Static paths do not establish exploitability" in page
@@ -93,6 +265,41 @@ def test_critical_reviewed_call_preserves_gate_and_distinguishes_evidence(
         assert data["counts"]["inconclusive"] == 1
     assert ("temporary restriction" in page) is (action == "contain")
     assert ("review deadline" in page) is (action == "contain")
+
+
+def test_only_nested_installation_has_a_path_regardless_of_policy(tmp_path, monkeypatch):
+    pytest.importorskip("tree_sitter_javascript")
+    from scripts.npm_paths import instance_ref
+    from tests.test_ci_node_coverage import _checkout, _NESTED
+    from tests.test_node_reviewed import INNER, OTHER
+
+    case = _checkout(tmp_path)
+    (case.root / "main.cjs").write_text(_NESTED, encoding="utf-8")
+    record, = read(case.db)
+    record["database_specific"] = {"severity": "CRITICAL"}
+    write(case.db, [record])
+    results = []
+    for threshold, code in (("never", 0), ("critical", 1)):
+        out = tmp_path / threshold
+        assert _cli(monkeypatch, case.root, case.db, out, "--fail-on", threshold,
+                    "--npm-reviewed-targets", str(case.review), "--npm-archive-cache", str(case.cache),
+                    "--npm-entry-file", "main.cjs") == code
+        finding, = read(out / "findings.json")
+        witness, = finding["reviewed_static_evidence"]["witnesses"]
+        assert witness["component_ref"] == instance_ref(INNER)
+        data, _ = _brief(out)
+        assert data["policy_triggered"] is bool(code)
+        assert data["scan_exit_code"] == code
+        nested, direct = data["entries"]
+        assert nested["component_ref"] == witness["component_ref"]
+        assert nested["status"] == "reviewed_static_path"
+        assert direct["component_ref"] == instance_ref(OTHER)
+        assert direct["status"] == "unknown"
+        assert all(e["is_reachable"] is None and e["runtime_proven"] is False for e in data["entries"])
+        assert data["counts"]["critical"] == 2
+        assert data["counts"]["critical_with_path"] == data["counts"]["inconclusive"] == 1
+        results.append(data["entries"])
+    assert results[0] == results[1]
 
 
 def test_unsupported_containment_uses_only_fixed_markdown(repo):
@@ -141,6 +348,59 @@ def test_silent_refusal_on_inconsistent_or_existing_data(repo, field, capsys):
     assert previous == {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("layout,code", [("empty", 3), ("blocked", 1), ("partial", 0)])
+def test_read_downloaded_gitlab_artifacts_without_optional_preview(tmp_path, capsys, layout, code):
+    from tests.test_ci_risk import _project as npm_project
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    records = []
+    if layout == "blocked":
+        npm_project(root, nested=True)
+        records.append({"id": "TEST-42", "database_specific": {"severity": "CRITICAL"},
+                        "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}]})
+    elif layout == "partial":
+        npm_project(root)
+        (root / "bun.lockb").write_bytes(b"synthetic")
+    workflow, _ = preview(root, capsys, *GL, "--sca")
+    job = workflow["depreach-sca"]
+    args = _scan_args(job["script"][0], root)
+    db = write(tmp_path / "db.json", records)
+    assert ci.main([*args, "--offline", "--advisories", str(db)]) == code
+    assert sca_brief.main([args[2]]) == 0
+
+    # Only the advertised artifacts are available on the reviewer's machine.
+    path, = job["artifacts"]["paths"]
+    relative = Path(path.replace("$CI_JOB_ID", "42"))
+    assert relative == Path(".depreach-ci/42")
+    report = shutil.copytree(root / relative, tmp_path / "download" / relative)
+    assert not list(report.glob("deepseek-preview.*"))
+    for name in ("index.html", "summary.md", "results.sarif", "findings.json", "sca-brief.md"):
+        assert (report / name).stat().st_size
+    summary, brief = read(report / "summary.json"), read(report / "sca-brief.json")
+    assert summary["exit_code"] == brief["scan_exit_code"] == code
+    assert summary["policy"]["triggered"] is brief["policy_triggered"] is (code == 1)
+    if layout != "blocked":
+        assert not brief["entries"] and summary["coverage"] == "partial"
+        assert summary["versions_checked"] == (0 if layout == "empty" else 2)
+        assert bool(summary["projects"]) == (layout == "partial")
+        assert (report / "project-0001/sbom.json").is_file() == (layout == "partial")
+        assert next_step(brief) == "Resolve gaps in the scan"
+        return
+
+    assert next_step(brief) == "Review the missing path evidence"
+    assert len(brief["entries"]) == 2
+    project, = summary["projects"]
+    assert project["artifacts"] == "project-0001"
+    folder = report / "project-0001"
+    finding, = read(folder / "findings.json")
+    refs = {component["bom-ref"] for component in read(folder / "sbom.json")["components"]}
+    assert {e["component_ref"] for e in brief["entries"]} == set(finding["component_refs"]) <= refs
+    for entry in brief["entries"]:
+        assert (entry["project_index"], entry["finding_index"]) == (1, 1)
+        assert (entry["fix_status"], entry["action"]) == ("unknown", "check_upstream")
+
+
 @pytest.mark.parametrize("retained", ["sca-brief.json", "sca-brief.md"])
 def test_offline_retry_preserves_failed_and_partial_gitlab_runs(repo, capsys, retained):
     workflow, _ = preview(repo, capsys, *GL, "--sca")
@@ -184,6 +444,7 @@ def test_inventory_with_no_findings(repo):
     data, _ = _brief(out)
     assert data["entries"] == [] and data["omitted"] == 0
     assert data["counts"]["critical_with_path"] == 0
+    assert next_step(dict(data, coverage="complete_for_inputs")) == "Review the scan and policy evidence"
 
 
 @pytest.mark.parametrize("severity,expected,code", [
@@ -336,6 +597,7 @@ def test_late_critical_path_survives_the_full_queue_limit(project, tmp_path):
     assert ci.main([*python_review_args(project, out, threshold="critical"), "--mitigations", str(policy)]) == 1
     data, page = _brief(out)
     entries = data["entries"]
+    assert next_step(data) == "Review all findings in the full report"
     assert len(entries) == 100 and data["omitted"] == 5 and "Omitted entries · 5" in page
     assert data["counts"] == {"affected_instances": 105, "critical": 103, "critical_with_path": 1,
                               "inconclusive": 104, "contain": 3, "resolve_conflict": 1,
@@ -357,6 +619,7 @@ def test_missing_inventory_still_has_actionable_gap(tmp_path):
     assert status == 3
     data, page = _brief(out)
     assert data["coverage"] == "partial" and "inventory gaps" in page
+    assert next_step(data) == "Resolve gaps in the scan"
 
 
 @pytest.mark.parametrize("linked", [True, False])
@@ -390,6 +653,100 @@ def test_partial_inventory_keeps_the_candidate_open(repo, flags, expected):
     assert "temporary restriction" not in page and "Review the draft" not in page
 
 
+def test_single_project_draft_does_not_close_another_service(repo, monkeypatch, docker):
+    npm(repo / "web")
+    original = snapshot(repo)
+    db = repo.parent / "db.json"
+    records = read(db)
+    records[1]["database_specific"]["severity"] = "CRITICAL"
+    records[1]["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    write(db, records)
+    control = {"purl": "pkg:npm/leaf@1.2.0", "advisory": records[1]["id"], "upstream": "no_fix_available",
+               "owner": "example-team", "review_by": "2099-01-01",
+               "reference": "https://example.org/review", "measures": ["Private containment note."]}
+    policy = write(repo.parent / "policy.json", {"schema_version": 1, "mitigations": [control]})
+
+    def submit(root, proposals, report):
+        (path, before, after), = proposals
+        assert path == repo / "requirements.txt" and before == original[path] and b"1.3.0" in after
+        return {"status": "created"}
+
+    monkeypatch.setattr("scripts.github_pr.submit", submit)
+    out = repo.parent / "mixed"
+    assert ci.main([str(repo), "-o", str(out), "--advisories", str(db), "--mitigations", str(policy),
+                    "--releases", str(repo.parent / "releases.json"), "--github-draft",
+                    "--verify-image", "sha256:" + "a" * 64, "--fail-on", "never"]) == 0
+    data, page = _brief(out)
+    assert data["delivery"] == "created" and data["verification"] == "passed"
+    assert data["scan_exit_code"] == 0 and not data["policy_triggered"]
+    assert data["counts"]["affected_instances"] == 2 and data["counts"]["critical"] == 1
+    other, proposed = data["entries"]
+    assert (other["purl"], other["action"], other["candidate_version"]) == (control["purl"], "contain", None)
+    assert proposed["project_index"] != other["project_index"] and proposed["action"] == "verify_update"
+    assert proposed["candidate_version"] == "1.3.0"
+    assert data["guidance"]["contain"] in page and data["guidance"]["verify_update"] in page
+    assert "A draft does not close the risk" in page and "separate evidence" in page
+    assert "Private containment note" not in page and "leaf" not in page and "1.3.0" not in page
+    # Also model a reviewed path to the unpatched copy. The draft only tests the other service.
+    reviewed = dict(other, status="reviewed_static_path", is_reachable=None, runtime_proven=False)
+    counts = dict(data["counts"], critical_with_path=1, inconclusive=1)
+    mixed = dict(data, entries=[reviewed, proposed], counts=counts)
+    for brief in (data, mixed, dict(mixed, coverage="complete_for_inputs")):
+        assert next_step(brief) == "Test a temporary restriction, check evidence gaps and rescan all affected copies"
+    failed = dict(mixed, delivery=None, verification="failed", scan_exit_code=3)
+    assert next_step(failed) == "Investigate the failed or blocked checks"
+    assert next_step(dict(mixed, delivery=None, verification="not_run")) == "Resolve gaps in the scan"
+    assert snapshot(repo) == original
+
+
+def test_passing_draft_cannot_clear_a_failed_retry_or_a_remaining_copy(repo, monkeypatch, docker):
+    pin = repo / "requirements.txt"
+    sibling = repo / "worker" / pin.name
+    sibling.parent.mkdir()
+    sibling.write_bytes(pin.read_bytes())
+    original = snapshot(repo)
+    delivered = {}
+
+    def submit(root, proposals, report):
+        assert not delivered
+        delivered.update({path: after for path, before, after in proposals})
+        return {"status": "created"}
+
+    monkeypatch.setattr("scripts.github_pr.submit", submit)
+    args = [str(repo), "--advisories", str(repo.parent / "db.json"), "--github-draft",
+            "--releases", str(repo.parent / "releases.json"), "--verify-image", "sha256:" + "a" * 64]
+    draft = repo.parent / "draft"
+    assert ci.main([*args, "-o", str(draft)]) == 0
+    data, page = _brief(draft)
+    assert data["counts"]["affected_instances"] == 2 and data["delivery"] == "created"
+    assert set(delivered) == {pin, sibling}
+    checks = read(draft / "verification.json")
+    assert checks["before"]["status"] == checks["after"]["status"] == data["verification"] == "passed"
+    assert "A draft does not close the risk" in page and "separate evidence" in page
+    assert all(f"`{name}.json`" in page for name in ("verification", "summary", "findings"))
+    prior = snapshot(draft)
+
+    monkeypatch.setattr("scripts.isolated_tests.run_checks", lambda *a, **k: {"status": "failed"})
+    retry = repo.parent / "retry"
+    assert ci.main([*args, "-o", str(retry)]) == 3
+    failed, message = _brief(retry)
+    assert failed["delivery"] is None and failed["verification"] == "failed"
+    assert failed["entries"] == data["entries"] and "did not pass" in message
+    assert "Review the draft" not in message and snapshot(repo) == original
+
+    # Simulate a partial merge in a separate checkout. Only the root pin changed.
+    merged = shutil.copytree(repo, repo.parent / "merged")
+    (merged / pin.name).write_bytes(delivered[pin])
+    code, out, summary = run(merged, "--fail-on", "high", name="rescan")
+    assert code == 1 and summary["policy"]["triggered"]
+    remaining, _ = _brief(out)
+    entry, = remaining["entries"]
+    assert entry["purl"] == data["entries"][0]["purl"] == data["entries"][1]["purl"]
+    assert summary["projects"][entry["project_index"] - 1]["manifest"] == "worker/requirements.txt"
+    assert remaining["delivery"] is None and remaining["verification"] == "not_run"
+    assert snapshot(draft) == prior and snapshot(repo) == original
+
+
 @pytest.mark.parametrize("verification", ["passed", "failed", "blocked"])
 def test_trusted_automatic_draft_status(repo, monkeypatch, docker, verification):
     ok = verification == "passed"
@@ -412,7 +769,10 @@ def test_trusted_automatic_draft_status(repo, monkeypatch, docker, verification)
     assert entry["action"] == "verify_update" and entry["candidate_version"] == "1.3.0"
     assert data["delivery"] == ("created" if ok else None)
     assert data["verification"] == verification and data["policy_triggered"] is False
+    if not ok:
+        assert next_step(data) == "Investigate the failed or blocked checks"
     assert ("Review the draft" in page) is ok
+    assert ("A draft does not close the risk" in page) is ok and "separate evidence" not in page
     assert ("did not pass" in page) is not ok
     assert "A candidate version alone" in page and "rescan all affected copies" in page
     assert ("Keep the original dependencies" in page) is not ok

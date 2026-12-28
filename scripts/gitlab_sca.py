@@ -1,4 +1,5 @@
 """Build a read-only GitLab job from validated setup inputs."""
+import shlex
 
 _SETUP = """\
 set -eu
@@ -39,6 +40,26 @@ fi
 """
 
 
+def _advice():
+    from scripts.sca_brief import NEXT_STEPS
+
+    # Suppress assignment traces until the reply is allowlisted. Leave parent tracing intact.
+    choices = "\n".join(f"    {shlex.quote(text)}) echo {shlex.quote('DepReach next step: ' + text)} ;;"
+                        for text in NEXT_STEPS.values())
+    return f"""\
+(
+set +x
+if ! suggestion=$({_PYTHON}scripts.sca_brief --next-step 2>/dev/null < "$report/sca-brief.json"); then
+  suggestion=''
+fi
+case "$suggestion" in
+{choices}
+    *) echo "DepReach next step unavailable. Review the job artifacts." ;;
+esac
+)
+"""
+
+
 def _script(scan, sca, preview):
     if not sca:
         return _SETUP + scan + "\n"
@@ -50,7 +71,10 @@ report="$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"
 require_reports() {{
   for file do
     if [ ! -f "$report/$file" ] || [ ! -s "$report/$file" ] || [ -L "$report/$file" ]; then
-      echo "DepReach missing required artifact: $file" >&2
+      case "$file" in
+        sca-brief.*) echo "DepReach brief missing a required artifact. Check both brief outputs in this job." >&2 ;;
+        *) echo "DepReach scan missing a required artifact. Check free space and report write permissions." >&2 ;;
+      esac
       exit 4
     fi
   done
@@ -59,15 +83,16 @@ status=0
 {scan} >/dev/null 2>&1 || status=$?
 case "$status" in
   0|1|3) ;;
-  *) echo "DepReach scan failed (exit $status)." >&2; exit "$status" ;;
+  *) echo "DepReach scan failed (exit $status). Check for a fresh checkout and advisory source access." >&2
+     exit "$status" ;;
 esac
 require_reports summary.json findings.json results.sarif index.html summary.md
 if ! {_PYTHON}scripts.sca_brief "$report" >/dev/null 2>&1; then
-  echo "DepReach could not generate the local agent brief." >&2
+  echo "DepReach could not generate the local agent brief. Check this job's scan reports for missing data." >&2
   exit 4
 fi
 require_reports sca-brief.json sca-brief.md
-{_PREVIEW if preview else ""}echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
+{_advice()}{_PREVIEW if preview else ""}echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
 exit "$status"
 """
 

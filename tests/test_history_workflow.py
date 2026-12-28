@@ -43,16 +43,20 @@ def test_unusable_id_never_reaches_the_api(value):
         history_example.check(None, dict(_context(), SAVED_ID=value))
 
 
-@pytest.mark.parametrize("case", ["valid", "other_branch", "other_source", "wrong_workflow", "expired"])
-def test_live_probe_contract_without_network(monkeypatch, case, capsys):
+@pytest.mark.parametrize("branch,workflow,other", [
+    ("codex/ci-example", "tests.yml", "release.yml"),
+    ("main", "release.yml", "tests.yml"),
+])
+@pytest.mark.parametrize("case", ["valid", "other_branch", "other_source", "wrong_workflow", "other_caller", "expired"])
+def test_live_probe_contract_without_network(monkeypatch, case, capsys, branch, workflow, other):
     selector = history_example._selector()
-    env = _context()
+    env = dict(_context(), GITHUB_REF_NAME=branch)
     repo = {"id": 17, "full_name": "owner/repo"}
     run = {
         "id": 45, "run_number": 11, "run_attempt": 1, "workflow_id": 88,
         "head_branch": env["GITHUB_REF_NAME"], "head_sha": env["GITHUB_SHA"],
         "event": "push", "conclusion": None, "status": "in_progress",
-        "repository": repo, "head_repository": repo, "path": ".github/workflows/tests.yml",
+        "repository": repo, "head_repository": repo, "path": ".github/workflows/" + workflow,
     }
     origin = {
         "id": 45, "repository_id": 17, "head_repository_id": 17,
@@ -68,10 +72,12 @@ def test_live_probe_contract_without_network(monkeypatch, case, capsys):
         origin["head_repository_id"] += 1
     elif case == "wrong_workflow":
         run["path"] = ".github/workflows/depreach-watch.yml"
+    elif case == "other_caller":
+        run["path"] = ".github/workflows/" + other
 
     def fake(ctx, token):
         assert token == env["DEPREACH_HISTORY_TOKEN"]
-        assert ctx.workflow == ".github/workflows/tests.yml"
+        assert ctx.workflow == ".github/workflows/" + workflow
         return {
             "/actions/runs/45": run,
             "/actions/runs/45/artifacts?per_page=100": {"artifacts": [{"id": 28}, item]},

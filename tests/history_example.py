@@ -25,10 +25,12 @@ def check(selector, env):
         raise ValueError
     # The product permits only its scheduled/manual monitor. This test instead
     # checks metadata for this push, without changing its authorization rules.
+    # GitHub records the caller workflow when Release invokes Tests on main.
+    workflow = "release.yml" if env["GITHUB_REF_NAME"] == "main" else "tests.yml"
     ctx = selector.Context(repository=env["GITHUB_REPOSITORY"], repository_id=int(env["GITHUB_REPOSITORY_ID"]),
                            branch=env["GITHUB_REF_NAME"], sha=env["GITHUB_SHA"], run_id=int(env["GITHUB_RUN_ID"]),
                            run_number=int(env["GITHUB_RUN_NUMBER"]), run_attempt=int(env["GITHUB_RUN_ATTEMPT"]),
-                           event="push", workflow=".github/workflows/tests.yml")
+                           event="push", workflow=".github/workflows/" + workflow)
     get = selector.github(ctx, env["DEPREACH_HISTORY_TOKEN"])
     print("Checking workflow run identity")
     if not selector.current(ctx, get):

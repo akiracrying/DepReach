@@ -2,7 +2,8 @@ name: Tests
 
 on:
   push:
-    branches: ['**']
+    # Release calls this same suite once on main before creating a version tag.
+    branches: ['**', '!main']
   pull_request:
   workflow_call:
 
@@ -611,6 +612,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
+      - name: Check for a fresh version and committed notes before merging
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: python -I scripts/release_check.py --next-tag
       - name: Build and check sdist and wheel
         run: |
           python -m pip install build twine

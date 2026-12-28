@@ -120,8 +120,19 @@ network failures and permission failures.
 
 ## Publication
 
-**Pushing a `v*` tag starts the release workflow.** Never use a test tag to
-validate packaging. A release needs explicit authorization.
+**Each merge to `main` starts a release.** Include a fresh
+`docs/releases/vX.Y.Z.md` in every PR targeting `main`. In a full checkout
+run `python -m scripts.release_check --next-tag` after committing the notes.
+The distribution job checks this on PRs. It rejects a reused version on a
+different commit and a downgrade. Merge one version at a time. Wait for
+registry and GitHub verification before merging the next PR. A superseded
+commit fails the current-main check.
+
+On `main` the Release workflow calls Tests once, builds with the selected
+version in an isolated checkout, and checks the wheel, sdist and npm archive.
+Only after these checks may the tag job create a new remote ref. It never
+moves an existing tag. Publication continues in this same run. A manual
+`v*` push also enters the workflow. Never push a test tag.
 
 In the official repository the build checks the runner SHA against the
 checkout and adds `scripts/action_commit.json`. The identity file in both
@@ -138,9 +149,11 @@ The default publishing job uses `PYPI_API_TOKEN`. To switch to OIDC, the
 owner first configures [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/)
 for the exact repository, `release.yml` and `pypi` environment, then sets
 the repository variable `DEPREACH_PYPI_TRUSTED_PUBLISHING` to `true`.
-Only the OIDC job requests `id-token: write`. The GitHub Release job
-alone requests `contents: write`. It checks both published SHA-256 values
-against the release artifacts before creating the release.
+Only the OIDC job requests `id-token: write`. The tag and GitHub Release
+jobs hold `contents: write`. Neither checks out source. The release job
+checks both published SHA-256 values and the npm archive digest before
+creating the release. The npm install uses the GitHub asset URL. Registry
+publication requires a separate npm publisher.
 
 ### REL-01 release checklist
 
@@ -166,7 +179,9 @@ against the release artifacts before creating the release.
 5. **Verify each channel.** Match registry hashes to the approved artifacts
    and install the exact version outside the checkout. Use those files and
    notes for the GitHub Release with a link to PyPI. Record each online check.
-6. **Recover from partial failure.** If PyPI already accepted the files,
+6. **Recover from partial failure.** Rerun failed jobs in the original run.
+   A fresh build deliberately refuses to upload an existing PyPI version.
+   If PyPI already accepted the files,
    verify their hashes and complete only the outstanding step. Stop on any
    discrepancy. Prepare a new version for defective artifacts. Yanking a
    release, changing registry settings and publishing each require authority.
@@ -181,5 +196,6 @@ against the release artifacts before creating the release.
 | npm | The [private prototype](NPM_CLI.md) bundles the wheel. Use `DEPREACH_PYTHON` with a matching installed wheel on CPython 3.10–3.12 or use uv with Python 3.11. | Before public distribution, verify name ownership, permissions, licensing, size, signatures, exit codes and JSON parity. Avoid implicit pip installation, postinstall scripts and arbitrary binary downloads. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) independently. |
 | Later channels | GitHub Releases archives, Homebrew and WinGet as demand warrants | Require a supported binary, verified clean installs and a documented update procedure. |
 
-The scanner can already analyze npm projects. The local launcher remains
-private. A matching `DEPREACH_PYTHON` environment runs it without uv.
+The [npm release archive](NPM_CLI.md#install-from-a-github-release) stays
+private in npm metadata to prevent accidental registry publication. A
+matching `DEPREACH_PYTHON` environment runs it without uv.

@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 
 import pytest
 
-from scripts import npm_bundle
+from scripts import npm_bundle, preview_bundle
 from scripts.npm_inventory import VERSION
 from tests import test_release_check as artifacts
 
@@ -31,6 +32,10 @@ def test_refuse_launcher_from_a_different_revision(tmp_path):
     with pytest.raises(ValueError, match="launcher"):
         npm_bundle.build(tmp_path / artifacts.WHEEL, tmp_path / "out")
     assert not (tmp_path / "out").exists()
+    output = tmp_path / "depreach-1.2.3.tgz"
+    with pytest.raises(ValueError, match="launcher"):
+        npm_bundle.release_archive(tmp_path / artifacts.WHEEL, output)
+    assert not output.exists()
 
 
 def test_closed_package_manifest_and_unchanged_wheel(bundle):
@@ -61,6 +66,51 @@ def test_unreleased_wheel_gets_a_valid_npm_prerelease(tmp_path, monkeypatch):
     assert package["depreach"]["version"] == version
     assert VERSION.fullmatch(package["version"]) and "-dev." in package["version"]
     assert package["depreach"]["sha256"][:12] in package["version"]
+    output = tmp_path / f"depreach-{version}.tgz"
+    with pytest.raises(ValueError, match="stable"):
+        npm_bundle.release_archive(tmp_path / artifacts.WHEEL, output)
+    assert not output.exists()
+
+
+def test_release_is_reproducible_and_contains_only_the_checked_payloads(tmp_path, capsys):
+    artifacts.wheel(tmp_path, extra={artifacts.PIN: artifacts.STAMP})
+    wheel = tmp_path / artifacts.WHEEL
+    expected = wheel.read_bytes()
+    output = tmp_path / "depreach-1.2.3.tgz"
+    assert npm_bundle.main(["--wheel", str(wheel), "--release-archive", str(output)]) == 0
+    meta = json.loads(capsys.readouterr().out)
+    assert meta == {"version": "1.2.3", "wheel": artifacts.WHEEL, "sha256": hashlib.sha256(expected).hexdigest()}
+    other = tmp_path / "second" / output.name
+    other.parent.mkdir()
+    package = npm_bundle.release_archive(wheel, other)
+    assert output.read_bytes() == other.read_bytes() and wheel.read_bytes() == expected
+    assert package["name"] == "depreach" and package["private"] is True
+    assert package["version"] == "1.2.3" and package["depreach"] == meta
+    assert package["bin"] == {"depreach": "cli.cjs"}
+    assert set(package) == {"name", "private", "version", "license", "engines", "description", "bin", "files", "depreach"}
+    launcher = Path(npm_bundle.__file__).with_name("npm_cli.cjs").read_text(encoding="utf-8").encode()
+    preview_bundle._verify_npm(output.read_bytes(), package, launcher, expected)
+    with tarfile.open(output) as archive:
+        assert [(part.name, part.mode) for part in archive] == [
+            ("package/package.json", 0o644), ("package/cli.cjs", 0o755), ("package/" + artifacts.WHEEL, 0o644)]
+        assert all(part.mtime == part.uid == part.gid == 0 for part in archive)
+    with pytest.raises(FileExistsError):
+        npm_bundle.release_archive(wheel, output)
+    assert output.read_bytes() == other.read_bytes()
+
+
+def test_release_rejects_mismatched_names_and_exclusive_arguments(tmp_path):
+    artifacts.wheel(tmp_path)
+    wheel = tmp_path / artifacts.WHEEL
+    for name in ("depreach-1.2.4.tgz", "depreach-local-preview-1.2.3.tgz", "depreach-1.2.3.tar.gz"):
+        with pytest.raises(ValueError, match="matching"):
+            npm_bundle.release_archive(wheel, tmp_path / name)
+        assert not (tmp_path / name).exists()
+    for options in ([], ["--release-archive", str(tmp_path / "depreach-1.2.3.tgz"), "--output", str(tmp_path / "x")]):
+        with pytest.raises(SystemExit) as exc:
+            npm_bundle.main(["--wheel", str(wheel), *options])
+        assert exc.value.code == 2
+    assert list(tmp_path.iterdir()) == [wheel]
 
 
 @pytest.mark.parametrize("filename", [
@@ -86,6 +136,10 @@ def test_rejects_untrusted_wheel_contents(tmp_path, kwargs):
     with pytest.raises(ValueError):
         npm_bundle.build(tmp_path / artifacts.WHEEL, output)
     assert not output.exists()
+    archive = tmp_path / "depreach-1.2.3.tgz"
+    with pytest.raises(ValueError):
+        npm_bundle.release_archive(tmp_path / artifacts.WHEEL, archive)
+    assert not archive.exists()
 
 
 def test_cli_returns_wheel_digest_and_preserves_existing_output(tmp_path, capsys):

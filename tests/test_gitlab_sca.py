@@ -157,18 +157,51 @@ def test_offline_brief_and_preview_preserve_scan_result(fixture, threshold, stri
     assert "malformed-sentinel" not in logs.out + logs.err
 
 
+# The fixture is outside the checkout. Run only the installed, isolated CLI.
+_PREVIEW_PROBE = """
+from pathlib import Path
+import runpy
+import shutil
+import sys
+
+home = Path(__file__).parent
+assert sys.argv[1:6] == ["-I", "-B", "-m", "depreach", "explain"]
+report = Path(sys.argv[6])
+shutil.copytree(report, home / "before")
+
+def deny(event, args):
+    if event in {"socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"}:
+        (home / "forbidden").touch()
+        raise AssertionError("Unexpected external action")
+
+sys.addaudithook(deny)
+from scripts import ci_explain
+ci_explain._ask = lambda *a, **kw: deny("socket.connect", ())
+sys.argv = sys.argv[4:]
+runpy.run_module("depreach", run_name="__main__")
+"""
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX job on Linux")
 @pytest.mark.parametrize("case,expected", [
     ("pass", 0), ("blocked", 1), ("incomplete", 3), ("scan-error", 7),
     ("no-report", 4), ("brief-error", 4), ("no-brief", 4),
+    ("blocked-preview", 1), ("empty-preview", 0), ("gap-preview", 3),
+    ("collision-json", 1), ("collision-html", 0), ("failed-preview", 1), ("missing-preview", 0),
 ])
 def test_generated_shell(fixture, capsys, case, expected):
     source, output, cache, db = fixture
-    args = ["--fail-on", "high" if case == "blocked" else "never"]
-    if case == "incomplete":
+    args = ["--fail-on", "high" if expected == 1 else "never"]
+    if expected == 3:
         args.append("--require-complete")
-    if case in ("scan-error", "no-report", "brief-error", "no-brief"):
+    enabled = case not in ("pass", "blocked", "incomplete")
+    if enabled:
         args.append("--ai-preview")
+    if case == "empty-preview":
+        write(db, [])
+    probe = output / "probe.py"
+    probe.write_text(_PREVIEW_PROBE, encoding="utf-8")
+    inputs = snapshot(source)
     workflow, _ = preview(source, capsys, *SCA, *args)
     script, = workflow["depreach-sca"]["script"]
     # Replace the image interpreter with the installed CLI and a trusted snapshot.
@@ -178,12 +211,23 @@ def test_generated_shell(fixture, capsys, case, expected):
 set -eu
 echo 'scanned-text-sentinel'
 echo 'scanned-text-sentinel' >&2
-test -z "${{IF_LEAKED-}}" || exit 91
+if [ -n "${{IF_LEAKED-}}${{DEEPSEEK_API_KEY-}}${{PYTHONPATH-}}" ]; then
+  touch {shlex.quote(str(output / "forbidden"))}
+  exit 91
+fi
 case "$4" in
   depreach)
     if [ "$5" = explain ]; then
       touch {shlex.quote(str(output / "preview-attempted"))}
-      exit 93
+      case {case} in
+        collision-json) echo keep > "$6/deepseek-preview.json" ;;
+        collision-html) echo keep > "$6/deepseek-preview.html" ;;
+        failed-preview|missing-preview)
+          cp -R "$6" {shlex.quote(str(output / "before"))}
+          if [ "{case}" = failed-preview ]; then exit 93; fi
+          exit 0 ;;
+      esac
+      exec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(probe))} "$@"
     fi
     case {case} in
       scan-error) exit 7 ;;
@@ -202,17 +246,46 @@ esac
 """, encoding="utf-8")
     script = script.replace("/opt/depreach/bin/python", "/bin/sh " + shlex.quote(str(wrapper)))
     script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote(str(cache / "depreach.XXXXXXXX")))
-    env = {"CI_PROJECT_DIR": str(source), "CI_JOB_ID": "42", "IF_LEAKED": "unexpected"}
+    env = {"CI_PROJECT_DIR": str(source), "CI_JOB_ID": "42", "IF_LEAKED": "unrelated-sentinel",
+           "DEEPSEEK_API_KEY": "fake-key-sentinel", "PYTHONPATH": str(source)}
     result = subprocess.run(["/bin/sh", "-ec", script], env=env, cwd=source, capture_output=True, timeout=90)
     logs = result.stdout + result.stderr
     assert result.returncode == expected, logs
     assert b"scanned-text-sentinel" not in logs and b"TEST-CONTAINER-1" not in logs
-    assert not (output / "preview-attempted").exists()
+    attempted = enabled and expected in (0, 1, 3)
+    assert (output / "preview-attempted").exists() is attempted
+    assert not (output / "forbidden").exists()
+    assert all(path.read_bytes() == data for path, data in inputs.items())
+    assert b"fake-key-sentinel" not in logs and b"unrelated-sentinel" not in logs
     assert (output / "attempted").exists() is (case not in ("scan-error", "no-report"))
     if expected in (0, 1, 3):
         report = source / ".depreach-ci/42"
         assert read(report / "summary.json")["exit_code"] == read(report / "sca-brief.json")["scan_exit_code"] == expected
         assert (report / "sca-brief.md").stat().st_size
+        artifacts = snapshot(report)
+        assert not any(b"fake-key-sentinel" in data or b"unrelated-sentinel" in data for data in artifacts.values())
+        extra = set(report.glob("deepseek-preview.*"))
+        if not attempted:
+            assert not extra
+            return
+        before = output / "before"
+        original = {report / path.relative_to(before): data for path, data in snapshot(before).items()}
+        if case in ("blocked-preview", "empty-preview", "gap-preview"):
+            payload, page = report / "deepseek-preview.json", report / "deepseek-preview.html"
+            assert extra == {payload, page} and page.stat().st_size
+            assert not result.stderr
+            data = read(payload)
+            assert data["dry_run"] is True and data["scan_exit_code"] == expected
+            assert bool(data["entries"]) is (case != "empty-preview")
+            assert {p: d for p, d in artifacts.items() if p not in extra} == original
+        else:
+            assert result.stderr.strip() == b"DepReach dependency preview unavailable. The scan result is unchanged."
+            assert artifacts == original
+            if case.startswith("collision-"):
+                only, = extra
+                assert only.read_text(encoding="utf-8").strip() == "keep"
+            else:
+                assert not extra
     elif case in ("no-report", "no-brief"):
         assert b"missing required artifact" in logs
     elif case == "brief-error":

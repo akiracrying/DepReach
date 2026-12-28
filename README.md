@@ -9,7 +9,7 @@
 and traces application calls where supported. If two packages install the same
 vulnerable version, you can see which copy still needs a fix.
 
-[Documentation](https://github.com/akiracrying/DepReach/tree/main/docs) · [Supported ecosystems](https://github.com/akiracrying/DepReach/blob/main/docs/CAPABILITIES.md) · [GitLab](https://github.com/akiracrying/DepReach/blob/main/docs/CI.md#gitlab-and-other-runners) · [npm](https://github.com/akiracrying/DepReach/blob/main/docs/NPM_CLI.md) · [MIT](https://github.com/akiracrying/DepReach/blob/main/LICENSE)
+[Documentation](https://github.com/akiracrying/DepReach/tree/main/docs) · [Supported ecosystems](https://github.com/akiracrying/DepReach/blob/main/docs/CAPABILITIES.md) · [GitLab](https://github.com/akiracrying/DepReach/blob/main/docs/CI.md#gitlab-and-other-runners) · [PyPI](https://pypi.org/project/depreach/) · [npm via GitHub Releases](https://github.com/akiracrying/DepReach/blob/main/docs/NPM_CLI.md) · [MIT](https://github.com/akiracrying/DepReach/blob/main/LICENSE)
 
 ## Set up GitHub Actions with a coding agent
 

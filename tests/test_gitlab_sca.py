@@ -479,3 +479,30 @@ def test_two_services_map_brief_and_preview_to_local_findings(tmp_path, capsys, 
     assert sca_brief.main([str(broken)]) == 4
     assert ci_explain.main(_preview_args(script, broken)) == 4
     assert snapshot(broken) == before and read(broken / "summary.json") == summary
+
+
+def test_documented_tag_rules_are_explicit_overrides(tmp_path, capsys, offline):
+    guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
+    section = guide.split("## Gate release tags", 1)[1].split("\n## ", 1)[0]
+    tags, additional, gate = [yaml.safe_load(block.split("```", 1)[0])
+                              for block in section.split("```yaml\n")[1:]]
+    default = [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
+               {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}]
+    tag = {"if": "$CI_COMMIT_TAG"}
+    assert tags == {"rules": [tag]} and additional == {"rules": [*default, tag]}
+    release = gate["release"]
+    assert release["rules"] == tags["rules"]
+    assert release["needs"] == [{"job": "depreach-sca", "artifacts": False}]
+    assert release["stage"] == "deploy" and release["script"] == ['echo "Tag gate passed"']
+    for included in (False, True):
+        if included:
+            (tmp_path / ".gitlab-ci.yml").write_text("stages: [deploy]\n", encoding="utf-8")
+        for extra in ([], ["--ai-preview"]):
+            workflow, output = preview(tmp_path, capsys, *SCA, *extra)
+            job = workflow["depreach-sca"]
+            assert job["rules"] == default and "CI_COMMIT_TAG" not in output.out
+            assert not job.get("allow_failure") and job["stage"] == (".pre" if included else "test")
+            for override in (tags, additional):
+                reviewed = {**job, **override}
+                assert tag in reviewed["rules"]
+                assert all(reviewed[key] == job[key] for key in job if key != "rules")

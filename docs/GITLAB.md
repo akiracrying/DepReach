@@ -80,6 +80,59 @@ scan blocking. For a new pipeline, append the same release job without
 the include. Setup never edits the parent or overwrites an existing
 include. Compare a fresh preview with local changes before updating.
 
+## Gate release tags
+
+There is no tag switch in `depreach init`. The default job selects
+merge requests, web runs and the default branch. A web run can target
+a tag, but a normal tag push has no matching default rule. Check that
+the parent pipeline's `workflow: rules` also permits your tag pipelines.
+
+Choose **one** of the following reviewed replacements for the entire
+`rules` key inside `depreach-sca`. Edit the generated include, or the
+job in the root file for a standalone pipeline. Keep its image, script,
+artifact settings and other fields. Do not add a second job or duplicate
+the key.
+
+**Tag-only scans** remove the merge request, web and branch rules.
+Use this only when no other pipeline depends on the scan.
+
+```yaml
+rules:
+  - if: '$CI_COMMIT_TAG'
+```
+
+**Additional tag scans** retain the generated rules and include tags.
+
+```yaml
+rules:
+  - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  - if: '$CI_PIPELINE_SOURCE == "web"'
+  - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  - if: '$CI_COMMIT_TAG'
+```
+
+Both examples scan **all tags**. Scanning a tag never authorizes
+publication. Keep the release job's protected release conditions and
+other prerequisites. For a minimal tag-only gate, replace the earlier
+`release` example with this non-publishing check. Choose an existing
+regular stage if your project defines custom stages.
+
+```yaml
+release:
+  stage: deploy
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  needs:
+    - job: depreach-sca
+      artifacts: false
+  script:
+    - echo "Tag gate passed"
+```
+
+Keep the scan mandatory and review the full pipeline before enabling
+it. A tag-only scan cannot satisfy a required dependency in a branch
+release job. Reapply the reviewed rules when refreshing generated YAML.
+
 ## Read the result
 
 The job requests artifact upload even on failure, with seven days of

@@ -152,6 +152,15 @@ layouts and discovery limits leave maintenance read-only. A draft cannot
 clear the release gate, merge itself or publish a package. Test interactions
 between services separately before merging.
 
+**Public Go modules.** Go inventory stays read-only by default. For a
+standalone root module whose dependencies are all public, preview
+`depreach init . --sca --allow-go`. This authorizes the trusted repair
+job to send module names and versions to `proxy.golang.org` and
+`sum.golang.org`. Setup cannot verify module visibility. The public check
+never receives this permission. The option selects Go exclusively.
+Mixed or unsupported layouts stay read-only. See the
+[Go draft requirements](CI.md#go-update-drafts) before enabling it.
+
 **AI review.** By default `ai-review.html` and `ai-review.json` preview
 the request offline on eligible reports. For live advice, set the secret
 `DEPREACH_AI_KEY` and variable `DEPREACH_AI_MODEL`. Optionally set

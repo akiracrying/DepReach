@@ -95,10 +95,12 @@ def generate(args, checkout, action, review_job, *, repairs=None):
     }
     # An empty mapping deliberately leaves unsupported layouts read-only.
     if repairs is None:
+        inputs = {"autofix": "true", "fail-on": "never", "github-token": "${{ github.token }}"}
+        if args.allow_go:
+            inputs["allow-go"] = "true"
         repairs = {"repair": {"runs-on": "ubuntu-latest", "steps": [
             {"uses": checkout, "with": {"persist-credentials": False}},
-            {"uses": action, "with": {"autofix": "true", "fail-on": "never",
-                                     "github-token": "${{ github.token }}"}},
+            {"uses": action, "with": inputs},
         ]}}
     for key, job in repairs.items():
         group = "depreach-verified-updates"

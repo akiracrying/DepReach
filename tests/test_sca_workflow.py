@@ -10,7 +10,9 @@ import yaml
 from scripts import action_explain, ci_setup, sca_brief
 from scripts.sca_workflow import CHECK, MAINTENANCE
 from tests.test_action import BRIEF, EXPLAIN, FINISH, SPEC, run_step, runner
+from tests.test_action_go_autofix import _replay as _replay_go, workspace
 from tests.test_ci import read, write
+from tests.test_ci_go_fix import case
 from tests.test_ci_profile import _npm, _python
 from tests.test_ci_setup import ACTION, CHECKOUT, GH
 from tests.test_doctor_components import _pnpm
@@ -72,6 +74,57 @@ def test_one_public_check_pinned_permissions_and_maintenance(tmp_path, capsys, o
     assert draft["with"] == {"autofix": "true", "fail-on": "never", "source": source, "ai-mode": "preview",
                              "ai-scope": "auto", "github-token": "${{ github.token }}"}
     assert "steps.draft.outputs.artifact-id" in str(confirm)
+
+
+@pytest.mark.parametrize("event,fork,ref_type,branch,expected", [
+    ("schedule", "false", "branch", "main", "go"),
+    ("workflow_dispatch", "false", "branch", "main", "go"),
+    ("schedule", "true", "branch", "main", "read_only_event"),
+    ("workflow_dispatch", "", "branch", "main", "read_only_event"),
+    ("pull_request", "false", "branch", "main", "read_only_event"),
+    ("push", "false", "tag", "v1", "read_only_event"),
+    ("workflow_dispatch", "false", "branch", "Main", "read_only_event"),
+    ("workflow_dispatch", "false", "tag", "main", "read_only_event"),
+])
+def test_sca_go_repair_replays_existing_action_guards(workspace, capsys, monkeypatch, event, fork,
+                                                      ref_type, branch, expected):
+    scan, maintenance = generate(workspace, capsys, "--allow-go")
+    assert set(scan["jobs"]) == {"depreach-sca"}
+    assert "write" not in str(scan) and "allow-go" not in str(scan)
+    assert set(maintenance["on"]) == {"schedule", "workflow_dispatch"}
+    assert maintenance["permissions"] == {"contents": "read", "actions": "read"}
+    caller, job = (maintenance["jobs"][key] for key in ("depreach-sca", "repair"))
+    assert caller["uses"] == "./" + CHECK and "allow-go" not in str(caller)
+    assert job["needs"] == "depreach-sca" and caller["if"] in job["if"]
+    for guard in ("!cancelled()", "github.server_url == 'https://github.com'",
+                  "github.event.repository.fork == false", "github.ref_type == 'branch'",
+                  "github.ref_name == github.event.repository.default_branch",
+                  "needs.depreach-sca.outputs.checked == 'true'", "vars.DEPREACH_REPAIRS != 'off'"):
+        assert guard in job["if"]
+    assert job["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert "secrets." not in str(job)
+    checkout, draft, confirm = job["steps"]
+    assert checkout == {"uses": CHECKOUT, "with": {"persist-credentials": False}}
+    assert draft["with"] == {"autofix": "true", "allow-go": "true", "github-token": "${{ github.token }}",
+                             "fail-on": "never", "source": "vdb", "ai-mode": "preview", "ai-scope": "auto"}
+    assert confirm["if"] == "!cancelled()" and "steps.draft.outputs.artifact-id" in str(confirm)
+    assert job["outputs"]["artifact"] == "${{ steps.draft.outputs.artifact-name }}"
+    _configure_service(job, monkeypatch)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("DEPREACH_FORK", fork)
+    monkeypatch.setenv("GITHUB_REF_TYPE", ref_type)
+    monkeypatch.setenv("GITHUB_REF_NAME", branch)
+    _replay_go(workspace, monkeypatch, expected=expected, selector="go" if expected == "go" else None)
+
+
+def test_sca_go_rechecks_layout_before_downloads(workspace, capsys, monkeypatch):
+    _, maintenance = generate(workspace, capsys, "--allow-go")
+    _configure_service(maintenance["jobs"]["repair"], monkeypatch)
+    _python(workspace / "api")
+    # Capture Python markers before the Action harness intercepts child processes on Windows.
+    from scripts.inventory import target_environment
+    monkeypatch.setattr("scripts.inventory.default_environment", target_environment().copy)
+    _replay_go(workspace, monkeypatch, expected="unsupported_project", selector="go")
 
 
 @pytest.mark.parametrize("setup", [_python, _npm, _pnpm])
@@ -165,7 +218,7 @@ def test_scoped_draft_rejected_outside_trusted_branch(runner, capsys, monkeypatc
 
 
 @pytest.mark.parametrize("extra", [
-    ["--new-only"], ["--allow-go"], ["--autopilot"], ["--autofix"], ["--platform", "gitlab"],
+    ["--new-only"], ["--allow-go", "--autofix"], ["--autopilot"], ["--autofix"], ["--platform", "gitlab"],
     ["--watch", "any"], ["--reachability"], ["--ai-preview"], ["--daily"], ["--python-version", "3.11"],
 ])
 def test_incompatible_options_refused_before_writing(tmp_path, extra):

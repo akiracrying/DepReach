@@ -127,10 +127,38 @@ or risk feed can still require network access during a read-only scan.
 
 ### Go update drafts
 
-Use the Go profile only when **every dependency is public**. For a single
-module at the checkout root, preview the complete setup with
-`depreach init . --autopilot --allow-go`. Add `--write` after review.
-To configure the Action by hand, add `allow-go: 'true'` alongside
+Use the Go profile only when **every module is public**, including indirect
+dependencies. For one standalone module at the checkout root, preview
+[the single SCA check](AUTOPILOT.md#first-run) and its maintenance workflow
+with a reviewed DepReach build.
+
+```bash
+depreach init . --sca --allow-go
+```
+
+With a source installation add `--action-sha "$DEPREACH_ACTION_SHA"` using
+the reviewed 40-character DepReach commit. Review both files before adding
+`--write`. Setup reads local files without invoking Go. The selector cannot
+establish that module paths are public. The flag authorizes disclosure to
+`proxy.golang.org` and `sum.golang.org` on eligible maintenance runs.
+
+The read-only `depreach-sca.yml` stays unchanged. Only the separate
+`repair` job in `depreach-maintenance.yml` gets write permissions and
+`allow-go: 'true'`. It requires the trusted default-branch check to return
+`checked=true`, including successful report uploads. A policy failure
+can permit repairs while still blocking the release. A missing required
+report or an incomplete exit blocks the handoff. The job checks its own
+report upload separately. Set `DEPREACH_REPAIRS` to `off` to skip repairs.
+
+With `--sca --allow-go`, missing checksums, missing eligible tests, nested
+modules and mixed repositories yield read-only workflows. There is no
+fallback to Python or Node.js repairs. The Action rechecks the Go profile
+at run time before enabling module downloads. Review the dependency set
+again when it changes.
+
+For the separate scan, monitor and draft workflows, use
+`depreach init . --autopilot --allow-go`. To configure the Action by hand,
+add `allow-go: 'true'` alongside
 `autofix: 'true'` in the trusted update job above. This selects **only Go**.
 The Go profile requires a non-fork GitHub.com repository, a scheduled or
 manual run on its default branch and permission to create pull requests.

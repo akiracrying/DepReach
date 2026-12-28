@@ -6,6 +6,8 @@ import yaml
 
 from scripts import ci_setup
 from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
+from tests.test_ci_go_fix import case
+from tests.test_go_profile import add_test
 from tests.test_ci_profile import _npm, _python, _PYTEST
 from tests.test_ci_setup import ACTION, CHECKOUT, GH
 
@@ -154,6 +156,65 @@ def test_yaml_scalars_are_literal_node_directories_and_drafts_remain_opt_in(repo
     review, = _scan_inputs(scan)
     assert review["with"] == {"fail-on": "high", **NODE}
     _assert_jobs(drafts, dict.fromkeys(names, "node:test"), daily=False)
+
+
+def test_sca_go_opt_in_keeps_the_public_check_and_writes_only_the_preview(repo, case, capsys):
+    from scripts.sca_workflow import CHECK, MAINTENANCE
+
+    root = case.root
+    add_test(root)
+    flags = [str(root), *GH, "--sca", "--source", "osv", "--require-complete", "--fail-on", "high"]
+    (scan, readonly), _ = _preview(root, capsys, flags)
+    assert set(readonly["jobs"]) == {"depreach-sca"}
+    assert "allow-go" not in str(readonly) and "write" not in str(readonly)
+    args = [*flags, "--allow-go"]
+    (check, maintenance), output = _preview(root, capsys, args)
+    assert check == scan and maintenance["jobs"]["depreach-sca"] == readonly["jobs"]["depreach-sca"]
+    assert set(maintenance["jobs"]) == {"depreach-sca", "repair"}
+    assert "proxy.golang.org" in output.err and "sum.golang.org" in output.err
+    assert "example.org/" not in output.out + output.err
+    draft = maintenance["jobs"]["repair"]["steps"][1]
+    assert draft["with"]["allow-go"] == "true" and draft["with"]["source"] == "osv"
+    assert ci_setup.main([*args, "--write"]) == 0
+    capsys.readouterr()
+    assert [yaml.safe_load((root / name).read_bytes()) for name in (CHECK, MAINTENANCE)] == [check, maintenance]
+    assert _preview(root, capsys, args)[0] == [check, maintenance]
+
+
+@pytest.mark.parametrize("kind", ["empty", "no_tests", "missing_sums", "workspace", "vendor", "mixed",
+                                   "nested", "python", "npm", "pnpm", "services"])
+def test_sca_go_opt_in_never_grants_a_fallback_repair_job(repo, case, capsys, kind):
+    from tests.test_doctor_components import _pnpm
+
+    root = case.root
+    add_test(root)
+    if kind == "no_tests":
+        (root / "app_test.go").unlink()
+    elif kind == "missing_sums":
+        (root / "go.sum").unlink()
+    elif kind == "workspace":
+        (root / "go.work").write_bytes(b"go 1.22.0\nuse .\n")
+    elif kind == "vendor":
+        (root / "vendor").mkdir()
+    elif kind == "mixed":
+        _python(root / "api")
+    else:
+        root = repo / "other"
+        root.mkdir()
+        if kind == "nested":
+            (root / "service").mkdir()
+            for item in case.root.iterdir():
+                (root / "service" / item.name).write_bytes(item.read_bytes())
+        elif kind == "services":
+            _python(root / "api")
+            _npm(root / "web")
+        elif kind != "empty":
+            {"python": _python, "npm": _npm, "pnpm": _pnpm}[kind](root)
+    args = [str(root), *GH, "--sca", "--allow-go"]
+    (check, maintenance), output = _preview(root, capsys, args)
+    assert set(check["jobs"]) == set(maintenance["jobs"]) == {"depreach-sca"}
+    assert "Read-only maintenance" in output.err
+    assert not any(key in output.out for key in ("allow-go", "allow-pypi", "allow-npm", "autofix", "write"))
 
 
 def test_sca_scopes_only_supported_services_and_writes_the_preview(repo, capsys):

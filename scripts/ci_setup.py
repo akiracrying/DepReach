@@ -51,10 +51,10 @@ def _image(value):
 
 def _validate(parser, args):
     if args.sca:
-        allowed = {"root", "action_sha", "source", "write", "sca", "fail_on", "require_complete"}
+        allowed = {"root", "action_sha", "source", "write", "sca", "fail_on", "require_complete", "allow_go"}
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--sca creates one GitHub job. Use --source, --action-sha, --fail-on, "
-                         "--require-complete or --write with this profile.")
+                         "--require-complete, --allow-go or --write with this profile.")
         args.fail_on = args.fail_on or "critical"
     if args.reachability and not args.autopilot:
         allowed = {"root", "action_sha", "source", "write", "reachability", "ai_preview",
@@ -74,8 +74,8 @@ def _validate(parser, args):
         args.autofix = True
         args.new_only = True
         args.daily = True
-    if args.allow_go and (not args.autofix or args.python_version):
-        parser.error("--allow-go requires --autopilot or --autofix without a Python target")
+    if args.allow_go and (not (args.sca or args.autofix) or args.python_version):
+        parser.error("--allow-go requires --sca, --autopilot or --autofix without a Python target")
     if args.fail_on is None:
         args.fail_on = "high" if args.autopilot else "never"
     if args.watch:
@@ -403,6 +403,10 @@ def _sca_repairs(args, root):
     from scripts.ci_profile import detect_profile
     from scripts.discovery import RepositoryEntryLimit, RepositoryInputLimit, discover
 
+    if args.allow_go:
+        # A Go opt-in never authorizes other ecosystems or service drafts.
+        return None if _go_eligible(root) else {}
+
     try:
         inputs, gaps = discover(root, skip={root / ".github" / "workflows"})
     except (RepositoryEntryLimit, RepositoryInputLimit):
@@ -469,20 +473,26 @@ def _workflows(args, root, included):
     return _automatic(args, root)
 
 
-def _go_workflows(args, root):
-    """Keep public module downloads separate from PR scans and watch rechecks."""
+def _go_eligible(root):
     from scripts.action_autofix import select
 
+    if select(root, go=True)["profile"] != "go":
+        return False
+    print("Trusted Go updates send dependency names and versions to proxy.golang.org and sum.golang.org. "
+          "Only use public modules. The update job can run isolated tests and open a draft.", file=sys.stderr)
+    return True
+
+
+def _go_workflows(args, root):
+    """Keep public module downloads separate from PR scans and watch rechecks."""
     scan = argparse.Namespace(**vars(args))
-    eligible = select(root, go=True)["profile"] == "go"
+    eligible = _go_eligible(root)
     if eligible or args.autopilot:
         scan.daily = False
     files = {_GITHUB: _github(scan)}
     if not eligible:
         print("Read-only workflow only. No supported standalone Go test project was found.", file=sys.stderr)
         return files
-    print("Trusted Go updates send dependency names and versions to proxy.golang.org and sum.golang.org. "
-          "Only use public modules. The update job can run isolated tests and open a draft.", file=sys.stderr)
     triggers, event = {"workflow_dispatch": {}}, _MANUAL
     if args.daily:
         triggers["schedule"] = [{"cron": "17 5 * * *"}]
@@ -600,7 +610,7 @@ def main(argv=None):
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
     parser.add_argument("--allow-go", action="store_true",
-                        help="Use only the public Go update profile with --autopilot or --autofix. "
+                        help="Use only the public Go update profile with --sca, --autopilot or --autofix. "
                              "Trusted jobs may send module names and versions to proxy.golang.org and sum.golang.org.")
     parser.add_argument("--source", choices=("vdb", "osv"), default="vdb",
                         help="Advisory source for generated jobs. Defaults to vdb. "

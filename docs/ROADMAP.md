@@ -7,7 +7,7 @@
 Give developers and coding agents one `depreach-sca` check in a pipeline. Prioritize a usable first run and verified repairs before expanding the language catalog. The [delivery queue](BACKLOG.md#zero-config-autopilot) tracks four milestones.
 
 1. Generate [one reusable Ubuntu check](AUTOPILOT.md). Scan without credentials, report the release decision, and explain what to check next in Markdown and JSON. Include optional model review and reviewed call checks. Isolate draft permissions in trusted maintenance. A failed provider must leave the original decision intact.
-2. Reduce the manual work needed to obtain approved build inputs and call targets. Show which installed copy was called. Preserve an unknown result when the evidence is insufficient.
+2. Discover application calls from the checkout automatically. Match package imports to the scanned version and installation. Separate calls to a parent from calls to the affected dependency. Keep the target unresolved without matching reviewed evidence. Extend this to verified build inputs and call targets.
 3. Expand tested repairs and temporary controls. A Critical finding with a reviewed call path and no verified update must block the default release check and identify a mitigation to test. Never close a risk on an AI suggestion.
 4. Validate onboarding with ten consented projects. Measure time to a first useful result, evidence quality and successful repairs. Record failed installs, incomplete scans and regressions.
 

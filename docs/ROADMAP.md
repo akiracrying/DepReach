@@ -2,6 +2,15 @@
 
 [Linux quick start](START.md) · [Engineering queue](BACKLOG.md) · [Delivery gates](DELIVERY.md) · [Sprint 1 archive](SPRINT_01.md)
 
+## Current priority · Zero-Config Autopilot
+
+Give developers and coding agents one `depreach-sca` check in a pipeline. Prioritize a usable first run and verified repairs before expanding the language catalog. The [delivery queue](BACKLOG.md#zero-config-autopilot) tracks four milestones.
+
+1. Generate a single Ubuntu job. Scan without credentials, report the release decision, and explain what to check next in Markdown and JSON. Keep optional model review, reviewed call checks and isolated repair drafts in the same workflow. A failed provider must leave the original decision intact.
+2. Reduce the manual work needed to obtain approved build inputs and call targets. Show which installed copy was called. Preserve an unknown result when the evidence is insufficient.
+3. Expand tested repairs and temporary controls. A Critical finding with a reviewed call path and no verified update must block the default release check and identify a mitigation to test. Never close a risk on an AI suggestion.
+4. Validate onboarding with ten consented projects. Measure time to a first useful result, evidence quality and successful repairs. Record failed installs, incomplete scans and regressions.
+
 ## Product outcome
 
 A developer should be able to install DepReach on a Linux runner and get a useful review on the next pull request. For each affected installation, show the version, parent chain, relevant call paths, test observations, unresolved questions and safest next action. When a supported change passes verification, a trusted job can prepare a draft. Keep outstanding risks visible until a fresh scan confirms the repair.

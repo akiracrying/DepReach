@@ -109,6 +109,10 @@ def _source_kind(location, original, record):
     return "other_or_unspecified"
 
 
+def input_digest(raw_package, raw_lock, options):
+    return hashlib.sha256(raw_package + b"\0" + raw_lock + b"\0" + json.dumps(options, sort_keys=True).encode()).hexdigest()
+
+
 def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target_os=None, target_cpu=None):
     root = Path(directory).resolve()
     # npm-shrinkwrap.json takes precedence when both files exist.
@@ -226,7 +230,7 @@ def read_npm_inventory(directory, *, omit_dev=False, omit_optional=False, target
             "root_workspaces": bool(package.get("workspaces")),
             "root_conditions": {k: package[k] for k in ("os", "cpu", "libc", "engines") if k in package},
             "root_lock_conditions": {k: packages[""][k] for k in ("os", "cpu", "libc", "engines") if k in packages[""]},
-            "input_sha256": hashlib.sha256(raw_package + b"\0" + raw_lock + b"\0" + json.dumps(options, sort_keys=True).encode()).hexdigest(),
+            "input_sha256": input_digest(raw_package, raw_lock, options),
             "selection": options, "instances": instances, "edges": edges, "omitted": omitted, "issues": issues,
             "tree_complete": not issues, "version_range_validation": "not_performed",
             "source_artifacts_verified": False, "installed_tree_verified": False,

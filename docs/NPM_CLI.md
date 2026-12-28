@@ -7,13 +7,17 @@ release. It contains the same Python wheel published to PyPI. Have uv
 and Python 3.11 available, or set `DEPREACH_PYTHON` as described below.
 
 ```bash
-npm install -g --ignore-scripts https://github.com/akiracrying/DepReach/releases/download/v0.3.0/depreach-0.3.0.tgz
+npm install -g --ignore-scripts https://github.com/akiracrying/DepReach/releases/download/v0.3.1/depreach-0.3.1.tgz
 depreach --help
 depreach init . --sca
 ```
 
 This installs directly from GitHub. The package has no install hooks.
 Do not assume the same name on the public npm registry belongs to DepReach.
+
+The [generated GitHub check](AUTOPILOT.md) installs its own parsers on
+Ubuntu. Upgrading the CLI leaves existing workflow pins unchanged.
+Compare the preview above with your committed workflows to update them.
 
 ## Preview a development build
 

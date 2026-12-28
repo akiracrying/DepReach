@@ -94,6 +94,8 @@ def test_do_not_mix_schedules_or_overwrite_a_draft_job(tmp_path, existing):
 @pytest.mark.parametrize("severity,expected", [("CRITICAL", 1), ("HIGH", 0)])
 def test_composite_policy_survives_brief_and_ai_preview(runner, monkeypatch, severity, expected):
     (runner / "requirements.txt").write_text("demo==1.0\n", encoding="utf-8")
+    (runner / "app.py").write_text("import demo as dep\ndep.private_operation()\n")
+    monkeypatch.setenv("SCA_BRIEF", "true")
     snapshot = write(runner.parent / "db.json", [{
         "id": "TEST-1", "database_specific": {"severity": severity},
         "affected": [{"package": {"name": "demo", "ecosystem": "PyPI"}, "versions": ["1.0"]}],
@@ -122,7 +124,14 @@ def test_composite_policy_survives_brief_and_ai_preview(runner, monkeypatch, sev
     monkeypatch.setattr(subprocess, "run", invoke)
     for step in (BRIEF, EXPLAIN):
         exec(compile(step["run"], "action.yml", "exec"), {})
+        if step is BRIEF:
+            order = Path(os.environ["GITHUB_OUTPUT"]).read_text().split("priority=")[-1].strip()
+            assert order == "[[1, 1]]"
+            monkeypatch.setenv("DEPREACH_REVIEW_PRIORITY", order)
     assert read(root / "sca-brief.json")["policy_triggered"] is bool(expected)
+    assert read(root / "sca-brief.json")["entries"][0]["application"]["kind"] == "package_call"
+    assert "private_operation" in (root / "sca-brief.html").read_text(encoding="utf-8")
+    assert "private_operation" not in (root / "ai-review.json").read_text(encoding="utf-8")
     assert read(root / "ai-review.json")["dry_run"] is True
     assert "DepReach next actions" in Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text(encoding="utf-8")
     assert all(p.read_bytes() == value for p, value in original.items())

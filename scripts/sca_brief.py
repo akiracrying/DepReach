@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from heapq import nsmallest
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -61,7 +62,7 @@ def _validate_risks(summary, rows, plan, risks):
         reach_explain._same(saved, risk)
 
 
-def _entries(root, reader, summary, rows):
+def _entries(root, reader, summary, rows, analysis):
     if not summary["projects"]:
         require(not rows and summary["exit_code"] == 3 and not summary["versions_checked"])
         return
@@ -81,6 +82,8 @@ def _entries(root, reader, summary, rows):
         # Exhaust the iterator to check the static and test evidence counters too.
         for _ in reach_explain._project(project, local, boms[project["manifest"]]):
             pass
+        if analysis and local:
+            analysis.start(number, project, boms[project["manifest"]], summary)
         for position, row in enumerate(local, 1):
             purl, advisory = row["purl"], row["cve"]
             risk = index[purl, _identifier(advisory)]
@@ -97,19 +100,24 @@ def _entries(root, reader, summary, rows):
                 state, value = ("unsupported", None) if not review else (review["status"], review["is_reachable"])
                 if state in _PATHS and ref not in witnessed:
                     state, value = "unknown", None
-                yield {"project_index": number, "finding_index": position, "component_ref": ref,
-                       "purl": purl, "advisory": advisory, "severity": level,
-                       "status": state, "is_reachable": value, "runtime_proven": False,
-                       "fix_status": fix, "candidate_version": risk["candidate_version"], "action": action}
+                item = {"project_index": number, "finding_index": position, "component_ref": ref,
+                        "purl": purl, "advisory": advisory, "severity": level,
+                        "status": state, "is_reachable": value, "runtime_proven": False,
+                        "fix_status": fix, "candidate_version": risk["candidate_version"], "action": action}
+                if analysis:
+                    item["application"] = analysis.match(row, ref)
+                yield item
     plans.confirm()
 
 
 def _priority(item):
+    kind = item.get("application", {}).get("kind")
     return (item["severity"] != "CRITICAL", item["status"] not in _PATHS,
-            item["action"] != "contain", -LEVELS.index(item["severity"]))
+            item["action"] != "contain", -LEVELS.index(item["severity"]),
+            {"package_call": 0, "parent_call": 1}.get(kind, 2))
 
 
-def _brief(root, reader):
+def _brief(root, reader, analysis=None):
     summary, digest = reader(root / "summary.json")
     fleet_sources._preflight(summary, reader.budget)
     require(summary["format"] == "depreach.ci" and summary["schema_version"] == 1
@@ -126,19 +134,25 @@ def _brief(root, reader):
     else:
         shadow_build.validate_policy(summary, rows)
     counts = dict.fromkeys(("affected_instances", "critical", "critical_with_path", "inconclusive", *_ACTIONS), 0)
+    if analysis:
+        counts.update(package_call=0, parent_call=0)
 
     def counted():
-        for item in _entries(root, reader, summary, rows):
+        for item in _entries(root, reader, summary, rows, analysis):
             critical = item["severity"] == "CRITICAL"
             counts["affected_instances"] += 1
             counts["critical"] += critical
             counts["critical_with_path"] += critical and item["status"] in _PATHS
             counts["inconclusive"] += item["status"] in ("unknown", "unsupported")
             counts[item["action"]] += 1
+            if analysis and item["application"]["kind"] in ("package_call", "parent_call"):
+                counts[item["application"]["kind"]] += 1
             yield item
 
     entries = nsmallest(_LIMIT, counted(), key=_priority)
     return {"format": "depreach.sca-brief", "schema_version": 1, "summary_sha256": digest,
+            **({"application_calls": {"workflow_revision": analysis.revision, "projects": analysis.projects,
+                                      "scope": "syntactic_import_calls"}} if analysis else {}),
             "scan_exit_code": summary["exit_code"], "policy_triggered": policy["triggered"],
             "coverage": summary["coverage"], "verification": summary.get("verification", "not_run"),
             "delivery": summary.get("delivery", {}).get("status"), "advisory_only": True,
@@ -153,6 +167,11 @@ def _markdown(brief):
              f"- Critical finding instances with a reviewed static path · **{counts['critical_with_path']}**",
              f"- Total critical instances · **{counts['critical']}**",
              f"- Unknown or unsupported call checks · **{counts['inconclusive']}**", ""]
+    if "application_calls" in brief:
+        lines += [f"- Installations with a possible package API call · **{counts['package_call']}**",
+                  f"- Installations with a call to a parent package · **{counts['parent_call']}**", "",
+                  "Open `sca-brief.html` for local call sites and coverage gaps. "
+                  "A parent call does not establish a call to its dependency.", ""]
     if counts["critical_with_path"]:
         lines.append("Review these paths before release. Confirm runtime conditions and "
                      "test a temporary restriction if a patch cannot be verified.")
@@ -177,10 +196,19 @@ def main(argv=None):
         root = Path(arg)
         require(root.is_absolute() and ".." not in root.parts and not str(root).startswith(("//", "\\\\")))
         reader = fleet_sources._Reader(root, fleet_sources.Budget())
-        brief = _brief(root, reader)
-        with ci_explain._outputs(root / "sca-brief.json", root / "sca-brief.md") as (data, page):
+        analysis = None
+        paths = [root / "sca-brief.json", root / "sca-brief.md"]
+        if workspace := os.environ.get("DEPREACH_CALLS_ROOT"):
+            from scripts import auto_evidence, auto_report
+            analysis = auto_evidence.Analysis(workspace, os.environ.get("DEPREACH_CALLS_REVISION", ""))
+            paths.append(root / "sca-brief.html")
+        brief = _brief(root, reader, analysis)
+        with ci_explain._outputs(*paths) as streams:
+            data, page = streams[:2]
             json.dump(brief, data, indent=2, allow_nan=False)
             page.write(_markdown(brief))
+            if analysis:
+                streams[2].write(auto_report.render(brief))
             reader.confirm()
         return 0
     except Exception:

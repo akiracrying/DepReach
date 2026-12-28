@@ -9,20 +9,22 @@ A path to a **patch-associated function** helps prioritize review. Exploitabilit
 
 ## CI and verified updates
 
-For a single reusable GitHub check, install version 0.3.0 in a separate
+For a single reusable GitHub check, install the current release in a separate
 Python environment. A [direct npm install](docs/NPM_CLI.md#install-from-a-github-release)
 or [tested preview](docs/START.md#install-the-tested-preview) also works.
 Run setup in a trusted application checkout.
 
 ```bash
-python -m pip install depreach==0.3.0
+python -m pip install --upgrade depreach
 depreach init . --sca
 depreach init . --sca --write
 ```
 
 Review the two generated files. The read-only `depreach-sca` job checks the
 full inventory and blocks Critical findings by default. It produces an
-action list for developers and coding agents without an AI key. Trusted
+action list for developers and coding agents without an AI key. Open
+`sca-brief.html` to see [application calls](docs/AUTOPILOT.md#automatic-application-calls)
+with file and line numbers for supported Python and npm projects. Trusted
 daily maintenance can open tested draft updates on supported projects.
 [Connect the check to publishing](docs/AUTOPILOT.md#block-a-release)
 and configure optional AI or reviewed calls in the [Autopilot guide](docs/AUTOPILOT.md).
@@ -33,7 +35,7 @@ installation, run `depreach capabilities --calls` for a short list or
 `depreach capabilities --format html -o capabilities.html` for a searchable
 offline guide. Neither command scans a checkout.
 
-[Linux quick start](docs/START.md) · [0.3.0 release notes](docs/releases/v0.3.0.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
+[Linux quick start](docs/START.md) · [0.3.1 release notes](docs/releases/v0.3.1.md) · [Product roadmap](docs/ROADMAP.md) · [Engineering backlog](docs/BACKLOG.md)
 
 Generated GitHub Actions workflows run on Ubuntu. Start with the
 [tested wheel or private npm preview](docs/PREVIEW.md) from a successful

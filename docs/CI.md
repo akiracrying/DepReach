@@ -213,7 +213,8 @@ package ecosystems, names and versions to OSV, including those from PRs,
 base checkouts and individual services. The generator itself makes no
 queries. Consider private package names before choosing a source.
 
-Set `--python-version 3.12.1` for target Python markers on GitHub or GitLab.
+For a plain GitHub or GitLab job, set `--python-version 3.12.1` for target
+Python markers. The `--sca` profile does not accept this option.
 A read-only GitHub workflow can use `--pypi-releases .github/depreach/pypi.json`
 to pass local PyPI metadata to the Action. Its inputs are `python-version`
 and `pypi-releases`. Use an ordinary file under the workspace with a relative
@@ -529,11 +530,16 @@ the same advisory after a version change is still listed in the report.
 
 ## GitLab and other runners
 
-Generate the job from an approved [Linux CLI image](CONTAINER.md). Set
-`DEPREACH_IMAGE` to the full reference pinned by digest. Inspect the YAML
-before adding `--write`.
+For a Critical release gate and a local agent brief, follow the
+[GitLab SCA guide](GITLAB.md). Set `DEPREACH_IMAGE` to an approved
+[Linux CLI image](CONTAINER.md) pinned by registry digest. Preview either
+job before adding `--write`.
 
 ```bash
+# One read-only depreach-sca job with a Critical threshold
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE"
+
+# Plain depreach-review job with an explicit High threshold
 depreach init . --platform gitlab --image "$DEPREACH_IMAGE" --fail-on high
 ```
 

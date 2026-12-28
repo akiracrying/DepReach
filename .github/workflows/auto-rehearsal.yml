@@ -1,0 +1,151 @@
+name: Automatic application calls rehearsal
+'on':
+  push:
+    branches:
+    - codex/zc-02-consumer
+permissions:
+  contents: read
+  actions: read
+jobs:
+  depreach-sca:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Create fictional Python and npm packages and offline advisories
+      shell: python -I {0}
+      run: "from pathlib import Path\nimport json, os\nnames=[\"amber\",\"bronze\",\"copper\",\"zinc\"]\nPath(\"requirements.txt\").write_text(\"\".join(f\"{n}==1.0.0\\n\" for n in names))\nPath(\"app.py\"\
+        ).write_text(\"import zinc\\nzinc.local_method('private_input')\\n\")\nweb=Path(\"web\")\nweb.mkdir()\npackage={\"name\":\"sample\",\"dependencies\":{\"client\":\"1.0.0\",\"parser\":\"1.0.0\"}}\n\
+        (web/\"package.json\").write_text(json.dumps(package))\n(web/\"package-lock.json\").write_text(json.dumps({\"lockfileVersion\":3,\"packages\":{\"\":package,\n    \"node_modules/parser\":{\"version\"\
+        :\"1.0.0\"},\n    \"node_modules/client\":{\"version\":\"1.0.0\",\"dependencies\":{\"parser\":\"1.0.0\"}},\n    \"node_modules/client/node_modules/parser\":{\"version\":\"1.0.0\"}}}))\n(web/\"app.ts\"\
+        ).write_text(\"import {request} from 'client'; request('private_input')\\n\")\nrecords=[{\"id\":f\"DEMO-{i}\",\"database_specific\":{\"severity\":\"HIGH\"},\"affected\":[{\"package\":{\n    \"ecosystem\"\
+        :\"npm\" if name==\"parser\" else \"PyPI\",\"name\":name},\"versions\":[\"1.0.0\"]}]}\n    for i,name in enumerate(names+[\"parser\"],1)]\nPath(os.environ[\"RUNNER_TEMP\"],\"example.json\").write_text(json.dumps(records))\n"
+    - name: Select trusted follow-ups
+      id: access
+      if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.server_url == 'https://github.com' && github.event.repository.fork == false && github.ref_type == 'branch'
+        && github.ref_name == github.event.repository.default_branch
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        LIVE: ${{ secrets.DEPREACH_AI_KEY != '' && vars.DEPREACH_AI_MODEL != '' }}
+        REVIEW: ${{ vars.DEPREACH_EVIDENCE_RUN_ID != '' || vars.DEPREACH_EVIDENCE_ARTIFACT_ID != '' || vars.DEPREACH_EVIDENCE_SHA256 != '' }}
+      run: '[[ -n "$DEFAULT_BRANCH" && "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]] || exit 0
+
+        printf "trusted=true\nlive=%s\nreview=%s\n" "$LIVE" "$REVIEW" >> "$GITHUB_OUTPUT"
+
+        '
+    - id: scan
+      name: Check dependencies and apply release policy
+      uses: akiracrying/DepReach@cfc6d6df82ea05ceececb79c510122df59281689
+      with:
+        fail-on: critical
+        source: vdb
+        sca-brief: 'true'
+        ai-mode: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review != 'true' && 'review' || 'preview' }}
+        ai-scope: auto
+        ai-provider: ${{ vars.DEPREACH_AI_PROVIDER || 'openai' }}
+        ai-model: ${{ vars.DEPREACH_AI_MODEL }}
+        ai-key: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review != 'true' && secrets.DEPREACH_AI_KEY || '' }}
+        advisories: ${{ runner.temp }}/example.json
+    - name: Require an approved evidence run, artifact and digest
+      shell: bash
+      env:
+        BUILD_RUN: ${{ vars.DEPREACH_EVIDENCE_RUN_ID }}
+        BUILD_ARTIFACT: ${{ vars.DEPREACH_EVIDENCE_ARTIFACT_ID }}
+        BUILD_SHA256: ${{ vars.DEPREACH_EVIDENCE_SHA256 }}
+      run: "[[ \"$BUILD_RUN\" =~ ^[1-9][0-9]{0,15}$ && \"$BUILD_ARTIFACT\" =~ ^[1-9][0-9]{0,15}$ &&\n   \"$BUILD_SHA256\" =~ ^[a-f0-9]{64}$ ]] || {\n  echo \"Set DEPREACH_EVIDENCE_RUN_ID, DEPREACH_EVIDENCE_ARTIFACT_ID\
+        \ and DEPREACH_EVIDENCE_SHA256.\" >&2\n  exit 1\n}\ntest ! -e \"$RUNNER_TEMP/depreach-reviewed\"\ntest ! -L \"$RUNNER_TEMP/depreach-reviewed\"\n"
+      id: approval
+      if: '!cancelled() && (steps.scan.outputs.exit-code == ''0'' || steps.scan.outputs.exit-code == ''1'' || steps.scan.outputs.exit-code == ''3'') && steps.access.outputs.review == ''true'''
+    - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+      with:
+        run-id: ${{ vars.DEPREACH_EVIDENCE_RUN_ID }}
+        artifact-ids: ${{ vars.DEPREACH_EVIDENCE_ARTIFACT_ID }}
+        merge-multiple: 'true'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/depreach-reviewed
+      id: restore
+      if: '!cancelled() && (steps.scan.outputs.exit-code == ''0'' || steps.scan.outputs.exit-code == ''1'' || steps.scan.outputs.exit-code == ''3'') && steps.access.outputs.review == ''true'' && steps.approval.outcome
+        == ''success'''
+    - id: calls
+      uses: akiracrying/DepReach@cfc6d6df82ea05ceececb79c510122df59281689
+      with:
+        reachability-dir: ${{ runner.temp }}/depreach-reviewed
+        evidence-run-id: ${{ vars.DEPREACH_EVIDENCE_RUN_ID }}
+        evidence-sha256: ${{ vars.DEPREACH_EVIDENCE_SHA256 }}
+        fail-on: critical
+        source: vdb
+        sca-brief: 'true'
+        ai-mode: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review == 'true' && 'review' || 'preview' }}
+        ai-scope: auto
+        ai-provider: ${{ vars.DEPREACH_AI_PROVIDER || 'openai' }}
+        ai-model: ${{ vars.DEPREACH_AI_MODEL }}
+        ai-key: ${{ steps.access.outputs.live == 'true' && steps.access.outputs.review == 'true' && secrets.DEPREACH_AI_KEY || '' }}
+      if: '!cancelled() && (steps.scan.outputs.exit-code == ''0'' || steps.scan.outputs.exit-code == ''1'' || steps.scan.outputs.exit-code == ''3'') && steps.access.outputs.review == ''true'' && steps.restore.outcome
+        == ''success'''
+    - name: Check report uploads
+      id: reports
+      if: '!cancelled()'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        TRUSTED: ${{ steps.access.outputs.trusted }}
+        SCAN_CODE: ${{ steps.scan.outputs.exit-code }}
+        CALL_CODE: ${{ steps.calls.outputs.exit-code }}
+        REPORT: ${{ steps.scan.outputs.artifact-id }}
+        CALLS: ${{ steps.calls.outputs.artifact-id }}
+        REVIEW: ${{ steps.access.outputs.review }}
+      run: "[[ \"$REPORT\" =~ ^[1-9][0-9]{0,15}$ ]] || { echo \"Missing scan report\" >&2; exit 1; }\nif [[ \"$REVIEW\" == true ]]; then\n  [[ \"$CALLS\" =~ ^[1-9][0-9]{0,15}$ ]] || { echo \"Missing call\
+        \ report\" >&2; exit 1; }\nfi\nif [[ \"$TRUSTED\" == true && \"$SCAN_CODE\" =~ ^[01]$ && ( \"$REVIEW\" != true || \"$CALL_CODE\" =~ ^[01]$ ) ]]; then\n  echo \"checked=true\" >> \"$GITHUB_OUTPUT\"\
+        \nfi\n"
+    - name: Confirm both application call types and separate copies
+      if: '!cancelled()'
+      shell: python -I {0}
+      env:
+        REPORT: ${{ steps.scan.outputs.report-path }}
+      run: 'import json,os
+
+        from pathlib import Path
+
+        root=Path(os.environ["REPORT"])
+
+        def read(name):return json.loads((root/name).read_bytes())
+
+        data=read("sca-brief.json")
+
+        assert data["application_calls"]["workflow_revision"]==os.environ["GITHUB_SHA"]
+
+        assert data["scan_exit_code"]==read("summary.json")["exit_code"]==0
+
+        assert data["counts"]["affected_instances"]==6
+
+        assert data["counts"]["package_call"]==data["counts"]["parent_call"]==1
+
+        direct,parent,*others=data["entries"]
+
+        assert direct["application"]["sites"][0]["symbol"]=="zinc.local_method"
+
+        assert parent["application"]["sites"][0]["symbol"]=="client.request"
+
+        assert parent["component_ref"]=="npm-instance:node_modules/client/node_modules/parser"
+
+        assert all(not e["application"]["sites"] for e in others)
+
+        assert all(e["is_reachable"] is None for e in data["entries"])
+
+        assert "private_input" not in (root/"sca-brief.html").read_text()
+
+        ai=read("ai-review.json")
+
+        assert ai["dry_run"] is True and ai["includes_code"] is False
+
+        assert ai["entries"][0]["finding_index"]==direct["finding_index"]==4
+
+        assert ai["entries"][1]["project_index"]==parent["project_index"]
+
+        assert all(s not in json.dumps(ai) for s in ["zinc","private_input","local_method","app.ts"])
+
+        print("Verified exact nested copy, separate parent call, six instances, local priority and anonymous preview")
+
+        '
+    outputs:
+      checked: ${{ steps.reports.outputs.checked }}

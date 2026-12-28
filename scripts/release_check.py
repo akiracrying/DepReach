@@ -46,7 +46,7 @@ def _git(*args):
     completed = subprocess.run(
         ["git", "--no-replace-objects", *args], stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=True, timeout=15,
-        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
     )
     return completed.stdout
 
@@ -318,6 +318,56 @@ def _artifacts(dist, version, notes_path, notes, sha):
     return output
 
 
+def _notes(tag, sha):
+    notes_path = f"docs/releases/{tag}.md"
+    notes = _regular(Path(notes_path), 1024 * 1024).replace(b"\r\n", b"\n")
+    _require(notes.decode("utf-8-sig").strip() and _git("show", f"{sha}:{notes_path}") == notes,
+             "Release notes must be nonempty and committed at HEAD")
+    return notes_path, notes
+
+
+def _version(tag):
+    _require(len(tag) <= 64, "Release version is too long")
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def next_tag(sha=None, main_sha=None):
+    """Plan a stable tag from committed notes. Never advance an existing ref."""
+    head = _git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
+    _require(_SHA.fullmatch(head) and head != "0" * 40
+             and ((sha is None and main_sha is None) or head == sha == main_sha),
+             "HEAD must match the release and main commits")
+    _require(_git("rev-parse", "--is-shallow-repository").strip() == b"false",
+             "Fetch full history and tags before planning a release")
+    _require(not _git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "docs/releases"),
+             "Commit release notes before planning a tag")
+    names = _git("ls-tree", "-z", "--name-only", head, "--", "docs/releases/").split(b"\0")
+    candidates = [name.decode("ascii")[len("docs/releases/"):-3] for name in names
+                  if name.isascii() and name.startswith(b"docs/releases/") and name.endswith(b".md")]
+    tag = max(filter(_TAG.fullmatch, candidates), key=_version, default=None)
+    _require(tag is not None, "No committed stable release notes found")
+    _notes(tag, head)
+
+    # --head also succeeds on the first release. Prefer the peeled commit of
+    # an annotated tag over its tag object, regardless of enumeration order.
+    tags = {}
+    for line in _git("show-ref", "--head", "--dereference").splitlines():
+        oid, _, ref = line.partition(b" ")
+        if not ref.startswith(b"refs/tags/") or not ref.isascii():
+            continue
+        name = ref.decode("ascii").removeprefix("refs/tags/").removesuffix("^{}")
+        if _TAG.fullmatch(name) and (name not in tags or ref.endswith(b"^{}")):
+            tags[name] = oid.decode("ascii")
+    for name, commit in tags.items():
+        if commit == head:
+            _require(name == tag, "HEAD already has another stable release tag")
+        else:
+            _require(_version(name) < _version(tag), "Add release notes for a newer stable version")
+    _require(_git("rev-parse", "--verify", "HEAD^{commit}").strip() == head.encode("ascii"),
+             "HEAD changed while planning a release")
+    return tag
+
+
 def check_release(tag, sha, main_sha, dist=None):
     _require(len(tag) <= 64 and _TAG.fullmatch(tag), "Expected a canonical vX.Y.Z tag")
     _require(_SHA.fullmatch(sha) and sha != "0" * 40 and sha == main_sha,
@@ -325,10 +375,7 @@ def check_release(tag, sha, main_sha, dist=None):
     for ref in ("HEAD", f"refs/tags/{tag}"):
         commit = _git("rev-parse", "--verify", ref + "^{commit}").strip()
         _require(commit == sha.encode("ascii"), "The release tag and HEAD must resolve to the release commit")
-    notes_path = f"docs/releases/{tag}.md"
-    notes = _regular(Path(notes_path), 1024 * 1024).replace(b"\r\n", b"\n")
-    _require(notes.decode("utf-8-sig").strip() and _git("show", f"{sha}:{notes_path}") == notes,
-             "Release notes must be nonempty and committed at HEAD")
+    notes_path, notes = _notes(tag, sha)
     artifacts = _artifacts(Path(dist), tag[1:], notes_path, notes, sha) if dist is not None else []
     return {"tag": tag, "sha": sha, "release_notes": notes_path,
             "notes_sha256": hashlib.sha256(notes).hexdigest(), "artifacts": artifacts}
@@ -336,12 +383,22 @@ def check_release(tag, sha, main_sha, dist=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--tag", required=True)
-    parser.add_argument("--sha", required=True)
-    parser.add_argument("--main-sha", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--tag")
+    mode.add_argument("--next-tag", action="store_true",
+                      help="Print the highest committed stable notes version after checking all local tags")
+    parser.add_argument("--sha")
+    parser.add_argument("--main-sha")
     parser.add_argument("--dist", type=Path)
     args = parser.parse_args(argv)
+    if args.next_tag and args.dist is not None:
+        parser.error("--dist requires --tag")
+    if not args.next_tag and (args.sha is None or args.main_sha is None):
+        parser.error("--tag requires --sha and --main-sha")
     try:
+        if args.next_tag:
+            print(next_tag(args.sha, args.main_sha))
+            return 0
         result = check_release(args.tag, args.sha, args.main_sha, args.dist)
     except _Rejected as exc:
         print(f"Release check failed. {exc}", file=sys.stderr)

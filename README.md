@@ -9,10 +9,13 @@ A path to a **patch-associated function** helps prioritize review. Exploitabilit
 
 ## CI and verified updates
 
-For a single reusable GitHub check, install the [tested preview](docs/START.md#install-the-tested-preview)
-and run the following in a trusted application checkout.
+For a single reusable GitHub check, install version 0.3.0 in a separate
+Python environment. A [direct npm install](docs/NPM_CLI.md#install-from-a-github-release)
+or [tested preview](docs/START.md#install-the-tested-preview) also works.
+Run setup in a trusted application checkout.
 
 ```bash
+python -m pip install depreach==0.3.0
 depreach init . --sca
 depreach init . --sca --write
 ```

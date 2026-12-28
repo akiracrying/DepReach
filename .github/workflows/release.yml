@@ -2,23 +2,30 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
   checks:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/tests.yml
 
   build:
+    if: github.repository == 'akiracrying/DepReach'
     needs: checks
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      npm-sha256: ${{ steps.npm.outputs.digest }}
       manifest-sha256: ${{ steps.seal.outputs.digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -28,19 +35,35 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - name: Require a release tag on current main with committed notes
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Select the committed release on current main
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          python -m scripts.release_check --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" --main-sha "$main_sha"
+          tag="$(python -m scripts.release_check --next-tag --sha "$GITHUB_SHA" --main-sha "$main_sha")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+          else
+            test "$GITHUB_REF" = refs/heads/main
+            if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+              git tag --no-sign "$tag" "$GITHUB_SHA"
+            fi
+          fi
+          python -m scripts.release_check --tag "$tag" --sha "$GITHUB_SHA" --main-sha "$main_sha"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Build once and validate artifacts
         run: |
           python -m pip install build twine
           python -I scripts/action_pin.py --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
           python -m build --outdir "$RUNNER_TEMP/dist"
           python -m twine check --strict "$RUNNER_TEMP"/dist/*
-          python -I scripts/release_check.py --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" \
+          python -I scripts/release_check.py --tag "$RELEASE_TAG" --sha "$GITHUB_SHA" \
             --main-sha "$GITHUB_SHA" --dist "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/preflight.json"
       - name: Install the exact release wheel outside the checkout
         working-directory: ${{ runner.temp }}
@@ -57,6 +80,8 @@ jobs:
           depreach init --help
           depreach init . --daily > pinned.yml
           grep -F "akiracrying/DepReach@$GITHUB_SHA" pinned.yml
+          depreach init . --sca > sca.yml
+          grep -F "akiracrying/DepReach@$GITHUB_SHA" sca.yml
           depreach demo --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
           mkdir sample
@@ -65,33 +90,66 @@ jobs:
           depreach ci sample --offline --advisories advisories.json -o scan
           depreach watch scan --offline --advisories advisories.json -o rescan
           python -I -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
+      - name: Package the same wheel for direct npm installation
+        id: npm
+        run: |
+          mkdir "$RUNNER_TEMP/npm"
+          archive="$RUNNER_TEMP/npm/depreach-${RELEASE_TAG#v}.tgz"
+          python -m scripts.npm_bundle --wheel "$RUNNER_TEMP"/dist/*.whl --release-archive "$archive"
+          cd "$RUNNER_TEMP"
+          mkdir consumer && cd consumer
+          npm install --offline --ignore-scripts --no-audit --no-fund "$archive"
+          export DEPREACH_PYTHON="$RUNNER_TEMP/release-env/bin/python"
+          ./node_modules/.bin/depreach --help
+          ./node_modules/.bin/depreach init . --sca > npm.yml
+          cmp npm.yml "$RUNNER_TEMP/sca.yml"
+          echo "digest=$(sha256sum "$archive" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Verify package identity and recheck main
         id: seal
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          python -m scripts.release_check --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" \
+          python -m scripts.release_check --tag "$RELEASE_TAG" --sha "$GITHUB_SHA" \
             --main-sha "$main_sha" --dist "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/manifest.json"
           cmp "$RUNNER_TEMP/preflight.json" "$RUNNER_TEMP/manifest.json"
           echo "digest=$(sha256sum "$RUNNER_TEMP/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 \
-            "https://pypi.org/pypi/depreach/${GITHUB_REF_NAME#v}/json")"
+            "https://pypi.org/pypi/depreach/${RELEASE_TAG#v}/json")"
           test "$status" = 404 || { echo "PyPI version already present or registry unavailable"; exit 1; }
-          cp "docs/releases/$GITHUB_REF_NAME.md" "$RUNNER_TEMP/notes.md"
+          cp "docs/releases/$RELEASE_TAG.md" "$RUNNER_TEMP/notes.md"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-artifacts
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/dist
+            ${{ runner.temp }}/npm
             ${{ runner.temp }}/notes.md
             ${{ runner.temp }}/manifest.json
 
+  tag:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the verified version tag without moving an existing ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --silent; then
+            test "$GITHUB_REF" = refs/heads/main
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" --silent
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
+
   publish-token:
     if: vars.DEPREACH_PYPI_TRUSTED_PUBLISHING != 'true'
-    needs: build
+    needs: [build, tag]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -103,7 +161,9 @@ jobs:
         name: Recheck the approved artifacts and refs immediately before upload
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
           MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          NPM_SHA256: ${{ needs.build.outputs.npm-sha256 }}
         run: |
           python -I - <<'PY'
           import hashlib, json, os
@@ -114,7 +174,7 @@ jobs:
           manifest = json.loads(data)
           if hashlib.sha256(Path("notes.md").read_bytes().replace(b"\r\n", b"\n")).hexdigest() != manifest["notes_sha256"]:
               raise SystemExit("Release notes changed")
-          if (manifest["tag"], manifest["sha"]) != (os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_SHA"]):
+          if (manifest["tag"], manifest["sha"]) != (os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"]):
               raise SystemExit("Release identity changed")
           expected = {a["name"]: a["sha256"] for a in manifest["artifacts"]}
           files = list(Path("dist").iterdir())
@@ -122,9 +182,13 @@ jobs:
               raise SystemExit("Unexpected release files")
           if expected != {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}:
               raise SystemExit("Release files changed")
+          archive = Path("npm") / ("depreach-" + manifest["tag"][1:] + ".tgz")
+          if (archive.is_symlink() or not archive.is_file() or list(archive.parent.iterdir()) != [archive]
+                  or hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ["NPM_SHA256"]):
+              raise SystemExit("npm archive changed")
           PY
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
@@ -132,7 +196,7 @@ jobs:
 
   publish-oidc:
     if: vars.DEPREACH_PYPI_TRUSTED_PUBLISHING == 'true'
-    needs: build
+    needs: [build, tag]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -160,7 +224,9 @@ jobs:
           name: release-artifacts
       - name: Verify the published version and both registry digests
         env:
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
           MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          NPM_SHA256: ${{ needs.build.outputs.npm-sha256 }}
         run: |
           python -I - <<'PY'
           import hashlib, json, os, time, urllib.request
@@ -169,7 +235,7 @@ jobs:
           if hashlib.sha256(data).hexdigest() != os.environ["MANIFEST_SHA256"]:
               raise SystemExit("Release manifest changed")
           manifest = json.loads(data)
-          if manifest["sha"] != os.environ["GITHUB_SHA"] or manifest["tag"] != os.environ["GITHUB_REF_NAME"]:
+          if manifest["sha"] != os.environ["GITHUB_SHA"] or manifest["tag"] != os.environ["RELEASE_TAG"]:
               raise SystemExit("Release identity changed")
           if hashlib.sha256(Path("notes.md").read_bytes().replace(b"\r\n", b"\n")).hexdigest() != manifest["notes_sha256"]:
               raise SystemExit("Release notes changed")
@@ -177,6 +243,9 @@ jobs:
           if len(expected) != 2 or expected != {a["name"]: a["sha256"] for a in manifest["artifacts"]}:
               raise SystemExit("Release files changed")
           version = manifest["tag"][1:]
+          archive = Path("npm") / f"depreach-{version}.tgz"
+          if archive.is_symlink() or hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ["NPM_SHA256"]:
+              raise SystemExit("npm archive changed")
           for attempt in range(10):
               try:
                   with urllib.request.urlopen(f"https://pypi.org/pypi/depreach/{version}/json", timeout=10) as r:
@@ -192,8 +261,9 @@ jobs:
           PY
       - name: Create GitHub release for the verified tag
         env:
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "$GITHUB_REF_NAME" dist/* manifest.json --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$RELEASE_TAG" dist/* "npm/depreach-${RELEASE_TAG#v}.tgz" manifest.json --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$RELEASE_TAG" --notes-file notes.md --generate-notes

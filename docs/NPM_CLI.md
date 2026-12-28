@@ -1,5 +1,22 @@
 # Local npm CLI package
 
+## Install from a GitHub Release
+
+With Node 22 or later, use the versioned tarball attached to a verified
+release. It contains the same Python wheel published to PyPI. Have uv
+and Python 3.11 available, or set `DEPREACH_PYTHON` as described below.
+
+```bash
+npm install -g --ignore-scripts https://github.com/akiracrying/DepReach/releases/download/v0.3.0/depreach-0.3.0.tgz
+depreach --help
+depreach init . --sca
+```
+
+This installs directly from GitHub. The package has no install hooks.
+Do not assume the same name on the public npm registry belongs to DepReach.
+
+## Preview a development build
+
 To try a checked package from CI without building it, follow the
 [preview installation guide](PREVIEW.md#npm).
 

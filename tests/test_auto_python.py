@@ -51,6 +51,7 @@ def test_sources_are_only_parsed_and_arguments_stay_private(monkeypatch):
     "import widget\ndef f():\n    widget.core.run = None\nwidget.core.run()",
     "import widget as api\nimport widget as x\nx.core.run = None\napi.core.run()",
     "import widget as api\nproxy = api.core\nproxy.run = None\napi.core.run()",
+    "import widget\n(proxy,) = (widget,)\nproxy.run = None\nwidget.run()",
     "from widget.core import run\ndef f():\n    global run\n    run = None\nrun()",
     "import widget\nwidget = local\nwidget.core.run()",
     "import widget as w\nimport local as w\nw.core.run()",

@@ -45,8 +45,17 @@ def _unsafe_bindings(tree):
                 aliases[root].add(local)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            parts = _dotted(node.value)
-            for target in targets:
+            pending = [(target, node.value) for target in targets]
+            while pending:
+                target, value = pending.pop()
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    if (isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+                            and not any(isinstance(t, ast.Starred) for t in (*target.elts, *value.elts))):
+                        pending.extend(zip(target.elts, value.elts))
+                    else:
+                        blocked.update(n.id for n in ast.walk(value) if isinstance(n, ast.Name))
+                    continue
+                parts = _dotted(value)
                 if parts and isinstance(target, ast.Name):
                     aliases[target.id].add(parts[0])
         elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):

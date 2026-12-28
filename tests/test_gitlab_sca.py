@@ -1,6 +1,8 @@
 """Generate a read-only GitLab SCA pipeline from a reviewed scanner image."""
+import json
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -8,8 +10,9 @@ import pytest
 import yaml
 
 import depreach
-from scripts import ci, ci_setup, sca_brief
-from tests.test_ci import read
+from scripts import ai_review, ci, ci_explain, ci_setup, sca_brief
+from tests.test_ci import read, write
+from tests.test_ci_explain import snapshot
 from tests.test_ci_setup import GL, IMAGE, preview
 from tests.test_container import fixture
 from tests.test_fleet import offline
@@ -170,3 +173,74 @@ esac
         assert b"missing required artifact" in logs
     elif case == "brief-error":
         assert b"could not generate" in logs
+
+
+@pytest.mark.parametrize("intact", [True, False], ids=["blocked-scan", "missing-sbom"])
+def test_gitlab_deepseek_preview_is_offline_and_keeps_policy(tmp_path, capsys, monkeypatch, offline, intact):
+    def forbidden(*args, **kwargs):
+        pytest.fail("A preview cannot invoke a provider or process invalid evidence")
+
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(ci_explain, "_ask", forbidden)
+    root = tmp_path / "checkout-sentinel"
+    service = root / "path-sentinel"
+    service.mkdir(parents=True)
+    name, version, advisory = "package-sentinel", "93.84.75", "TEST-ADVISORY-SENTINEL"
+    (service / "requirements.txt").write_text(f"{name}=={version} # comment-sentinel\n", encoding="utf-8")
+    db = write(tmp_path / "db.json", [{
+        "id": advisory, "summary": "summary-sentinel", "database_specific": {"severity": "CRITICAL"},
+        "affected": [{"package": {"ecosystem": "PyPI", "name": name}, "versions": [version]}],
+    }])
+    job, config = preview(root, capsys, *SCA)
+    assert all(word not in config.out.lower() for word in ("deepseek", "explain", "api_key", "ai-key"))
+    # Replay the generated scanner arguments with an offline advisory snapshot.
+    script, = job["depreach-sca"]["script"]
+    command = script.split("-m depreach ci ", 1)[1].split(" >/dev/null", 1)[0]
+    args = shlex.split(command.replace("\\\n", " "))
+    assert args == ["$CI_PROJECT_DIR", "--output", "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID", "--fail-on", "critical"]
+    args = [arg.replace("$CI_PROJECT_DIR", str(root)).replace("$CI_JOB_ID", "42") for arg in args]
+    assert ci.main([*args, "--offline", "--advisories", str(db)]) == 1
+    report = Path(args[2])
+    assert sca_brief.main([str(report)]) == 0
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == 1 and summary["policy"]["triggered"] is True
+    assert service.name in summary["projects"][0]["manifest"]
+    local, = read(report / "sca-brief.json")["entries"]
+    assert local["advisory"] == advisory and local["purl"] == f"pkg:pypi/{name}@{version}"
+    if not intact:
+        report = shutil.copytree(report, tmp_path / "incomplete-sentinel", ignore=shutil.ignore_patterns("sbom.json"))
+        monkeypatch.setattr(ci_explain, "_request", forbidden)
+    before = snapshot(report)
+    capsys.readouterr()
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "deepseek-preview.json"
+    model = "chosen-model"
+    monkeypatch.setattr(sys, "argv", [
+        "depreach", "explain", str(report), "--scope", "dependencies", "--provider", "deepseek",
+        "--model", model, "--dry-run", "--output", output.name,
+    ])
+    assert depreach.main() == (0 if intact else 4)
+    logs = capsys.readouterr()
+    assert snapshot(report) == before and read(report / "summary.json") == summary
+    assert output.exists() is intact
+    visible = logs.out + logs.err + (output.read_text(encoding="utf-8") if intact else "")
+    assert all(value not in visible.lower() for value in ("sentinel", version, "requirements.txt", tmp_path.name.lower()))
+    if not intact:
+        assert "could not read" in logs.err
+        return
+    data = read(output)
+    assert data["provider"] == "deepseek" and data["model"] == model and data["scope"] == "dependencies"
+    assert data["dry_run"] is True and data["advisory_only"] is True and data["includes_code"] is False
+    assert data["scan_exit_code"] == 1 and data["scan_unchanged"] is True
+    entry, = data["entries"]
+    assert entry["project_index"] == entry["finding_index"] == 1 and entry["status"] == "preview"
+    body = entry["body"]
+    assert body["model"] == model and body["response_format"] == {"type": "json_object"}
+    system, user = body["messages"]
+    assert system["role"] == "system" and user["role"] == "user"
+    packet = json.loads(user["content"])
+    assert packet == {"scope": "dependency_paths_only", "includes_code": False, "evidence": entry["evidence"]}
+    paths, hints, limits = entry["evidence"]
+    assert paths["value"]["instances"] == 1 and hints["value"]["inventory_complete"] is False
+    assert limits["value"] == {"runtime_verified": False, "fix_verified": False}

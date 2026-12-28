@@ -121,3 +121,27 @@ a model response. Review the saved JSON before considering any external
 use. Live AI is a separate opt-in outside this job. See
 [dependency evidence and exclusions](AI_REVIEW.md#review-dependency-paths).
 An explanation command succeeding does not clear a blocked release.
+
+### What the operator can see
+
+- The original job artifacts are sensitive. They can identify manifests,
+  package names, versions, dependency paths and advisories. The local
+  `sca-brief.json` includes component references, package URLs, advisory
+  IDs, severity, project and finding positions and suggested actions.
+  The Markdown brief summarizes counts and guidance.
+- The dry-run terminal message reports preview status and entry count.
+  The separate JSON file records the chosen model and provider, scan
+  exit code, scope, advisory and preview flags, input size, reserved
+  output budget, omissions and numeric project and finding positions.
+  Each entry includes the proposed request body with instructions,
+  model, JSON response format, token limit and dependency evidence.
+- The evidence contains counts of affected instances and direct,
+  transitive or unknown paths, maximum depth, alternate parent presence,
+  fix hint counts, inventory and lookup completeness, and unverified
+  runtime and fix flags. Package names, versions, source, paths and
+  advisory IDs stay out of these requests. The model identifier is
+  visible, so use a non-sensitive identifier.
+
+A report missing its required SBOM fails validation with exit 4 before
+request construction. An intact report can yield a preview even after
+the scan blocked a release. The original reports and policy stay intact.

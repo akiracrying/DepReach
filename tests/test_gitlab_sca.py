@@ -668,7 +668,8 @@ def test_setup_checks_run_before_the_interpreter(tmp_path, capsys, offline, opti
     script, = job["script"]
     assert script.index('case "${CI_JOB_ID-}"') < script.index("mktemp") < script.index("/opt/depreach/bin/python")
     assert "DepReach requires a numeric CI_JOB_ID for job artifacts." in script
-    assert script.index('if [ ! -w "$CI_PROJECT_DIR" ]') < script.index("mktemp")
+    assert script.index('case "${CI_PROJECT_DIR-}"') < script.index('[ ! -d "$CI_PROJECT_DIR" ]')
+    assert script.index('[ ! -d "$CI_PROJECT_DIR" ]') < script.index('if [ ! -w "$CI_PROJECT_DIR" ]') < script.index("mktemp")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX setup on Linux")
@@ -844,3 +845,70 @@ def test_documented_include_tags_preview_and_safe_rerun(tmp_path, capsys, monkey
     assert ci_setup.main([*argv[2:], "--write"]) == 4
     assert "will not overwrite" in capsys.readouterr().err
     assert snapshot(tmp_path) == edited and parent.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX setup on Linux")
+@pytest.mark.parametrize("case", ["unset", "empty", "relative", "missing", "file"])
+def test_invalid_checkout_stops_before_changing_directory(tmp_path, capsys, case):
+    root = tmp_path / "source with spaces"
+    root.mkdir()
+    regular = root / "file-sentinel"
+    regular.write_bytes(b"keep")
+    values = {"empty": "", "relative": ".", "missing": str(root / "absent-sentinel"), "file": str(regular)}
+    env = {"CI_JOB_ID": "42"}
+    if case in values:
+        env["CI_PROJECT_DIR"] = values[case]
+    before = snapshot(tmp_path)
+    for flags in (GL, [*SCA, "--include-tags", "--ai-preview"]):
+        workflow, _ = preview(root, capsys, *flags)
+        job, = workflow.values()
+        script, = job["script"]
+        # Fail distinctly if the preflight lets execution reach the temporary directory or CLI.
+        script = script.replace("mktemp -d /tmp/depreach.XXXXXXXX", "exit 91").replace("/opt/depreach/bin/python", "/bin/false")
+        result = subprocess.run(["/bin/sh", "-ec", script], cwd=root, env=env, capture_output=True, timeout=15)
+        assert result.returncode == 4 and not result.stdout
+        assert result.stderr.strip() == (
+            b"DepReach requires an absolute CI_PROJECT_DIR." if case in ("unset", "empty", "relative")
+            else b"DepReach requires an accessible checkout directory.")
+        assert snapshot(tmp_path) == before and not (root / ".depreach-ci").exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--ai-preview", "--include-tags"]])
+def test_sca_include_is_independent_of_parent_defaults(tmp_path, capsys, offline, extra):
+    standalone, _ = preview(tmp_path, capsys, *SCA, *extra)
+    parent = tmp_path / ".gitlab-ci.yml"
+    config = {
+        "include": [{"local": "/depreach.gitlab-ci.yml"}],
+        "default": {
+            "image": "example.invalid/team/parent-sentinel:local",
+            "before_script": ["echo before-sentinel"], "after_script": ["echo after-sentinel"],
+            "artifacts": {"paths": ["output-sentinel/"]}, "cache": {"paths": ["cache-sentinel/"]},
+        },
+        "variables": {"PARENT_SETTING": "value-sentinel"},
+        "workflow": {"rules": [{"if": "$CI_COMMIT_BRANCH"}]},
+        "build": {"stage": "build", "script": ["echo build-sentinel"]},
+    }
+    parent.write_text(yaml.safe_dump(config), encoding="utf-8")
+    before = parent.read_bytes()
+    options = [*SCA, *extra]
+    expected, output = preview(tmp_path, capsys, *options)
+    assert ci_setup.main([str(tmp_path), *options, "--write"]) == 0
+    written = capsys.readouterr()
+    assert written.out.strip() == "Created depreach.gitlab-ci.yml" and "sentinel" not in written.err
+    include = tmp_path / config["include"][0]["local"].lstrip("/")
+    assert parent.read_bytes() == before and yaml.safe_load(include.read_bytes()) == expected
+    assert "sentinel" not in output.out + output.err
+    reference = standalone["depreach-sca"]
+    assert expected == {"depreach-sca": {**reference, "stage": ".pre"}}
+    job = expected["depreach-sca"]
+    assert job["inherit"] == {"default": False, "variables": False}
+    assert job["image"] == {"name": IMAGE, "entrypoint": [""]} and job["dependencies"] == []
+    assert job["artifacts"] == {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"}
+    assert not {"cache", "before_script", "after_script", "extends", "services"} & job.keys()
+
+    # A same-name job in the parent is not detected or repaired by generation.
+    config["depreach-sca"] = {"before_script": ["echo collision-sentinel"]}
+    parent.write_text(yaml.safe_dump(config), encoding="utf-8")
+    original = snapshot(tmp_path)
+    repeated, _ = preview(tmp_path, capsys, *options)
+    assert repeated == expected and snapshot(tmp_path) == original

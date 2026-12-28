@@ -8,6 +8,14 @@ case "${CI_JOB_ID-}" in
     echo "DepReach requires a numeric CI_JOB_ID for job artifacts." >&2
     exit 2 ;;
 esac
+case "${CI_PROJECT_DIR-}" in
+  /?*) ;;
+  *) echo "DepReach requires an absolute CI_PROJECT_DIR." >&2; exit 4 ;;
+esac
+if [ ! -d "$CI_PROJECT_DIR" ] || [ ! -r "$CI_PROJECT_DIR" ] || [ ! -x "$CI_PROJECT_DIR" ]; then
+  echo "DepReach requires an accessible checkout directory." >&2
+  exit 4
+fi
 if [ ! -w "$CI_PROJECT_DIR" ]; then
   echo "DepReach needs a checkout writable by the non-root image user for job artifacts." >&2
   exit 4

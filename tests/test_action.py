@@ -57,6 +57,36 @@ def test_composite_action_contract():
     assert "github.ref_name == github.event.repository.default_branch" in token
 
 
+def _direct_action_examples():
+    guide = (ACTION.parent / "docs/CI.md").read_text(encoding="utf-8")
+    section = guide.split("\n## GitHub Actions\n", 1)[1].split("\n## ", 1)[0]
+    blocks = re.findall(r"^```yaml\n(.*?)^```", section, re.M | re.S)
+    workflow, comparison = [yaml.load(block, Loader=yaml.BaseLoader) for block in blocks]
+    return section, workflow, comparison
+
+
+def test_direct_pr_workflow_matches_the_root_action():
+    section, workflow, comparison = _direct_action_examples()
+    assert workflow["on"] == ["pull_request"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(workflow["jobs"]) == {"scan"}
+    job = workflow["jobs"]["scan"]
+    assert job["runs-on"] == "ubuntu-latest" and set(job) == {"runs-on", "steps"}
+    checkout, scan = job["steps"]
+    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
+    assert checkout["with"] == {"persist-credentials": "false"}
+    commit = "ac3418805724166463a55cc0d6ede94fb480ab30"
+    assert scan["uses"] == comparison[-1]["uses"] == f"akiracrying/DepReach@{commit}"
+    assert f"[v0.3.5 commit](https://github.com/akiracrying/DepReach/commit/{commit})" in section
+    assert scan["id"] == "depreach" and scan["with"] == {"fail-on": "critical"}
+    assert set(scan) == {"id", "uses", "with"}
+    outputs = set(re.findall(r"steps\.depreach\.outputs\.([a-z-]+)", section))
+    assert outputs == {"exit-code", "report-path", "artifact-name", "artifact-id"}
+    assert outputs <= SPEC["outputs"].keys()
+    assert SPEC["outputs"]["exit-code"]["value"] == "${{ steps.scan.outputs.status }}"
+    assert SPEC["outputs"]["report-path"]["value"] == "${{ steps.scan.outputs.report }}"
+
+
 def test_documented_action_examples_use_declared_inputs_and_separate_write_permissions():
     docs = ACTION.parent / "docs"
     examples = []
@@ -173,6 +203,34 @@ def test_online_command_preparation_and_missing_summary(runner, source, monkeypa
     command, outputs = run_step(monkeypatch)
     assert command[8:] == ["--fail-on", "never", "--source", source]
     assert outputs["status"] == "4"
+
+
+@pytest.mark.parametrize("use_example,expected", [(False, "0"), (True, "1")])
+def test_first_pr_without_credentials_reports_the_same_critical_finding(runner, monkeypatch, use_example, expected):
+    _, workflow, _ = _direct_action_examples()
+    for key in ("GITHUB_TOKEN", "PIP_INDEX_URL", "DEPREACH_AI_KEY", "DEPREACH_GITHUB_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    assert os.environ["FAIL_ON"] == "never" and os.environ["AI_MODE"] == "off"
+    assert os.environ["SCA_BRIEF"] == os.environ["AUTOFIX"] == "false"
+    if use_example:
+        inputs = workflow["jobs"]["scan"]["steps"][-1]["with"]
+        monkeypatch.setenv("FAIL_ON", inputs["fail-on"])
+
+    (runner / "requirements.txt").write_text("demo==1.0\n", encoding="utf-8")
+    snapshot = runner.parent / "advisories.json"
+    snapshot.write_text(json.dumps([{
+        "id": "TEST-CRITICAL", "database_specific": {"severity": "CRITICAL"},
+        "affected": [{"package": {"name": "demo", "ecosystem": "PyPI"}, "versions": ["1.0"]}],
+    }]), encoding="utf-8")
+    # Replace the default VDB lookup with an offline fixture for both runs.
+    monkeypatch.setenv("ADVISORIES", str(snapshot))
+    command, outputs = run_step(monkeypatch, real_scan=True)
+    assert "--offline" in command
+    assert not {"--github-draft", "--allow-pypi", "--allow-npm", "--verify-image"} & set(command)
+    assert outputs["status"] == expected
+    report = Path(outputs["report"])
+    assert "TEST-CRITICAL" in (report / "findings.json").read_text(encoding="utf-8")
+    assert json.loads((report / "summary.json").read_bytes())["policy"]["triggered"] is use_example
 
 
 def test_policy_failure_still_prepares_job_summary_and_artifacts(runner, monkeypatch, capsys):

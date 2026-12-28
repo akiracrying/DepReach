@@ -559,9 +559,16 @@ To inspect dependencies declared by workflows themselves, use the separate
 [GitHub Actions inventory](GITHUB_ACTIONS.md). It reads YAML and can check
 approved public release mappings with OSV.
 
-After the implementation is merged, replace `REVIEWED_COMMIT_SHA` with a
-reviewed full commit containing [action.yml](../action.yml). The example
-uses a hosted Linux runner and requires read access only.
+Save the workflow below as `.github/workflows/dependency-review.yml` in
+your repository. Commit it and open a pull request. GitHub loads the
+[root Action](../action.yml) directly from the
+[v0.3.5 commit](https://github.com/akiracrying/DepReach/commit/ac3418805724166463a55cc0d6ede94fb480ab30).
+The full commit SHA keeps the code fixed when `main` moves. Review a new
+commit before changing the pin.
+
+This example needs a hosted Linux runner with network access for setup and
+VDB updates. It requires only `contents: read`. No Marketplace installation,
+package registry account, AI key or write token is required.
 
 ```yaml
 name: Dependency review
@@ -575,8 +582,35 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: akiracrying/DepReach@REVIEWED_COMMIT_SHA
+      - id: depreach
+        uses: akiracrying/DepReach@ac3418805724166463a55cc0d6ede94fb480ab30
+        with:
+          fail-on: critical
 ```
+
+Open the **Dependency review** run, select **scan** for the summary and
+download the report from the run's artifacts. This example checks the full
+supported inventory. A Critical finding fails the job even when no fix is
+available. Missing coverage can still leave a passing check. Set
+`require-complete: 'true'` to fail on coverage gaps.
+
+| Setup | Severity policy | Additional behavior |
+| --- | --- | --- |
+| Root Action with no inputs | `fail-on: never` reports findings without failing on severity. Setup and scan errors can still fail the job. | VDB lookup, no SCA brief, AI off and no repairs |
+| PR example above | Explicit `fail-on: critical` | Read-only scan on pull requests |
+| [Generated workflows](AUTOPILOT.md#first-run) from `depreach init . --sca` | Critical by default | The read-only check includes an SCA brief, requests a local AI preview on PRs and checks artifact uploads. A separate maintenance workflow can open draft PRs on trusted runs. |
+
+Choose one setup to avoid duplicate checks. Make the PR check required
+in repository rules to gate merges. A PR check alone cannot block a
+separate publisher. To [block a release](AUTOPILOT.md#block-a-release),
+run the check for the revision being published and make the publishing
+job depend on its success with `needs`.
+
+Later steps in this job can read `steps.depreach.outputs.exit-code` and
+`steps.depreach.outputs.report-path` for the scanner status and temporary
+report directory. Use `steps.depreach.outputs.artifact-name` for the upload
+name and `steps.depreach.outputs.artifact-id` to confirm storage. A name
+alone does not confirm upload. The ID is empty if the upload failed.
 
 The [composite action](https://docs.github.com/en/actions/tutorials/create-actions/create-a-composite-action)
 installs its own trusted source in an isolated environment, writes a job
@@ -590,7 +624,8 @@ enable `allow-pypi` or `allow-npm` explicitly. Installation of the action
 still needs its build and runtime dependencies.
 
 To gate only new findings, add the following checkout *after* the main
-checkout and supply both comparison inputs to the DepReach step.
+checkout and replace the DepReach step with the one below. Use the same
+reviewed commit in both examples.
 
 ```yaml
       - name: Reserve an unused base checkout path
@@ -603,7 +638,8 @@ checkout and supply both comparison inputs to the DepReach step.
           ref: ${{ github.event.pull_request.base.sha }}
           path: .depreach-base
           persist-credentials: false
-      - uses: akiracrying/DepReach@REVIEWED_COMMIT_SHA
+      - id: depreach
+        uses: akiracrying/DepReach@ac3418805724166463a55cc0d6ede94fb480ab30
         with:
           base-root: ${{ github.workspace }}/.depreach-base
           new-only: 'true'

@@ -14,10 +14,12 @@ from scripts.osv import LEVELS
 
 _LIMIT = 100
 _ACTIONS = {
-    "contain": "Check the affected entry point. Restrict access or disable the feature if safe. "
-               "Assign an owner and review date, test the control and monitor upstream releases.",
-    "verify_update": "Check every parent constraint. Compare isolated tests before and after the patch, "
-                     "then rescan all affected copies.",
+    "contain": "Consider a temporary restriction on access to the affected feature. "
+               "Reproduce the affected behavior in isolation and test the control against that case and normal use. "
+               "Assign an owner and set a review deadline. Monitor upstream releases and keep the risk open.",
+    "verify_update": "A candidate version alone does not prove a fix. Check every parent constraint. "
+                     "Compare isolated tests before and after the update, then rescan all affected copies "
+                     "before closing the risk.",
     "resolve_conflict": "Reconcile conflicting release or mitigation records with the upstream advisory.",
     "check_upstream": "Check the upstream advisory for a fixed version. Missing version data does not rule out a fix.",
 }
@@ -173,14 +175,14 @@ def _markdown(brief):
                   "Open `sca-brief.html` for local call sites and coverage gaps. "
                   "A parent call does not establish a call to its dependency.", ""]
     if counts["critical_with_path"]:
-        lines.append("Review these paths before release. Confirm runtime conditions and "
-                     "test a temporary restriction if a patch cannot be verified.")
+        lines.append("Review these paths before release. Confirm runtime conditions for each affected copy.")
     if brief["coverage"] != "complete_for_inputs" or brief["scan_exit_code"] == 3:
         lines.append("Resolve incomplete checks and inventory gaps before relying on this scan.")
     if brief["delivery"]:
         lines.append("Review the draft and test evidence. Rescan after merging before closing the risk.")
     if brief["verification"] in ("failed", "blocked"):
-        lines.append("Update verification did not pass. Keep the original dependencies and inspect the test report.")
+        lines.append("Update verification did not pass. Keep the original dependencies and inspect "
+                     "`verification.json` before retrying.")
     lines.append("")
     for action, guidance in _ACTIONS.items():
         if counts[action]:

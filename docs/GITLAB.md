@@ -242,6 +242,32 @@ For a completed scan, open `index.html` or `summary.md`, check
 The brief cannot change the scanner verdict. Inventory evidence alone
 does not establish runtime reachability or exploitability.
 
+### Recover a missing brief offline
+
+A GitLab retry runs the scanner again and can contact the advisory
+provider. To recover just the brief from a trusted job, work locally.
+
+1. Keep each job's original artifacts separate. For example, if job 42
+   failed during scanning and job 43 failed while writing the brief, use
+   only `.depreach-ci/43/`. Confirm the commit in GitLab. Check that
+   `summary.json` has a scan `exit_code` of 0, 1 or 3 and an empty
+   `errors` array. Stop if scan evidence is missing or inconsistent.
+2. Copy that report tree to a new private directory outside the checkout,
+   for example `/work/retry-43`. Preserve the project directories. Exclude
+   `sca-brief.json` and `sca-brief.md` from the copy. Reject links and
+   never combine files from different jobs.
+3. From a trusted environment with the same DepReach version installed
+   and `DEPREACH_CALLS_ROOT` unset, run the brief step alone.
+
+   ```bash
+   python -I -B -m scripts.sca_brief /work/retry-43
+   ```
+
+Check both new brief files and compare `scan_exit_code` with the original
+scan. Exit 0 from this command only confirms brief creation. It cannot
+clear the failed job or authorize publication. On refusal, preserve the
+evidence and investigate the scan inputs before another attempt.
+
 ### When a repository has no usable inventory
 
 Check each repository's `summary.json` before combining results. A job
@@ -283,11 +309,20 @@ verdict establishes that a dependency is unreachable.
 
 ### When a Critical finding has no suggested upgrade
 
-Keep the release blocked. A missing version hint gives `fix_status: unknown`
-and `check_upstream` in the generated job. Verify the advisory
-and current upstream releases for the affected version. Inspect each
-installation path, including any nested copy under a different parent.
-Updating one direct dependency may leave another installation affected.
+Suppose a trusted `depreach-sca` job 42 exits 1 with the default
+`--fail-on critical`. Keep the release blocked. Read the downloaded
+`.depreach-ci/42/` artifacts locally. No second job or model call is needed.
+
+1. Confirm `exit_code: 1` and `policy.triggered: true` in `summary.json`.
+   Open `sca-brief.md` for the next steps and `sca-brief.json` for each copy.
+2. Two entries point to project 1, finding 1. Check the first row of
+   `project-0001/findings.json`. Match each entry's `component_ref` to a
+   component's `bom-ref` in `project-0001/sbom.json`. The installation
+   paths show one direct copy and one installed through `wrapper`.
+3. With `fix_status: unknown` and `action: check_upstream`, check the
+   upstream advisory for a fixed version. If a later scan suggests
+   `verify_update`, test the candidate in isolation and rescan both copies.
+   Updating only the direct dependency can leave the nested copy affected.
 
 A separate trusted CLI scan with a reviewed `--mitigations` policy can
 record an upstream assessment of `no_fix_available`. The brief then
@@ -302,6 +337,20 @@ proposed, record its owner, review date and rollback plan. Test the
 restriction and affected functionality in isolation. Keep the risk
 open until there is evidence for every affected copy. Rescan the
 resulting build and recheck the release policy.
+
+### Refresh an expired assessment
+
+For a separate trusted scan with `--mitigations`, `review_by` includes the
+entire UTC day. A saved brief is a snapshot. If the date passes between
+the scan and brief generation, the brief rejects the stale active record
+with exit 4. Preserve that run and leave the release blocked.
+
+Recheck the advisory and test the temporary control before renewing its
+record. Rerun the trusted scan in a new output directory with the reviewed
+policy and current evidence. Check the project's `open-risks.json` against
+`plan.json` before using the fresh brief. An unchanged expired record shows
+`mitigation_status: expired` and `review_expired_mitigation`. Its previous
+no-fix assessment no longer applies. Verify any candidate independently.
 
 ## Add a dependency preview to the job
 

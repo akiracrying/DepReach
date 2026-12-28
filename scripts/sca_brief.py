@@ -1,10 +1,11 @@
 """Write a local, advisory-only action queue for a fresh full CI scan."""
+from datetime import datetime, timezone
 from heapq import nsmallest
 import json
 from pathlib import Path
 import sys
 
-from scripts import ci_explain, fleet_sources, reach_explain, shadow_build, watch
+from scripts import ci_explain, fleet_sources, mitigations, reach_explain, remediation, repair_rank, shadow_build, watch
 from scripts.build_calls import require
 from scripts.mitigations import _identifier
 from scripts.osv import LEVELS
@@ -22,11 +23,50 @@ _ACTIONS = {
 _PATHS = {"reachable", "reviewed_static_path"}
 
 
+def _decisions(plan):
+    # Pin previews require the original checkout. Only compare the decision fields
+    # that can be reconstructed from the recorded findings alone.
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 1
+            and plan["mode"] == "dry_run" and plan["scope"] == "reported_findings_only"
+            and type(plan["actions"]) is list)
+    return [{key: item[key] for key in ("purl", "advisories", "status", "candidate_version")}
+            for item in plan["actions"]]
+
+
+def _validate_risks(summary, rows, plan, risks):
+    rebuilt = remediation.build_plan([r for r in rows if r["purl"].startswith(remediation.PLAN_PREFIXES)])
+    reach_explain._same(_decisions(plan), _decisions(rebuilt))
+    expected = mitigations.open_risks(rows, rebuilt)
+    today = datetime.now(timezone.utc).date()
+    for saved, risk in zip(risks, expected, strict=True):
+        state, detail = saved["mitigation_status"], saved["mitigation"]
+        if state != "none":
+            require("mitigations_sha256" in summary)
+            if state == "ambiguous":
+                require(detail is None and risk["aliases"])
+            else:
+                require(state in ("active", "expired") and _identifier(detail["advisory"])
+                        in (risk["advisory"], *risk["aliases"]))
+                require((mitigations._date(detail["review_by"]) < today) == (state == "expired"))
+                if state == "active":
+                    require("purl" not in detail)
+                    mitigations.validate_policy({"schema_version": 1,
+                                                 "mitigations": [dict(detail, purl=risk["purl"])]})
+                else:
+                    require(detail.keys() == {"advisory", "owner", "reference", "review_by"}
+                            and mitigations._text(detail["owner"], 256) and mitigations._reference(detail["reference"]))
+            risk.update(mitigation_status=state, mitigation=detail)
+            risk["fix_status"], risk["next_action"] = mitigations._next_action(
+                risk["plan_status"], risk["candidate_version"], state, detail)
+        reach_explain._same(saved, risk)
+
+
 def _entries(root, reader, summary, rows):
     if not summary["projects"]:
         require(not rows and summary["exit_code"] == 3 and not summary["versions_checked"])
         return
     _, boms, *_ = watch._load(root, read=reader)
+    plans = repair_rank._Reader(repair_rank._MAX_RUN)
     language = shadow_build.validate(summary, rows, boms)
     grouped = watch._by_project(rows)
     for number, project in enumerate(summary["projects"], 1):
@@ -34,6 +74,8 @@ def _entries(root, reader, summary, rows):
         local, _ = reader(folder / "findings.json")
         reach_explain._same(local, grouped[project["manifest"]])
         risks, _ = reader(folder / "open-risks.json")
+        plan, _ = plans(folder / "plan.json")
+        _validate_risks(summary, local, plan, risks)
         index = fleet_sources._risk_index(risks)
         reach_explain._typescript_review(summary, project, project.get("static_evidence"))
         # Exhaust the iterator to check the static and test evidence counters too.
@@ -48,8 +90,8 @@ def _entries(root, reader, summary, rows):
                       "verify_update" if risk["candidate_version"] else "check_upstream")
             review = row[language + "_call_evidence"] if language else row.get("reviewed_static_evidence")
             witnessed = {path["component_ref"] for path in review["witnesses"]} if review else set()
-            level = row.get("severity") or "UNKNOWN"
-            require(level in LEVELS and len(purl) <= 2048 and len(advisory) <= 256)
+            level = watch.severity(row) or "UNKNOWN"
+            require(len(purl) <= 2048 and len(advisory) <= 256)
             for ref in row["component_refs"]:
                 require(len(ref) <= 2048)
                 state, value = ("unsupported", None) if not review else (review["status"], review["is_reachable"])
@@ -59,6 +101,7 @@ def _entries(root, reader, summary, rows):
                        "purl": purl, "advisory": advisory, "severity": level,
                        "status": state, "is_reachable": value, "runtime_proven": False,
                        "fix_status": fix, "candidate_version": risk["candidate_version"], "action": action}
+    plans.confirm()
 
 
 def _priority(item):

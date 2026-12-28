@@ -100,6 +100,61 @@ def test_inventory_with_no_findings(repo):
     assert data["counts"]["critical_with_path"] == 0
 
 
+@pytest.mark.parametrize("severity,expected,code", [
+    ("high", "HIGH", 0), ("CrITical", "CRITICAL", 1), ("NONE", "UNKNOWN", 0), (None, "UNKNOWN", 0),
+])
+def test_vdb_normalizes_only_the_queue_severity(repo, monkeypatch, severity, expected, code):
+    from scripts import composition_analysis as vdb
+
+    def lookup(purl, *, with_data):
+        assert with_data and purl == "pkg:pypi/demo@1.2.0"
+        cna = {"metrics": [{"cvssV3_1": {"baseSeverity": severity, "baseScore": "8.0"}}]}
+        return [{"cve_id": "CVE-2000-0001", "source_data": {"containers": {"cna": cna}}}]
+
+    monkeypatch.setattr(vdb, "search_by_any", lookup)
+    monkeypatch.setattr(vdb, "ensure_vdb_available", lambda: None)
+    monkeypatch.setattr("scripts.update_db.snapshot_time", lambda: None)
+    out = repo.parent / "vdb"
+    assert ci.main([str(repo), "--offline", "--fail-on", "critical", "-o", str(out)]) == code
+    data, _ = _brief(out)
+    assert data["entries"][0]["severity"] == expected
+
+
+@pytest.mark.parametrize("edit", ["false_absence", "wrong_version", "plan_only", "both", "expired", "unbound"])
+def test_rehashed_risk_and_plan_still_require_independent_evidence(repo, edit):
+    opts = []
+    if edit in ("expired", "unbound"):
+        control = {"purl": "pkg:pypi/demo@1.2.0", "advisory": "TEST-1", "upstream": "no_fix_available",
+                   "owner": "example-team", "review_by": "2099-01-01",
+                   "reference": "https://example.com/record", "measures": ["Verify the control."]}
+        policy = write(repo.parent / "policy.json", {"schema_version": 1, "mitigations": [control]})
+        opts = ["--mitigations", str(policy)]
+    _, out, summary = run(repo, *opts)
+    directory = out / "project-0001"
+    risks_file = directory / "open-risks.json"
+    plan_file = directory / "plan.json"
+    risks, plan = read(risks_file), read(plan_file)
+    risk, = risks
+    assert risk["candidate_version"] == "1.3.0"
+    if edit == "false_absence":
+        risk.update(fix_status="no_fix_available", candidate_version=None)
+    if edit in ("wrong_version", "both"):
+        risk.update(candidate_version="2.2")
+    if edit in ("plan_only", "both"):
+        plan["actions"][0]["candidate_version"] = "2.2"
+        write(plan_file, plan)
+    if edit == "expired":
+        for item in (risk["mitigation"], risk["next_action"]):
+            item["review_by"] = "2001-01-01"
+    if edit == "unbound":
+        summary.pop("mitigations_sha256")
+    raw = write(risks_file, risks).read_bytes()
+    summary["projects"][0]["open_risks_sha256"] = sha256(raw).hexdigest()
+    write(out / "summary.json", summary)
+    assert sca_brief.main([str(out)]) == 4
+    assert not list(out.glob("sca-brief.*"))
+
+
 def test_limit_applies_after_priority_and_counts_all_instances(repo, monkeypatch):
     npm(repo)
     monkeypatch.setattr(sca_brief, "_LIMIT", 1)

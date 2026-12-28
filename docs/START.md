@@ -66,6 +66,11 @@ Check the advisory source in the result. If you have a trusted OSV snapshot,
 run `depreach doctor . --json --advisories /data/osv.json`. You can generate
 a workflow without a local database.
 
+**One release check.** Use `depreach init . --sca` for the full-inventory
+Critical gate and daily maintenance. [Zero-Config Autopilot](AUTOPILOT.md)
+shows how to connect publishing, read the agent queue and enable optional
+AI and reviewed calls. Choose one profile before writing any files.
+
 **Read-only pilot.** Preview the check for new High or Critical findings on
 pull requests. Manual dispatch checks the full inventory. There is no
 schedule or write permission in this workflow.

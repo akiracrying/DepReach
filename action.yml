@@ -121,11 +121,14 @@ inputs:
   github-token:
     description: Explicit GitHub Actions token for the optional draft job.
     default: ''
+  sca-brief:
+    description: Include an offline next-action brief for a full inventory scan in the artifact and job summary.
+    default: 'false'
   ai-mode:
     description: Optional explanation. Use off, preview (no model call), or review (manual or scheduled default branch only).
     default: 'off'
   ai-scope:
-    description: Choose updates, dependencies for dependency paths, supply-chain for lock changes, or reachability for reviewed calls and test observations.
+    description: Choose auto for the strongest available full-scan evidence, updates, dependencies, supply-chain or reachability.
     default: 'updates'
   ai-provider:
     description: Provider for optional explanations. Choose openai, deepseek or claude.
@@ -576,6 +579,31 @@ runs:
                 summary.write((report / "summary.md").read_text(encoding="utf-8"))
         except OSError:
             print("::warning::DepReach summary unavailable")
+    - name: Summarize next actions for developers and coding agents
+      id: brief
+      if: >-
+        always() && inputs.sca-brief == 'true' &&
+        (steps.scan.outputs.status == '0' || steps.scan.outputs.status == '1' || steps.scan.outputs.status == '3')
+      working-directory: ${{ runner.temp }}
+      shell: python -I {0}
+      env:
+        SCAN_OPTIONS: ${{ steps.prepare.outputs.options }}
+      run: |
+        import json, os, subprocess
+        from pathlib import Path
+
+        options = json.loads(os.environ["SCAN_OPTIONS"])
+        work = Path(options["work"])
+        report = work / "report"
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            try:
+                subprocess.run([work / "venv/bin/python", "-I", "-B", "-m", "scripts.sca_brief", report],
+                               env=options["env"], cwd=work, timeout=90, check=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print("\n" + (report / "sca-brief.md").read_text(encoding="utf-8"), file=summary)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                print("\n### Next actions unavailable\n\nInspect the original scan report.", file=summary)
+                raise SystemExit("Unable to verify the SCA brief")
     - name: Explain selected evidence without changing the scan
       id: explain
       if: >-

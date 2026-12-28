@@ -63,6 +63,40 @@ def _check(text, sha, drafts):
         assert update["with"]["verify-python"] == "unittest"
 
 
+def _check_sca(text, sha):
+    check, maintenance = yaml.safe_load_all(text)
+    assert set(check["jobs"]) == {"depreach-sca"}
+    assert all(level == "read" for level in check["permissions"].values())
+    assert set(maintenance["jobs"]) == {"depreach-sca", "repair"}
+    assert set(maintenance["on"]) == {"workflow_dispatch", "schedule"}
+    assert maintenance["jobs"]["depreach-sca"]["uses"] == "./.github/workflows/depreach-sca.yml"
+    scan = check["jobs"]["depreach-sca"]
+    repair = maintenance["jobs"]["repair"]
+    for job in (scan, repair):
+        assert job["runs-on"] == "ubuntu-latest"
+        actions = [step["uses"] for step in job["steps"] if step.get("uses", "").startswith(_REPO + "@")]
+        assert actions and set(actions) == {f"{_REPO}@{sha}"}
+    assert "DEPREACH_DRAFT_TOKEN" not in text
+    assert repair["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert "github.ref_name == github.event.repository.default_branch" in repair["if"]
+    update, = [step for step in repair["steps"] if step.get("uses") == f"{_REPO}@{sha}"]
+    assert update["with"]["github-token"] == "${{ github.token }}"
+
+
+def _written_sca(command, env):
+    with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="sca-") as directory:
+        repo = Path(directory)
+        for name, body in _FIXTURE.items():
+            (repo / name).write_bytes(body)
+        subprocess.run([*command, "init", repo.name, "--sca", "--write"], env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+        files = {path.relative_to(repo).as_posix(): path.read_bytes() for path in repo.rglob("*") if path.is_file()}
+        for name, body in _FIXTURE.items():
+            assert files.pop(name) == body
+        assert set(files) == {".github/workflows/depreach-sca.yml", ".github/workflows/depreach-maintenance.yml"}
+        return files
+
+
 def compare(sha):
     assert re.fullmatch("[0-9a-f]{40}", sha) and sha != "0" * 40
     launcher = Path("node_modules/.bin") / ("depreach.cmd" if os.name == "nt" else "depreach")
@@ -75,14 +109,24 @@ def compare(sha):
         for files in ({}, _FIXTURE):
             for name, body in files.items():
                 (repo / name).write_bytes(body)
-            previews = []
-            for command in commands:
-                result = subprocess.run([*command, "init", repo.name, "--autopilot"], env=env,
-                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
-                assert {p.name: p.read_bytes() for p in repo.iterdir()} == files
-                previews.append(result.stdout)
-            assert previews[0] == previews[1], "The installed CLIs produced different workflow previews"
-            _check(previews[0].decode("utf-8"), sha, bool(files))
+            for mode in ("--autopilot", "--sca"):
+                previews = []
+                for command in commands:
+                    result = subprocess.run([*command, "init", repo.name, mode], env=env,
+                                            stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+                    assert {p.name: p.read_bytes() for p in repo.iterdir()} == files
+                    previews.append(result.stdout)
+                assert previews[0] == previews[1], "The installed CLIs produced different workflow previews"
+                if mode == "--sca":
+                    _check_sca(previews[0].decode("utf-8"), sha)
+                    if files:
+                        wheel, npm = [_written_sca(command, env) for command in commands]
+                        assert wheel == npm
+                        written = [yaml.safe_load(wheel[f".github/workflows/depreach-{name}.yml"])
+                                   for name in ("sca", "maintenance")]
+                        assert written == list(yaml.safe_load_all(previews[0]))
+                else:
+                    _check(previews[0].decode("utf-8"), sha, bool(files))
 
 
 def test_preview_comparison_rejects_mismatches_and_shared_wrong_pins(tmp_path, monkeypatch, capsys):
@@ -102,26 +146,39 @@ def test_preview_comparison_rejects_mismatches_and_shared_wrong_pins(tmp_path, m
     commands = []
 
     def invoke(command, **options):
+        if command[-1] == "--write":
+            assert command[-4] == "init" and command[-2] == "--sca"
+            assert ci_setup.main(command[-3:]) == 0
+            return subprocess.CompletedProcess(command, 0, stdout=capsys.readouterr().out.encode("utf-8"))
         commands.append(command)
-        assert command[-3::2] == ["init", "--autopilot"]
+        assert command[-3] == "init" and command[-1] in ("--autopilot", "--sca")
         assert options["env"]["DEPREACH_PYTHON"] == sys.executable
         assert ci_setup.main(command[-2:]) == 0
         payload = capsys.readouterr().out.encode("utf-8")
-        if mismatch and command[0] != sys.executable:
+        if mismatch == command[-1] and command[0] != sys.executable:
             payload += b"\n"
         return subprocess.CompletedProcess(command, 0, stdout=payload)
 
     monkeypatch.setattr(subprocess, "run", invoke)
-    mismatch = False
+    mismatch = None
     compare(sha)
-    assert len(commands) == 4 and len({cmd[-2] for cmd in commands}) == 1
+    assert [cmd[-1] for cmd in commands] == ["--autopilot", "--autopilot", "--sca", "--sca"] * 2
+    assert len({cmd[-2] for cmd in commands}) == 1
     assert commands[0][:-3] == [sys.executable, "-I", "-m", "depreach"]
     assert Path(commands[1][0]).parent == Path("node_modules/.bin")
     with pytest.raises(AssertionError):
         compare("b" * 40)
-    mismatch = True
-    with pytest.raises(AssertionError, match="different workflow previews"):
-        compare(sha)
+    for number, name in enumerate(("depreach-sca", "repair")):
+        assert ci_setup.main([".", "--sca"]) == 0
+        documents = list(yaml.safe_load_all(capsys.readouterr().out))
+        steps = documents[number]["jobs"][name]["steps"]
+        action = next(step for step in steps if step.get("uses") == f"{_REPO}@{sha}")
+        action["uses"] = f"{_REPO}@{'b' * 40}"
+        with pytest.raises(AssertionError):
+            _check_sca(yaml.safe_dump_all(documents), sha)
+    for mismatch in ("--autopilot", "--sca"):
+        with pytest.raises(AssertionError, match="different workflow previews"):
+            compare(sha)
     assert not list(tmp_path.iterdir())
 
 

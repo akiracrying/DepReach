@@ -15,7 +15,7 @@ from scripts import ai_review, ci, ci_explain, ci_setup, sca_brief
 from tests.test_ci import read, write
 from tests.test_ci_explain import snapshot
 from tests.test_ci_risk import _project as npm_project
-from tests.test_ci_setup import GL, IMAGE, preview
+from tests.test_ci_setup import GH, GL, IMAGE, preview
 from tests.test_container import fixture
 from tests.test_fleet import offline
 
@@ -712,3 +712,36 @@ release:
     assert proposed == saved
     assert scan_jobs(proposed) == proposed["release"]["needs"] == ["depreach-review"]
     assert snapshot(root) == before and not list(empty.iterdir())
+
+
+@pytest.mark.parametrize("extra", [[], ["--ai-preview", "--require-complete", "--fail-on", "high"]])
+def test_include_tags_appends_one_rule_and_changes_nothing_else(tmp_path, capsys, monkeypatch, offline, extra):
+    original, _ = preview(tmp_path, capsys, *SCA, *extra)
+    monkeypatch.setattr(sys, "argv", ["depreach", "init", str(tmp_path), *SCA, *extra, "--include-tags"])
+    assert depreach.main() == 0
+    tagged = yaml.safe_load(capsys.readouterr().out)
+    repeated, _ = preview(tmp_path, capsys, *SCA, *extra, "--include-tags", "--include-tags")
+    assert tagged == repeated
+    assert tagged["depreach-sca"]["rules"].pop() == {"if": "$CI_COMMIT_TAG"}
+    assert tagged == original and "CI_COMMIT_TAG" not in str(original)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("profile", [
+    GL, GH, [*GH, "--sca"], [*GH, "--autopilot"], [*GH, "--reachability"], [*GH, "--watch", "any"],
+    [*GH, "--new-only"], [*GH, "--node-draft"], [*GH, "--autofix"], [*GH, "--ai-preview"],
+])
+def test_include_tags_rejects_other_profiles(tmp_path, capsys, offline, profile):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *profile, "--include-tags", "--write"])
+    output = capsys.readouterr()
+    assert exc.value.code == 2 and "--include-tags requires --platform gitlab --sca" in output.err
+    assert not output.out and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("image", [[], ["--image", "registry/name:latest"], ["--image", IMAGE[:-1]]])
+def test_include_tags_still_requires_pinned_image(tmp_path, capsys, offline, image):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), "--platform", "gitlab", "--sca", "--include-tags", *image, "--write"])
+    assert exc.value.code == 2 and "GitLab requires --image" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())

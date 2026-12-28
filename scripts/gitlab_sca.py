@@ -75,14 +75,17 @@ def generate(args, included, inputs):
         signals += " --require-complete"
     scan = _PYTHON + 'depreach ci "$CI_PROJECT_DIR" \\\n  --output "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID" --fail-on '
     name = "depreach-sca" if args.sca else "depreach-review"
+    rules = [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
+             {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}]
+    if args.include_tags:
+        rules.append({"if": "$CI_COMMIT_TAG"})
     return {name: {
         "stage": ".pre" if included else "test",
         "inherit": {"default": False, "variables": False},
         "dependencies": [],
         "image": {"name": args.image, "entrypoint": [""]},
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
-        "rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
-                  {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}],
+        "rules": rules,
         "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview)],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}

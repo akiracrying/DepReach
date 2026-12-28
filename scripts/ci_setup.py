@@ -50,16 +50,19 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.include_tags and not (args.platform == "gitlab" and args.sca):
+        parser.error("--include-tags requires --platform gitlab --sca.")
     if args.sca:
         allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
         pin = "image" if args.platform == "gitlab" else "action_sha"
         allowed.add(pin)
         if args.platform == "gitlab":
-            allowed.update(("ai_preview", "ai_scope"))
+            allowed.update(("ai_preview", "ai_scope", "include_tags"))
             if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
                 parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
-            options = "--image, --ai-preview, --ai-scope dependencies" if args.platform == "gitlab" else "--action-sha"
+            options = ("--image, --include-tags, --ai-preview, --ai-scope dependencies"
+                       if args.platform == "gitlab" else "--action-sha")
             parser.error(f"--sca supports {options}, --source, --fail-on, --require-complete and --write "
                          "on this platform.")
         args.fail_on = args.fail_on or "critical"
@@ -555,6 +558,8 @@ def main(argv=None):
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
+    parser.add_argument("--include-tags", action="store_true",
+                        help="Also scan tag pipelines with --platform gitlab --sca. Keeps the existing job rules.")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"),
                         help="Default critical with --sca, high with --autopilot, never otherwise")
     parser.add_argument("--sca", action="store_true",

@@ -110,6 +110,30 @@ For a completed scan, open `index.html` or `summary.md`, check
 The brief cannot change the scanner verdict. Inventory evidence alone
 does not establish runtime reachability or exploitability.
 
+### Match entries to services
+
+Use positions from one job only. Both indexes start at **1**.
+
+1. Find `project_index` in the `projects` array of `summary.json`.
+   Confirm the full `manifest` path and open that project's `artifacts`
+   directory.
+2. Use `finding_index` in that directory's `findings.json`. The index
+   starts over for each project. Do not look it up in the combined
+   top-level list.
+3. For each brief entry, match `component_ref` against the finding's
+   `component_refs`, then inspect its dependency paths and local SBOM.
+   The same package, version and component reference can occur in two
+   services. A single finding can also have several installations.
+
+The brief prioritizes up to 100 affected instances. The generated
+preview selects up to five findings and summarizes their paths across
+installations. Match the two indexes rather than row order. For example,
+`(2, 1)` means the first finding of the second project. Check `omitted`
+in both files. A finding outside the preview can still block release.
+Missing evidence can prevent a handoff for the entire scan. Neither an
+omission nor an `unsupported` or `unknown` result with a null reachability
+verdict establishes that a dependency is unreachable.
+
 ## Add a dependency preview to the job
 
 To enable local previews from the first run, start with these commands

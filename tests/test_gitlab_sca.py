@@ -104,6 +104,12 @@ def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
     assert "COPY scripts/*.py" in (root / "Dockerfile").read_text(encoding="utf-8")
 
 
+def _preview_args(script, report):
+    command = script.split("-m depreach explain ", 1)[1].split(" >/dev/null", 1)[0]
+    argv = shlex.split(command.replace("\\\n", " "))
+    return [arg.replace("$report", str(report)) for arg in argv]
+
+
 @pytest.mark.parametrize("threshold,strict,code", [("never", False, 0), ("high", False, 1), ("never", True, 3)])
 def test_offline_brief_and_preview_preserve_scan_result(fixture, threshold, strict, code, offline, capsys, monkeypatch):
     source, output, _, db = fixture
@@ -128,17 +134,13 @@ def test_offline_brief_and_preview_preserve_scan_result(fixture, threshold, stri
     assert script.count("env -i HOME=") == script.count("/opt/depreach/bin/python -I -B -m ") == 3
     assert script.index('exit "$status"') < script.index("require_reports sca-brief.json") < script.index(
         "depreach explain") < script.rindex('exit "$status"')
-    command = script.split("-m depreach explain ", 1)[1].split(" >/dev/null", 1)[0]
-    argv = shlex.split(command.replace("\\\n", " "))
-    assert argv[-4:] == ["--output", "$report/deepseek-preview.json", "--html", "$report/deepseek-preview.html"]
+    argv = _preview_args(script, report)
+    assert argv[-4:] == ["--output", f"{report}/deepseek-preview.json", "--html", f"{report}/deepseek-preview.html"]
     for _, variable in ai_review.PROVIDERS.values():
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(ci_explain, "_ask", lambda *a, **kw: pytest.fail("No live model calls"))
 
-    def explain(directory):
-        return ci_explain.main([arg.replace("$report", str(directory)) for arg in argv])
-
-    assert explain(report) == 0
+    assert ci_explain.main(argv) == 0
     data = read(report / "deepseek-preview.json")
     assert data["scan_exit_code"] == code and data["dry_run"] is True and data["scan_unchanged"] is True
     assert data["entries"] and data["model"] == "synthetic-offline-preview"
@@ -152,7 +154,7 @@ def test_offline_brief_and_preview_preserve_scan_result(fixture, threshold, stri
     broken = shutil.copytree(report, output / "broken", ignore=shutil.ignore_patterns("deepseek-preview.*"))
     (broken / "findings.json").write_bytes(b"malformed-sentinel")
     damaged = snapshot(broken)
-    assert explain(broken) == 4 and snapshot(broken) == damaged
+    assert ci_explain.main(_preview_args(script, broken)) == 4 and snapshot(broken) == damaged
     logs = capsys.readouterr()
     assert "malformed-sentinel" not in logs.out + logs.err
 
@@ -408,3 +410,72 @@ def test_plain_gitlab_still_rejects_ai_preview(tmp_path, offline):
     with pytest.raises(SystemExit) as exc:
         ci_setup.main([str(tmp_path), *GL, "--ai-preview", "--write"])
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
+
+
+def test_two_services_map_brief_and_preview_to_local_findings(tmp_path, capsys, monkeypatch, offline):
+    from tests.test_ci_risk import _project
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    _project(root / "billing")
+    _project(root / "shipping", nested=True)
+    records = [{
+        "id": f"TEST-{n}", "database_specific": {"severity": "CRITICAL" if n == 2 else "HIGH"},
+        "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}],
+    } for n in range(3)]
+    db = write(tmp_path / "db.json", records)
+    workflow, _ = preview(root, capsys, *SCA, "--ai-preview")
+    script, = workflow["depreach-sca"]["script"]
+    report = root / ".depreach-ci/123"
+    assert ci.main([str(root), "--offline", "--advisories", str(db), "--output", str(report),
+                    "--fail-on", "critical"]) == 1
+    original = snapshot(report)
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == 1 and summary["policy"]["triggered"] is True
+    assert [p["manifest"] for p in summary["projects"]] == ["billing/package-lock.json", "shipping/package-lock.json"]
+    rows = {}
+    for number, project in enumerate(summary["projects"], 1):
+        findings = read(report / project["artifacts"] / "findings.json")
+        for position, row in enumerate(findings, 1):
+            assert row["manifest"] == project["manifest"] and row["purl"] == "pkg:npm/demo@1.0.0"
+            assert row["reachability"]["status"] == "unsupported" and row["reachability"]["is_reachable"] is None
+            rows[number, position] = row
+    assert list(rows.values()) == read(report / "findings.json") and len(rows) == 6
+    assert sca_brief.main([str(report)]) == 0
+    brief = read(report / "sca-brief.json")
+    assert brief["scan_exit_code"] == 1 and brief["counts"]["inconclusive"] == 9
+    expected = {(i, j, ref) for (i, j), row in rows.items() for ref in row["component_refs"]}
+    assert len(brief["entries"]) == len(expected) == 9 and brief["omitted"] == 0
+    for entry in brief["entries"]:
+        i, j = entry["project_index"], entry["finding_index"]
+        expected.remove((i, j, entry["component_ref"]))
+        assert entry["advisory"] == rows[i, j]["cve"] and entry["purl"] == rows[i, j]["purl"]
+        assert entry["status"] == "unsupported" and entry["is_reachable"] is None and not entry["runtime_proven"]
+    assert not expected
+
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(ci_explain, "_ask", lambda *a, **kw: pytest.fail("No live model calls"))
+    assert ci_explain.main(_preview_args(script, report)) == 0
+    data = read(report / "deepseek-preview.json")
+    assert data["scan_exit_code"] == 1 and data["status"] == "partial" and data["omitted"] == {"limit": 1}
+    assert [(e["project_index"], e["finding_index"]) for e in data["entries"]] == list(rows)[:5]
+    for entry in data["entries"]:
+        row = rows[entry["project_index"], entry["finding_index"]]
+        paths, _, limits = entry["evidence"]
+        assert paths["value"]["instances"] == len(row["component_refs"])
+        assert paths["value"]["transitive"] == int(row["manifest"].startswith("shipping/"))
+        assert limits["value"] == {"runtime_verified": False, "fix_verified": False}
+    assert all(p.read_bytes() == value for p, value in original.items())
+
+    # Missing evidence in one service must not produce a partial handoff for another.
+    broken = tmp_path / "missing-evidence"
+    for path, content in original.items():
+        relative = path.relative_to(report)
+        if relative.as_posix() != "project-0002/sbom.json":
+            (broken / relative).parent.mkdir(parents=True, exist_ok=True)
+            (broken / relative).write_bytes(content)
+    before = snapshot(broken)
+    assert sca_brief.main([str(broken)]) == 4
+    assert ci_explain.main(_preview_args(script, broken)) == 4
+    assert snapshot(broken) == before and read(broken / "summary.json") == summary

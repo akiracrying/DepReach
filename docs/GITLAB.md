@@ -202,6 +202,28 @@ Missing evidence can prevent a handoff for the entire scan. Neither an
 omission nor an `unsupported` or `unknown` result with a null reachability
 verdict establishes that a dependency is unreachable.
 
+### When a Critical finding has no suggested upgrade
+
+Keep the release blocked. A missing version hint gives `fix_status: unknown`
+and `check_upstream` in the generated job. Verify the advisory
+and current upstream releases for the affected version. Inspect each
+installation path, including any nested copy under a different parent.
+Updating one direct dependency may leave another installation affected.
+
+A separate trusted CLI scan with a reviewed `--mitigations` policy can
+record an upstream assessment of `no_fix_available`. The brief then
+suggests `contain`. The generated GitLab job does not supply that policy.
+Neither the assessment nor a local preview clears a Critical finding.
+Zero fix hints in a preview describe the supplied evidence only.
+
+Give the reviewer the lockfile and deployment identity, affected
+component references, upstream evidence and any reviewed call paths,
+configuration and runtime preconditions. If a temporary restriction is
+proposed, record its owner, review date and rollback plan. Test the
+restriction and affected functionality in isolation. Keep the risk
+open until there is evidence for every affected copy. Rescan the
+resulting build and recheck the release policy.
+
 ## Add a dependency preview to the job
 
 To enable local previews from the first run, start with these commands

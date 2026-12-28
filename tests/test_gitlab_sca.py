@@ -552,3 +552,60 @@ def test_gitlab_sca_reports_coverage_gaps(tmp_path, layout, strict, capsys, monk
     assert "Resolve incomplete checks and inventory gaps" in guidance
     assert not any(term in guidance.lower() for term in ("passed", "clean scan", "safe to release"))
     assert all(path.read_bytes() == data for path, data in original.items())
+
+
+@pytest.mark.parametrize("attested", [False, True], ids=["gitlab", "separate-operator-review"])
+def test_critical_transitive_copy_without_upgrade(tmp_path, capsys, monkeypatch, offline, attested):
+    root = tmp_path / "source"
+    npm_project(root, nested=True)
+    inputs = snapshot(root)
+    record = {"id": "TEST-CRITICAL", "database_specific": {"severity": "CRITICAL"},
+              "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}]}
+    db = write(tmp_path / "advisories.json", [record])
+    workflow, _ = preview(root, capsys, *SCA, "--ai-preview")
+    script, = workflow["depreach-sca"]["script"]
+    args = _scan_args(script, root)
+    assert "--mitigations" not in script
+    if attested:
+        # Only a separate, trusted CLI run has an operator's no-fix assessment.
+        control = {"purl": "pkg:npm/demo@1.0.0", "advisory": record["id"], "upstream": "no_fix_available",
+                   "owner": "team-sentinel", "review_by": "2099-01-01", "measures": ["measure-sentinel"],
+                   "reference": "https://example.invalid/record-sentinel"}
+        policy = write(tmp_path / "policy.json", {"schema_version": 1, "mitigations": [control]})
+        args.extend(["--mitigations", str(policy)])
+    report = Path(args[2])
+    assert ci.main([*args, "--offline", "--advisories", str(db)]) == 1
+    original = snapshot(report)
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == 1 and summary["policy"]["triggered"] is True and not summary["applied"]
+    row, = read(report / "findings.json")
+    assert row["severity"] == "CRITICAL" and row["osv_fix_versions"] == []
+    assert sorted([[s["name"] for s in path["steps"]] for path in row["installation_paths"]]) == [
+        ["demo"], ["wrapper", "demo"]]
+    risk, = read(report / "project-0001/open-risks.json")
+    assert risk["candidate_version"] is None
+    assert risk["fix_status"] == ("no_fix_available" if attested else "unknown")
+    assert sca_brief.main([str(report)]) == 0
+    brief = read(report / "sca-brief.json")
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+    assert brief["counts"]["critical"] == 2 and brief["counts"]["critical_with_path"] == 0
+    assert {e["component_ref"] for e in brief["entries"]} == set(row["component_refs"])
+    for item in brief["entries"]:
+        assert item["fix_status"] == risk["fix_status"] and item["candidate_version"] is None
+        assert item["action"] == ("contain" if attested else "check_upstream")
+        assert item["is_reachable"] is None and not item["runtime_proven"]
+    guidance = (report / "sca-brief.md").read_text(encoding="utf-8")
+    assert ("test the control" if attested else "Missing version data does not rule out a fix") in guidance
+    assert "Review these paths before release" not in guidance
+
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(ci_explain, "_ask", lambda *a, **kw: pytest.fail("No live model calls"))
+    assert ci_explain.main(_preview_args(script, report)) == 0
+    data = read(report / "deepseek-preview.json")
+    assert data["dry_run"] is True and data["scan_exit_code"] == 1 and "sentinel" not in json.dumps(data)
+    paths, hints, limits = data["entries"][0]["evidence"]
+    assert paths["value"]["direct"] == paths["value"]["transitive"] == 1
+    assert hints["value"]["fix_hints"] == 0
+    assert limits["value"] == {"runtime_verified": False, "fix_verified": False}
+    assert all(p.read_bytes() == value for p, value in {**inputs, **original}.items())

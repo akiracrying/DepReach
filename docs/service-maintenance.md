@@ -1,9 +1,11 @@
 # Evaluating temporary controls in service maintenance
 
-**ZC-03B design proposal.** When an approved advisory has no upgrade,
-a trusted maintenance run could evaluate one temporary feature flag change
-for one service. The result would help its owner decide what to test or
-deploy. The original finding stays open and the release decision stands.
+**Status.** The CLI can preview and test an approved flag edit today.
+Generated repair jobs handle dependency updates only.
+The [proposed job](#proposed-maintenance-job) below would evaluate a
+temporary control for one service without editing the checkout. It is
+a design for a future integration. The finding stays open and the
+release decision stands.
 
 ## Available today
 

@@ -193,13 +193,14 @@ negative input, an uncertain case and an excluded case.
 | Elixir with Mix | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Gleam with Hex | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Deno with npm | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
+| Lua with LuaRocks | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | R with renv | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Julia with General | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | Haskell with Cabal | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | OCaml with opam | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with Conan | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
 | C and C++ with vcpkg | 4 | 2 | 1 | 1 | 0 | 0 | 0 |
-| **Total** | **84** | **40** | **23** | **21** | **0** | **0** | **0** |
+| **Total** | **88** | **42** | **24** | **22** | **0** | **0** | **0** |
 
 - Decisions count passing assertions for `reachable`,
   `reviewed_static_path` or `no_path_found`. A modeled path does
@@ -231,6 +232,10 @@ ESM path through a transitive alias with an unused target, a dynamic
 import and an unmatched advisory. Separate native checks use Deno 2.9.10
 with authored registry metadata and a preloaded cache to check resolver
 identities. The static review supplies the call path.
+The [Lua controls](LUAROCKS.md#review-runtime-calls) compare a runtime
+export, an unused import, a dynamic module name and an unrelated advisory.
+Six native checks compare module paths and parse authored chunks without
+invoking the compiled functions.
 The [Gleam controls](GLEAM.md#review-compiled-gleam-calls) compare a
 valid path through a main root with a shortcut to its transitive child.
 The separate [native suite](../tests/test_gleam_calls_native.py) compiles

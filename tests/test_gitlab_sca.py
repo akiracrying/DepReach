@@ -526,9 +526,13 @@ def test_two_services_map_brief_and_preview_to_local_findings(tmp_path, capsys, 
     assert snapshot(broken) == before and read(broken / "summary.json") == summary
 
 
-def _tag_examples():
+def _tag_section():
     guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
-    section = guide.split("## Gate release tags", 1)[1].split("\n## ", 1)[0]
+    return guide.split("## Gate release tags", 1)[1].split("\n## ", 1)[0]
+
+
+def _tag_examples():
+    section = _tag_section()
     return [yaml.safe_load(block.split("```", 1)[0]) for block in section.split("```yaml\n")[1:]]
 
 
@@ -540,7 +544,7 @@ def _tag_parent(root):
     return parent
 
 
-def test_documented_tag_rules_are_explicit_overrides(tmp_path, capsys, offline):
+def test_documented_tag_rules_preserve_untagged_defaults(tmp_path, capsys, offline):
     tags, additional, gate = _tag_examples()
     default = [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
                {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}]
@@ -811,3 +815,32 @@ def test_tag_gate_uses_required_scan_in_custom_pipeline(tmp_path, capsys, offlin
     script, = job["script"]
     assert "--fail-on critical" in script and script.endswith('exit "$status"\n')
     assert all(term not in script for term in ("CI_COMMIT_TAG", "--apply", "sudo", "docker ", "git push", "token"))
+
+
+def test_documented_include_tags_preview_and_safe_rerun(tmp_path, capsys, monkeypatch, offline):
+    command = _tag_section().split("```bash\n", 1)[1].split("```", 1)[0]
+    argv = shlex.split(command)
+    assert argv == ["depreach", "init", ".", "--platform", "gitlab", "--sca", "--image", "$DEPREACH_IMAGE",
+                    "--include-tags"]
+    argv[argv.index("$DEPREACH_IMAGE")] = IMAGE
+    _tag_parent(tmp_path)
+    parent = tmp_path / ".gitlab-ci.yml"
+    original = parent.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", argv)
+    assert depreach.main() == 0
+    text = capsys.readouterr().out
+    job = yaml.safe_load(text)["depreach-sca"]
+    manual, generated, _ = _tag_examples()
+    assert job["rules"] == generated["rules"] and job["rules"] != manual["rules"]
+    assert snapshot(tmp_path) == {parent: original}
+    assert ci_setup.main([*argv[2:], "--write"]) == 0
+    include = tmp_path / "depreach.gitlab-ci.yml"
+    assert include.read_text(encoding="utf-8") == text
+    include.write_bytes(include.read_bytes() + b"# keep local edits\n")
+    edited = snapshot(tmp_path)
+    capsys.readouterr()
+    assert depreach.main() == 0 and capsys.readouterr().out == text
+    assert ci_setup.main([*argv[2:], "--write"]) == 4
+    assert "will not overwrite" in capsys.readouterr().err
+    assert snapshot(tmp_path) == edited and parent.read_bytes() == original

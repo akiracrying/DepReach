@@ -10,8 +10,9 @@ This queue takes precedence over new language adapters. Keep existing previews a
 
 | ID | Status | Owner | Acceptance |
 | --- | --- | --- | --- |
-| ZC-01 | Review | Coordinator + dep_integrations + dep_reach + dep_qa + dep_release | `codex/zc-01-autopilot` · Generate [one reusable Ubuntu](AUTOPILOT.md) `depreach-sca` job. Scan without secrets, block Critical releases, summarize next actions for developers and agents, use approved call evidence when configured, and limit optional AI and verified drafts to trusted runs. Exercise policy failures, absent credentials and an unsupported project. Passed 775 focused and regression tests with eight Ubuntu-only skips, offline evaluations, actionlint and independent review. Awaiting hosted checks and integration. |
-| ZC-02 | Planned | dep_graph + dep_reach | Automatically prepare source and call evidence for supported builds. Match exact versions, copies, revisions and targets. Ambiguity must stay visible. |
+| ZC-01 | Done | Coordinator + dep_integrations + dep_reach + dep_qa + dep_release | `codex/zc-01-autopilot` · Generate [one reusable Ubuntu](AUTOPILOT.md) `depreach-sca` job. Scan without secrets, block Critical releases, summarize next actions for developers and agents, use approved call evidence when configured, and limit optional AI and verified drafts to trusted runs. Exercise policy failures, absent credentials and an unsupported project. Passed 775 focused and regression tests with eight Ubuntu-only skips, offline evaluations, actionlint and independent review. Merged in [PR #76](https://github.com/akiracrying/DepReach/pull/76) after all 19 branch and eight PR jobs passed. |
+| ZC-02 | Review | Coordinator + dep_graph + dep_reach | `codex/zc-02-auto-evidence` · [Application calls](AUTOPILOT.md#automatic-application-calls) in Python and JS/TS with source digests, workflow revision, separate parent links and local AI selection. Independent QA confirmed nested Python package shadowing stays unresolved. 783 local checks passed with 15 platform skips. The offline corpus had 17 decisions, three expected abstentions and zero incorrect conclusions. Awaiting hosted verification and integration. |
+| ZC-02B | Planned | dep_graph + dep_reach | Automate verified build and target acquisition beyond the checkout. Preserve ambiguity when the exact library source and version-specific targets cannot be verified. |
 | ZC-03 | Planned | dep_integrations + dep_qa | Extend verified drafts to independent services and additional resolvers. Recheck all copies and require comparable passing tests. Evaluate approved temporary controls when upgrades are unavailable. |
 | ZC-04 | Planned | Coordinator + dep_release | Measure setup on ten consented projects with fresh Ubuntu runners. Record setup time, unresolved calls, incorrect conclusions, draft outcomes and install errors separately. Target a first useful report within five minutes. |
 
@@ -19,7 +20,7 @@ This queue takes precedence over new language adapters. Keep existing previews a
 
 | ID | Status | Owner | Acceptance |
 | --- | --- | --- | --- |
-| REL-02 | Review | Coordinator + dep_release + dep_qa | [Release on main](DELIVERY.md#publication) · Require fresh committed notes on PRs. Verify one wheel across Python and direct npm installs, tag only the tested main commit and publish the same version to PyPI and GitHub Releases. Windows rehearsal passed. Awaiting hosted publication and registry verification for v0.3.0. |
+| REL-02 | Done | Coordinator + dep_release + dep_qa | [Release on main](DELIVERY.md#publication) · Require fresh committed notes on PRs. Verify one wheel across Python and direct npm installs, tag only the tested main commit and publish the same version to PyPI and GitHub Releases. Windows rehearsal passed. [v0.3.0](https://github.com/akiracrying/DepReach/releases/tag/v0.3.0) shipped at 98aae87. PyPI and direct npm installs verified. |
 
 ## Combined sprint 2–3
 

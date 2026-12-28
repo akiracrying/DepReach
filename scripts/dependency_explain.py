@@ -214,7 +214,7 @@ def _packet(project, row, paths, hints):
     ]}
 
 
-def _packets(root, limit):
+def _packets(root, limit, priority):
     budget = fleet_sources.Budget()
     reader = fleet_sources._Reader(root, budget)
     summary, _ = reader(root / "summary.json")
@@ -225,6 +225,7 @@ def _packets(root, limit):
     hints = None if disabled else _Hints(summary["advisories"])
     rows, _ = reader(root / "findings.json")
     result, omitted, start = [], Counter(), 0
+    selected = {}
     partial = bool(summary["skipped"])
     for number, project in enumerate(summary["projects"], 1):
         manifest = project["manifest"]
@@ -250,21 +251,29 @@ def _packets(root, limit):
             seen.add(key)
             paths = _paths(row, graph, project["provider"] == "npm")
             packet = _packet(project, row, paths, hints)
+            if (number, index) in priority:
+                selected[number, index] = packet
             if len(result) < limit:
                 result.append((number, index, packet))
             else:
                 omitted["limit"] += 1
     _check(start == len(rows) and partial == (summary["coverage"] == "partial"))
     reader.confirm()
+    if priority:
+        _check(len(selected) == len(priority))
+        ordered = [(n, i, selected[n, i]) for n, i in priority]
+        result = (ordered + [item for item in result if item[:2] not in selected])[:limit]
     return summary["exit_code"], result, omitted
 
 
-def packets(root: Path, limit: int) -> tuple[int, list[tuple[int, int, dict]], Counter]:
+def packets(root: Path, limit: int, *, priority=()) -> tuple[int, list[tuple[int, int, dict]], Counter]:
     """Validate the entire run before exposing even one anonymous packet."""
     try:
         _check(type(limit) is int and 1 <= limit <= 50 and ".." not in root.parts
                and not str(root).startswith(("//", "\\\\")) and not any(":" in p for p in root.parts[1:]))
-        return _packets(root.absolute(), limit)
+        _check(len(priority) <= 3 and all(len(pair) == 2 and all(type(n) is int and n > 0 for n in pair)
+                                         for pair in priority))
+        return _packets(root.absolute(), limit, priority)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
         raise ValueError(_ERROR) from None

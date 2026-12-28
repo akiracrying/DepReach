@@ -8,18 +8,20 @@ test command is needed to start.
 
 ## First run
 
-Install the [tested preview](START.md#install-the-tested-preview) in a
-separate environment. In a trusted checkout of your application, preview
-the generated files, then create them.
+In a separate Python environment, install the current release. Run setup
+in a trusted checkout of your application.
 
 ```bash
-depreach init . --sca
+python -m pip install --upgrade depreach
 depreach init . --sca --write
 ```
 
 For a source installation, append `--action-sha "$DEPREACH_ACTION_SHA"`
-to **both** commands. Use the reviewed 40-character DepReach commit
-containing this feature. The preview wheel supplies its own pin.
+to the setup command. Use the reviewed 40-character DepReach commit
+containing this feature. The published wheel supplies its own pin.
+Omit `--write` to preview the files. If upgrading an existing deployment,
+update its pinned action references using the preview. The CLI leaves
+existing files untouched.
 Generation runs offline and never pushes, changes settings or overwrites
 existing workflows. Review and commit the files in your application.
 Reconcile any older DepReach workflows first to avoid duplicate schedules.
@@ -89,6 +91,46 @@ instead of this full scan.
 4. A verified draft still needs review. After merging, scan the new commit
    and check all affected installations again.
 
+## Automatic application calls
+
+Starting with 0.3.1, the generated check inspects the checkout on the
+first scan. The job installs its own parsers. There is no entry point,
+model key, artifact ID, registry lookup for source or approval step for
+this analysis. No project import, build, install script or test runs here.
+
+Open `sca-brief.html` or inspect `entries[].application` in `sca-brief.json`.
+Paths are relative to the manifest directory. The JSON includes source
+digests, lines, symbols and the workflow revision. The revision identifies
+the GitHub event. File digests identify the bytes observed in the checkout.
+Keep these artifacts private. The public job summary only includes counts
+and fixed guidance about calls.
+
+| Result | Interpretation |
+| --- | --- |
+| `package_call` | An explicit import and call match the candidate package. Python import names can differ from distribution names. |
+| `parent_call` | An application call matches a root package on a recorded path to this copy. The deeper call is unresolved. |
+| `unknown` | Evidence is absent or inconclusive. Inspect the project's gap codes. |
+| `unsupported` | The manifest has no application call adapter. Inventory policy still applies. |
+
+For example, calling `client.fetch()` can help locate the owner of an
+affected transitive parser. That call alone cannot show whether the client
+uses the parser. An unused function, test or example can contain a match.
+Loaders, import hooks, aliases and runtime mutations can change resolution.
+The existing target review and release policy stay independent.
+
+Python uses same-name imports with `requirements.txt` or `requirements-*.txt`.
+Competing Python inputs in one directory prevent matching. npm uses
+`package-lock.json` or `npm-shrinkwrap.json` with `package.json` and
+JavaScript or TypeScript sources. Workspaces are excluded. The scan
+rechecks the dependency inputs and captured sources. Changed inputs,
+unsafe links or size limits leave uncertainty visible.
+
+The brief considers up to 12 affected projects, 2,000 installation matches,
+and five sites per entry. Each project has a 6,000-entry walk budget,
+128 source files, 256 KiB per file, 2 MiB total and 256 call sites.
+Nested projects and standard build or vendor directories are skipped.
+Missing sites never imply that an affected function is unreachable.
+
 ## Optional automation
 
 **Verified drafts.** GitHub must allow Actions to create pull requests.
@@ -108,7 +150,11 @@ the request offline on eligible reports. For live advice, set the secret
 Only trusted maintenance runs receive the configured key. Review the
 [disclosure and limits](AI_REVIEW.md#explanations-in-github-actions)
 before enabling it. One scan per maintenance run can request advice on
-up to three items. The repair job always previews locally. No model can
+up to three items. For dependency reviews, the job first orders findings
+using the local brief. Only numeric finding positions pass to the AI step.
+It rebuilds anonymous evidence from the original scan. No application
+source, file names or symbols are added to provider requests.
+The repair job always previews locally. No model can
 waive a finding, edit files or authorize a change. If the provider fails,
 use `sca-brief.md` and the original findings.
 

@@ -643,7 +643,14 @@ def main(argv=None, *, automatic=False):
             from scripts.reach_explain import packets as load_packets
         elif args.scope == "dependencies":
             from scripts.dependency_explain import packets as load_packets
-        exit_code, packets, omitted = load_packets(args.run.absolute(), args.limit)
+        selection = {}
+        if automatic and args.scope == "dependencies" and (order := os.environ.get("DEPREACH_REVIEW_PRIORITY")):
+            # Only numeric positions cross the process boundary. Every packet
+            # is rebuilt by the normal checked reader before applying the limit.
+            if len(order) > 160:
+                raise ValueError("Invalid review order")
+            selection["priority"] = [tuple(pair) for pair in json.loads(order)]
+        exit_code, packets, omitted = load_packets(args.run.absolute(), args.limit, **selection)
         files = [args.output.absolute()]
         if args.html:
             from scripts.explain_html import render

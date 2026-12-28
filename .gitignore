@@ -293,9 +293,17 @@ pyrightconfig.json
 scripts/action_commit.json
 .depreach-ci/
 reports/
+/sarif.json
+/*.sarif
 depreach_cache.db
 depreach.log
 data/
+
+# Local agent configuration and planning
+/.agents/
+/.codex/
+/AGENTS.md
+/.local-planning/
 
 # Local test data / junk (not part of repo)
 tests_local/

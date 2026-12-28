@@ -17,11 +17,20 @@ env -i HOME="$work" XDG_CACHE_HOME="$work/cache" VDB_HOME="$work/vdb" VDB_CACHE=
   /opt/depreach/bin/python -I -B -m """
 
 
-def _script(scan, sca):
+_PREVIEW = f"""\
+if ! {_PYTHON}depreach explain "$report" --scope dependencies \\
+  --provider deepseek --model synthetic-offline-preview --dry-run \\
+  --output "$report/deepseek-preview.json" --html "$report/deepseek-preview.html" >/dev/null 2>&1; then
+  echo "DepReach dependency preview unavailable. The scan result is unchanged." >&2
+fi
+"""
+
+
+def _script(scan, sca, preview):
     if not sca:
         return _SETUP + scan + "\n"
 
-    # A policy block or incomplete scan still has evidence. Keep both programs'
+    # A policy block or incomplete scan still has evidence. Keep command
     # output away from the runner log and emit only fixed diagnostics and codes.
     return _SETUP + f"""\
 report="$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"
@@ -45,7 +54,7 @@ if ! {_PYTHON}scripts.sca_brief "$report" >/dev/null 2>&1; then
   exit 4
 fi
 require_reports sca-brief.json sca-brief.md
-echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
+{_PREVIEW if preview else ""}echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
 exit "$status"
 """
 
@@ -69,6 +78,6 @@ def generate(args, included, inputs):
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
         "rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
                   {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}],
-        "script": [_script(scan + args.fail_on + signals, args.sca)],
+        "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview)],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}

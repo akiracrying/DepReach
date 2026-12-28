@@ -74,7 +74,9 @@ def test_sca_include_preserves_edits_and_ignores_github_workflows(tmp_path, caps
 
 @pytest.mark.parametrize("extra", [
     ["--new-only"], ["--daily"], ["--autopilot"], ["--autofix"], ["--allow-go"],
-    ["--watch", "any"], ["--python-version", "3.11"], ["--node-draft"], ["--ai-preview"],
+    ["--watch", "any"], ["--python-version", "3.11"], ["--node-draft"],
+    ["--ai-scope", "dependencies"], ["--ai-preview", "--ai-scope", "reachability"],
+    ["--ai-preview", "--reachability"], ["--ai-preview", "--autofix"],
     ["--reachability"], ["--action-sha", "a" * 40], ["--fetch-kev"], ["--draft-image", IMAGE],
 ])
 def test_sca_rejects_unsupported_options(tmp_path, extra, offline):
@@ -244,3 +246,25 @@ def test_gitlab_deepseek_preview_is_offline_and_keeps_policy(tmp_path, capsys, m
     paths, hints, limits = entry["evidence"]
     assert paths["value"]["instances"] == 1 and hints["value"]["inventory_complete"] is False
     assert limits["value"] == {"runtime_verified": False, "fix_verified": False}
+
+
+def test_gitlab_dependency_preview_is_explicit(tmp_path, capsys, offline):
+    original, _ = preview(tmp_path, capsys, *SCA)
+    enabled, output = preview(tmp_path, capsys, *SCA, "--ai-preview")
+    explicit, _ = preview(tmp_path, capsys, *SCA, "--ai-preview", "--ai-scope", "dependencies")
+    assert enabled == explicit
+    script, = enabled["depreach-sca"].pop("script")
+    default, = original["depreach-sca"].pop("script")
+    assert original == enabled and "explain" not in default and "deepseek" not in default
+    assert script.count("depreach explain") == 1
+    assert 'depreach explain "$report" --scope dependencies' in script
+    assert "--provider deepseek --model synthetic-offline-preview --dry-run" in script
+    assert not any(word in output.out.lower() for word in (
+        "secret", "token", "api_key", "ai-key", "--live", "https:", "autofix", "draft", "--apply"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_plain_gitlab_still_rejects_ai_preview(tmp_path, offline):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *GL, "--ai-preview", "--write"])
+    assert exc.value.code == 2 and not list(tmp_path.iterdir())

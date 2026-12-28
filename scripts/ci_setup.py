@@ -54,6 +54,10 @@ def _validate(parser, args):
         allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
         pin = "image" if args.platform == "gitlab" else "action_sha"
         allowed.add(pin)
+        if args.platform == "gitlab":
+            allowed.update(("ai_preview", "ai_scope"))
+            if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
+                parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error(f"--sca supports --{pin.replace('_', '-')}, --source, --fail-on, "
                          "--require-complete and --write on this platform.")
@@ -125,8 +129,8 @@ def _validate(parser, args):
         parser.error("--autofix selects the checker. Use an explicit draft mode for a separate update workflow.")
     if (args.daily or args.autofix) and args.platform != "github":
         parser.error("--daily and --autofix are for GitHub workflows.")
-    if args.ai_preview and args.platform != "github":
-        parser.error("--ai-preview requires a GitHub workflow.")
+    if args.ai_preview and args.platform == "gitlab" and not args.sca:
+        parser.error("GitLab --ai-preview requires --sca.")
     if args.ai_scope and (not args.ai_preview or args.draft_image or args.node_draft or args.python_draft
                           or args.cargo_draft):
         parser.error("--ai-scope dependencies requires --ai-preview and a read-only scan job.")
@@ -584,11 +588,11 @@ def main(argv=None):
     parser.add_argument("--require-complete", action="store_true",
                         help="With --watch or --sca, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",
-                        help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
+                        help="Preview explanation requests offline. GitLab requires --sca and previews dependency paths only.")
     parser.add_argument("--reachability", action="store_true",
                         help="Generate an isolated read-only GitHub job for a trusted evidence artifact.")
     parser.add_argument("--ai-scope", choices=("dependencies", "reachability"),
-                        help="With --ai-preview, explain dependency paths or preview only the reachability job.")
+                        help="With --ai-preview, select dependencies or the GitHub reachability job.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
     mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "

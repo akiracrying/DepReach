@@ -378,7 +378,7 @@ jobs:
           make -C "$core/lua-5.4.9/src" -j2 lua
           export DEPREACH_LUA_BINARY="$core/lua-5.4.9/src/lua"
           export DEPREACH_LUAROCKS_SRC="$core/luarocks-3.13.0/src"
-          python -m pytest tests/test_luarocks_native.py -q -rs \
+          python -m pytest tests/test_luarocks_native.py tests/test_lua_calls_native.py -q -rs \
             -p tests.native_checks --native-output "$RUNNER_TEMP/depreach-native"
       - name: Check Crystal production paths using Shards 0.20.0 and local manifests
         if: matrix.python == '3.11'
@@ -690,6 +690,7 @@ jobs:
           from scripts import cocoapods_lock, cocoapods_build
           from scripts import carton_lock, carton_build
           from scripts import luarocks_lock, luarocks_build
+          from scripts import lua_review, lua_syntax
           from scripts import zig_manifest, zig_archive, zig_build
           from scripts import shards_lock, shards_build
           from scripts import wordpress_version, wordpress_inventory, wordpress_build

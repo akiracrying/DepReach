@@ -195,8 +195,10 @@ and restrict access to it. Missing artifacts or a failed job are not
 evidence of a clean scan.
 
 A missing, empty or non-numeric `CI_JOB_ID` stops setup with exit 2.
-A checkout that the non-root user cannot write stops setup with exit 4.
-Both checks run before scanning, so expect no new reports. Keep the
+The runner must supply an absolute Linux checkout path in
+`CI_PROJECT_DIR`. Missing, relative or inaccessible directories, regular
+files and checkouts the non-root user cannot write stop setup with exit 4.
+These checks run before scanning, so expect no new reports. Keep the
 runner's predefined job ID and give the image user a fresh, writable
 checkout. Paths containing spaces are supported.
 

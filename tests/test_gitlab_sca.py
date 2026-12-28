@@ -668,7 +668,8 @@ def test_setup_checks_run_before_the_interpreter(tmp_path, capsys, offline, opti
     script, = job["script"]
     assert script.index('case "${CI_JOB_ID-}"') < script.index("mktemp") < script.index("/opt/depreach/bin/python")
     assert "DepReach requires a numeric CI_JOB_ID for job artifacts." in script
-    assert script.index('if [ ! -w "$CI_PROJECT_DIR" ]') < script.index("mktemp")
+    assert script.index('case "${CI_PROJECT_DIR-}"') < script.index('[ ! -d "$CI_PROJECT_DIR" ]')
+    assert script.index('[ ! -d "$CI_PROJECT_DIR" ]') < script.index('if [ ! -w "$CI_PROJECT_DIR" ]') < script.index("mktemp")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX setup on Linux")
@@ -844,3 +845,29 @@ def test_documented_include_tags_preview_and_safe_rerun(tmp_path, capsys, monkey
     assert ci_setup.main([*argv[2:], "--write"]) == 4
     assert "will not overwrite" in capsys.readouterr().err
     assert snapshot(tmp_path) == edited and parent.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX setup on Linux")
+@pytest.mark.parametrize("case", ["unset", "empty", "relative", "missing", "file"])
+def test_invalid_checkout_stops_before_changing_directory(tmp_path, capsys, case):
+    root = tmp_path / "source with spaces"
+    root.mkdir()
+    regular = root / "file-sentinel"
+    regular.write_bytes(b"keep")
+    values = {"empty": "", "relative": ".", "missing": str(root / "absent-sentinel"), "file": str(regular)}
+    env = {"CI_JOB_ID": "42"}
+    if case in values:
+        env["CI_PROJECT_DIR"] = values[case]
+    before = snapshot(tmp_path)
+    for flags in (GL, [*SCA, "--include-tags", "--ai-preview"]):
+        workflow, _ = preview(root, capsys, *flags)
+        job, = workflow.values()
+        script, = job["script"]
+        # Fail distinctly if the preflight lets execution reach the temporary directory or CLI.
+        script = script.replace("mktemp -d /tmp/depreach.XXXXXXXX", "exit 91").replace("/opt/depreach/bin/python", "/bin/false")
+        result = subprocess.run(["/bin/sh", "-ec", script], cwd=root, env=env, capture_output=True, timeout=15)
+        assert result.returncode == 4 and not result.stdout
+        assert result.stderr.strip() == (
+            b"DepReach requires an absolute CI_PROJECT_DIR." if case in ("unset", "empty", "relative")
+            else b"DepReach requires an accessible checkout directory.")
+        assert snapshot(tmp_path) == before and not (root / ".depreach-ci").exists()

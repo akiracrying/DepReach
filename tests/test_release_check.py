@@ -26,6 +26,7 @@ INFO = BASE + ".dist-info/"
 METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "reach_entrypoints", "build_paths", "build_diff",
+    "sca_brief", "sca_workflow",
     "actions_yaml", "actions_inventory", "actions_scan",
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",

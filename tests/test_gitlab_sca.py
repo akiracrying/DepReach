@@ -13,6 +13,7 @@ import depreach
 from scripts import ai_review, ci, ci_explain, ci_setup, sca_brief
 from tests.test_ci import read, write
 from tests.test_ci_explain import snapshot
+from tests.test_ci_risk import _project as npm_project
 from tests.test_ci_setup import GL, IMAGE, preview
 from tests.test_container import fixture
 from tests.test_fleet import offline
@@ -104,6 +105,13 @@ def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
     assert "COPY scripts/*.py" in (root / "Dockerfile").read_text(encoding="utf-8")
 
 
+def _scan_args(script, root):
+    command = script.split("-m depreach ci ", 1)[1].split(" >/dev/null", 1)[0]
+    args = shlex.split(command.replace("\\\n", " "))
+    assert args[:3] == ["$CI_PROJECT_DIR", "--output", "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"]
+    return [arg.replace("$CI_PROJECT_DIR", str(root)).replace("$CI_JOB_ID", "42") for arg in args]
+
+
 def _preview_args(script, report):
     command = script.split("-m depreach explain ", 1)[1].split(" >/dev/null", 1)[0]
     argv = shlex.split(command.replace("\\\n", " "))
@@ -191,13 +199,19 @@ runpy.run_module("depreach", run_name="__main__")
     ("blocked-preview", 1), ("empty-preview", 0), ("gap-preview", 3),
     ("collision-json", 1), ("collision-html", 0), ("failed-preview", 1), ("missing-preview", 0),
     ("existing-job", 4), ("linked-parent", 4), ("earlier-job", 0),
+    ("no-manifest", 3), ("unsupported-lock", 3),
 ])
 def test_generated_shell(fixture, capsys, case, expected):
     source, output, cache, db = fixture
     args = ["--fail-on", "high" if expected == 1 else "never"]
-    if expected == 3:
+    if case in ("no-manifest", "unsupported-lock"):
+        source = source.parent / case
+        source.mkdir()
+        if case == "unsupported-lock":
+            (source / "bun.lockb").write_bytes(b"synthetic")
+    if expected == 3 and case != "no-manifest":
         args.append("--require-complete")
-    enabled = case not in ("pass", "blocked", "incomplete")
+    enabled = case not in ("pass", "blocked", "incomplete", "no-manifest", "unsupported-lock")
     if enabled:
         args.append("--ai-preview")
     if case == "empty-preview":
@@ -340,10 +354,8 @@ def test_gitlab_deepseek_preview_is_offline_and_keeps_policy(tmp_path, capsys, m
     assert all(word not in config.out.lower() for word in ("deepseek", "explain", "api_key", "ai-key"))
     # Replay the generated scanner arguments with an offline advisory snapshot.
     script, = job["depreach-sca"]["script"]
-    command = script.split("-m depreach ci ", 1)[1].split(" >/dev/null", 1)[0]
-    args = shlex.split(command.replace("\\\n", " "))
-    assert args == ["$CI_PROJECT_DIR", "--output", "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID", "--fail-on", "critical"]
-    args = [arg.replace("$CI_PROJECT_DIR", str(root)).replace("$CI_JOB_ID", "42") for arg in args]
+    args = _scan_args(script, root)
+    assert args[-2:] == ["--fail-on", "critical"]
     assert ci.main([*args, "--offline", "--advisories", str(db)]) == 1
     report = Path(args[2])
     assert sca_brief.main([str(report)]) == 0
@@ -413,12 +425,10 @@ def test_plain_gitlab_still_rejects_ai_preview(tmp_path, offline):
 
 
 def test_two_services_map_brief_and_preview_to_local_findings(tmp_path, capsys, monkeypatch, offline):
-    from tests.test_ci_risk import _project
-
     root = tmp_path / "checkout"
     root.mkdir()
-    _project(root / "billing")
-    _project(root / "shipping", nested=True)
+    npm_project(root / "billing")
+    npm_project(root / "shipping", nested=True)
     records = [{
         "id": f"TEST-{n}", "database_specific": {"severity": "CRITICAL" if n == 2 else "HIGH"},
         "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}],
@@ -506,3 +516,39 @@ def test_documented_tag_rules_are_explicit_overrides(tmp_path, capsys, offline):
                 reviewed = {**job, **override}
                 assert tag in reviewed["rules"]
                 assert all(reviewed[key] == job[key] for key in job if key != "rules")
+
+
+@pytest.mark.parametrize("layout", ["no-manifest", "unsupported", "mixed"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_gitlab_sca_reports_coverage_gaps(tmp_path, layout, strict, capsys, monkeypatch, offline):
+    root = tmp_path / layout
+    root.mkdir()
+    if layout != "no-manifest":
+        (root / "bun.lockb").write_bytes(b"synthetic")
+    if layout == "mixed":
+        npm_project(root / "service")
+    original = snapshot(root)
+    flags = ["--require-complete"] if strict else []
+    workflow, _ = preview(root, capsys, *SCA, *flags)
+    script, = workflow["depreach-sca"]["script"]
+    args = _scan_args(script, root)
+    assert args[3:] == ["--fail-on", "critical", *flags]
+    db = write(tmp_path / "db.json", [])
+    monkeypatch.setattr(sys, "argv", ["depreach", "ci", *args, "--offline", "--advisories", str(db)])
+    code = depreach.main()
+    assert code == (0 if layout == "mixed" and not strict else 3)
+    report = Path(args[2])
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == code and summary["coverage"] == "partial"
+    assert summary["status"] == ("incomplete" if code else "observed")
+    assert summary["findings"] == 0 and summary["policy"]["require_complete"] is strict
+    assert summary["versions_checked"] == (2 if layout == "mixed" else 0)
+    assert summary["skipped"] == ([] if layout == "no-manifest" else [
+        {"path": "bun.lockb", "reason": "unsupported_or_missing_lock"}])
+    assert sca_brief.main([str(report)]) == 0
+    brief = read(report / "sca-brief.json")
+    assert brief["scan_exit_code"] == code and brief["coverage"] == "partial" and brief["entries"] == []
+    guidance = (report / "sca-brief.md").read_text(encoding="utf-8")
+    assert "Resolve incomplete checks and inventory gaps" in guidance
+    assert not any(term in guidance.lower() for term in ("passed", "clean scan", "safe to release"))
+    assert all(path.read_bytes() == data for path, data in original.items())

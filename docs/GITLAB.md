@@ -163,6 +163,21 @@ For a completed scan, open `index.html` or `summary.md`, check
 The brief cannot change the scanner verdict. Inventory evidence alone
 does not establish runtime reachability or exploitability.
 
+### When a repository has no usable inventory
+
+Check each repository's `summary.json` before combining results. A job
+with no manifest or only an unsupported binary `bun.lockb` checks zero
+versions. Both return 3 with partial coverage, even without
+`--require-complete`. The latter also lists the skipped lock under
+`skipped`. The brief warns about gaps even when all its counts are zero.
+
+A mixed checkout can contain a readable npm lock and a skipped input.
+When the checked versions have no findings, this can return 0 with
+`status: observed` and partial coverage. Choosing `--require-complete`
+makes that gap return 3. Report unassessed repositories and skipped
+inputs separately from checked versions. A zero finding count alone
+cannot clear a group for release.
+
 ### Match entries to services
 
 Use positions from one job only. Both indexes start at **1**.

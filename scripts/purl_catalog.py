@@ -85,8 +85,12 @@ def _finding(record):
 
 def validate_finding(row):
     """Verify saved source facts independently of the separate inventory and path checks."""
-    _require(type(row) is dict and row.keys() <= _FIELDS and row.keys() >= set(_FACTS)
+    _require(type(row) is dict and row.keys() >= set(_FACTS)
              and _exact(row["purl_evidence"], {"registry", "record_sha256"}))
+    allowed = _FIELDS
+    if row.get("manifest") == "luarocks.lock" and coordinate(row["purl"]).type == "luarocks":
+        allowed = _FIELDS | {"lua_call_evidence"}
+    _require(row.keys() <= allowed)
     expected = _finding({"registry": row["purl_evidence"]["registry"], "purl": row["purl"], "id": row["cve"],
                          "severity": row["severity"], "summary": row["description"], "references": row["references"]})
     _require(all(row[key] == expected[key] for key in _FACTS))

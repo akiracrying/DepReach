@@ -17,6 +17,7 @@ _SWIFT = "tests/test_adapter_controls.py::test_swift_compiler_review"
 _ERLANG = "tests/test_ci_erlang_calls.py::test_reviewed_application_path"
 _ELIXIR = "tests/test_ci_elixir_calls.py::test_reviewed_mix_application_path"
 _DENO = "tests/test_ci_deno_calls.py::test_reviewed_deno_path"
+_LUA = "tests/test_ci_lua_calls.py::test_reviewed_lua_path"
 _GLEAM = "tests/test_ci_gleam_calls.py::test_reviewed_gleam_application_path"
 _R = "tests/test_ci_r_calls.py::test_reviewed_r_path"
 _JULIA = "tests/test_ci_julia_calls.py::test_reviewed_julia_path"
@@ -83,6 +84,16 @@ CASES = {
                       "The receiver and function of a dynamic apply are unknown."),
         "excluded": (_ELIXIR + "[other-unsupported]", "unsupported",
                      "The approved codec function belongs to a different advisory."),
+    },
+    "luarocks": {
+        "positive": (_LUA + "[reachable-reachable]", "reachable",
+                     "A named Lua export calls a transitive runtime module through a local alias."),
+        "negative": (_LUA + "[unused-no_path_found]", "no_path_found",
+                     "Importing a module alone does not invoke its exports."),
+        "uncertain": (_LUA + "[dynamic-unknown]", "unknown",
+                      "A computed require argument leaves module selection unresolved."),
+        "excluded": (_LUA + "[other-unsupported]", "unsupported",
+                     "The approved symbol was reviewed for another advisory."),
     },
     "deno": {
         "positive": (_DENO + "[reachable-reachable]", "reachable",

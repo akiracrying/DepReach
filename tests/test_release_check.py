@@ -63,6 +63,7 @@ _REQUIRED_MODULES = (
     "opam_build", "opam_switch", "opam_version",
     "deno_lock", "deno_build",
     "deno_esm", "deno_review", "shadow_deno",
+    "lua_syntax", "lua_review",
     "gleam_build", "gleam_manifest",
     "debian_version", "dpkg_build", "dpkg_status",
     "alpine_version", "apk_build", "apk_installed",

@@ -39,7 +39,7 @@ def _access():
     }
 
 
-def generate(args, checkout, action, review_job):
+def generate(args, checkout, action, review_job, *, repairs=None):
     """Reuse the reviewed download contract, with no second checkout or second job."""
     policy = {"fail-on": args.fail_on, "source": args.source, "sca-brief": "true"}
     if args.require_complete:
@@ -91,24 +91,37 @@ def generate(args, checkout, action, review_job):
         "jobs": {
             "depreach-sca": {"if": _TRUSTED, "uses": "./" + CHECK,
                              "secrets": {"DEPREACH_AI_KEY": "${{ secrets.DEPREACH_AI_KEY }}"}},
-            "repair": {
-                "needs": "depreach-sca",
-                "if": "!cancelled() && " + _TRUSTED + " && needs.depreach-sca.outputs.checked == 'true' "
-                      "&& vars.DEPREACH_REPAIRS != 'off'",
-                "permissions": {"contents": "write", "pull-requests": "write"},
-                "concurrency": {"group": "depreach-verified-updates", "cancel-in-progress": False},
-                "runs-on": "ubuntu-latest",
-                "steps": [
-                    {"uses": checkout, "with": {"persist-credentials": False}},
-                    {"name": "Verify a repair and open an eligible draft", "id": "draft", "uses": action,
-                     "with": {"autofix": "true", "fail-on": "never", "source": args.source,
-                              "ai-mode": "preview", "ai-scope": "auto", "github-token": "${{ github.token }}"}},
-                    {"name": "Confirm repair report upload", "if": "!cancelled()", "shell": "bash",
-                     "working-directory": "${{ runner.temp }}",
-                     "env": {"REPORT": "${{ steps.draft.outputs.artifact-id }}"},
-                     "run": '[[ "$REPORT" =~ ^[1-9][0-9]{0,15}$ ]] || { echo "Missing repair report" >&2; exit 1; }\n'},
-                ],
-            },
         },
     }
+    # An empty mapping deliberately leaves unsupported layouts read-only.
+    if repairs is None:
+        inputs = {"autofix": "true", "fail-on": "never", "github-token": "${{ github.token }}"}
+        if args.allow_go:
+            inputs["allow-go"] = "true"
+        repairs = {"repair": {"runs-on": "ubuntu-latest", "steps": [
+            {"uses": checkout, "with": {"persist-credentials": False}},
+            {"uses": action, "with": inputs},
+        ]}}
+    for key, job in repairs.items():
+        group = "depreach-verified-updates"
+        if key != "repair":
+            group += "-" + key.removeprefix("project_")
+        job["needs"] = "depreach-sca"
+        job["if"] = ("!cancelled() && " + _TRUSTED + " && needs.depreach-sca.outputs.checked == 'true' "
+                     "&& vars.DEPREACH_REPAIRS != 'off'")
+        job["permissions"] = {"contents": "write", "pull-requests": "write"}
+        job["concurrency"] = {"group": group, "cancel-in-progress": False}
+        draft = job["steps"][-1]
+        draft.update(name="Verify a repair and open an eligible draft", id="draft")
+        draft["with"].update({"source": args.source, "ai-mode": "preview", "ai-scope": "auto"})
+        # The Action allocates a fresh artifact name per invocation. Expose it
+        # on the owning job, never through a shared matrix output.
+        job["outputs"] = {"artifact": "${{ steps.draft.outputs.artifact-name }}"}
+        job["steps"].append({
+            "name": "Confirm repair report upload", "if": "!cancelled()", "shell": "bash",
+            "working-directory": "${{ runner.temp }}",
+            "env": {"REPORT": "${{ steps.draft.outputs.artifact-id }}"},
+            "run": '[[ "$REPORT" =~ ^[1-9][0-9]{0,15}$ ]] || { echo "Missing repair report" >&2; exit 1; }\n',
+        })
+        maintenance["jobs"][key] = job
     return {CHECK: scan, MAINTENANCE: maintenance}

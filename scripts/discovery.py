@@ -39,6 +39,10 @@ class RepositoryEntryLimit(ValueError):
     """The repository walk exceeded its file and directory budget."""
 
 
+class RepositoryInputLimit(ValueError):
+    """The repository walk found more matching inputs than allowed."""
+
+
 def redirected(info):
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
 
@@ -148,7 +152,7 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
                 if select(path.relative_to(root)):
                     inputs.append(path)
                     if len(inputs) > MAX_INPUTS:
-                        raise ValueError("Repository input limit exceeded")
+                        raise RepositoryInputLimit("Repository input limit exceeded")
                 continue
             if name == "package-lock.json" and "npm-shrinkwrap.json" in files:
                 continue
@@ -167,7 +171,7 @@ def discover(root: Path, *, skip=(), conan=False, vcpkg=False, select=None):
             elif _reader(name):
                 inputs.append(path)
                 if len(inputs) > MAX_INPUTS:
-                    raise ValueError("Repository input limit exceeded")
+                    raise RepositoryInputLimit("Repository input limit exceeded")
     return sorted(inputs, key=lambda p: p.as_posix()), sorted(gaps, key=lambda i: i["path"])
 
 

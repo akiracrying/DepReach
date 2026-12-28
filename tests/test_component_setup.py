@@ -6,6 +6,8 @@ import yaml
 
 from scripts import ci_setup
 from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
+from tests.test_ci_go_fix import case
+from tests.test_go_profile import add_test
 from tests.test_ci_profile import _npm, _python, _PYTEST
 from tests.test_ci_setup import ACTION, CHECKOUT, GH
 
@@ -156,6 +158,128 @@ def test_yaml_scalars_are_literal_node_directories_and_drafts_remain_opt_in(repo
     _assert_jobs(drafts, dict.fromkeys(names, "node:test"), daily=False)
 
 
+def test_sca_go_opt_in_keeps_the_public_check_and_writes_only_the_preview(repo, case, capsys):
+    from scripts.sca_workflow import CHECK, MAINTENANCE
+
+    root = case.root
+    add_test(root)
+    flags = [str(root), *GH, "--sca", "--source", "osv", "--require-complete", "--fail-on", "high"]
+    (scan, readonly), _ = _preview(root, capsys, flags)
+    assert set(readonly["jobs"]) == {"depreach-sca"}
+    assert "allow-go" not in str(readonly) and "write" not in str(readonly)
+    args = [*flags, "--allow-go"]
+    (check, maintenance), output = _preview(root, capsys, args)
+    assert check == scan and maintenance["jobs"]["depreach-sca"] == readonly["jobs"]["depreach-sca"]
+    assert set(maintenance["jobs"]) == {"depreach-sca", "repair"}
+    assert "proxy.golang.org" in output.err and "sum.golang.org" in output.err
+    assert "example.org/" not in output.out + output.err
+    draft = maintenance["jobs"]["repair"]["steps"][1]
+    assert draft["with"]["allow-go"] == "true" and draft["with"]["source"] == "osv"
+    assert ci_setup.main([*args, "--write"]) == 0
+    capsys.readouterr()
+    assert [yaml.safe_load((root / name).read_bytes()) for name in (CHECK, MAINTENANCE)] == [check, maintenance]
+    assert _preview(root, capsys, args)[0] == [check, maintenance]
+
+
+@pytest.mark.parametrize("kind", ["empty", "no_tests", "missing_sums", "workspace", "vendor", "mixed",
+                                   "nested", "python", "npm", "pnpm", "services"])
+def test_sca_go_opt_in_never_grants_a_fallback_repair_job(repo, case, capsys, kind):
+    from tests.test_doctor_components import _pnpm
+
+    root = case.root
+    add_test(root)
+    if kind == "no_tests":
+        (root / "app_test.go").unlink()
+    elif kind == "missing_sums":
+        (root / "go.sum").unlink()
+    elif kind == "workspace":
+        (root / "go.work").write_bytes(b"go 1.22.0\nuse .\n")
+    elif kind == "vendor":
+        (root / "vendor").mkdir()
+    elif kind == "mixed":
+        _python(root / "api")
+    else:
+        root = repo / "other"
+        root.mkdir()
+        if kind == "nested":
+            (root / "service").mkdir()
+            for item in case.root.iterdir():
+                (root / "service" / item.name).write_bytes(item.read_bytes())
+        elif kind == "services":
+            _python(root / "api")
+            _npm(root / "web")
+        elif kind != "empty":
+            {"python": _python, "npm": _npm, "pnpm": _pnpm}[kind](root)
+    args = [str(root), *GH, "--sca", "--allow-go"]
+    (check, maintenance), output = _preview(root, capsys, args)
+    assert set(check["jobs"]) == set(maintenance["jobs"]) == {"depreach-sca"}
+    assert "Read-only maintenance" in output.err
+    assert not any(key in output.out for key in ("allow-go", "allow-pypi", "allow-npm", "autofix", "write"))
+
+
+def test_sca_scopes_only_supported_services_and_writes_the_preview(repo, capsys):
+    from scripts.sca_workflow import CHECK, MAINTENANCE
+    from tests.test_mixed_components import _MOD
+
+    _python(repo / "backend/api", pins="demo==1.0\npytest==8.4.0\n", source=_PYTEST)
+    _npm(repo / "frontend/api")
+    (repo / "worker").mkdir()
+    (repo / "worker/go.mod").write_text(_MOD, encoding="utf-8")
+    args = [".", *GH, "--sca"]
+    preview, _ = _preview(repo, capsys, args)
+    scan, maintenance = preview
+    assert set(scan["jobs"]) == {"depreach-sca"}
+    drafts = [job for key, job in maintenance["jobs"].items() if key != "depreach-sca"]
+    assert len(drafts) == 2
+    inputs = {j["steps"][-2]["with"]["project-directory"]: j["steps"][-2]["with"] for j in drafts}
+    assert set(inputs) == {"backend/api", "frontend/api"}
+    assert inputs["backend/api"]["verify-python"] == "pytest"
+    assert inputs["frontend/api"]["verify-node"] == "true"
+    assert ci_setup.main([*args, "--write"]) == 0
+    capsys.readouterr()
+    assert [yaml.safe_load((repo / name).read_bytes()) for name in (CHECK, MAINTENANCE)] == preview
+    assert _preview(repo, capsys, args)[0] == preview
+
+
+@pytest.mark.parametrize("limit", ["MAX_FILES", "MAX_INPUTS"])
+def test_sca_does_not_fall_back_to_root_repair_after_discovery_limit(repo, capsys, monkeypatch, limit):
+    _python(repo / "api")
+    _python(repo / "worker")
+    monkeypatch.setattr("scripts.discovery." + limit, 1)
+    (check, maintenance), output = _preview(repo, capsys, [".", *GH, "--sca"])
+    assert set(check["jobs"]) == set(maintenance["jobs"]) == {"depreach-sca"}
+    assert "write" not in output.out
+    assert "Read-only maintenance" in output.err and "registry downloads" not in output.err
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_input_limit_is_distinct_from_entry_limit_with_or_without_selector(repo, monkeypatch, filtered):
+    from scripts import discovery
+
+    _python(repo / "api")
+    _python(repo / "worker")
+    monkeypatch.setattr(discovery, "MAX_INPUTS", 1)
+    select = (lambda path: path.name == "requirements.txt") if filtered else None
+    with pytest.raises(ValueError) as exc:
+        discovery.discover(repo, select=select)
+    assert type(exc.value) is discovery.RepositoryInputLimit
+    assert not isinstance(exc.value, discovery.RepositoryEntryLimit)
+
+
+@pytest.mark.parametrize("message", [
+    "Unsafe path: private-value", "Repository input limit exceeded", "Repository entry limit exceeded",
+])
+def test_sca_propagates_unrelated_discovery_errors_without_writing(repo, capsys, monkeypatch, message):
+    def unsafe(*args, **kwargs):
+        raise ValueError(message)
+
+    monkeypatch.setattr("scripts.discovery.discover", unsafe)
+    assert ci_setup.main([".", *GH, "--sca", "--write"]) == 4
+    result = capsys.readouterr()
+    assert not result.out and message not in result.err
+    assert "safe project directory" in result.err and not (repo / ".github").exists()
+
+
 @pytest.mark.parametrize("case", [
     "no_tests", "unknown_runner", "unsupported_lock", "missing_lock", "nested", "root", "same_directory",
     "bad name", "bad${{ runner.os }}", "too_deep", "too_many", "case_collision", "workspace",
@@ -178,6 +302,12 @@ def test_one_ambiguous_service_keeps_the_whole_generated_configuration_read_only
     elif case == "too_many":
         for i in range(7):
             _python(repo / f"worker-{i}")
+    (check, maintenance), sca = _preview(repo, capsys, [".", *GH, "--sca"])
+    assert set(check["jobs"]) == set(maintenance["jobs"]) == {"depreach-sca"}
+    assert "Read-only maintenance" in sca.err
+    assert "github-token" not in str(maintenance) and "write" not in sca.out
+    assert "github-draft" not in sca.out and "project-directory" not in sca.out
+    assert "private source" not in sca.out + sca.err and "runner.os" not in sca.out + sca.err
     (scan,), output = _preview(repo, capsys, DAILY)
     assert "Read-only" in output.err
     assert "private source" not in output.out + output.err and "runner.os" not in output.out + output.err

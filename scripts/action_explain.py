@@ -62,7 +62,18 @@ def _document(text, secrets):
     return data
 
 
-def _summary(root, secrets):
+def _select_scope(data):
+    """Choose one reader before any provider request. Never retry a rejected review under a weaker scope."""
+    projects = data["projects"]
+    if any("static_evidence" in p for p in projects):
+        return "reachability"
+    if ("delivery" in data or "verification" in data or data.get("applied")
+            or any(p.get("update", "not_requested") != "not_requested" for p in projects)):
+        return "updates"
+    return "dependencies"
+
+
+def _summary(root, secrets, requested):
     raw = _read(root / "summary.json", 32 * _MIB)
     data = _document(raw.decode("utf-8"), secrets)
     code = data["exit_code"]
@@ -70,10 +81,11 @@ def _summary(root, secrets):
              and data["status"] in _STATUS[code] and data["errors"] == []
              and type(data["projects"]) is list and len(data["projects"]) <= MAX_INPUTS
              and all(type(project) is dict for project in data["projects"]))
-    return code, hashlib.sha256(raw).digest()
+    scope = _select_scope(data) if requested == "auto" else requested
+    return code, hashlib.sha256(raw).digest(), scope
 
 
-def _invoke(root, directory, preview, scope, provider, model, key):
+def _invoke(root, directory, preview, scope, provider, model, key, automatic):
     argv = [str(root), "--scope", scope, "--provider", provider, "--model", model,
             "--output", str(directory / _OUTPUTS[0]), "--html", str(directory / _OUTPUTS[1]),
             "--limit", "3", "--max-input-chars", "24000", "--max-tokens", "500",
@@ -84,7 +96,7 @@ def _invoke(root, directory, preview, scope, provider, model, key):
     else:
         os.environ[variable] = key
     try:
-        result = ci_explain.main(argv)
+        result = ci_explain.main(argv, automatic=True) if automatic else ci_explain.main(argv)
         _require(type(result) is int and result == 0)
     except SystemExit:
         # Ensure the output reservation is rolled back on CLI argument errors.
@@ -99,9 +111,10 @@ def _run(args, key, secrets):
     root = Path(args[0]).absolute()
     _require(".." not in root.parts and not str(root).startswith(("\\\\", "//"))
              and not any(":" in part for part in root.parts[1:]))
-    mode, scope, provider, model = (os.environ.pop("DEPREACH_AI_" + name, "")
-                                    for name in ("MODE", "SCOPE", "PROVIDER", "MODEL"))
-    _require(mode in ("preview", "review") and scope in ("updates", "supply-chain", "reachability", "dependencies")
+    mode, requested, provider, model = (os.environ.pop("DEPREACH_AI_" + name, "")
+                                        for name in ("MODE", "SCOPE", "PROVIDER", "MODEL"))
+    _require(mode in ("preview", "review")
+             and requested in ("auto", "updates", "supply-chain", "reachability", "dependencies")
              and provider in ("openai", "deepseek", "claude"))
     preview = mode == "preview"
     if preview:
@@ -112,7 +125,7 @@ def _run(args, key, secrets):
     _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", model)
              and not model.lower().startswith(("sk-", *_GITHUB_PREFIXES)))
     _clean(model, secrets)
-    code, fingerprint = _summary(root, secrets)
+    code, fingerprint, scope = _summary(root, secrets, requested)
     base = Path(tempfile.gettempdir()).resolve(strict=True)
     _require(not base.is_relative_to(root.resolve(strict=True)))
     # Reserve both new names before charging any provider budget. Only expose
@@ -120,7 +133,7 @@ def _run(args, key, secrets):
     with ci_explain._outputs(*(root / name for name in _OUTPUTS)) as streams:
         with tempfile.TemporaryDirectory(prefix="depreach-explain-", dir=base) as folder:
             stage = Path(folder)
-            _invoke(root, stage, preview, scope, provider, model, key)
+            _invoke(root, stage, preview, scope, provider, model, key, requested == "auto")
             text, page = (_read(stage / name, _MIB).decode("utf-8") for name in _OUTPUTS)
         report = _document(text, secrets)
         _clean(page, secrets)
@@ -136,7 +149,7 @@ def _run(args, key, secrets):
                  and type(report["input_chars"]) is int and 0 <= report["input_chars"] <= 24000
                  and type(report["reserved_output_tokens"]) is int
                  and report["reserved_output_tokens"] == 500 * len(report["entries"]))
-        _require(_summary(root, secrets) == (code, fingerprint))
+        _require(_summary(root, secrets, requested) == (code, fingerprint, scope))
         streams[0].write(text)
         streams[1].write(page)
     return 3 if status == "partial" else 0

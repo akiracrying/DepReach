@@ -50,6 +50,12 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.sca:
+        allowed = {"root", "action_sha", "source", "write", "sca", "fail_on", "require_complete"}
+        if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
+            parser.error("--sca creates one GitHub job. Use --source, --action-sha, --fail-on, "
+                         "--require-complete or --write with this profile.")
+        args.fail_on = args.fail_on or "critical"
     if args.reachability and not args.autopilot:
         allowed = {"root", "action_sha", "source", "write", "reachability", "ai_preview",
                    "fail_on", "daily", "ai_scope"}
@@ -89,8 +95,8 @@ def _validate(parser, args):
             parser.error("Use --watch-mitigations to provide a trusted policy for expiration checks")
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
             parser.error("--watch generates a separate read-only GitHub workflow")
-    elif args.require_complete or args.watch_registry or args.watch_mitigations:
-        parser.error("--require-complete, --watch-registry and --watch-mitigations in init require --watch")
+    elif (args.require_complete and not args.sca) or args.watch_registry or args.watch_mitigations:
+        parser.error("Use --require-complete with --watch or --sca. Watch options require --watch.")
     if args.cargo_draft is not None:
         args.draft_image = args.cargo_draft
     if args.fail_on_supply_chain and (args.platform != "github" or args.draft_image is not None
@@ -392,6 +398,13 @@ def _reachability_workflow(args):
 
 
 def _workflows(args, root, included):
+    if args.sca:
+        from scripts.sca_workflow import generate
+        print("One depreach-sca job checks the full inventory. Live AI requires DEPREACH_AI_KEY and "
+              "DEPREACH_AI_MODEL. The separate maintenance workflow permits registry downloads, isolated "
+              "tests and verified draft PRs on trusted default-branch runs. Review before enabling.", file=sys.stderr)
+        review_job = _reachability_workflow(args)["jobs"]["reachability"]
+        return generate(args, _CHECKOUT, _ACTION + args.action_sha.lower(), review_job)
     if args.reachability:
         print("Reachability requires a single supported root project and an approved GitHub artifact. "
               "Configure DEPREACH_EVIDENCE_RUN_ID, DEPREACH_EVIDENCE_ARTIFACT_ID and DEPREACH_EVIDENCE_SHA256 "
@@ -571,7 +584,10 @@ def main(argv=None):
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"),
-                        help="Default high with --autopilot, never otherwise")
+                        help="Default critical with --sca, high with --autopilot, never otherwise")
+    parser.add_argument("--sca", action="store_true",
+                        help="Generate one depreach-sca GitHub job with release policy, a daily scan, "
+                             "offline AI preview and optional trusted repair drafts")
     parser.add_argument("--autopilot", action="store_true",
                         help="Prepare GitHub pull request checks, a daily monitor and, when supported, "
                              "a daily draft workflow with registry downloads, isolated tests and write access. "
@@ -599,7 +615,7 @@ def main(argv=None):
     parser.add_argument("--watch-mitigations", action="store_true",
                         help="Read the approved non-secret policy from the DEPREACH_MITIGATIONS repository variable")
     parser.add_argument("--require-complete", action="store_true",
-                        help="With --watch, stop on gaps in the scan or recheck")
+                        help="With --watch or --sca, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",
                         help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
     parser.add_argument("--reachability", action="store_true",
@@ -633,6 +649,11 @@ def main(argv=None):
         # A stale draft workflow may still have write permissions even
         # after a repository loses its eligible checker profile.
         targets = set(workflows)
+        if args.platform == "github":
+            from scripts.sca_workflow import CHECK, MAINTENANCE
+            targets.update((CHECK, MAINTENANCE))
+        if args.sca:
+            targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES, _REACH))
         if args.autopilot:
             targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES))
         for filename in targets:

@@ -2,6 +2,15 @@
 
 [Linux quick start](START.md) · [Engineering queue](BACKLOG.md) · [Delivery gates](DELIVERY.md) · [Sprint 1 archive](SPRINT_01.md)
 
+## Current priority · Zero-Config Autopilot
+
+Give developers and coding agents one `depreach-sca` check in a pipeline. Prioritize a usable first run and verified repairs before expanding the language catalog. The [delivery queue](BACKLOG.md#zero-config-autopilot) tracks four milestones.
+
+1. Generate [one reusable Ubuntu check](AUTOPILOT.md). Scan without credentials, report the release decision, and explain what to check next in Markdown and JSON. Include optional model review and reviewed call checks. Isolate draft permissions in trusted maintenance. A failed provider must leave the original decision intact.
+2. Reduce the manual work needed to obtain approved build inputs and call targets. Show which installed copy was called. Preserve an unknown result when the evidence is insufficient.
+3. Expand tested repairs and temporary controls. A Critical finding with a reviewed call path and no verified update must block the default release check and identify a mitigation to test. Never close a risk on an AI suggestion.
+4. Validate onboarding with ten consented projects. Measure time to a first useful result, evidence quality and successful repairs. Record failed installs, incomplete scans and regressions.
+
 ## Product outcome
 
 A developer should be able to install DepReach on a Linux runner and get a useful review on the next pull request. For each affected installation, show the version, parent chain, relevant call paths, test observations, unresolved questions and safest next action. When a supported change passes verification, a trusted job can prepare a draft. Keep outstanding risks visible until a fresh scan confirms the repair.
@@ -22,7 +31,7 @@ The scanner can infer an entry without a hand-written bundle descriptor. A trust
 
 ## How a change travels through CI
 
-1. **Set up.** Preview `depreach init . --autopilot`. Add `--reachability` for the separate reviewed job when the required artifact exists. Review the YAML and use `--write` to create new files. Setup alone never activates workflows or changes settings. [GitLab and other runners](CI.md#gitlab-and-other-runners) have separate setup instructions.
+1. **Set up.** Start with [`depreach init . --sca`](AUTOPILOT.md) for a full release gate. The steps below describe the alternative `depreach init . --autopilot` profile with PR comparisons and a separate monitor. Add `--reachability` for the separate reviewed job when the required artifact exists. Review the YAML and use `--write` to create new files. Setup alone never activates workflows or changes settings. [GitLab and other runners](CI.md#gitlab-and-other-runners) have separate setup instructions.
 2. **Compare the PR.** Read the proposed checkout and its base with read-only permissions. Autopilot defaults to a High and Critical threshold for new findings and additional affected instances. A passing comparison can coexist with older unresolved findings. A manual full scan covers the whole inventory.
 3. **Explain the installation.** Discover versioned inputs and build exports. Preserve conflicting versions, installation identity, target environment, available dependency paths and missing edges. The default provider is VDB. Explicit OSV API mode shares identifiers and versions. An offline run uses a supplied snapshot.
 4. **Review calls.** The optional Ubuntu job runs manually on the default branch and, with autopilot, at 05:47 UTC. It selects a single entry, verifies reviewed inputs and records static and optional test evidence separately. A [preview](AI_REVIEW.md#review-paths-and-test-observations) shows structured data locally without sending it to a model.

@@ -26,6 +26,7 @@ INFO = BASE + ".dist-info/"
 METADATA = b"Metadata-Version: 2.4\nName: depreach\nVersion: 1.2.3\n\n"
 _REQUIRED_MODULES = (
     "action_pin", "action_autofix", "action_watch", "evidence_bundle", "reach_entrypoints", "build_paths", "build_diff",
+    "sca_brief", "sca_workflow",
     "actions_yaml", "actions_inventory", "actions_scan",
     "review_files", "review_provenance",
     "shadow", "shadow_candidates", "shadow_html", "shadow_provider",
@@ -127,9 +128,20 @@ def checkout(tmp_path, monkeypatch):
     def fake_run(argv, **kwargs):
         assert argv[:2] == ["git", "--no-replace-objects"]
         assert kwargs["env"]["GIT_NO_LAZY_FETCH"] == "1"
+        assert kwargs["env"]["GIT_OPTIONAL_LOCKS"] == "0"
         assert kwargs["check"] is True and kwargs["stdin"] == subprocess.DEVNULL
         if argv[2:4] == ["rev-parse", "--verify"]:
             value = objects[argv[4]].encode("ascii") + b"\n"
+        elif argv[2:] == ["rev-parse", "--is-shallow-repository"]:
+            value = objects.get("shallow", b"false\n")
+        elif argv[2:] == ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "docs/releases"]:
+            value = objects.get("dirty", b"")
+        elif argv[2:] == ["ls-tree", "-z", "--name-only", SHA, "--", "docs/releases/"]:
+            value = objects.get("names", NOTES.encode() + b"\0")
+        elif argv[2:] == ["show-ref", "--head", "--dereference"]:
+            value = SHA.encode() + b" HEAD\n" + objects.get("refs", b"")
+            if objects.get("moved"):
+                objects["HEAD^{commit}"] = "b" * 40
         elif argv[2] == "show" and argv[3].startswith(objects["HEAD^{commit}"] + ":tools/"):
             assert argv[3].partition(":")[2] in release_check._CAPTURE_TOOLS
             value = b"synthetic capture\n"
@@ -194,6 +206,66 @@ def test_preflight_has_no_artifacts_and_normalizes_checkout_crlf(checkout, capsy
     assert json.loads(capsys.readouterr().out) == {
         "tag": TAG, "sha": SHA, "release_notes": NOTES,
         "notes_sha256": hashlib.sha256(TEXT).hexdigest(), "artifacts": []}
+
+
+def _ref(tag, commit="b" * 40):
+    return f"{commit} refs/tags/{tag}\n".encode()
+
+
+@pytest.mark.parametrize("refs", [
+    b"", _ref("v0.20.100") + _ref("v1.2.2") + _ref("v9.0.0-rc1") + _ref("v01.2.4"),
+    _ref(TAG, SHA), _ref(TAG) + _ref(TAG + "^{}", SHA), _ref(TAG + "^{}", SHA) + _ref(TAG),
+])
+def test_plan_first_advance_or_retry(checkout, refs, capsys):
+    checkout["refs"] = refs
+    names = ("v1.0.0", "v0.99.99", TAG, "v2.0.0+build", "v1.02.4", "v9.0.0rc1", "v٣.٤.٥", "README")
+    checkout["names"] = b"".join(f"docs/releases/{name}.md\0".encode() for name in names)
+    for opts in ([], ["--sha", SHA, "--main-sha", SHA]):
+        assert release_check.main(["--next-tag", *opts]) == 0
+        out, err = capsys.readouterr()
+        assert out == TAG + "\n" and not err
+
+
+@pytest.mark.parametrize("refs", [
+    _ref(TAG), _ref("v1.2.10"), _ref("v10.0.0"), _ref("v2.1.0") + _ref(TAG, SHA),
+    _ref("v0.2.0", SHA), _ref("v1.1.0", SHA) + _ref(TAG, SHA),
+    _ref("v1.2.2") + _ref("v1.2.2^{}", SHA), _ref(TAG) + _ref(TAG + "^{}", "c" * 40),
+])
+def test_plan_rejects_stale_notes_downgrades_and_second_tags(checkout, refs, capsys):
+    checkout["refs"] = refs
+    assert release_check.main(["--next-tag"]) == 2
+    assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", [
+    {"shallow": b"true\n"}, {"moved": True}, {"names": b"docs/releases/v1.2.4-rc1.md\0"},
+    {"dirty": b" M docs/releases/v1.2.3.md\0"}, {"dirty": b"M  docs/releases/v1.2.3.md\0"},
+    {"dirty": b"?? docs/releases/v1.2.4.md\0"}, {"notes": b"other notes"},
+    {"names": b"docs/releases/v1.2.10.md\0docs/releases/v1.2.3.md\0"},
+])
+def test_plan_requires_committed_notes_at_exact_head(checkout, change, capsys):
+    checkout.update(change)
+    assert release_check.main(["--next-tag"]) == 2
+    assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("opts", [
+    ["--sha", SHA], ["--main-sha", SHA], ["--sha", "b" * 40, "--main-sha", "b" * 40],
+    ["--sha", SHA, "--main-sha", "b" * 40],
+])
+def test_plan_pins_both_sha_values_together(checkout, opts, capsys):
+    assert release_check.main(["--next-tag", *opts]) == 2
+    assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("opts", [
+    ["--next-tag", "--dist", "dist"], ["--next-tag", *ARGS], ["--tag", TAG], ["--sha", SHA],
+])
+def test_plan_and_preflight_are_distinct_modes(opts, monkeypatch):
+    monkeypatch.setattr(release_check, "_git", lambda *_: pytest.fail("Unexpected Git call"))
+    with pytest.raises(SystemExit) as exc:
+        release_check.main(opts)
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize("tag", ["v1", "1.2.3", "v1.2.3rc1", "v1.2.3+build", "v01.2.3", "v1.02.3",

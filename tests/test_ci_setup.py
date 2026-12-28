@@ -184,6 +184,27 @@ def test_gitlab_standalone_nonroot_isolated_scanner_and_job_artifacts(tmp_path, 
     assert (tmp_path / ".gitlab-ci.yml").read_text(encoding="utf-8") == output.out
 
 
+@pytest.mark.parametrize("layout,stage", [("standalone", "test"), ("include", ".pre")])
+def test_gitlab_sca_preview_layout_never_reads_or_replaces_parent(tmp_path, capsys, monkeypatch, layout, stage):
+    parent = tmp_path / ".gitlab-ci.yml"
+    parent.write_bytes(b"private-sentinel\xff")
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, "open", lambda *a, **k: pytest.fail("Opened a project file"))
+        workflow, output = preview(tmp_path, capsys, *GL, "--sca", "--gitlab-layout", layout)
+    assert set(workflow) == {"depreach-sca"}
+    assert workflow["depreach-sca"]["stage"] == stage
+    assert ("local: '/depreach.gitlab-ci.yml'" in output.err) is (layout == "include")
+    assert list(tmp_path.iterdir()) == [parent] and parent.read_bytes() == b"private-sentinel\xff"
+
+
+@pytest.mark.parametrize("options", [[], GH, [*GH, "--sca"], GL, [*GL, "--sca", "--write"]])
+def test_gitlab_layout_misuse_stops_before_path_checks(tmp_path, monkeypatch, options):
+    monkeypatch.setattr(ci_setup, "check_path", lambda *a, **k: pytest.fail("Checked project path"))
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *options, "--gitlab-layout", "standalone"])
+    assert exc.value.code == 2 and not list(tmp_path.iterdir())
+
+
 def test_gitlab_custom_pipeline_is_not_parsed_or_modified(tmp_path, capsys):
     original = tmp_path / ".gitlab-ci.yml"
     original.write_bytes(b"private-sentinel\xff")

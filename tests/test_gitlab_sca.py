@@ -1,4 +1,5 @@
 """Generate a read-only GitLab SCA pipeline from a reviewed scanner image."""
+import io
 import json
 import os
 from pathlib import Path
@@ -109,18 +110,98 @@ def test_sca_rejects_unsupported_options(tmp_path, extra, offline):
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("layout", ["standalone", "include"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_layout_preview_matches_default_file_bytes(tmp_path, capsys, monkeypatch, offline, layout, newline):
+    fresh = tmp_path / "default"
+    fresh.mkdir()
+    if layout == "include":
+        (fresh / ".gitlab-ci.yml").write_bytes(b"existing")
+    flags = [*SCA, "--include-tags", "--ai-preview", "--fail-on", "high", "--source", "osv"]
+    assert ci_setup.main([str(fresh), *flags, "--write"]) == 0
+    capsys.readouterr()
+    filename = "depreach.gitlab-ci.yml" if layout == "include" else ".gitlab-ci.yml"
+    expected = (fresh / filename).read_bytes()
+
+    root = tmp_path / "current checkout"
+    root.mkdir()
+    for name in (".gitlab-ci.yml", "depreach.gitlab-ci.yml"):
+        (root / name).write_bytes(b"private-sentinel\xff")
+    before = snapshot(root)
+    with io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline=newline) as output:
+        with monkeypatch.context() as cli:
+            cli.setattr(sys, "stdout", output)
+            cli.setattr(sys, "argv", ["depreach", "init", str(root), *flags, "--gitlab-layout", layout])
+            assert depreach.main() == 0
+        output.flush()
+        assert output.buffer.getvalue() == expected
+    diagnostic = capsys.readouterr().err
+    assert "api.osv.dev" in diagnostic and "private-sentinel" not in diagnostic
+    assert ("include:" in diagnostic) is (layout == "include")
+    assert snapshot(root) == before and set(root.rglob("*")) == set(before)
+    job = yaml.safe_load(expected)["depreach-sca"]
+    assert job["stage"] == (".pre" if layout == "include" else "test")
+    assert job["rules"][-1] == {"if": "$CI_COMMIT_TAG"}
+    assert "--fail-on high" in job["script"][0] and "depreach explain" in job["script"][0]
+
+
+def test_layout_preview_rejects_missing_pin_and_renderer_failure(tmp_path, capsys, monkeypatch, offline):
+    flags = [str(tmp_path), "--platform", "gitlab", "--sca", "--gitlab-layout", "include"]
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main(flags)
+    assert exc.value.code == 2 and not capsys.readouterr().out
+
+    def broken(*args, **kwargs):
+        raise yaml.YAMLError("private-sentinel")
+
+    monkeypatch.setattr(ci_setup.yaml, "dump", broken)
+    assert ci_setup.main([*flags, "--image", IMAGE]) == 4
+    output = capsys.readouterr()
+    assert not output.out and "private-sentinel" not in output.err and "include:" not in output.err
+    assert not list(tmp_path.iterdir())
+
+
+def test_only_gitlab_sca_emits_fixed_recovery_instructions(tmp_path, capsys, offline):
+    job, _ = preview(tmp_path, capsys, *SCA)
+    plain, _ = preview(tmp_path, capsys, *GL)
+    script, = job["depreach-sca"]["script"]
+    assert 'artifact: $file' not in script
+    for hint in ("Check for a fresh checkout and advisory source access.",
+                 "Check free space and report write permissions.",
+                 "Check this job's scan reports for missing data.",
+                 "Check both brief outputs in this job."):
+        line, = [line for line in script.splitlines() if hint in line]
+        assert '>&2' in line and '$' not in line.replace('$status', '')
+        assert hint not in plain["depreach-review"]["script"][0]
+
+
 def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
     workflow, _ = preview(tmp_path, capsys, *SCA)
     script, = workflow["depreach-sca"]["script"]
-    assert script.count("env -i HOME=") == script.count("/opt/depreach/bin/python -I -B -m ") == 2
+    assert script.count("env -i HOME=") == script.count("/opt/depreach/bin/python -I -B -m ") == 3
     assert script.count(">/dev/null 2>&1") == 2
     assert script.index("0|1|3)") < script.index("require_reports summary.json") < script.index(
         'scripts.sca_brief "$report"') < script.index("require_reports sca-brief.json sca-brief.md")
+    command = 'scripts.sca_brief --next-step 2>/dev/null < "$report/sca-brief.json"'
+    assert script.count(command) == 1
+    assert script.index("require_reports sca-brief.json sca-brief.md") < script.index(command)
+    assert 'if ! suggestion=$(' in script and script.count('$suggestion') == 1
+    assert 'case "$suggestion" in' in script
+    for text in sca_brief.NEXT_STEPS.values():
+        assert f"{shlex.quote(text)}) echo {shlex.quote('DepReach next step: ' + text)} ;;" in script
+    assert '*) echo "DepReach next step unavailable. Review the job artifacts." ;;' in script
     assert script.endswith('exit "$status"\n')
     assert all(word not in script for word in ("--live", "DEPREACH_CALLS", "explain", "cat "))
     plain, _ = preview(tmp_path, capsys, *GL)
     assert "sca_brief" not in plain["depreach-review"]["script"][0]
     root = Path(__file__).resolve().parents[1]
+    guide = (root / "docs/GITLAB.md").read_text(encoding="utf-8")
+    example = guide.split("## Read the result", 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    advice, verdict = example.splitlines()
+    assert advice == "DepReach next step: " + sca_brief.NEXT_STEPS["incomplete"]
+    assert shlex.quote(advice) in script
+    assert verdict == "DepReach scan exit 1. See the job artifacts for the report and local agent brief."
+    assert verdict.replace("exit 1", "exit $status") in script
     assert (root / "scripts/sca_brief.py").is_file()
     assert 'packages = ["scripts"]' in (root / "pyproject.toml").read_text(encoding="utf-8")
     assert "recursive-include scripts *.py" in (root / "MANIFEST.in").read_text(encoding="utf-8")
@@ -133,6 +214,51 @@ def _scan_args(script, root):
     args = shlex.split(command.replace("\\\n", " "))
     assert args[:3] == ["$CI_PROJECT_DIR", "--output", "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"]
     return [arg.replace("$CI_PROJECT_DIR", str(root)).replace("$CI_JOB_ID", "42") for arg in args]
+
+
+def test_advice_reads_only_the_current_job_on_retry(tmp_path, capsys, monkeypatch, offline):
+    root = tmp_path / "source with spaces"
+    npm_project(root)
+    workflow, _ = preview(root, capsys, *SCA)
+    script, = workflow["depreach-sca"]["script"]
+    assert 'report="$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"' in script
+    assert script.count('< "$report/sca-brief.json"') == 1
+    assert script.index("require_reports sca-brief.json sca-brief.md") < script.index("--next-step")
+    args = _scan_args(script, root)
+    first = Path(args[2])
+    records = [{"id": f"TEST-{i}", "database_specific": {"severity": "CRITICAL"},
+                "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}]}
+               for i in range(101)]
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(sys, "argv", ["depreach", "next-step"])
+    original = {}
+    for job, items, code, advice in (("42", records, 1, "Review all findings in the full report"),
+                                     ("43", [], 0, "Review the scan and policy evidence")):
+        report = first.with_name(job)
+        args[2] = str(report)
+        db = write(tmp_path / f"db-{job}.json", items)
+        assert ci.main([*args, "--offline", "--advisories", str(db)]) == code
+        assert sca_brief.main([str(report)]) == 0
+        brief = report / "sca-brief.json"
+        assert read(brief)["omitted"] == (1 if job == "42" else 0)
+        assert not list(report.glob("deepseek-preview.*"))
+        assert not (report / "verification.json").exists()
+        assert not (report / "sca-brief.html").exists()
+        assert read(brief)["scan_exit_code"] == read(report / "summary.json")["exit_code"] == code
+        original.update(snapshot(report))
+        capsys.readouterr()
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(brief.read_bytes())))
+        assert depreach.main() == 0
+        assert capsys.readouterr() == (advice + "\n", "")
+        # A second read at EOF must not return a previous job's instruction.
+        assert depreach.main() == 4
+        assert capsys.readouterr() == (sca_brief._UNAVAILABLE + "\n", "")
+        assert snapshot(first.parent) == original
+
+    # A collision on the current job remains a hard failure, even with valid old advice.
+    assert ci.main([*args, "--offline", "--advisories", str(db)]) == 4
+    assert snapshot(first.parent) == original
 
 
 def _preview_args(script, report):
@@ -162,7 +288,7 @@ def test_offline_brief_and_preview_preserve_scan_result(fixture, threshold, stri
     capsys.readouterr()
     workflow, _ = preview(source, capsys, *SCA, "--ai-preview")
     script, = workflow["depreach-sca"]["script"]
-    assert script.count("env -i HOME=") == script.count("/opt/depreach/bin/python -I -B -m ") == 3
+    assert script.count("env -i HOME=") == script.count("/opt/depreach/bin/python -I -B -m ") == 4
     assert script.index('exit "$status"') < script.index("require_reports sca-brief.json") < script.index(
         "depreach explain") < script.rindex('exit "$status"')
     argv = _preview_args(script, report)
@@ -218,7 +344,9 @@ runpy.run_module("depreach", run_name="__main__")
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX job on Linux")
 @pytest.mark.parametrize("case,expected", [
     ("pass", 0), ("blocked", 1), ("incomplete", 3), ("scan-error", 7),
-    ("no-report", 4), ("brief-error", 4), ("no-brief", 4),
+    ("no-report", 4), ("brief-error", 4), ("no-brief", 4), ("tag-scan-error", 7),
+    ("missing-advice", 0), ("failed-advice", 1), ("hostile-advice", 3),
+    ("malformed-advice", 1), ("oversize-advice", 0), ("duplicate-advice", 1),
     ("blocked-preview", 1), ("empty-preview", 0), ("gap-preview", 3),
     ("collision-json", 1), ("collision-html", 0), ("failed-preview", 1), ("missing-preview", 0),
     ("existing-job", 4), ("linked-parent", 4), ("earlier-job", 0),
@@ -231,13 +359,15 @@ def test_generated_shell(fixture, capsys, case, expected):
     case = case.removeprefix("tag-")
     if tagged:
         _tag_parent(source)
-        args = ["--include-tags"]
+        args = ["--include-tags", "--gitlab-layout", "include"]
         if expected == 1:
             record, = read(db)
             record["database_specific"]["severity"] = "CRITICAL"
             write(db, [record])
     else:
         args = ["--fail-on", "high" if expected == 1 else "never"]
+    if not tagged and case in ("scan-error", "brief-error", "no-report", "no-brief"):
+        args += ["--gitlab-layout", "standalone"]
     if case == "spaces":
         source = shutil.copytree(source, source.parent / "source with spaces")
     if case in ("no-manifest", "unsupported-lock"):
@@ -247,7 +377,8 @@ def test_generated_shell(fixture, capsys, case, expected):
             (source / "bun.lockb").write_bytes(b"synthetic")
     if expected == 3 and case != "no-manifest":
         args.append("--require-complete")
-    enabled = case not in ("pass", "blocked", "incomplete", "no-manifest", "unsupported-lock")
+    enabled = not case.endswith("-advice") and case not in (
+        "pass", "blocked", "incomplete", "no-manifest", "unsupported-lock")
     if enabled:
         args.append("--ai-preview")
     if case == "empty-preview":
@@ -277,10 +408,11 @@ def test_generated_shell(fixture, capsys, case, expected):
     # Replace the image interpreter with the installed CLI and a trusted snapshot.
     # Fail selected steps at the boundary without ever invoking a registry.
     wrapper = output / "python"
+    advice_job = "43" if case == "brief-error" else "42"
     wrapper.write_text(f"""\
 set -eu
 touch {shlex.quote(str(output / "started"))}
-echo 'scanned-text-sentinel'
+if [ "$5" != --next-step ]; then echo 'scanned-text-sentinel'; fi
 echo 'scanned-text-sentinel' >&2
 if [ -n "${{CI_COMMIT_TAG-}}${{IF_LEAKED-}}${{DEEPSEEK_API_KEY-}}${{PYTHONPATH-}}" ]; then
   touch {shlex.quote(str(output / "forbidden"))}
@@ -306,9 +438,24 @@ case "$4" in
     esac
     exec {shlex.quote(sys.executable)} "$@" --offline --advisories {shlex.quote(str(db))} ;;
   scripts.sca_brief)
+    if [ "$5" = --next-step ]; then
+      test "$#" -eq 5
+      test "$1 $2 $3" = "-I -B -m"
+      test /dev/stdin -ef {shlex.quote(str(source / ".depreach-ci" / advice_job / "sca-brief.json"))}
+      touch {shlex.quote(str(output / "advice-attempted"))}
+      case {case} in
+        missing-advice) exit 127 ;;
+        failed-advice) echo "Resolve gaps in the scan"; exit 91 ;;
+        hostile-advice) echo "scanned-text-sentinel"; exit 0 ;;
+        duplicate-advice) sed '1s/^{{/{{"omitted":0,/' | {shlex.quote(sys.executable)} "$@"; exit $? ;;
+        malformed-advice) echo '{{' | {shlex.quote(sys.executable)} "$@"; exit $? ;;
+        oversize-advice) head -c 8388609 /dev/zero | {shlex.quote(sys.executable)} "$@"; exit $? ;;
+      esac
+      exec {shlex.quote(sys.executable)} "$@"
+    fi
     touch {shlex.quote(str(output / "attempted"))}
     case {case} in
-      brief-error) exit 1 ;;
+      brief-error) case "$5" in */42) exit 1 ;; esac ;;
       no-brief) exit 0 ;;
     esac
     exec {shlex.quote(sys.executable)} "$@" ;;
@@ -334,6 +481,9 @@ esac
         assert not (source / ".depreach-ci").exists()
         assert result.stderr.strip() == b"DepReach requires a numeric CI_JOB_ID for job artifacts."
         return
+    assert (output / "advice-attempted").exists() is (expected in (0, 1, 3))
+    if expected not in (0, 1, 3):
+        assert b"DepReach next step" not in logs
     attempted = enabled and expected in (0, 1, 3)
     assert (output / "preview-attempted").exists() is attempted
     assert not (output / "forbidden").exists()
@@ -345,11 +495,16 @@ esac
         if case == "linked-parent":
             assert not (previous / "42").exists()
         if case != "earlier-job":
-            assert result.stderr.strip() == b"DepReach scan failed (exit 4)."
+            assert result.stderr.strip() == (
+                b"DepReach scan failed (exit 4). Check for a fresh checkout and advisory source access.")
     if expected in (0, 1, 3):
         report = source / ".depreach-ci/42"
         assert read(report / "summary.json")["exit_code"] == read(report / "sca-brief.json")["scan_exit_code"] == expected
         assert (report / "sca-brief.md").stat().st_size
+        advice = ("DepReach next step unavailable. Review the job artifacts." if case.endswith("-advice")
+                  else "DepReach next step: Resolve gaps in the scan")
+        assert result.stdout.decode().splitlines() == [
+            advice, f"DepReach scan exit {expected}. See the job artifacts for the report and local agent brief."]
         if tagged:
             summary = read(report / "summary.json")
             assert summary["policy"]["fail_on"] == "critical"
@@ -384,10 +539,26 @@ esac
                 assert only.read_text(encoding="utf-8").strip() == "keep"
             else:
                 assert not extra
-    elif case in ("no-report", "no-brief"):
-        assert b"missing required artifact" in logs
-    elif case == "brief-error":
-        assert b"could not generate" in logs
+    elif case in ("scan-error", "no-report", "no-brief", "brief-error"):
+        hints = {
+            "scan-error": "DepReach scan failed (exit 7). Check for a fresh checkout and advisory source access.",
+            "no-report": "DepReach scan missing a required artifact. Check free space and report write permissions.",
+            "no-brief": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
+            "brief-error": "DepReach could not generate the local agent brief. Check this job's scan reports for missing data.",
+        }
+        assert not result.stdout and result.stderr.decode().splitlines() == [hints[case]]
+        if case == "brief-error":
+            failed = source / ".depreach-ci/42"
+            saved = snapshot(failed)
+            assert saved and not list(failed.glob("sca-brief.*"))
+            retry = subprocess.run(["/bin/sh", "-ec", script], env={**env, "CI_JOB_ID": "43"}, cwd=source,
+                                   capture_output=True, timeout=90)
+            assert retry.returncode == 0 and not retry.stderr
+            assert retry.stdout.splitlines() == [
+                b"DepReach next step: Resolve gaps in the scan",
+                b"DepReach scan exit 0. See the job artifacts for the report and local agent brief."]
+            assert snapshot(failed) == saved and (source / ".depreach-ci/43/sca-brief.json").is_file()
+            assert (output / "preview-attempted").exists() and not (output / "forbidden").exists()
 
 
 @pytest.mark.parametrize("intact", [True, False], ids=["blocked-scan", "missing-sbom"])
@@ -727,9 +898,8 @@ def test_failed_setup_never_starts_scan(tmp_path, capsys, job_id):
 
 @pytest.mark.parametrize("included", [False, True], ids=["standalone", "included"])
 def test_review_to_sca_migration_uses_previews_only(tmp_path, capsys, offline, included):
-    root, empty = tmp_path / "checkout", tmp_path / "empty"
+    root = tmp_path / "checkout"
     root.mkdir()
-    empty.mkdir()
     parent = root / ".gitlab-ci.yml"
     fragment = root / "depreach.gitlab-ci.yml"
     release = """# Operator settings
@@ -758,8 +928,8 @@ release:
     # Any existing parent selects an include. Appending it would retain the old job.
     candidate, _ = preview(root, capsys, *SCA, *policy)
     assert candidate["depreach-sca"]["stage"] == ".pre"
-    if not included:
-        candidate, _ = preview(empty, capsys, *SCA, *policy)
+    layout = "include" if included else "standalone"
+    candidate, _ = preview(root, capsys, *SCA, *policy, "--gitlab-layout", layout)
     assert set(candidate) == {"depreach-sca"}
     new = candidate["depreach-sca"]
     assert new["stage"] == old["stage"] and new["image"] == old["image"] and new["rules"] == old["rules"]
@@ -781,7 +951,7 @@ release:
     proposed.update({"depreach-review": old, "release": saved["release"]})
     assert proposed == saved
     assert scan_jobs(proposed) == proposed["release"]["needs"] == ["depreach-review"]
-    assert snapshot(root) == before and not list(empty.iterdir())
+    assert snapshot(root) == before
 
 
 @pytest.mark.parametrize("extra", [[], ["--ai-preview", "--require-complete", "--fail-on", "high"]])

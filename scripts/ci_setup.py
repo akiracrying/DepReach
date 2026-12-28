@@ -397,14 +397,41 @@ def _reachability_workflow(args):
             "jobs": {"reachability": job}}
 
 
+def _sca_repairs(args, root):
+    """Keep automatic root selection separate from explicit, reviewed service paths."""
+    from scripts.ci_components import detect_components
+    from scripts.ci_profile import detect_profile
+    from scripts.discovery import RepositoryEntryLimit, RepositoryInputLimit, discover
+
+    try:
+        inputs, gaps = discover(root, skip={root / ".github" / "workflows"})
+    except (RepositoryEntryLimit, RepositoryInputLimit):
+        return {}
+    if gaps:
+        return {}
+    if not inputs:
+        return None  # Allow setup before the first dependency file is added.
+    if len(inputs) == 1 and inputs[0].parent == root:
+        return None if detect_profile(root)[0] else {}
+
+    profiles, _ = detect_components(root)
+    return {_service_key(path): _draft(args, root, path, profile)["jobs"]["propose"]
+            for path, profile in profiles.items()}
+
+
 def _workflows(args, root, included):
     if args.sca:
         from scripts.sca_workflow import generate
         print("One depreach-sca job checks the full inventory. Live AI requires DEPREACH_AI_KEY and "
-              "DEPREACH_AI_MODEL. The separate maintenance workflow permits registry downloads, isolated "
-              "tests and verified draft PRs on trusted default-branch runs. Review before enabling.", file=sys.stderr)
+              "DEPREACH_AI_MODEL.", file=sys.stderr)
         review_job = _reachability_workflow(args)["jobs"]["reachability"]
-        return generate(args, _CHECKOUT, _ACTION + args.action_sha.lower(), review_job)
+        repairs = _sca_repairs(args, root)
+        if repairs == {}:
+            print("Read-only maintenance. No supported independent repair layout detected.", file=sys.stderr)
+        else:
+            print("The separate maintenance workflow permits registry downloads, isolated tests and verified "
+                  "draft PRs on trusted default-branch runs. Review before enabling.", file=sys.stderr)
+        return generate(args, _CHECKOUT, _ACTION + args.action_sha.lower(), review_job, repairs=repairs)
     if args.reachability:
         print("Reachability requires a single supported root project and an approved GitHub artifact. "
               "Configure DEPREACH_EVIDENCE_RUN_ID, DEPREACH_EVIDENCE_ARTIFACT_ID and DEPREACH_EVIDENCE_SHA256 "
@@ -509,16 +536,9 @@ def _automatic(args, root):
     scan.daily = False
     jobs = {}
     for directory, profile in profiles.items():
-        pnpm = profile == "node:test" and (root / directory / "pnpm-lock.yaml").is_file()
-        workflow = _draft(args, scan, profile, pnpm=pnpm)
-        job = workflow["jobs"]["propose"]
-        if directory:
-            job["name"] = "Verify " + directory
-            job["steps"][-1]["with"]["project-directory"] = directory
-            key = _service_key(directory)
-        else:
-            key = "propose"
-        jobs[key] = job
+        workflow = _draft(args, root, directory, profile, scan=scan)
+        key = _service_key(directory) if directory else "propose"
+        jobs[key] = workflow["jobs"]["propose"]
     if scans or args.autopilot:
         # Only the verified update jobs created above need write access.
         for job in jobs.values():
@@ -537,7 +557,7 @@ def _automatic(args, root):
     return {_GITHUB: _github(scan), _DRAFT: workflow}
 
 
-def _draft(args, scan, profile, *, pnpm=False):
+def _draft(args, root, directory, profile, *, scan=None):
     from scripts.isolated_tests import NODE_IMAGE, NODE_VERSION, PYTHON_IMAGE
     update = argparse.Namespace(**vars(args))
     update.fail_on = "never"
@@ -546,15 +566,22 @@ def _draft(args, scan, profile, *, pnpm=False):
     update.fail_on_supply_chain = False
     if profile == "node:test":
         update.node_draft, update.draft_image = True, NODE_IMAGE
-        scan.node_target = {"node-version": NODE_VERSION, "target-os": "linux",
-                            "target-cpu": "x64", "libc": "glibc"}
+        if scan is not None:
+            scan.node_target = {"node-version": NODE_VERSION, "target-os": "linux",
+                                "target-cpu": "x64", "libc": "glibc"}
+        pnpm = (root / directory / "pnpm-lock.yaml").is_file()
         registry = "npm registry (including the pinned pnpm CLI)" if pnpm else "npm"
     else:
         update.python_draft, update.draft_image = profile, PYTHON_IMAGE
         registry = "PyPI"
     print(f"Selected {profile}. The separate draft workflow permits {registry} downloads, "
           "isolated project tests and a GitHub write token.", file=sys.stderr)
-    return _github(update)
+    workflow = _github(update)
+    if directory:
+        job = workflow["jobs"]["propose"]
+        job["name"] = "Verify " + directory
+        job["steps"][-1]["with"]["project-directory"] = directory
+    return workflow
 
 
 def _existing(path):

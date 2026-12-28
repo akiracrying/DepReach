@@ -29,11 +29,11 @@ Reconcile any older DepReach workflows first to avoid duplicate schedules.
 | Generated file under `.github/workflows/` | When it runs | What it can do |
 | --- | --- | --- |
 | `depreach-sca.yml` | Pull requests, merge queue, `v*` tags and reusable workflow calls | One read-only Ubuntu job. Scan, apply policy, summarize actions and upload artifacts. |
-| `depreach-maintenance.yml` | Daily at 05:17 UTC or manual dispatch on the default branch of a non-fork GitHub.com repository | Call the same check. Optionally review approved evidence and consult a model. A separate bot job can verify a repair and open a draft. |
+| `depreach-maintenance.yml` | Daily at 05:17 UTC or manual dispatch on the default branch of a non-fork GitHub.com repository | Call the same check. Optionally review approved evidence and consult a model. Eligible projects get separate jobs to verify repairs and open drafts. |
 
 Use the first file alone for a read-only pilot. Use both for maintenance.
 Set the repository variable `DEPREACH_REPAIRS` to `off` to keep the schedule
-without registry lookups by the repair job or draft creation. The scanner
+without registry lookups by repair jobs or draft creation. The scanner
 can download VDB updates. `--source osv` sends package names, ecosystems
 and versions to the OSV API. Decide whether this is acceptable for private
 packages before changing the source.
@@ -134,14 +134,23 @@ Missing sites never imply that an affected function is unreachable.
 ## Optional automation
 
 **Verified drafts.** GitHub must allow Actions to create pull requests.
-The maintenance job uses the built-in bot token with write permissions
-only for the repair job. It can contact registries and run isolated
-before-and-after checks for supported root Python, npm and pnpm projects.
-[Supported test profiles](START.md#choose-a-github-workflow) are detected
-at run time. Unsupported layouts stay read-only. The repair job can
-run after a policy failure. It cannot change the gate, merge an update
-or publish a package. An incomplete scan or missing required report
-prevents the handoff. No personal token is required.
+Only repair jobs get write permissions through the built-in bot token.
+For a supported root Python, npm or pnpm project, one repair job selects
+the [test profile](START.md#choose-a-github-workflow) at run time.
+
+For [independent services](CI.md#repair-independent-services-with-one-sca-check),
+`depreach init . --sca` selects eligible directories during setup. For
+example, a Python API and an npm client get one shared read-only check
+and two separate repair jobs in `depreach-maintenance.yml`. Each job
+rechecks its service, downloads eligible packages, runs isolated tests
+before and after the change and uploads its own report. Review the
+preview again when services, lockfiles or test profiles change.
+
+A policy failure can still permit repairs. An incomplete exit or a
+missing required scan upload blocks the handoff. Ambiguous service
+layouts and discovery limits leave maintenance read-only. A draft cannot
+clear the release gate, merge itself or publish a package. Test interactions
+between services separately before merging.
 
 **AI review.** By default `ai-review.html` and `ai-review.json` preview
 the request offline on eligible reports. For live advice, set the secret
@@ -154,7 +163,7 @@ up to three items. For dependency reviews, the job first orders findings
 using the local brief. Only numeric finding positions pass to the AI step.
 It rebuilds anonymous evidence from the original scan. No application
 source, file names or symbols are added to provider requests.
-The repair job always previews locally. No model can
+Repair jobs always preview locally. No model can
 waive a finding, edit files or authorize a change. If the provider fails,
 use `sca-brief.md` and the original findings.
 

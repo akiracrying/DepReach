@@ -7,7 +7,7 @@ release. It contains the same Python wheel published to PyPI. Have uv
 and Python 3.11 available, or set `DEPREACH_PYTHON` as described below.
 
 ```bash
-npm install -g --ignore-scripts https://github.com/akiracrying/DepReach/releases/download/v0.3.1/depreach-0.3.1.tgz
+npm install -g --ignore-scripts https://github.com/akiracrying/DepReach/releases/download/v0.3.5/depreach-0.3.5.tgz
 depreach --help
 depreach init . --sca
 ```

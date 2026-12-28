@@ -50,11 +50,21 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.include_tags and not (args.platform == "gitlab" and args.sca):
+        parser.error("--include-tags requires --platform gitlab --sca.")
     if args.sca:
-        allowed = {"root", "action_sha", "source", "write", "sca", "fail_on", "require_complete", "allow_go"}
+        allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
+        if args.platform == "gitlab":
+            allowed.update(("image", "ai_preview", "ai_scope", "include_tags"))
+            if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
+                parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
+        else:
+            allowed.update(("action_sha", "allow_go"))
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
-            parser.error("--sca creates one GitHub job. Use --source, --action-sha, --fail-on, "
-                         "--require-complete, --allow-go or --write with this profile.")
+            options = ("--image, --include-tags, --ai-preview, --ai-scope dependencies"
+                       if args.platform == "gitlab" else "--action-sha, --allow-go")
+            parser.error(f"--sca supports {options}, --source, --fail-on, --require-complete and --write "
+                         "on this platform.")
         args.fail_on = args.fail_on or "critical"
     if args.reachability and not args.autopilot:
         allowed = {"root", "action_sha", "source", "write", "reachability", "ai_preview",
@@ -123,8 +133,8 @@ def _validate(parser, args):
         parser.error("--autofix selects the checker. Use an explicit draft mode for a separate update workflow.")
     if (args.daily or args.autofix) and args.platform != "github":
         parser.error("--daily and --autofix are for GitHub workflows.")
-    if args.ai_preview and args.platform != "github":
-        parser.error("--ai-preview requires a GitHub workflow.")
+    if args.ai_preview and args.platform == "gitlab" and not args.sca:
+        parser.error("GitLab --ai-preview requires --sca.")
     if args.ai_scope and (not args.ai_preview or args.draft_image or args.node_draft or args.python_draft
                           or args.cargo_draft):
         parser.error("--ai-scope dependencies requires --ai-preview and a read-only scan job.")
@@ -250,42 +260,6 @@ def _github(args):
         steps.append({"uses": action, "with": policy})
     return {"name": "Dependency review", "on": {"pull_request": {}, **triggers},
             "permissions": {"contents": "read"}, "jobs": {"scan": {"runs-on": "ubuntu-latest", "steps": steps}}}
-
-
-_GITLAB_SCAN = """\
-set -eu
-umask 077
-case "$CI_JOB_ID" in ''|*[!0-9]*) exit 2 ;; esac
-if [ ! -w "$CI_PROJECT_DIR" ]; then
-  echo "DepReach needs a checkout writable by the non-root image user for job artifacts." >&2
-  exit 4
-fi
-work="$(mktemp -d /tmp/depreach.XXXXXXXX)"
-cd "$work"
-env -i HOME="$work" XDG_CACHE_HOME="$work/cache" VDB_HOME="$work/vdb" VDB_CACHE="$work/vdb-cache" \\
-  PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \\
-  /opt/depreach/bin/python -I -B -m depreach ci "$CI_PROJECT_DIR" \\
-  --output "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID" --fail-on """
-
-
-def _gitlab(args, included):
-    # A standalone pipeline must have at least one regular stage. In an
-    # include, use the built-in .pre stage regardless of custom stage names.
-    signals = "".join(f" --{key}" + ("" if value == "true" else f" {value}")
-                      for key, value in _scan_inputs(args).items())
-    if args.python_version:
-        signals += " --python-version " + args.python_version
-    return {"depreach-review": {
-        "stage": ".pre" if included else "test",
-        "inherit": {"default": False, "variables": False},
-        "dependencies": [],
-        "image": {"name": args.image, "entrypoint": [""]},
-        "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
-        "rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
-                  {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}],
-        "script": [_GITLAB_SCAN + args.fail_on + signals + "\n"],
-        "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
-    }}
 
 
 def _overview(jobs, action_sha):
@@ -424,6 +398,9 @@ def _sca_repairs(args, root):
 
 
 def _workflows(args, root, included):
+    if args.platform == "gitlab":
+        from scripts.gitlab_sca import generate
+        return {_INCLUDE if included else _GITLAB: generate(args, included, _scan_inputs(args))}
     if args.sca:
         from scripts.sca_workflow import generate
         print("One depreach-sca job checks the full inventory. Live AI requires DEPREACH_AI_KEY and "
@@ -466,8 +443,6 @@ def _workflows(args, root, included):
     if args.watch:
         from scripts.watch_setup import github
         return {_WATCH: github(args)}
-    if args.platform == "gitlab":
-        return {_INCLUDE if included else _GITLAB: _gitlab(args, included)}
     if not args.autofix:
         return {_DRAFT if args.draft_image else _GITHUB: _github(args)}
     return _automatic(args, root)
@@ -620,10 +595,12 @@ def main(argv=None):
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
     parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
+    parser.add_argument("--include-tags", action="store_true",
+                        help="Also scan tag pipelines with --platform gitlab --sca. Keeps the existing job rules.")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"),
                         help="Default critical with --sca, high with --autopilot, never otherwise")
     parser.add_argument("--sca", action="store_true",
-                        help="Generate one depreach-sca GitHub job with release policy, a daily scan, "
+                        help="Generate a read-only depreach-sca job for GitLab or a GitHub release gate with a daily scan, "
                              "offline AI preview and optional trusted repair drafts")
     parser.add_argument("--autopilot", action="store_true",
                         help="Prepare GitHub pull request checks, a daily monitor and, when supported, "
@@ -654,11 +631,11 @@ def main(argv=None):
     parser.add_argument("--require-complete", action="store_true",
                         help="With --watch or --sca, stop on gaps in the scan or recheck")
     parser.add_argument("--ai-preview", action="store_true",
-                        help="Include an offline preview of explanation requests in GitHub artifacts. No API key.")
+                        help="Preview explanation requests offline. GitLab requires --sca and previews dependency paths only.")
     parser.add_argument("--reachability", action="store_true",
                         help="Generate an isolated read-only GitHub job for a trusted evidence artifact.")
     parser.add_argument("--ai-scope", choices=("dependencies", "reachability"),
-                        help="With --ai-preview, explain dependency paths or preview only the reachability job.")
+                        help="With --ai-preview, select dependencies or the GitHub reachability job.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
     mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "
@@ -689,7 +666,7 @@ def main(argv=None):
         if args.platform == "github":
             from scripts.sca_workflow import CHECK, MAINTENANCE
             targets.update((CHECK, MAINTENANCE))
-        if args.sca:
+        if args.platform == "github" and args.sca:
             targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES, _REACH))
         if args.autopilot:
             targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES))

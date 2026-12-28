@@ -1,0 +1,397 @@
+# GitLab SCA on Ubuntu
+
+Run one read-only `depreach-sca` job. It checks the full checkout against
+advisories, enforces a severity policy and writes a local agent brief.
+No DepReach account, model key or hosted service is required. GitLab has
+no generated update job, project test execution, repair branch or draft
+merge request. An operator must verify any proposed response separately.
+
+## Prepare a trusted runner
+
+Use a trusted Ubuntu amd64 runner with the Docker executor and a fresh,
+isolated checkout. Use a reviewed DepReach installation that supports
+GitLab SCA for setup. Run the CLI from a trusted environment without
+project-controlled Python paths. Build the [CLI image](CONTAINER.md) from
+the same reviewed scanner revision, separately from the application.
+Make it available to the runner. Set `DEPREACH_IMAGE` in your setup shell
+to its full registry/repository reference ending in `@sha256:` and 64
+lowercase hex digits. A tag or a local Docker image ID will not work.
+
+The generated job uses a fresh clone, disables inherited defaults and YAML
+variables, and takes no artifacts from earlier jobs. The image's non-root
+user needs permission to create `.depreach-ci/` in the checkout. The job
+runs the installed CLI from a temporary directory with an empty environment
+apart from fixed paths, cache settings and locale. Keep secrets out of the
+job and review the merged pipeline configuration before enabling it.
+Do not let an untrusted change replace the gate or its image.
+
+Generation is offline. During CI the default VDB source can download an
+advisory database. Choosing `--source osv` sends package details to OSV.
+Review [provider access](CI.md#data-providers) before scanning private
+dependencies. Neither mode installs the project's packages.
+
+## Start a new pipeline
+
+In the application root, preview the YAML, review it and then create the file.
+
+```bash
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE"
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --write
+```
+
+With no existing `.gitlab-ci.yml`, this writes the complete pipeline with
+one job in the regular `test` stage. Commit the reviewed file through your
+normal process. The job runs for merge request pipelines, web pipelines
+and the default branch. The rules do not automatically cover tag pushes
+or every feature branch push.
+
+The default is `--fail-on critical`. To observe findings without blocking
+on severity, add `--fail-on never` to both commands. Use `--require-complete`
+to stop on inventory gaps as well. Choose these options before writing.
+
+## Add to an existing pipeline
+
+Use the same commands when `.gitlab-ci.yml` already exists. The generator
+creates only `depreach.gitlab-ci.yml`. Merge the following entry into the
+existing include list and keep at least one regular job. Here is a minimal
+parent pipeline with a default-branch release gate.
+
+```yaml
+include:
+  - local: '/depreach.gitlab-ci.yml'
+
+release:
+  stage: deploy
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  needs:
+    - job: depreach-sca
+      artifacts: false
+  script:
+    - echo "Release gate passed"
+```
+
+The included job runs in `.pre`. Replace the echo with your trusted
+release step or add the required dependency to your existing job. Keep
+the release job's other prerequisites. Ensure all release pipelines also
+select the scan. For tag releases, add a matching tag rule to the scan
+before enabling that release path. Keep the dependency mandatory and the
+scan blocking. For a new pipeline, append the same release job without
+the include. Setup never edits the parent or overwrites an existing
+include. Compare a fresh preview with local changes before updating.
+
+### Check the combined pipeline
+
+The generated job sets `inherit.default` and `inherit.variables` to
+`false`. It selects its own image, declares only its job report as an
+artifact and sets `dependencies: []`. It does not need the parent's
+default image, cache, artifact paths, `before_script` or `after_script`.
+This limits YAML inheritance. Project and runner settings, externally
+supplied variables and access controls still need separate review.
+
+Check for a second job named `depreach-sca` in the parent and other
+includes. Same-name definitions can change the combined job, including
+its commands and permissions. Resolve collisions before enabling the
+pipeline. Also check that `workflow: rules` allows each intended pipeline.
+An include cannot make a rejected pipeline run. Setup checks file paths
+and prints a fragment without reading the parent configuration. Inspect
+the merged configuration in your trusted GitLab environment.
+
+## Migrate an existing depreach-review job
+
+Use previews only. Save the original job, its policy, operator edits and
+all references to it in a reviewed revision. Locate the file defining
+`depreach-review` and check for other scanner jobs across the parent
+and its includes. The generator chooses a layout from file existence.
+It does not parse the pipeline, detect duplicate scans or migrate jobs.
+
+1. Choose the same approved image and advisory source. Set `--fail-on`
+   explicitly. Plain review defaults to `never` and SCA defaults to
+   `critical`. Check any custom flags first. For example, a plain job's
+   `--python-version` or `--fetch-kev` has no GitLab SCA setup equivalent.
+   Keep the old job if required settings cannot be preserved.
+2. **For a standalone job**, set `EMPTY_DIR` to an empty temporary directory and
+   preview `depreach init "$EMPTY_DIR" --platform gitlab --sca --image "$DEPREACH_IMAGE" --fail-on high`
+   for a High policy. Replace only the old job block in the parent
+   through review. Keep a regular stage such as `test`. Previewing in
+   a checkout with a parent selects the `.pre` include layout, which
+   would create a second scan if added alongside the original.
+3. **For an included job**, preview in a temporary checkout with the parent present using
+   `depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --fail-on high`.
+   Replace only the old job in `depreach.gitlab-ci.yml`. Keep the existing
+   local include exactly once and keep a regular job in the parent.
+4. In the same reviewed change, update `needs` and any other references
+   from `depreach-review` to `depreach-sca`. Preserve reviewed rules,
+   stages, unrelated jobs and operator settings. Check the combined
+   configuration for exactly one scan on each intended pipeline and
+   verify that release still depends on it. Do not use `--write` for
+   this migration.
+
+When migrating a job that scans tags as well as regular pipelines,
+add [`--include-tags`](#gate-release-tags) to the SCA preview. Review
+custom filters separately. For a tag-only policy, retain the narrower
+reviewed rules and verify all mandatory downstream dependencies.
+
+To roll back, restore the original job block and its references together
+from the saved revision. Keep the parent and include files in place.
+Verify one read-only `depreach-review` job remains and its original
+threshold is in effect. Preserve later unrelated edits.
+
+## Gate release tags
+
+The default job selects merge requests, web runs and the default
+branch. A web run can target a tag. To also scan ordinary tag pushes,
+set the [pinned image](#prepare-a-trusted-runner) and preview the job.
+
+```bash
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --include-tags
+```
+
+Only GitLab SCA accepts `--include-tags`. It appends a rule for all
+tags to the same read-only job without changing its threshold, image
+or permissions. The job still fetches no earlier job artifacts. Tag
+names are used in job selection and never inserted into scanner commands.
+For first-time setup, review the preview before adding `--write`.
+For an existing job, follow the [migration steps](#migrate-an-existing-depreach-review-job).
+
+The parent pipeline's `workflow: rules` must allow tag pipelines. The
+generator cannot override project CI settings, enable runners or
+authorize a release. Keep a required `needs` entry for `depreach-sca`
+on the release job, without `optional: true` or `allow_failure` on
+the scan. Use `artifacts: false` on the dependency when the release
+only needs the gate result.
+
+**Tag-only scans** require a manual override. Replace the entire
+`rules` key inside the reviewed job with this fragment. This removes
+the ordinary merge request, web and branch rules. Use it only when
+no other pipeline depends on the scan.
+
+```yaml
+rules:
+  - if: '$CI_COMMIT_TAG'
+```
+
+**Additional tag scans** use the following rules generated by
+`--include-tags`. No manual replacement is needed for this option.
+
+```yaml
+rules:
+  - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  - if: '$CI_PIPELINE_SOURCE == "web"'
+  - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  - if: '$CI_COMMIT_TAG'
+```
+
+Both examples scan **all tags**. Scanning a tag never authorizes
+publication. Keep the release job's protected release conditions and
+other prerequisites. For a minimal tag-only gate, replace the earlier
+`release` example with this non-publishing check. Choose an existing
+regular stage if your project defines custom stages.
+
+```yaml
+release:
+  stage: deploy
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  needs:
+    - job: depreach-sca
+      artifacts: false
+  script:
+    - echo "Tag gate passed"
+```
+
+Keep the scan mandatory and review the full pipeline before enabling
+it. A tag-only scan cannot satisfy a required dependency in a branch
+release job. Reapply the reviewed rules when refreshing generated YAML.
+
+## Read the result
+
+The job requests artifact upload even on failure, with seven days of
+retention. Download the current job's `.depreach-ci/<job-id>/` directory
+and restrict access to it. Missing artifacts or a failed job are not
+evidence of a clean scan.
+
+A missing, empty or non-numeric `CI_JOB_ID` stops setup with exit 2.
+The runner must supply an absolute Linux checkout path in
+`CI_PROJECT_DIR`. Missing, relative or inaccessible directories, regular
+files and checkouts the non-root user cannot write stop setup with exit 4.
+These checks run before scanning, so expect no new reports. Keep the
+runner's predefined job ID and give the image user a fresh, writable
+checkout. Paths containing spaces are supported.
+
+Each job needs a fresh numeric ID directory. The scanner refuses a
+pre-existing output directory or a linked ancestor. A sibling report
+under an earlier ID is outside the job's artifact path. Upload is
+requested even on failure, so an old file at a conflicting path could
+still match the upload rule. Discard such artifacts and retry in a fresh
+checkout. Never reuse a previous job's report to satisfy the gate.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Policy passed. Review coverage, especially when using `never`. |
+| 1 | Findings triggered policy. The reports and brief remain available if uploaded. |
+| 3 | Incomplete check, for example no versions checked or gaps under `--require-complete`. |
+| 4 | Scan error, missing required report or failed brief. Inspect available evidence. |
+| Other | Setup or execution failure. Investigate the runner and image. |
+
+For a completed scan, open `index.html` or `summary.md`, check
+`summary.json` for policy and gaps, and use `findings.json`,
+`results.sarif` and the per-project SBOMs for investigation.
+`sca-brief.md` and `sca-brief.json` provide local guidance for statuses
+0, 1 and 3. A missing required file or brief failure stops the job.
+The brief cannot change the scanner verdict. Inventory evidence alone
+does not establish runtime reachability or exploitability.
+
+### When a repository has no usable inventory
+
+Check each repository's `summary.json` before combining results. A job
+with no manifest or only an unsupported binary `bun.lockb` checks zero
+versions. Both return 3 with partial coverage, even without
+`--require-complete`. The latter also lists the skipped lock under
+`skipped`. The brief warns about gaps even when all its counts are zero.
+
+A mixed checkout can contain a readable npm lock and a skipped input.
+When the checked versions have no findings, this can return 0 with
+`status: observed` and partial coverage. Choosing `--require-complete`
+makes that gap return 3. Report unassessed repositories and skipped
+inputs separately from checked versions. A zero finding count alone
+cannot clear a group for release.
+
+### Match entries to services
+
+Use positions from one job only. Both indexes start at **1**.
+
+1. Find `project_index` in the `projects` array of `summary.json`.
+   Confirm the full `manifest` path and open that project's `artifacts`
+   directory.
+2. Use `finding_index` in that directory's `findings.json`. The index
+   starts over for each project. Do not look it up in the combined
+   top-level list.
+3. For each brief entry, match `component_ref` against the finding's
+   `component_refs`, then inspect its dependency paths and local SBOM.
+   The same package, version and component reference can occur in two
+   services. A single finding can also have several installations.
+
+The brief prioritizes up to 100 affected instances. The generated
+preview selects up to five findings and summarizes their paths across
+installations. Match the two indexes rather than row order. For example,
+`(2, 1)` means the first finding of the second project. Check `omitted`
+in both files. A finding outside the preview can still block release.
+Missing evidence can prevent a handoff for the entire scan. Neither an
+omission nor an `unsupported` or `unknown` result with a null reachability
+verdict establishes that a dependency is unreachable.
+
+### When a Critical finding has no suggested upgrade
+
+Keep the release blocked. A missing version hint gives `fix_status: unknown`
+and `check_upstream` in the generated job. Verify the advisory
+and current upstream releases for the affected version. Inspect each
+installation path, including any nested copy under a different parent.
+Updating one direct dependency may leave another installation affected.
+
+A separate trusted CLI scan with a reviewed `--mitigations` policy can
+record an upstream assessment of `no_fix_available`. The brief then
+suggests `contain`. The generated GitLab job does not supply that policy.
+Neither the assessment nor a local preview clears a Critical finding.
+Zero fix hints in a preview describe the supplied evidence only.
+
+Give the reviewer the lockfile and deployment identity, affected
+component references, upstream evidence and any reviewed call paths,
+configuration and runtime preconditions. If a temporary restriction is
+proposed, record its owner, review date and rollback plan. Test the
+restriction and affected functionality in isolation. Keep the risk
+open until there is evidence for every affected copy. Rescan the
+resulting build and recheck the release policy.
+
+## Add a dependency preview to the job
+
+To enable local previews from the first run, start with these commands
+in the project root. Inspect the generated YAML before writing it.
+
+```bash
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --ai-preview
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --ai-preview --write
+```
+
+Review and commit both files together.
+
+1. `.gitlab-ci.yml` is the parent you maintain. Add the
+   [local include and release dependency](#add-to-an-existing-pipeline)
+   to its existing configuration. Keep any custom stages and other includes.
+2. `depreach.gitlab-ci.yml` is the generated job. It uses the same pinned
+   image and scan policy. No AI credentials or extra pipeline variables
+   are needed. For a new pipeline without a parent, the same commands
+   create a single `.gitlab-ci.yml` instead.
+
+The option implies `--ai-scope dependencies`. Spelling that scope out
+is equivalent. The plain GitLab profile rejects `--ai-preview`.
+GitLab SCA rejects scope selection without the flag, reachability review,
+automatic repairs and draft delivery. There is no live model setting in
+this job.
+
+After a completed scan and required brief, the isolated CLI runs
+`depreach explain` with `--scope dependencies --provider deepseek`,
+`--model synthetic-offline-preview` and `--dry-run`. The label is a
+placeholder. The CLI constructs payloads locally. No inference takes
+place and no model verdict is produced. The scan's advisory source
+still has its own network requirements.
+
+In the same job directory, open `deepseek-preview.html` for the
+evidence and `deepseek-preview.json` for exact request bodies.
+An empty list of entries means there is no request to inspect. Check
+coverage and omissions before drawing conclusions. Treat both files
+as private, alongside the underlying report. The regular job log
+contains no request body.
+
+The preview runs for scan codes 0, 1 and 3, including a policy block.
+Other scan codes or a failed required brief skip it. If preview
+generation fails, input evidence is inconsistent or an output already
+exists, the job reports that the preview is unavailable. The original
+report, brief and gate remain authoritative. Ignore any pre-existing
+preview files in that case. To opt out, regenerate the YAML without
+`--ai-preview` or `--ai-scope`, retaining the same policy and source
+options. Compare the printed job with the committed job and apply the
+reviewed change. Repeating `--write` does not replace the include.
+
+## Preview a DeepSeek request locally
+
+Use an intact read-only report with inventory findings. Set
+`DEPREACH_REPORT` to its absolute directory and `DEPREACH_MODEL` to a
+model identifier you choose. In a separate trusted directory, choose a
+new output file outside the report.
+
+```bash
+depreach explain "$DEPREACH_REPORT" --scope dependencies \
+  --provider deepseek --model "$DEPREACH_MODEL" --dry-run \
+  --output deepseek-preview.json
+```
+
+This constructs request bodies locally without a key, a network call or
+a model response. Review the saved JSON before considering any external
+use. Live AI is a separate opt-in outside this job. See
+[dependency evidence and exclusions](AI_REVIEW.md#review-dependency-paths).
+An explanation command succeeding does not clear a blocked release.
+
+### What the operator can see
+
+- The original job artifacts are sensitive. They can identify manifests,
+  package names, versions, dependency paths and advisories. The local
+  `sca-brief.json` includes component references, package URLs, advisory
+  IDs, severity, project and finding positions and suggested actions.
+  The Markdown brief summarizes counts and guidance.
+- The dry-run terminal message reports preview status and entry count.
+  The separate JSON file records the chosen model and provider, scan
+  exit code, scope, advisory and preview flags, input size, reserved
+  output budget, omissions and numeric project and finding positions.
+  Each entry includes the proposed request body with instructions,
+  model, JSON response format, token limit and dependency evidence.
+- The evidence contains counts of affected instances and direct,
+  transitive or unknown paths, maximum depth, alternate parent presence,
+  fix hint counts, inventory and lookup completeness, and unverified
+  runtime and fix flags. Package names, versions, source, paths and
+  advisory IDs stay out of these requests. The model identifier is
+  visible, so use a non-sensitive identifier.
+
+The standalone command rejects a missing required SBOM with exit 4 before
+request construction. An intact report can yield a preview even after
+the scan blocked a release. The original reports and policy stay intact.

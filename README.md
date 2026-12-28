@@ -9,6 +9,24 @@ A path to a **patch-associated function** helps prioritize review. Exploitabilit
 
 ## CI and verified updates
 
+For a single reusable GitHub check, install version 0.3.0 in a separate
+Python environment. A [direct npm install](docs/NPM_CLI.md#install-from-a-github-release)
+or [tested preview](docs/START.md#install-the-tested-preview) also works.
+Run setup in a trusted application checkout.
+
+```bash
+python -m pip install depreach==0.3.0
+depreach init . --sca
+depreach init . --sca --write
+```
+
+Review the two generated files. The read-only `depreach-sca` job checks the
+full inventory and blocks Critical findings by default. It produces an
+action list for developers and coding agents without an AI key. Trusted
+daily maintenance can open tested draft updates on supported projects.
+[Connect the check to publishing](docs/AUTOPILOT.md#block-a-release)
+and configure optional AI or reviewed calls in the [Autopilot guide](docs/AUTOPILOT.md).
+
 Compare [supported inputs and features](docs/CAPABILITIES.md) and
 [reproduce the offline controls](docs/ADAPTER_CHECKS.md). In a development
 installation, run `depreach capabilities --calls` for a short list or

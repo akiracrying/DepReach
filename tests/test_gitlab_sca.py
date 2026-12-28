@@ -188,6 +188,7 @@ runpy.run_module("depreach", run_name="__main__")
     ("no-report", 4), ("brief-error", 4), ("no-brief", 4),
     ("blocked-preview", 1), ("empty-preview", 0), ("gap-preview", 3),
     ("collision-json", 1), ("collision-html", 0), ("failed-preview", 1), ("missing-preview", 0),
+    ("existing-job", 4), ("linked-parent", 4), ("earlier-job", 0),
 ])
 def test_generated_shell(fixture, capsys, case, expected):
     source, output, cache, db = fixture
@@ -201,9 +202,26 @@ def test_generated_shell(fixture, capsys, case, expected):
         write(db, [])
     probe = output / "probe.py"
     probe.write_text(_PREVIEW_PROBE, encoding="utf-8")
+    previous = None
+    if case in ("existing-job", "linked-parent", "earlier-job"):
+        parent = source / ".depreach-ci"
+        if case == "linked-parent":
+            target = output / "elsewhere"
+            target.mkdir()
+            parent.symlink_to(target, target_is_directory=True)
+            previous = target
+        else:
+            previous = parent / ("42" if case == "existing-job" else "41")
+            assert ci.main([str(source), "--offline", "--advisories", str(db),
+                            "--fail-on", "high", "--output", str(previous)]) == 1
+            capsys.readouterr()
+        (previous / "earlier-sentinel").write_bytes(b"keep")
+        untouched = snapshot(previous)
     inputs = snapshot(source)
     workflow, _ = preview(source, capsys, *SCA, *args)
-    script, = workflow["depreach-sca"]["script"]
+    job = workflow["depreach-sca"]
+    assert job["artifacts"]["paths"] == [".depreach-ci/$CI_JOB_ID/"]
+    script, = job["script"]
     # Replace the image interpreter with the installed CLI and a trusted snapshot.
     # Fail selected steps at the boundary without ever invoking a registry.
     wrapper = output / "python"
@@ -257,7 +275,13 @@ esac
     assert not (output / "forbidden").exists()
     assert all(path.read_bytes() == data for path, data in inputs.items())
     assert b"fake-key-sentinel" not in logs and b"unrelated-sentinel" not in logs
-    assert (output / "attempted").exists() is (case not in ("scan-error", "no-report"))
+    assert (output / "attempted").exists() is (case not in ("scan-error", "no-report", "existing-job", "linked-parent"))
+    if previous is not None:
+        assert snapshot(previous) == untouched and b"earlier-sentinel" not in logs
+        if case == "linked-parent":
+            assert not (previous / "42").exists()
+        if case != "earlier-job":
+            assert result.stderr.strip() == b"DepReach scan failed (exit 4)."
     if expected in (0, 1, 3):
         report = source / ".depreach-ci/42"
         assert read(report / "summary.json")["exit_code"] == read(report / "sca-brief.json")["scan_exit_code"] == expected
@@ -270,7 +294,8 @@ esac
             return
         before = output / "before"
         original = {report / path.relative_to(before): data for path, data in snapshot(before).items()}
-        if case in ("blocked-preview", "empty-preview", "gap-preview"):
+        assert not (report / "earlier-sentinel").exists()
+        if case in ("blocked-preview", "empty-preview", "gap-preview", "earlier-job"):
             payload, page = report / "deepseek-preview.json", report / "deepseek-preview.html"
             assert extra == {payload, page} and page.stat().st_size
             assert not result.stderr

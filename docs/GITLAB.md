@@ -87,6 +87,13 @@ retention. Download the current job's `.depreach-ci/<job-id>/` directory
 and restrict access to it. Missing artifacts or a failed job are not
 evidence of a clean scan.
 
+Each job needs a fresh numeric ID directory. The scanner refuses a
+pre-existing output directory or a linked ancestor. A sibling report
+under an earlier ID is outside the job's artifact path. Upload is
+requested even on failure, so an old file at a conflicting path could
+still match the upload rule. Discard such artifacts and retry in a fresh
+checkout. Never reuse a previous job's report to satisfy the gate.
+
 | Exit | Meaning |
 | --- | --- |
 | 0 | Policy passed. Review coverage, especially when using `never`. |

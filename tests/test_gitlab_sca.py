@@ -653,3 +653,62 @@ def test_failed_setup_never_starts_scan(tmp_path, capsys, job_id):
     assert result.stderr.strip() == (
         b"DepReach needs a checkout writable by the non-root image user for job artifacts." if readonly
         else b"DepReach requires a numeric CI_JOB_ID for job artifacts.")
+
+
+@pytest.mark.parametrize("included", [False, True], ids=["standalone", "included"])
+def test_review_to_sca_migration_uses_previews_only(tmp_path, capsys, offline, included):
+    root, empty = tmp_path / "checkout", tmp_path / "empty"
+    root.mkdir()
+    empty.mkdir()
+    parent = root / ".gitlab-ci.yml"
+    fragment = root / "depreach.gitlab-ci.yml"
+    release = """# Operator settings
+release:
+  stage: deploy
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  needs: [depreach-review]
+  script: ['echo gate']
+"""
+    if included:
+        parent.write_bytes(("include:\n  - local: '/depreach.gitlab-ci.yml'\n" + release).encode())
+    policy = ["--fail-on", "high"]
+    plain, original = preview(root, capsys, *GL, *policy)
+    assert set(plain) == {"depreach-review"}
+    job_file = fragment if included else parent
+    text = original.out + "  timeout: 15m  # operator override\n"
+    job_file.write_bytes((text if included else text + release).replace("\n", "\r\n").encode())
+    before = snapshot(root)
+    saved = yaml.safe_load(parent.read_bytes())
+    if included:
+        saved.update(yaml.safe_load(fragment.read_bytes()))
+        assert saved["include"] == [{"local": "/depreach.gitlab-ci.yml"}]
+    old = saved["depreach-review"]
+    assert old["timeout"] == "15m" and old["stage"] == (".pre" if included else "test")
+    # Any existing parent selects an include. Appending it would retain the old job.
+    candidate, _ = preview(root, capsys, *SCA, *policy)
+    assert candidate["depreach-sca"]["stage"] == ".pre"
+    if not included:
+        candidate, _ = preview(empty, capsys, *SCA, *policy)
+    assert set(candidate) == {"depreach-sca"}
+    new = candidate["depreach-sca"]
+    assert new["stage"] == old["stage"] and new["image"] == old["image"] and new["rules"] == old["rules"]
+    assert all("--fail-on high" in job["script"][0] for job in (old, new))
+
+    # Model the operator's reviewed replacement and rollback in memory only.
+    proposed = {k: v for k, v in saved.items() if k != "depreach-review"}
+    proposed["depreach-sca"] = {**new, "timeout": old["timeout"]}
+    proposed["release"] = {**saved["release"], "needs": ["depreach-sca"]}
+
+    def scan_jobs(pipeline):
+        return [name for name, job in pipeline.items() if isinstance(job, dict)
+                for command in job.get("script", []) if "depreach ci " in command]
+
+    assert scan_jobs(proposed) == proposed["release"]["needs"] == ["depreach-sca"]
+    assert "depreach-review" not in proposed
+    assert proposed["release"]["rules"][0] in proposed["depreach-sca"]["rules"]
+    proposed.pop("depreach-sca")
+    proposed.update({"depreach-review": old, "release": saved["release"]})
+    assert proposed == saved
+    assert scan_jobs(proposed) == proposed["release"]["needs"] == ["depreach-review"]
+    assert snapshot(root) == before and not list(empty.iterdir())

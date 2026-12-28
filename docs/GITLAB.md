@@ -80,6 +80,41 @@ scan blocking. For a new pipeline, append the same release job without
 the include. Setup never edits the parent or overwrites an existing
 include. Compare a fresh preview with local changes before updating.
 
+## Migrate an existing depreach-review job
+
+Use previews only. Save the original job, its policy, operator edits and
+all references to it in a reviewed revision. Locate the file defining
+`depreach-review` and check for other scanner jobs across the parent
+and its includes. The generator chooses a layout from file existence.
+It does not parse the pipeline, detect duplicate scans or migrate jobs.
+
+1. Choose the same approved image and advisory source. Set `--fail-on`
+   explicitly. Plain review defaults to `never` and SCA defaults to
+   `critical`. Check any custom flags first. For example, a plain job's
+   `--python-version` or `--fetch-kev` has no GitLab SCA setup equivalent.
+   Keep the old job if required settings cannot be preserved.
+2. **For a standalone job**, set `EMPTY_DIR` to an empty temporary directory and
+   preview `depreach init "$EMPTY_DIR" --platform gitlab --sca --image "$DEPREACH_IMAGE" --fail-on high`
+   for a High policy. Replace only the old job block in the parent
+   through review. Keep a regular stage such as `test`. Previewing in
+   a checkout with a parent selects the `.pre` include layout, which
+   would create a second scan if added alongside the original.
+3. **For an included job**, preview in a temporary checkout with the parent present using
+   `depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --fail-on high`.
+   Replace only the old job in `depreach.gitlab-ci.yml`. Keep the existing
+   local include exactly once and keep a regular job in the parent.
+4. In the same reviewed change, update `needs` and any other references
+   from `depreach-review` to `depreach-sca`. Preserve reviewed rules,
+   stages, unrelated jobs and operator settings. Check the combined
+   configuration for exactly one scan on each intended pipeline and
+   verify that release still depends on it. Do not use `--write` for
+   this migration.
+
+To roll back, restore the original job block and its references together
+from the saved revision. Keep the parent and include files in place.
+Verify one read-only `depreach-review` job remains and its original
+threshold is in effect. Preserve later unrelated edits.
+
 ## Gate release tags
 
 There is no tag switch in `depreach init`. The default job selects

@@ -45,14 +45,14 @@ def test_review_flags_refer_to_live_ci_options(capsys):
     assert {"--composer-php", "--composer-phar", "--composer-releases", "--composer-archives"} <= flags
     assert {row["id"] for row in CAPABILITIES if row["calls"]} == {
         "python", "npm", "go", "jvm", "dotnet", "rust", "php", "ruby", "gradle", "pub", "swift", "rebar",
-        "hex", "gleam", "deno", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
+        "hex", "gleam", "deno", "luarocks", "renv", "julia", "cabal", "opam", "conan", "vcpkg",
     }
     for key, row in _ROWS.items():
         assert isinstance(row["review_flags"], list)
         assert set(row["review_flags"]) <= flags
         assert bool(row["review_flags"]) == bool(row["calls"])
         if row["calls"]:
-            adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang", "hex": "elixir", "renv": "r",
+            adapter = {"gradle": "jvm", "pub": "dart", "rebar": "erlang", "hex": "elixir", "renv": "r", "luarocks": "lua",
                        "conan": "cpp", "vcpkg": "cpp", "cabal": "haskell", "opam": "ocaml"}.get(key, key)
             assert f"--{adapter}-reviewed-targets" in row["review_flags"]
         else:
@@ -136,7 +136,8 @@ def test_related_locks_do_not_inherit_the_wrong_adapter():
     assert zig["calls"] is zig["repair"] is None
     rocks = _INPUTS["luarocks.lock"]
     assert rocks["id"] == "luarocks" and "--luarocks-build" in rocks["runtime"]
-    assert rocks["calls"] is rocks["repair"] is None
+    assert rocks["calls"] and rocks["repair"] is None
+    assert rocks["review_flags"] == ["--luarocks-build", "--purl-advisories", "--lua-sources", "--lua-reviewed-targets"]
     assert _INPUTS["opam-switch.export"]["review_flags"] == [
         "--opam-build", "--ocaml-calls", "--ocaml-reviewed-targets",
     ]

@@ -21,10 +21,14 @@ _FILES = {
     "elixir": ("source/mix.exs", "source/mix.lock", "build.json", "modules/Elixir.Sample.Codec.beam"),
     "gleam": ("inventory/gleam.toml", "inventory/manifest.toml", "approval.json", "modules/codec@decoder.beam"),
     "deno": ("inventory/deno.lock", "build.json", "sources.json"),
+    "lua": ("inventory/luarocks.lock", "approval.json", "catalog.json", "sources.json"),
 }
 
 
 def _arguments(root, language):
+    if language == "lua":
+        from tests.lua_calls_example import build
+        return [*build(root).args, "-o", str(root / "out")]
     if language == "deno":
         pytest.importorskip("tree_sitter_javascript")
         pytest.importorskip("tree_sitter_typescript")

@@ -33,6 +33,7 @@ _BUILD_REVIEWS = (
     ("erlang", "erlang_beams", "rebar.lock", "Erlang static call review"),
     ("elixir", "elixir_beams", "mix.lock", "Elixir static call review"),
     ("deno", "deno_sources", "deno.lock", "Deno static call review"),
+    ("lua", "lua_sources", "luarocks.lock", "Lua static call review"),
     ("gleam", "gleam_beams", "manifest.toml", "Gleam static call review"),
     ("r", "r_calls", "renv.lock", "R static call review"),
     ("julia", "julia_calls", "Manifest.toml", "Julia static call review"),
@@ -794,6 +795,12 @@ def _run(args, root, output):
             if not getattr(args, option):
                 continue
             stage = args.build_field = name + "_calls"
+            if name == "lua":
+                from scripts.lua_review import Review
+                args.build_review = Review(inputs[0], args.lua_sources, args.lua_reviewed_targets,
+                                           output, rocks=args.inventory_capture)
+                stage = "discovery"
+                continue
             if name == "deno":
                 from scripts.deno_review import Review
                 args.build_review = Review(inputs[0], args.deno_sources, args.deno_reviewed_targets,
@@ -1472,6 +1479,10 @@ def main(argv=None):
                         help="Approve public CPAN distributions and module roots from one cpanfile.snapshot")
     parser.add_argument("--luarocks-build", type=Path, action="append",
                         help="Approve exact public LuaRocks revisions, roots and scoped links for one luarocks.lock")
+    parser.add_argument("--lua-sources", type=Path, action="append",
+                        help="External snapshot of a Lua 5.4.9 entry and its approved runtime modules")
+    parser.add_argument("--lua-reviewed-targets", type=Path, action="append",
+                        help="Bind reviewed Lua functions to approved runtime rocks and local advisory IDs")
     parser.add_argument("--shards-build", type=Path, action="append",
                         help="Approve Crystal production manifests and selected Git commits for one shard.lock")
     parser.add_argument("--zig-build", type=Path, action="append",
@@ -1717,6 +1728,8 @@ def main(argv=None):
             _build_review(parser, args, ("zig_build", "zig_archives", "purl_advisories"))
         elif adapter == "shards" and args.shards_build:
             _build_review(parser, args, ("shards_build", "purl_advisories"))
+        elif adapter == "luarocks" and (args.lua_sources or args.lua_reviewed_targets):
+            _build_review(parser, args, ("luarocks_build", "purl_advisories", "lua_sources", "lua_reviewed_targets"))
         elif adapter in LOCAL_CATALOGS and getattr(args, option) and args.purl_advisories:
             _build_review(parser, args, (option, "purl_advisories"))
         elif adapter == "deno" and (args.deno_sources or args.deno_reviewed_targets):
@@ -1759,7 +1772,8 @@ def main(argv=None):
     elif args.cargo_metadata or args.cargo_build:
         _build_review(parser, args, ("cargo_metadata", "cargo_build"))
     for name, option, _, _ in _BUILD_REVIEWS:
-        if name in {"dart", "swift", "erlang", "elixir", "gleam", "deno", "r", "julia", "haskell", "ocaml", "cpp"} or (
+        if name in {"dart", "swift", "erlang", "elixir", "gleam", "deno", "lua", "r",
+                    "julia", "haskell", "ocaml", "cpp"} or (
                 name == "jvm" and args.gradle_graph):
             continue
         catalog = name + "_reviewed_targets"

@@ -42,7 +42,7 @@ See [adapter checks](ADAPTER_CHECKS.md) for reproducible controls and their limi
 | deno | [Deno · npm](DENO_LOCK.md) · `deno.lock` | Version 5 locks with approved npm roots, required edges, aliases and peer identities | Direct ESM calls from one JavaScript or TypeScript entry to reviewed npm functions | Unavailable |
 | shards | [Crystal · Shards](SHARDS.md) · `shard.lock` | Exact GitHub commits with production links from approved Shards manifests | Unavailable | Unavailable |
 | zig | [Zig](ZIG.md) · `build.zig.zon` | Approved GitHub commits, content hashes, dependency aliases and selected lazy edges | Unavailable | Unavailable |
-| luarocks | [Lua · LuaRocks](LUAROCKS.md) · `luarocks.lock` | Exact public revisions with approved roots and requirements in runtime, build and test scopes | Unavailable | Unavailable |
+| luarocks | [Lua · LuaRocks](LUAROCKS.md) · `luarocks.lock` | Exact public revisions with approved roots and requirements in runtime, build and test scopes | Direct Lua calls to named exports of approved runtime modules | Unavailable |
 | carton | [Perl · Carton](CARTON.md) · `cpanfile.snapshot` | Approved CPAN authors and distributions linked by module requirements | Unavailable | Unavailable |
 | cocoapods | [Objective-C and Swift · CocoaPods](COCOAPODS.md) · `Podfile.lock` | Approved public specs, subspecs, root constraints and dependency paths | Unavailable | Unavailable |
 | purl | [CocoaPods, CPAN, GitHub commits and LuaRocks](PURL_ADVISORIES.md) · `purl-inventory.json` | Approved CycloneDX components and links with exact registry and release matches | Unavailable | Unavailable |
@@ -307,6 +307,8 @@ Counts only without approval. Local paths, unselected lazy dependencies and unap
 Use --luarocks-build with --offline --purl-advisories. No Lua installation required.
 
 Counts only without approval. The lock alone supplies neither parent links nor registry provenance.
+
+Review options · `--luarocks-build` `--purl-advisories` `--lua-sources` `--lua-reviewed-targets`
 
 ### carton
 

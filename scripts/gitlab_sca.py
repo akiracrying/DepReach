@@ -43,10 +43,12 @@ fi
 def _advice():
     from scripts.sca_brief import NEXT_STEPS
 
-    # Only exact matches against the generator's fixed instructions can reach the log.
+    # Suppress assignment traces until the reply is allowlisted. Leave parent tracing intact.
     choices = "\n".join(f"    {shlex.quote(text)}) echo {shlex.quote('DepReach next step: ' + text)} ;;"
                         for text in NEXT_STEPS.values())
     return f"""\
+(
+set +x
 if ! suggestion=$({_PYTHON}scripts.sca_brief --next-step 2>/dev/null < "$report/sca-brief.json"); then
   suggestion=''
 fi
@@ -54,6 +56,7 @@ case "$suggestion" in
 {choices}
     *) echo "DepReach next step unavailable. Review the job artifacts." ;;
 esac
+)
 """
 
 

@@ -216,6 +216,38 @@ def _scan_args(script, root):
     return [arg.replace("$CI_PROJECT_DIR", str(root)).replace("$CI_JOB_ID", "42") for arg in args]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires POSIX runner shells")
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+@pytest.mark.parametrize("status", [0, 1, 3])
+@pytest.mark.parametrize("unexpected", [True, False])
+def test_traced_advice_keeps_response_private(tmp_path, shell, status, unexpected):
+    from scripts import gitlab_sca
+
+    normal = sca_brief.NEXT_STEPS["incomplete"]
+    response = "private-response-sentinel" if unexpected else normal
+    (tmp_path / "sca-brief.json").write_bytes(response.encode() + b"\n")
+    # Only replace the isolated interpreter. Read the synthetic reply from stdin.
+    (tmp_path / "respond").write_bytes(b'IFS= read -r reply && echo "$reply"\n')
+    script = gitlab_sca._script(":", True, False)
+    tail = script.split("require_reports sca-brief.json sca-brief.md\n", 1)[1]
+    tail = tail.replace('exit "$status"', 'test "$suggestion" = parent || echo changed\nexit "$status"')
+    probe = f"""set -eu
+work=.
+report=.
+status={status}
+suggestion=parent
+set -x
+{tail.replace('/opt/depreach/bin/python', 'sh ./respond')}"""
+    result = subprocess.run([shell, "-c", probe], cwd=tmp_path, capture_output=True, timeout=15)
+    assert result.returncode == status
+    assert b"private-response-sentinel" not in result.stdout + result.stderr
+    assert b"exit " + str(status).encode() in result.stderr
+    advice = ("DepReach next step unavailable. Review the job artifacts." if unexpected
+              else "DepReach next step: " + normal)
+    assert result.stdout.decode().splitlines() == [
+        advice, f"DepReach scan exit {status}. See the job artifacts for the report and local agent brief."]
+
+
 def test_advice_reads_only_the_current_job_on_retry(tmp_path, capsys, monkeypatch, offline):
     root = tmp_path / "source with spaces"
     npm_project(root)

@@ -1,0 +1,149 @@
+"""Write a local, advisory-only action queue for a fresh full CI scan."""
+from heapq import nsmallest
+import json
+from pathlib import Path
+import sys
+
+from scripts import ci_explain, fleet_sources, reach_explain, shadow_build, watch
+from scripts.build_calls import require
+from scripts.mitigations import _identifier
+from scripts.osv import LEVELS
+
+
+_LIMIT = 100
+_ACTIONS = {
+    "contain": "Check the affected entry point. Restrict access or disable the feature if safe. "
+               "Assign an owner and review date, test the control and monitor upstream releases.",
+    "verify_update": "Check every parent constraint. Compare isolated tests before and after the patch, "
+                     "then rescan all affected copies.",
+    "resolve_conflict": "Reconcile conflicting release or mitigation records with the upstream advisory.",
+    "check_upstream": "Check the upstream advisory for a fixed version. Missing version data does not rule out a fix.",
+}
+_PATHS = {"reachable", "reviewed_static_path"}
+
+
+def _entries(root, reader, summary, rows):
+    if not summary["projects"]:
+        require(not rows and summary["exit_code"] == 3 and not summary["versions_checked"])
+        return
+    _, boms, *_ = watch._load(root, read=reader)
+    language = shadow_build.validate(summary, rows, boms)
+    grouped = watch._by_project(rows)
+    for number, project in enumerate(summary["projects"], 1):
+        folder = root / f"project-{number:04d}"
+        local, _ = reader(folder / "findings.json")
+        reach_explain._same(local, grouped[project["manifest"]])
+        risks, _ = reader(folder / "open-risks.json")
+        index = fleet_sources._risk_index(risks)
+        reach_explain._typescript_review(summary, project, project.get("static_evidence"))
+        # Exhaust the iterator to check the static and test evidence counters too.
+        for _ in reach_explain._project(project, local, boms[project["manifest"]]):
+            pass
+        for position, row in enumerate(local, 1):
+            purl, advisory = row["purl"], row["cve"]
+            risk = index[purl, _identifier(advisory)]
+            fix = risk["fix_status"]
+            action = ("contain" if fix == "no_fix_available" else
+                      "resolve_conflict" if fix == "conflicting" else
+                      "verify_update" if risk["candidate_version"] else "check_upstream")
+            review = row[language + "_call_evidence"] if language else row.get("reviewed_static_evidence")
+            witnessed = {path["component_ref"] for path in review["witnesses"]} if review else set()
+            level = row.get("severity") or "UNKNOWN"
+            require(level in LEVELS and len(purl) <= 2048 and len(advisory) <= 256)
+            for ref in row["component_refs"]:
+                require(len(ref) <= 2048)
+                state, value = ("unsupported", None) if not review else (review["status"], review["is_reachable"])
+                if state in _PATHS and ref not in witnessed:
+                    state, value = "unknown", None
+                yield {"project_index": number, "finding_index": position, "component_ref": ref,
+                       "purl": purl, "advisory": advisory, "severity": level,
+                       "status": state, "is_reachable": value, "runtime_proven": False,
+                       "fix_status": fix, "candidate_version": risk["candidate_version"], "action": action}
+
+
+def _priority(item):
+    return (item["severity"] != "CRITICAL", item["status"] not in _PATHS,
+            item["action"] != "contain", -LEVELS.index(item["severity"]))
+
+
+def _brief(root, reader):
+    summary, digest = reader(root / "summary.json")
+    fleet_sources._preflight(summary, reader.budget)
+    require(summary["format"] == "depreach.ci" and summary["schema_version"] == 1
+            and not summary["errors"] and not summary["applied"] and not summary.get("inventory_reused"))
+    rows, checksum = reader(root / "findings.json")
+    require(checksum == summary["findings_sha256"] and len(rows) == summary["findings"])
+    policy = summary["policy"]
+    require(type(policy["triggered"]) is bool and policy["new_only"] is False
+            and "comparison" not in summary and "supply_chain" not in summary)
+    if summary.get("verification") in ("failed", "blocked"):
+        from scripts.ci import _matches_policy
+        require(summary["exit_code"] == 3 and policy["fail_on"] in ("never", "any", "high", "critical")
+                and policy["triggered"] == _matches_policy(rows, policy["fail_on"]))
+    else:
+        shadow_build.validate_policy(summary, rows)
+    counts = dict.fromkeys(("affected_instances", "critical", "critical_with_path", "inconclusive", *_ACTIONS), 0)
+
+    def counted():
+        for item in _entries(root, reader, summary, rows):
+            critical = item["severity"] == "CRITICAL"
+            counts["affected_instances"] += 1
+            counts["critical"] += critical
+            counts["critical_with_path"] += critical and item["status"] in _PATHS
+            counts["inconclusive"] += item["status"] in ("unknown", "unsupported")
+            counts[item["action"]] += 1
+            yield item
+
+    entries = nsmallest(_LIMIT, counted(), key=_priority)
+    return {"format": "depreach.sca-brief", "schema_version": 1, "summary_sha256": digest,
+            "scan_exit_code": summary["exit_code"], "policy_triggered": policy["triggered"],
+            "coverage": summary["coverage"], "verification": summary.get("verification", "not_run"),
+            "delivery": summary.get("delivery", {}).get("status"), "advisory_only": True,
+            "counts": counts, "entries": entries, "omitted": counts["affected_instances"] - len(entries),
+            "guidance": _ACTIONS}
+
+
+def _markdown(brief):
+    # No paths, model text, package identifiers or advisory strings in the job summary.
+    counts = brief["counts"]
+    lines = ["### DepReach next actions", "",
+             f"- Critical finding instances with a reviewed static path · **{counts['critical_with_path']}**",
+             f"- Total critical instances · **{counts['critical']}**",
+             f"- Unknown or unsupported call checks · **{counts['inconclusive']}**", ""]
+    if counts["critical_with_path"]:
+        lines.append("Review these paths before release. Confirm runtime conditions and "
+                     "test a temporary restriction if a patch cannot be verified.")
+    if brief["coverage"] != "complete_for_inputs" or brief["scan_exit_code"] == 3:
+        lines.append("Resolve incomplete checks and inventory gaps before relying on this scan.")
+    if brief["delivery"]:
+        lines.append("Review the draft and test evidence. Rescan after merging before closing the risk.")
+    if brief["verification"] in ("failed", "blocked"):
+        lines.append("Update verification did not pass. Keep the original dependencies and inspect the test report.")
+    lines.append("")
+    for action, guidance in _ACTIONS.items():
+        if counts[action]:
+            lines.append(f"- **{counts[action]}** · {guidance}")
+    lines.extend(["", "Static paths do not establish exploitability. The scanner controls the CI outcome.",
+                  f"See `sca-brief.json` for per-installation actions. Omitted entries · {brief['omitted']}.", ""])
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    try:
+        arg, = sys.argv[1:] if argv is None else argv
+        root = Path(arg)
+        require(root.is_absolute() and ".." not in root.parts and not str(root).startswith(("//", "\\\\")))
+        reader = fleet_sources._Reader(root, fleet_sources.Budget())
+        brief = _brief(root, reader)
+        with ci_explain._outputs(root / "sca-brief.json", root / "sca-brief.md") as (data, page):
+            json.dump(brief, data, indent=2, allow_nan=False)
+            page.write(_markdown(brief))
+            reader.confirm()
+        return 0
+    except Exception:
+        # Never echo details from the scanned project into the runner's command stream.
+        return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())

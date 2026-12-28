@@ -308,6 +308,16 @@ def _review(entry, links, scope):
     return review, None
 
 
+_CONTINGENCIES = {
+    ("dependencies", "no_hint"): "No fix hint was recorded. Check upstream guidance and trace the affected "
+                                 "feature before choosing a temporary restriction.",
+    ("reachability", "reviewed_path"): "If no verified update is available, check whether a feature flag can "
+                                        "prevent the reviewed call under the advisory's runtime conditions.",
+    ("updates", "unverified_update"): "Until an update passes verification, review whether the affected "
+                                       "feature can be disabled or its inputs restricted.",
+}
+
+
 def _entry(entry, number, scope, preview):
     anchor = f"entry-{number}"
     facts, links = _facts(entry, anchor, scope)
@@ -328,6 +338,11 @@ def _entry(entry, number, scope, preview):
         status = "error"
         message = _ERRORS.get(reason, "The explanation could not be verified.")
         review = f'<p class="error-message">{message}</p>'
+    contingency = entry.get("contingency")
+    if isinstance(contingency, str) and (advice := _CONTINGENCIES.get((scope, contingency))):
+        review += (f'<h3>Local mitigation checklist</h3><p>{advice} Test both the restricted path and normal '
+                   'behavior in isolation. Assign an owner and an expiry date. Keep the finding open and rescan '
+                   'every affected installation after the repair.</p>')
     aside = f"<div>{review}</div>" if review else ""
     return (f'<article class="entry" id="{anchor}"><div class="row"><h2>{heading}</h2>'
             f'<span class="entry-status {status}">{status.capitalize()}</span></div>'

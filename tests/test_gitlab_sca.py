@@ -17,10 +17,32 @@ from tests.test_ci_explain import snapshot
 from tests.test_ci_risk import _project as npm_project
 from tests.test_ci_setup import GH, GL, IMAGE, preview
 from tests.test_container import fixture
-from tests.test_fleet import offline
 
 
 SCA = [*GL, "--sca"]
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("GitLab setup tests must not contact a provider")
+
+    for path in ("socket.getaddrinfo", "socket.socket.connect", "requests.Session.request"):
+        monkeypatch.setattr(path, forbidden)
+
+
+@pytest.fixture
+def offline(monkeypatch, no_network):
+    # Only the authored Linux shell tests need to start a process.
+    if sys.platform == "win32":
+        info = sys.getwindowsversion()
+        version = f"{info.major}.{info.minor}.{info.build}"
+        monkeypatch.setattr("platform.win32_ver", lambda: (str(info.major), version, info.service_pack, ""))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Previewing or parsing reports must not execute a project")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
 
 
 def test_sca_dispatch_preview_and_write(tmp_path, capsys, monkeypatch, offline):

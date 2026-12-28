@@ -201,10 +201,21 @@ runpy.run_module("depreach", run_name="__main__")
     ("collision-json", 1), ("collision-html", 0), ("failed-preview", 1), ("missing-preview", 0),
     ("existing-job", 4), ("linked-parent", 4), ("earlier-job", 0),
     ("no-manifest", 3), ("unsupported-lock", 3), ("spaces", 0),
+    ("tag-blocked-preview", 1), ("tag-gap-preview", 3), ("tag-failed-preview", 1), ("tag-setup", 2),
 ])
 def test_generated_shell(fixture, capsys, case, expected):
     source, output, cache, db = fixture
-    args = ["--fail-on", "high" if expected == 1 else "never"]
+    tagged = case.startswith("tag-")
+    case = case.removeprefix("tag-")
+    if tagged:
+        _tag_parent(source)
+        args = ["--include-tags"]
+        if expected == 1:
+            record, = read(db)
+            record["database_specific"]["severity"] = "CRITICAL"
+            write(db, [record])
+    else:
+        args = ["--fail-on", "high" if expected == 1 else "never"]
     if case == "spaces":
         source = shutil.copytree(source, source.parent / "source with spaces")
     if case in ("no-manifest", "unsupported-lock"):
@@ -246,9 +257,10 @@ def test_generated_shell(fixture, capsys, case, expected):
     wrapper = output / "python"
     wrapper.write_text(f"""\
 set -eu
+touch {shlex.quote(str(output / "started"))}
 echo 'scanned-text-sentinel'
 echo 'scanned-text-sentinel' >&2
-if [ -n "${{IF_LEAKED-}}${{DEEPSEEK_API_KEY-}}${{PYTHONPATH-}}" ]; then
+if [ -n "${{CI_COMMIT_TAG-}}${{IF_LEAKED-}}${{DEEPSEEK_API_KEY-}}${{PYTHONPATH-}}" ]; then
   touch {shlex.quote(str(output / "forbidden"))}
   exit 91
 fi
@@ -285,10 +297,21 @@ esac
     script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote(str(cache / "depreach.XXXXXXXX")))
     env = {"CI_PROJECT_DIR": str(source), "CI_JOB_ID": "42", "IF_LEAKED": "unrelated-sentinel",
            "DEEPSEEK_API_KEY": "fake-key-sentinel", "PYTHONPATH": str(source)}
+    if tagged:
+        env["CI_COMMIT_TAG"] = "synthetic-tag-sentinel"
+        assert job["stage"] == ".pre" and job["rules"][-1] == {"if": "$CI_COMMIT_TAG"}
+    if case == "setup":
+        env.pop("CI_JOB_ID")
     result = subprocess.run(["/bin/sh", "-ec", script], env=env, cwd=source, capture_output=True, timeout=90)
     logs = result.stdout + result.stderr
     assert result.returncode == expected, logs
     assert b"scanned-text-sentinel" not in logs and b"TEST-CONTAINER-1" not in logs
+    assert b"synthetic-tag-sentinel" not in logs
+    if case == "setup":
+        assert not (output / "started").exists() and snapshot(source) == inputs
+        assert not (source / ".depreach-ci").exists()
+        assert result.stderr.strip() == b"DepReach requires a numeric CI_JOB_ID for job artifacts."
+        return
     attempted = enabled and expected in (0, 1, 3)
     assert (output / "preview-attempted").exists() is attempted
     assert not (output / "forbidden").exists()
@@ -305,6 +328,15 @@ esac
         report = source / ".depreach-ci/42"
         assert read(report / "summary.json")["exit_code"] == read(report / "sca-brief.json")["scan_exit_code"] == expected
         assert (report / "sca-brief.md").stat().st_size
+        if tagged:
+            summary = read(report / "summary.json")
+            assert summary["policy"]["fail_on"] == "critical"
+            if expected == 1:
+                entry, = read(report / "sca-brief.json")["entries"]
+                assert summary["policy"]["triggered"] and entry["severity"] == "CRITICAL"
+                assert entry["candidate_version"] is None and entry["action"] == "check_upstream"
+            else:
+                assert summary["coverage"] == "partial" and summary["policy"]["require_complete"]
         artifacts = snapshot(report)
         assert not any(b"fake-key-sentinel" in data or b"unrelated-sentinel" in data for data in artifacts.values())
         extra = set(report.glob("deepseek-preview.*"))
@@ -494,11 +526,22 @@ def test_two_services_map_brief_and_preview_to_local_findings(tmp_path, capsys, 
     assert snapshot(broken) == before and read(broken / "summary.json") == summary
 
 
-def test_documented_tag_rules_are_explicit_overrides(tmp_path, capsys, offline):
+def _tag_examples():
     guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
     section = guide.split("## Gate release tags", 1)[1].split("\n## ", 1)[0]
-    tags, additional, gate = [yaml.safe_load(block.split("```", 1)[0])
-                              for block in section.split("```yaml\n")[1:]]
+    return [yaml.safe_load(block.split("```", 1)[0]) for block in section.split("```yaml\n")[1:]]
+
+
+def _tag_parent(root):
+    _, _, gate = _tag_examples()
+    gate["release"]["stage"] = "ship"
+    parent = {"stages": ["build", "ship"], "include": [{"local": "/depreach.gitlab-ci.yml"}], **gate}
+    (root / ".gitlab-ci.yml").write_text(yaml.safe_dump(parent), encoding="utf-8")
+    return parent
+
+
+def test_documented_tag_rules_are_explicit_overrides(tmp_path, capsys, offline):
+    tags, additional, gate = _tag_examples()
     default = [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
                {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}]
     tag = {"if": "$CI_COMMIT_TAG"}
@@ -745,3 +788,26 @@ def test_include_tags_still_requires_pinned_image(tmp_path, capsys, offline, ima
         ci_setup.main([str(tmp_path), "--platform", "gitlab", "--sca", "--include-tags", *image, "--write"])
     assert exc.value.code == 2 and "GitLab requires --image" in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("extra", [[], ["--ai-preview", "--require-complete"]])
+def test_tag_gate_uses_required_scan_in_custom_pipeline(tmp_path, capsys, offline, extra):
+    parent = _tag_parent(tmp_path)
+    before = snapshot(tmp_path)
+    original, _ = preview(tmp_path, capsys, *SCA, *extra)
+    tagged, output = preview(tmp_path, capsys, *SCA, *extra, "--include-tags")
+    assert snapshot(tmp_path) == before and "local: '/depreach.gitlab-ci.yml'" in output.err
+    release = parent["release"]
+    assert release["stage"] in parent["stages"]
+    need, = release["needs"]
+    assert need == {"job": "depreach-sca", "artifacts": False}
+    assert set(tagged) == {need["job"]}
+    job = tagged[need["job"]]
+    assert job["stage"] == ".pre" and job["dependencies"] == []
+    assert job["inherit"] == {"default": False, "variables": False}
+    assert "allow_failure" not in job and "when" not in job
+    assert release["rules"] == [{"if": "$CI_COMMIT_TAG"}]
+    assert job["rules"].pop() == release["rules"][0] and tagged == original
+    script, = job["script"]
+    assert "--fail-on critical" in script and script.endswith('exit "$status"\n')
+    assert all(term not in script for term in ("CI_COMMIT_TAG", "--apply", "sudo", "docker ", "git push", "token"))

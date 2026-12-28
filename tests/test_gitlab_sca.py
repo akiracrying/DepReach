@@ -1,5 +1,6 @@
 """Generate a read-only GitLab SCA pipeline from a reviewed scanner image."""
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -199,11 +200,13 @@ runpy.run_module("depreach", run_name="__main__")
     ("blocked-preview", 1), ("empty-preview", 0), ("gap-preview", 3),
     ("collision-json", 1), ("collision-html", 0), ("failed-preview", 1), ("missing-preview", 0),
     ("existing-job", 4), ("linked-parent", 4), ("earlier-job", 0),
-    ("no-manifest", 3), ("unsupported-lock", 3),
+    ("no-manifest", 3), ("unsupported-lock", 3), ("spaces", 0),
 ])
 def test_generated_shell(fixture, capsys, case, expected):
     source, output, cache, db = fixture
     args = ["--fail-on", "high" if expected == 1 else "never"]
+    if case == "spaces":
+        source = shutil.copytree(source, source.parent / "source with spaces")
     if case in ("no-manifest", "unsupported-lock"):
         source = source.parent / case
         source.mkdir()
@@ -311,7 +314,7 @@ esac
         before = output / "before"
         original = {report / path.relative_to(before): data for path, data in snapshot(before).items()}
         assert not (report / "earlier-sentinel").exists()
-        if case in ("blocked-preview", "empty-preview", "gap-preview", "earlier-job"):
+        if case in ("blocked-preview", "empty-preview", "gap-preview", "earlier-job", "spaces"):
             payload, page = report / "deepseek-preview.json", report / "deepseek-preview.html"
             assert extra == {payload, page} and page.stat().st_size
             assert not result.stderr
@@ -609,3 +612,44 @@ def test_critical_transitive_copy_without_upgrade(tmp_path, capsys, monkeypatch,
     assert hints["value"]["fix_hints"] == 0
     assert limits["value"] == {"runtime_verified": False, "fix_verified": False}
     assert all(p.read_bytes() == value for p, value in {**inputs, **original}.items())
+
+
+@pytest.mark.parametrize("options", [GL, [*SCA, "--ai-preview"]])
+def test_setup_checks_run_before_the_interpreter(tmp_path, capsys, offline, options):
+    pipeline, _ = preview(tmp_path, capsys, *options)
+    job, = pipeline.values()
+    script, = job["script"]
+    assert script.index('case "${CI_JOB_ID-}"') < script.index("mktemp") < script.index("/opt/depreach/bin/python")
+    assert "DepReach requires a numeric CI_JOB_ID for job artifacts." in script
+    assert script.index('if [ ! -w "$CI_PROJECT_DIR" ]') < script.index("mktemp")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX setup on Linux")
+@pytest.mark.parametrize("job_id", [None, "", "42/../old", "abc-sentinel", "42\n", "42"])
+def test_failed_setup_never_starts_scan(tmp_path, capsys, job_id):
+    root = tmp_path / "source with spaces"
+    root.mkdir()
+    workflow, _ = preview(root, capsys, *SCA, "--ai-preview")
+    script, = workflow["depreach-sca"]["script"]
+    marker = tmp_path / "invoked"
+    probe = tmp_path / "python"
+    probe.write_text(f"touch {shlex.quote(str(marker))}\nexit 95\n", encoding="utf-8")
+    script = script.replace("/opt/depreach/bin/python", "/bin/sh " + shlex.quote(str(probe)))
+    env = {"CI_PROJECT_DIR": str(root)}
+    if job_id is not None:
+        env["CI_JOB_ID"] = job_id
+    readonly = job_id == "42"
+    if readonly and os.geteuid() == 0:
+        pytest.skip("The non-root image write check requires an unprivileged runner")
+    try:
+        if readonly:
+            root.chmod(0o555)
+        result = subprocess.run(["/bin/sh", "-ec", script], cwd=root, env=env, capture_output=True, timeout=15)
+    finally:
+        if readonly:
+            root.chmod(0o755)
+    assert not result.stdout and not marker.exists() and not list(root.iterdir())
+    assert result.returncode == (4 if readonly else 2)
+    assert result.stderr.strip() == (
+        b"DepReach needs a checkout writable by the non-root image user for job artifacts." if readonly
+        else b"DepReach requires a numeric CI_JOB_ID for job artifacts.")

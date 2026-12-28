@@ -140,6 +140,12 @@ retention. Download the current job's `.depreach-ci/<job-id>/` directory
 and restrict access to it. Missing artifacts or a failed job are not
 evidence of a clean scan.
 
+A missing, empty or non-numeric `CI_JOB_ID` stops setup with exit 2.
+A checkout that the non-root user cannot write stops setup with exit 4.
+Both checks run before scanning, so expect no new reports. Keep the
+runner's predefined job ID and give the image user a fresh, writable
+checkout. Paths containing spaces are supported.
+
 Each job needs a fresh numeric ID directory. The scanner refuses a
 pre-existing output directory or a linked ancestor. A sibling report
 under an earlier ID is outside the job's artifact path. Upload is

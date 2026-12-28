@@ -3,7 +3,11 @@
 _SETUP = """\
 set -eu
 umask 077
-case "$CI_JOB_ID" in ''|*[!0-9]*) exit 2 ;; esac
+case "${CI_JOB_ID-}" in
+  ''|*[!0-9]*)
+    echo "DepReach requires a numeric CI_JOB_ID for job artifacts." >&2
+    exit 2 ;;
+esac
 if [ ! -w "$CI_PROJECT_DIR" ]; then
   echo "DepReach needs a checkout writable by the non-root image user for job artifacts." >&2
   exit 4

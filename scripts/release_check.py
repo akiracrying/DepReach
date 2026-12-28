@@ -222,7 +222,14 @@ def _source_hashes(files):
             if path == "depreach.py" or re.fullmatch(r"scripts/[^/]+\.(?:py|json|cjs|go|cs|csproj\.in|gradle)", path)}
 
 
-def _wheel(data, version):
+def _check_notice(body, expected_notice):
+    if expected_notice is not None:
+        _require(body is not None, "Missing license notice")
+        _require(body.replace(b"\r\n", b"\n") == expected_notice,
+                 "License notice differs from the release commit")
+
+
+def _wheel(data, version, *, expected_notice=None):
     files, seen = {}, set()
     prefix = f"depreach-{version}.dist-info/"
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -263,10 +270,11 @@ def _wheel(data, version):
     _require(not expected, "Wheel RECORD is incomplete")
     _require(not any("tools" in path.casefold().split("/") for path in files),
              "Wheel contains a source-only capture tool")
+    _check_notice(files.get(prefix + "licenses/LICENSE"), expected_notice)
     return _source_hashes(files)
 
 
-def _sdist(data, version, notes_path, notes, *, commit=None):
+def _sdist(data, version, notes_path, notes, *, commit=None, expected_notice=None):
     # Bound decompression before tar parsing, including extension and PAX headers.
     with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
         contents = source.read(_MAX_EXPANDED + 1)
@@ -288,6 +296,7 @@ def _sdist(data, version, notes_path, notes, *, commit=None):
     if "depreach.egg-info/PKG-INFO" in files:
         _metadata(files["depreach.egg-info/PKG-INFO"], version)
     _require(files[notes_path].replace(b"\r\n", b"\n") == notes, "Source distribution release notes differ")
+    _check_notice(files.get("LICENSE"), expected_notice)
     tools = {name for name in files if name.casefold().startswith("tools/")}
     _require(tools == _CAPTURE_TOOLS and all(files[name] for name in tools),
              "Source distribution has an unexpected capture tool selection")
@@ -303,13 +312,16 @@ def _artifacts(dist, version, notes_path, notes, sha):
     wheel, sdist = base + "-py3-none-any.whl", base + ".tar.gz"
     _require(not dist.is_symlink() and {p.name for p in dist.iterdir()} == {wheel, sdist},
              "Expected exactly one version-matched wheel and one source distribution")
+    # Both archives must independently match the pinned commit, even if they agree with each other.
+    notice = _git("show", f"{sha}:LICENSE").replace(b"\r\n", b"\n")
+    _require(notice.startswith(b"MIT License\n"), "Expected the committed MIT license notice")
     output = []
     for filename in (wheel, sdist):
         data = _regular(dist / filename, _MAX_ARCHIVE)
         if filename == wheel:
-            sources = _wheel(data, version)
+            sources = _wheel(data, version, expected_notice=notice)
         else:
-            _require(sources == _sdist(data, version, notes_path, notes, commit=sha),
+            _require(sources == _sdist(data, version, notes_path, notes, commit=sha, expected_notice=notice),
                      "Runtime files differ between the wheel and source distribution")
         output.append({"name": filename, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     # Local bundles can be unstamped. Publication requires both checked archives

@@ -20,6 +20,9 @@ PIN = "scripts/action_commit.json"
 STAMP = b'{"repository":"akiracrying/DepReach","sha":"' + SHA.encode("ascii") + b'"}\n'
 NOTES = "docs/releases/v1.2.3.md"
 TEXT = b"# Example release\n\nAuthored fixture.\n"
+NOTICE = b"MIT License\n\nSynthetic release notice\n"
+WHEEL_FILES = {}
+SDIST_FILES = {}
 BASE = "depreach-1.2.3"
 WHEEL, SDIST = BASE + "-py3-none-any.whl", BASE + ".tar.gz"
 INFO = BASE + ".dist-info/"
@@ -124,6 +127,8 @@ def checkout(tmp_path, monkeypatch):
     path = Path(NOTES)
     path.parent.mkdir(parents=True)
     path.write_bytes(TEXT)
+    monkeypatch.setitem(WHEEL_FILES, INFO + "licenses/LICENSE", NOTICE)
+    monkeypatch.setitem(SDIST_FILES, "LICENSE", NOTICE)
     objects = {"HEAD^{commit}": SHA, f"refs/tags/{TAG}^{{commit}}": SHA, "notes": TEXT}
 
     def fake_run(argv, **kwargs):
@@ -143,6 +148,8 @@ def checkout(tmp_path, monkeypatch):
             value = SHA.encode() + b" HEAD\n" + objects.get("refs", b"")
             if objects.get("moved"):
                 objects["HEAD^{commit}"] = "b" * 40
+        elif argv[2:] == ["show", objects["HEAD^{commit}"] + ":LICENSE"]:
+            value = objects.get("license", NOTICE)
         elif argv[2] == "show" and argv[3].startswith(objects["HEAD^{commit}"] + ":tools/"):
             assert argv[3].partition(":")[2] in release_check._CAPTURE_TOOLS
             value = b"synthetic capture\n"
@@ -161,7 +168,7 @@ def wheel(dist, *, extra=None, metadata=METADATA, tamper=False, link=False):
              INFO + "entry_points.txt": b"[console_scripts]\ndepreach = depreach:main\n"
                                         b"depreach-review = scripts.ai_review:main\n",
              INFO + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-             **(extra or {})}
+             **WHEEL_FILES, **(extra or {})}
     record = []
     with zipfile.ZipFile(dist / WHEEL, "w") as archive:
         for path, data in files.items():
@@ -178,7 +185,7 @@ def wheel(dist, *, extra=None, metadata=METADATA, tamper=False, link=False):
 
 def sdist(dist, *, extra=None, metadata=METADATA, link=False):
     files = {**FILES, **CAPTURE_TOOLS, "PKG-INFO": metadata, "pyproject.toml": b"[project]\nname='depreach'\n",
-             NOTES: TEXT, **(extra or {})}
+             NOTES: TEXT, **SDIST_FILES, **(extra or {})}
     with tarfile.open(dist / SDIST, "w:gz") as archive:
         for path, data in files.items():
             member = tarfile.TarInfo(BASE + "/" + path)
@@ -313,6 +320,33 @@ def test_release_hashes_match_exact_artifacts_without_extracting(dist, capsys):
         data = (dist / row["name"]).read_bytes()
         assert row["sha256"] == hashlib.sha256(data).hexdigest() and row["size"] == len(data)
     assert not Path("depreach.py").exists() and not Path(BASE).exists()
+
+
+@pytest.mark.parametrize("writer,files,path", [
+    (wheel, WHEEL_FILES, INFO + "licenses/LICENSE"), (sdist, SDIST_FILES, "LICENSE"),
+])
+@pytest.mark.parametrize("notice", [None, b"", NOTICE + b" ", b"MIT License\n\nprivate-input\n"])
+def test_dist_requires_each_committed_notice(dist, writer, files, path, notice, capsys, monkeypatch):
+    if notice is None:
+        monkeypatch.delitem(files, path)
+    else:
+        monkeypatch.setitem(files, path, notice)
+    writer(dist)
+    assert release_check.main([*ARGS, "--dist", str(dist)]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "license notice" in err.lower() and "private-input" not in err
+
+
+def test_dist_uses_committed_notice_even_if_checkout_and_both_archives_agree(checkout, dist, capsys):
+    Path("LICENSE").write_bytes(NOTICE)
+    checkout["license"] = b"MIT License\n\nprivate-commit\n"
+    assert release_check.main([*ARGS, "--dist", str(dist)]) == 2
+    out, err = capsys.readouterr()
+    assert not out and err == "Release check failed. License notice differs from the release commit\n"
+    wheel(dist, extra={INFO + "licenses/LICENSE": checkout["license"].replace(b"\n", b"\r\n")})
+    sdist(dist, extra={"LICENSE": checkout["license"]})
+    assert release_check.main([*ARGS, "--dist", str(dist)]) == 0
+    assert "private-commit" not in capsys.readouterr().out
 
 
 def test_unstamped_local_archives_are_valid_but_not_publishable(checkout, tmp_path):

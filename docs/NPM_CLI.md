@@ -2,22 +2,61 @@
 
 ## Install from a GitHub Release
 
-With Node 22 or later, use the versioned tarball attached to a verified
-release. It contains the same Python wheel published to PyPI. Have uv
-and Python 3.11 available, or set `DEPREACH_PYTHON` as described below.
+Use Node 22 or later with [a prepared venv](#run-with-an-existing-python-environment)
+or [uv and Python 3.11](#run-with-uv). Install the npm tarball marked `private: true` from
+[GitHub Release v0.3.5](https://github.com/akiracrying/DepReach/releases/tag/v0.3.5)
+in a clean tooling directory outside the application. This release has no
+install hooks. The project distributes this package through GitHub Releases.
+There is no official npm registry release. Avoid
+`npm install depreach` and bare `npx depreach`, which can resolve a registry package.
 
 ```bash
-npm install -g --ignore-scripts https://github.com/akiracrying/DepReach/releases/download/v0.3.5/depreach-0.3.5.tgz
-depreach --help
-depreach init . --sca
+npm install --prefix . --ignore-scripts --no-audit --no-fund https://github.com/akiracrying/DepReach/releases/download/v0.3.5/depreach-0.3.5.tgz
 ```
 
-This installs directly from GitHub. The package has no install hooks.
-Do not assume the same name on the public npm registry belongs to DepReach.
+Before running the launcher, authenticate the archive separately and obtain
+[manifest.json](https://github.com/akiracrying/DepReach/releases/download/v0.3.5/manifest.json)
+from the verified release. Save the manifest in the tooling directory.
+It covers the Python artifacts only. Check the installed wheel against
+the expected filename, size and SHA-256 after checking the release tag and
+commit in the manifest. This example uses Python 3.11.
+
+```bash
+python3.11 -I - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("manifest.json").read_bytes())
+if (manifest["tag"] != "v0.3.5" or
+        manifest["sha"] != "ac3418805724166463a55cc0d6ede94fb480ab30"):
+    raise SystemExit("Unexpected release")
+name = "depreach-0.3.5-py3-none-any.whl"
+entries = [a for a in manifest["artifacts"] if a["name"] == name]
+wheel = (Path("node_modules/depreach") / name).read_bytes()
+if (len(entries) != 1 or entries[0]["size"] != len(wheel) or
+        entries[0]["sha256"] != hashlib.sha256(wheel).hexdigest()):
+    raise SystemExit("Wheel verification failed")
+print("Verified", name)
+PY
+```
+
+Stop on any error. The wheel check does not authenticate the Node launcher.
+With the runtime prepared, smoke-test the local command in a POSIX shell.
+The second command prints a workflow preview for the current directory
+without writing any files. The release wheel supplies the pinned GitHub
+Action revision. An unstamped source checkout requires an explicit
+`--action-sha` with a reviewed full commit SHA.
+
+```bash
+UV_OFFLINE=1 ./node_modules/.bin/depreach --help
+UV_OFFLINE=1 ./node_modules/.bin/depreach init . --sca
+```
 
 The [generated GitHub check](AUTOPILOT.md) installs its own parsers on
 Ubuntu. Upgrading the CLI leaves existing workflow pins unchanged.
-Compare the preview above with your committed workflows to update them.
+For a project-specific preview, replace `.` with the checkout path and
+compare the result with your committed workflows.
 
 ## Preview a development build
 
@@ -67,6 +106,27 @@ parser wheels before running a [reviewed target check](NPM.md#reviewed-targets)
 offline. The standard inventory and built-in Node test workflow do not
 need this extra.
 
+## Troubleshoot startup offline
+
+Run these checks in a trusted tooling directory outside the application.
+For a local install, substitute `./node_modules/.bin/depreach` for `depreach`.
+Even `--help` starts the Python runtime. In a POSIX shell, keep uv offline
+while checking startup.
+
+```bash
+node --version
+UV_OFFLINE=1 depreach --help
+```
+
+| Symptom | Next step |
+| --- | --- |
+| Missing `node` or Node older than 22 | Put Node 22 or 24 on the runner's trusted PATH before starting the CLI. |
+| `Install uv and Python 3.11` (exit 4) | With `DEPREACH_PYTHON` unset, provide uv and Python 3.11 outside the working directory and `node_modules`. Use an absolute PATH entry for uv. |
+| `Set DEPREACH_PYTHON` (exit 4) | Point it to an existing absolute venv interpreter path. To switch to uv, run `unset DEPREACH_PYTHON`. An empty value still selects the explicit interpreter. |
+| `requires a trusted CPython 3.10-3.12 venv with this exact wheel` (exit 4) | Provision a fresh venv from the bundled wheel and its dependencies. Check the Action revision as well as the version. The launcher will not retry with uv. |
+| uv reports missing Python or uncached wheels | Provision Python 3.11 and cache compatible dependency wheels, including the requested parser extras, before the offline job. uv cannot download Python or build from source here. The launcher forwards the tool's exit status. |
+| `checksum mismatch` (exit 4) | Discard the altered bundle and verify a fresh release archive before retrying. Keep the original digest intact. |
+
 ## Build and install a local archive
 
 Use a trusted checkout. The following commands assume a fresh output directory,
@@ -96,7 +156,7 @@ detects a changed wheel relative to its local manifest. Authenticate the
 whole archive independently. The executable preserves the Python scanner
 exit status and defaults to `ci` when invoked without arguments.
 
-This is a distribution experiment. Before publication, confirm ownership of
+Before any future npm registry publication, confirm ownership of
 the npm package name, choose a signing and provenance strategy, and verify
 clean installs on every supported platform. No npm publishing workflow is
 enabled.

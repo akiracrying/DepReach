@@ -1,17 +1,26 @@
 """QA of the private wheel bundle. Node sees an authored process double, never a real uv."""
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import zipfile
 
 import pytest
 
-from scripts import npm_bundle, preview_bundle
+from scripts import npm_bundle, preview_bundle, release_check
 from scripts.npm_inventory import VERSION
 from tests import test_release_check as artifacts
+from tests.test_distribution_contract import _WHEEL_NOTICE, _check_wheel_notice, _notice
+from tests.test_preview_bundle import _tar
+
+# Reuse the sealed Python distributions and their read-only Git double.
+checkout = artifacts.checkout
+dist = artifacts.dist
 
 
 @pytest.fixture
@@ -97,6 +106,69 @@ def test_release_is_reproducible_and_contains_only_the_checked_payloads(tmp_path
     with pytest.raises(FileExistsError):
         npm_bundle.release_archive(wheel, output)
     assert output.read_bytes() == other.read_bytes()
+
+
+def _read_npm_payload(archive):
+    # Inspect only the synthetic tarball in memory, without extracting members.
+    data = gzip.decompress(archive.read_bytes())
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as payload:
+        assert sorted(payload.getnames()) == sorted(
+            ["package/package.json", "package/cli.cjs", "package/" + artifacts.WHEEL])
+        assert all(member.isfile() for member in payload)
+        files = {m.name: data[m.offset_data:m.offset_data + m.size] for m in payload}
+    return json.loads(files["package/package.json"]), files["package/" + artifacts.WHEEL]
+
+
+@pytest.mark.parametrize("name", ["depreach", "depreach-local-preview"])
+def test_npm_tarball_matches_python_release_manifest(dist, tmp_path, name):
+    manifest = release_check.check_release(artifacts.TAG, artifacts.SHA, artifacts.SHA, dist)
+    wheel = dist / artifacts.WHEEL
+    archive = tmp_path / f"{name}-1.2.3.tgz"
+    if name == "depreach":
+        npm_bundle.release_archive(wheel, archive)
+    else:
+        directory = tmp_path / "development"
+        npm_bundle.build(wheel, directory)
+        # Model npm pack from the actual preview files without invoking npm.
+        entries = [("package/" + p.name, p.read_bytes()) for p in directory.iterdir()]
+        archive.write_bytes(gzip.compress(_tar(entries)))
+        preview_bundle.build(wheel, archive, manifest["sha"], tmp_path / "checked")
+
+    package, embedded = _read_npm_payload(archive)
+    assert package["name"] == name and package["private"] is True
+    assert package["license"] == "MIT"
+    assert package["bin"] == {"depreach": "cli.cjs"} and "scripts" not in package
+    assert package["version"] == manifest["tag"][1:] == "1.2.3"
+    digest = hashlib.sha256(embedded).hexdigest()
+    assert package["depreach"] == {"wheel": artifacts.WHEEL, "sha256": digest, "version": "1.2.3"}
+    assert [a for a in manifest["artifacts"] if a["name"] == artifacts.WHEEL] == [
+        {"name": artifacts.WHEEL, "size": len(embedded), "sha256": digest}]
+    with zipfile.ZipFile(io.BytesIO(embedded)) as bundled:
+        assert json.loads(bundled.read(artifacts.PIN)) == {
+            "repository": "akiracrying/DepReach", "sha": manifest["sha"]}
+
+
+@pytest.mark.parametrize("case", ["current", "stale", "absent"])
+def test_release_tarball_license_and_embedded_notice(tmp_path, case):
+    extra = {artifacts.PIN: artifacts.STAMP}
+    if case == "current":
+        extra[_WHEEL_NOTICE] = _notice().replace(b"\n", b"\r\n")
+    elif case == "stale":
+        extra[_WHEEL_NOTICE] = b"MIT License\n\nSynthetic obsolete notice\n"
+    artifacts.wheel(tmp_path, extra=extra)
+    archive = tmp_path / "depreach-1.2.3.tgz"
+    npm_bundle.release_archive(tmp_path / artifacts.WHEEL, archive)
+
+    # An intact digest and an MIT label alone cannot identify the notice in the wheel.
+    package, embedded = _read_npm_payload(archive)
+    assert package["license"] == "MIT"
+    assert package["depreach"]["sha256"] == hashlib.sha256(embedded).hexdigest()
+    if case == "current":
+        _check_wheel_notice(embedded)
+    else:
+        reason = "Missing license notice" if case == "absent" else "License notice differs from LICENSE"
+        with pytest.raises(ValueError, match=f"^{reason}$"):
+            _check_wheel_notice(embedded)
 
 
 def test_release_rejects_mismatched_names_and_exclusive_arguments(tmp_path):
@@ -185,7 +257,7 @@ def launcher(bundle, tmp_path):
         if os.getenv("DEPREACH_REQUIRE_NODE_ORACLE"):
             pytest.fail("Required Node runtime unavailable")
         pytest.skip("Node 22 or 24 required for authored launcher checks")
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("NODE_", "UV_", "PYTHON"))}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("NODE_", "UV_", "PYTHON", "DEPREACH_PYTHON"))}
     version = subprocess.check_output([node, "--version"], env=env, text=True, timeout=10)
     if version.split(".")[0] not in ("v22", "v24"):
         if os.getenv("DEPREACH_REQUIRE_NODE_ORACLE"):
@@ -263,6 +335,21 @@ def test_default_command_and_uv_offline_flag(launcher):
     args = json.loads(result.stdout)["args"]
     index = args.index("depreach")
     assert "--offline" in args[:index] and args[index + 1:] == ["ci", "--offline"]
+
+
+@pytest.mark.parametrize("arguments", [("--help",), ("init", ".", "--sca")])
+def test_offline_startup_checks_require_trusted_uv_and_preserve_arguments(launcher, arguments):
+    run, _ = launcher
+    missing = run(*arguments, with_trusted=False, offline_env=True)
+    assert missing.returncode == 4 and not missing.stdout
+    assert "Install uv and Python 3.11" in missing.stderr
+
+    result = run(*arguments, offline_env=True)
+    assert result.returncode == 37 and not result.stderr
+    args = json.loads(result.stdout)["args"]
+    index = args.index("depreach")
+    assert "--offline" in args[:index] and "--no-python-downloads" in args[:index]
+    assert args[index + 1:] == list(arguments)
 
 
 def test_offline_shortcut(launcher):

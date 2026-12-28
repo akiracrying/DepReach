@@ -106,7 +106,7 @@ _RUNTIME_FILES = {
     "scripts/action_pin.py", "scripts/ci_components.py", "scripts/action_explain.py", "scripts/explain_html.py",
     "scripts/actions_yaml.py", "scripts/actions_inventory.py", "scripts/actions_scan.py",
     "scripts/action_autofix.py", "scripts/evidence_bundle.py", "scripts/reach_entrypoints.py", "scripts/action_watch.py",
-    "scripts/review_files.py", "scripts/review_provenance.py",
+    "scripts/review_files.py", "scripts/review_provenance.py", "scripts/review_store.py",
     "scripts/shadow.py", "scripts/shadow_candidates.py", "scripts/shadow_html.py", "scripts/shadow_provider.py",
     "scripts/unresolved_rank.py",
     "scripts/repair_changes.py", "scripts/repair_checks.py", "scripts/repair_rank.py",

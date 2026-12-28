@@ -103,6 +103,56 @@ For a completed scan, open `index.html` or `summary.md`, check
 The brief cannot change the scanner verdict. Inventory evidence alone
 does not establish runtime reachability or exploitability.
 
+## Add a dependency preview to the job
+
+To enable local previews from the first run, start with these commands
+in the project root. Inspect the generated YAML before writing it.
+
+```bash
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --ai-preview
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --ai-preview --write
+```
+
+Review and commit both files together.
+
+1. `.gitlab-ci.yml` is the parent you maintain. Add the
+   [local include and release dependency](#add-to-an-existing-pipeline)
+   to its existing configuration. Keep any custom stages and other includes.
+2. `depreach.gitlab-ci.yml` is the generated job. It uses the same pinned
+   image and scan policy. No AI credentials or extra pipeline variables
+   are needed. For a new pipeline without a parent, the same commands
+   create a single `.gitlab-ci.yml` instead.
+
+The option implies `--ai-scope dependencies`. Spelling that scope out
+is equivalent. The plain GitLab profile rejects `--ai-preview`.
+GitLab SCA rejects scope selection without the flag, reachability review,
+automatic repairs and draft delivery. There is no live model setting in
+this job.
+
+After a completed scan and required brief, the isolated CLI runs
+`depreach explain` with `--scope dependencies --provider deepseek`,
+`--model synthetic-offline-preview` and `--dry-run`. The label is a
+placeholder. The CLI constructs payloads locally. No inference takes
+place and no model verdict is produced. The scan's advisory source
+still has its own network requirements.
+
+In the same job directory, open `deepseek-preview.html` for the
+evidence and `deepseek-preview.json` for exact request bodies.
+An empty list of entries means there is no request to inspect. Check
+coverage and omissions before drawing conclusions. Treat both files
+as private, alongside the underlying report. The regular job log
+contains no request body.
+
+The preview runs for scan codes 0, 1 and 3, including a policy block.
+Other scan codes or a failed required brief skip it. If preview
+generation fails, input evidence is inconsistent or an output already
+exists, the job reports that the preview is unavailable. The original
+report, brief and gate remain authoritative. Ignore any pre-existing
+preview files in that case. To opt out, regenerate the YAML without
+`--ai-preview` or `--ai-scope`, retaining the same policy and source
+options. Compare the printed job with the committed job and apply the
+reviewed change. Repeating `--write` does not replace the include.
+
 ## Preview a DeepSeek request locally
 
 Use an intact read-only report with inventory findings. Set
@@ -142,6 +192,6 @@ An explanation command succeeding does not clear a blocked release.
   advisory IDs stay out of these requests. The model identifier is
   visible, so use a non-sensitive identifier.
 
-A report missing its required SBOM fails validation with exit 4 before
+The standalone command rejects a missing required SBOM with exit 4 before
 request construction. An intact report can yield a preview even after
 the scan blocked a release. The original reports and policy stay intact.

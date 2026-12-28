@@ -59,8 +59,9 @@ def _validate(parser, args):
             if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
                 parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
-            parser.error(f"--sca supports --{pin.replace('_', '-')}, --source, --fail-on, "
-                         "--require-complete and --write on this platform.")
+            options = "--image, --ai-preview, --ai-scope dependencies" if args.platform == "gitlab" else "--action-sha"
+            parser.error(f"--sca supports {options}, --source, --fail-on, --require-complete and --write "
+                         "on this platform.")
         args.fail_on = args.fail_on or "critical"
     if args.reachability and not args.autopilot:
         allowed = {"root", "action_sha", "source", "write", "reachability", "ai_preview",

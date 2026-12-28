@@ -4,6 +4,17 @@
 
 Use this queue for current scheduling. The archive retains all 137 earlier tickets, their owners and status at `ab47e11`. Review means locally verified and pending integration. Done requires merge evidence. A successful CI run does not mean that a release is available.
 
+## Zero-Config Autopilot
+
+This queue takes precedence over new language adapters. Keep existing previews and verified repair procedures working.
+
+| ID | Status | Owner | Acceptance |
+| --- | --- | --- | --- |
+| ZC-01 | Active | Coordinator + dep_integrations + dep_reach + dep_qa + dep_release | `codex/zc-01-autopilot` · Generate one Ubuntu `depreach-sca` job. Scan without secrets, block Critical releases, summarize next actions for developers and agents, use approved call evidence when configured, and limit optional AI and verified drafts to trusted runs. Exercise policy failures, absent credentials and an unsupported project. |
+| ZC-02 | Planned | dep_graph + dep_reach | Automatically prepare source and call evidence for supported builds. Match exact versions, copies, revisions and targets. Ambiguity must stay visible. |
+| ZC-03 | Planned | dep_integrations + dep_qa | Extend verified drafts to independent services and additional resolvers. Recheck all copies and require comparable passing tests. Evaluate approved temporary controls when upgrades are unavailable. |
+| ZC-04 | Planned | Coordinator + dep_release | Measure setup on ten consented projects with fresh Ubuntu runners. Record setup time, unresolved calls, incorrect conclusions, draft outcomes and install errors separately. Target a first useful report within five minutes. |
+
 ## Integration and release
 
 | ID | Status | Owner | Acceptance |

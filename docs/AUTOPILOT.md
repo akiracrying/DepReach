@@ -186,3 +186,12 @@ uses its own read-only step and artifact in the same check. AI prefers
 the reviewed evidence when present. An invalid approval cannot silently
 fall back to a live inventory review. PRs and tag pushes never receive
 these private inputs from the generated workflow.
+
+**Local build selection.** If your runner already has a read-only store
+of sealed Python or npm builds, a dedicated [offline CI command](CI.md#select-a-sealed-build-from-a-local-store)
+can select one by exact repository and commit. Supply `--evidence-store`
+and an independently approved `--evidence-index-sha256` together with
+`--evidence-repository` and `--evidence-revision` from trusted CI metadata.
+A missing or ambiguous match stops the job without a fallback. The generated
+GitHub workflow still uses the three artifact settings above. The first
+scan and release policy require no store.

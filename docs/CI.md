@@ -862,6 +862,79 @@ fail the scan with code 4. Check `evidence_provenance.status` in
 `summary.json` for `verified`. A verified input can still yield unknown
 call or test evidence. Keep builds immutable during review.
 
+#### Select a sealed build from a local store
+
+Use this option in a read-only `depreach ci` job for one supported Python
+or npm root. A trusted producer can approve several revisions together.
+The runner supplies the repository and full commit it actually checked
+out. DepReach looks up the original build run ID and receipt digest locally.
+It does not query Git, download a build or choose the latest run.
+
+1. [Seal each build](#seal-a-review-artifact). Copy its complete directory
+   to `$STORE/<manifest_sha256>/`, using the digest printed by the seal
+   command. This places `provenance.json` directly inside that directory.
+2. Write `$STORE/index.json` from trusted build records. The following
+   example shows the exact shape. Replace all four example values with
+   those of the approved build.
+
+```json
+{
+  "schema_version": 1,
+  "builds": [
+    {
+      "repository": "lab/service",
+      "revision": "0123456789abcdef0123456789abcdef01234567",
+      "run_id": "438",
+      "manifest_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
+```
+
+3. On the trusted producer, review the repository, revision, run and
+   receipt digest together. Run `sha256sum "$STORE/index.json"` there.
+   Deliver the first field as `APPROVED_INDEX_SHA256` through a protected
+   CI setting independent of the store and checkout. Hash the exact bytes,
+   including the final newline. Renew the approval after any edit.
+   Computing the expected hash from the runner's copy would let a replaced
+   index approve itself.
+
+On the consumer, mount the store read-only. Set `CHECKOUT`, `STORE`,
+`ADVISORIES` (local advisory JSON) and `REPORT` (a fresh output directory)
+to absolute paths. Keep the checkout, store and output separate, without
+links or redirects. Set `REPOSITORY` and `REVISION` from trusted CI metadata
+for this checkout. For a merge checkout use the actual merge commit.
+
+```bash
+set -eu
+depreach ci "$CHECKOUT" --offline --advisories "$ADVISORIES" \
+  --evidence-store "$STORE" --evidence-index-sha256 "$APPROVED_INDEX_SHA256" \
+  --evidence-repository "$REPOSITORY" --evidence-revision "$REVISION" \
+  --output "$REPORT" --fail-on any
+```
+
+The index accepts strict UTF-8 JSON up to 1 MiB with 1 to 4,096 entries.
+Duplicate keys, extra fields (including paths) and malformed entries
+anywhere invalidate it. Use `owner/repository`, a nonzero 40-character
+lowercase hexadecimal commit, a positive decimal run ID **string** of up
+to 16 digits without leading zeros, and 64 lowercase hexadecimal digits
+for each SHA-256. Exactly one entry must match both repository and revision
+case-sensitively. Only the selected build undergoes receipt and input checks.
+
+Supply each of the four evidence flags once. Omit `--reachability-dir`,
+`--reviewed-evidence`, `--evidence-run-id` and `--evidence-sha256`.
+Run repairs separately. A missing or ambiguous match, invalid index pin,
+conflicting flags or failed initial build verification exits 2 before
+scanning. There is no fallback to another build or an inventory-only scan.
+A failed final verification exits 4. Discard incomplete results.
+
+With the example policy, a finding exits 1 even when the build verifies.
+Inspect `evidence_provenance` in `summary.json` for `status: verified`,
+`run_id`, `revision` and `manifest_sha256`. The latter identifies the
+receipt. The index digest is a separate input. Verification leaves runtime
+conditions unresolved. For example, moving a build can leave absolute V8
+script URLs unmatched and test evidence `unknown`.
+
 #### Generate a read-only GitHub job
 
 ```bash

@@ -52,18 +52,20 @@ def _image(value):
 def _validate(parser, args):
     if args.gitlab_layout and (args.platform != "gitlab" or not args.sca or args.write):
         parser.error("--gitlab-layout requires --platform gitlab --sca without --write.")
+    if args.application_calls and not (args.platform == "gitlab" and args.sca):
+        parser.error("--application-calls requires --platform gitlab --sca.")
     if args.include_tags and not (args.platform == "gitlab" and args.sca):
         parser.error("--include-tags requires --platform gitlab --sca.")
     if args.sca:
         allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
         if args.platform == "gitlab":
-            allowed.update(("image", "ai_preview", "ai_scope", "include_tags", "gitlab_layout"))
+            allowed.update(("image", "ai_preview", "ai_scope", "include_tags", "gitlab_layout", "application_calls"))
             if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
                 parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
         else:
             allowed.update(("action_sha", "allow_go"))
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
-            options = ("--image, --include-tags, --ai-preview, --ai-scope dependencies"
+            options = ("--image, --include-tags, --application-calls, --ai-preview, --ai-scope dependencies"
                        if args.platform == "gitlab" else "--action-sha, --allow-go")
             parser.error(f"--sca supports {options}, --source, --fail-on, --require-complete and --write "
                          "on this platform.")
@@ -586,6 +588,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
+    parser.add_argument("--application-calls", action="store_true",
+                        help="Include local Python and JS/TS call evidence in the GitLab SCA brief.")
     parser.add_argument("--gitlab-layout", choices=("standalone", "include"),
                         help="Preview a standalone pipeline or local include with --platform gitlab --sca. "
                              "Cannot be combined with --write.")

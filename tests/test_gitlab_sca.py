@@ -13,7 +13,7 @@ import yaml
 
 import depreach
 from scripts import ai_review, ci, ci_explain, ci_setup, sca_brief
-from tests.test_ci import read, write
+from tests.test_ci import advisory, npm, read, write
 from tests.test_ci_explain import snapshot
 from tests.test_ci_risk import _project as npm_project
 from tests.test_ci_setup import GH, GL, IMAGE, preview
@@ -161,6 +161,108 @@ def test_layout_preview_rejects_missing_pin_and_renderer_failure(tmp_path, capsy
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("extra", [[], ["--ai-preview", "--include-tags", "--gitlab-layout", "include"]])
+def test_application_calls_change_only_isolated_brief_generation(tmp_path, capsys, offline, extra):
+    baseline, _ = preview(tmp_path, capsys, *SCA, *extra)
+    workflow, _ = preview(tmp_path, capsys, *SCA, *extra, "--application-calls")
+    job = workflow["depreach-sca"]
+    script, = job["script"]
+    assert script.count("DEPREACH_CALLS_") == 2 and script.count("CI_COMMIT_SHA") == 1
+    bindings = '  DEPREACH_CALLS_ROOT="$CI_PROJECT_DIR" DEPREACH_CALLS_REVISION="${CI_COMMIT_SHA-}" \\\n'
+    assert bindings + '  /opt/depreach/bin/python -I -B -m scripts.sca_brief "$report"' in script
+    assert "require_reports sca-brief.json sca-brief.md sca-brief.html" in script
+    job["script"] = [script.replace(bindings, "").replace(" sca-brief.html", "")]
+    assert workflow == baseline and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("case", ["calls", "missing_revision", "no_parser", "oversize", "missing_sbom"])
+def test_gitlab_application_brief_preserves_the_scan(tmp_path, capsys, monkeypatch, offline, case):
+    from scripts import auto_evidence, auto_node
+
+    if case == "calls":
+        pytest.importorskip("tree_sitter")
+        pytest.importorskip("tree_sitter_typescript")
+        pytest.importorskip("tree_sitter_javascript")
+    root = tmp_path / "source with spaces"
+    root.mkdir()
+    (root / "requirements.txt").write_bytes(b"demo==1.2.0\n")
+    source = b"import demo\ndemo.private_api('private-value')\n"
+    if case == "oversize":
+        source += b"#" * auto_evidence._MAX_SOURCE
+    (root / "private&app.py").write_bytes(source)
+    npm(root / "web")
+    (root / "web/entry.js").write_bytes(b"import {privateMethod} from 'parent'; privateMethod()")
+    (root / "go.mod").write_bytes(b"module example.org/service\nrequire example.org/lib v1.0.0\n")
+    records = [advisory(), advisory("npm", "leaf"), advisory("Go", "example.org/lib")]
+    for index, record in enumerate(records):
+        record.update(id=f"TEST-{index}", aliases=[], database_specific={"severity": "CRITICAL"})
+    db = write(tmp_path / "local.json", records)
+    workflow, _ = preview(root, capsys, *SCA, "--application-calls", "--ai-preview")
+    args = _scan_args(workflow["depreach-sca"]["script"][0], root)
+    assert ci.main([*args, "--offline", "--advisories", str(db)]) == 1
+    report = Path(args[2])
+    if case == "missing_sbom":
+        (report / "project-0001/sbom.json").unlink()
+    if case == "no_parser":
+        def unavailable(*args, **kwargs):
+            raise ImportError("private-parser-location")
+        monkeypatch.setattr(auto_node, "parse_javascript", unavailable)
+    revision = "" if case == "missing_revision" else "a" * 40
+    original = snapshot(report)
+    monkeypatch.setenv("DEPREACH_CALLS_ROOT", str(root))
+    monkeypatch.setenv("DEPREACH_CALLS_REVISION", revision)
+    capsys.readouterr()
+    code = sca_brief.main([str(report)])
+    assert capsys.readouterr() == ("", "")
+    if case == "missing_sbom":
+        assert code == 4 and snapshot(report) == original
+        return
+    assert code == 0 and all(path.read_bytes() == raw for path, raw in original.items())
+    summary = read(report / "summary.json")
+    data = read(report / "sca-brief.json")
+    page = (report / "sca-brief.html").read_text(encoding="utf-8")
+    markdown = (report / "sca-brief.md").read_text(encoding="utf-8")
+    assert data["scan_exit_code"] == summary["exit_code"] == 1
+    assert data["policy_triggered"] is summary["policy"]["triggered"] is True
+    assert data["verification"] == summary.get("verification", "not_run")
+    assert data["counts"]["critical_with_path"] == 0
+    assert all(e["status"] == "unsupported" and e["is_reachable"] is None and not e["runtime_proven"]
+               for e in data["entries"])
+    calls = data["application_calls"]
+    assert calls["workflow_revision"] == (revision or None)
+    projects = {p["project_index"]: p for p in calls["projects"]}
+    evidence = {projects[e["project_index"]]["manifest"]: e["application"] for e in data["entries"]}
+    assert "private-value" not in page + json.dumps(data)
+    assert all(value not in markdown for value in ("private", "entry.js", str(root), "a" * 40))
+    if case == "missing_revision":
+        assert all(p["gaps"] == ["revision_unavailable"] for p in projects.values())
+        assert all(item == {"kind": "unknown", "sites": []} for item in evidence.values())
+        assert "revision_unavailable" in page
+        return
+    assert evidence["go.mod"] == {"kind": "unsupported", "sites": []}
+    assert "unsupported_manifest" in page
+    direct, parent = evidence["requirements.txt"], evidence["web/package-lock.json"]
+    if case == "calls":
+        assert direct["kind"] == "package_call" and parent["kind"] == "parent_call"
+        assert direct["sites"][0]["symbol"] == "demo.private_api"
+        assert parent["sites"][0]["symbol"] == "parent.privateMethod"
+        assert "private&amp;app.py:2" in page and "parent.privateMethod" in page
+        before = snapshot(report)
+        for _, name in ai_review.PROVIDERS.values():
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(ci_explain, "_ask", lambda *a, **kw: pytest.fail("No live model calls"))
+        assert ci_explain.main(_preview_args(workflow["depreach-sca"]["script"][0], report)) == 0
+        for suffix in ("json", "html"):
+            preview_bytes = (report / f"deepseek-preview.{suffix}").read_bytes()
+            assert all(value not in preview_bytes for value in (b"private", b"entry.js", b"a" * 40))
+        assert all(path.read_bytes() == raw for path, raw in before.items())
+    elif case == "no_parser":
+        assert parent == {"kind": "unknown", "sites": []} and "node_parser_unavailable" in page
+        assert "private-parser-location" not in page + json.dumps(data)
+    else:
+        assert direct == {"kind": "unknown", "sites": []} and "file_limit" in page
+
+
 def test_only_gitlab_sca_emits_fixed_recovery_instructions(tmp_path, capsys, offline):
     job, _ = preview(tmp_path, capsys, *SCA)
     plain, _ = preview(tmp_path, capsys, *GL)
@@ -228,7 +330,7 @@ def test_traced_advice_keeps_response_private(tmp_path, shell, status, unexpecte
     (tmp_path / "sca-brief.json").write_bytes(response.encode() + b"\n")
     # Only replace the isolated interpreter. Read the synthetic reply from stdin.
     (tmp_path / "respond").write_bytes(b'IFS= read -r reply && echo "$reply"\n')
-    script = gitlab_sca._script(":", True, False)
+    script = gitlab_sca._script(":", True, False, False)
     tail = script.split("require_reports sca-brief.json sca-brief.md\n", 1)[1]
     tail = tail.replace('exit "$status"', 'test "$suggestion" = parent || echo changed\nexit "$status"')
     probe = f"""set -eu
@@ -375,6 +477,7 @@ runpy.run_module("depreach", run_name="__main__")
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX job on Linux")
 @pytest.mark.parametrize("case,expected", [
+    ("calls-retry", 1), ("calls-no-sha", 0), ("calls-bad-sha", 3), ("calls-no-html", 4),
     ("pass", 0), ("blocked", 1), ("incomplete", 3), ("scan-error", 7),
     ("no-report", 4), ("brief-error", 4), ("no-brief", 4), ("tag-scan-error", 7),
     ("missing-advice", 0), ("failed-advice", 1), ("hostile-advice", 3),
@@ -385,7 +488,7 @@ runpy.run_module("depreach", run_name="__main__")
     ("no-manifest", 3), ("unsupported-lock", 3), ("spaces", 0),
     ("tag-blocked-preview", 1), ("tag-gap-preview", 3), ("tag-failed-preview", 1), ("tag-setup", 2),
 ])
-def test_generated_shell(fixture, capsys, case, expected):
+def test_generated_shell(fixture, capsys, case, expected, monkeypatch):
     source, output, cache, db = fixture
     tagged = case.startswith("tag-")
     case = case.removeprefix("tag-")
@@ -400,8 +503,14 @@ def test_generated_shell(fixture, capsys, case, expected):
         args = ["--fail-on", "high" if expected == 1 else "never"]
     if not tagged and case in ("scan-error", "brief-error", "no-report", "no-brief"):
         args += ["--gitlab-layout", "standalone"]
-    if case == "spaces":
-        source = shutil.copytree(source, source.parent / "source with spaces")
+    calls = case.startswith("calls-")
+    revision = {"calls-no-sha": "", "calls-bad-sha": "invalid $sha; sentinel"}.get(case, "a" * 40)
+    if calls or case == "spaces":
+        source = shutil.copytree(source, source.parent / "source with spaces $value")
+    if calls:
+        args.append("--application-calls")
+        (source / "private-entry.py").write_bytes(
+            b"import fixture\nfixture.private_call('private-sentinel')\nraise SystemExit(90)\n")
     if case in ("no-manifest", "unsupported-lock"):
         source = source.parent / case
         source.mkdir()
@@ -418,7 +527,7 @@ def test_generated_shell(fixture, capsys, case, expected):
     probe = output / "probe.py"
     probe.write_text(_PREVIEW_PROBE, encoding="utf-8")
     previous = None
-    if case in ("existing-job", "linked-parent", "earlier-job"):
+    if case in ("existing-job", "linked-parent", "earlier-job", "calls-retry"):
         parent = source / ".depreach-ci"
         if case == "linked-parent":
             target = output / "elsewhere"
@@ -429,6 +538,12 @@ def test_generated_shell(fixture, capsys, case, expected):
             previous = parent / ("42" if case == "existing-job" else "41")
             assert ci.main([str(source), "--offline", "--advisories", str(db),
                             "--fail-on", "high", "--output", str(previous)]) == 1
+            if calls:
+                with monkeypatch.context() as prior:
+                    prior.setenv("DEPREACH_CALLS_ROOT", str(source))
+                    prior.setenv("DEPREACH_CALLS_REVISION", "b" * 40)
+                    assert sca_brief.main([str(previous)]) == 0
+                assert read(previous / "sca-brief.json")["application_calls"]["workflow_revision"] == "b" * 40
             capsys.readouterr()
         (previous / "earlier-sentinel").write_bytes(b"keep")
         untouched = snapshot(previous)
@@ -446,6 +561,14 @@ set -eu
 touch {shlex.quote(str(output / "started"))}
 if [ "$5" != --next-step ]; then echo 'scanned-text-sentinel'; fi
 echo 'scanned-text-sentinel' >&2
+test "$1 $2 $3" = "-I -B -m"
+if [ "{calls}" = True ] && [ "$4" = scripts.sca_brief ] && [ "$5" != --next-step ]; then
+  test "$DEPREACH_CALLS_ROOT" = {shlex.quote(str(source))}
+  test "$DEPREACH_CALLS_REVISION" = {shlex.quote(revision)}
+else
+  test -z "${{DEPREACH_CALLS_ROOT+x}}${{DEPREACH_CALLS_REVISION+x}}"
+fi
+test -z "${{CI_PROJECT_DIR+x}}${{CI_COMMIT_SHA+x}}"
 if [ -n "${{CI_COMMIT_TAG-}}${{IF_LEAKED-}}${{DEEPSEEK_API_KEY-}}${{PYTHONPATH-}}" ]; then
   touch {shlex.quote(str(output / "forbidden"))}
   exit 91
@@ -489,6 +612,7 @@ case "$4" in
     case {case} in
       brief-error) case "$5" in */42) exit 1 ;; esac ;;
       no-brief) exit 0 ;;
+      calls-no-html) echo present > "$5/sca-brief.json"; echo present > "$5/sca-brief.md"; exit 0 ;;
     esac
     exec {shlex.quote(sys.executable)} "$@" ;;
   *) exit 92 ;;
@@ -497,7 +621,10 @@ esac
     script = script.replace("/opt/depreach/bin/python", "/bin/sh " + shlex.quote(str(wrapper)))
     script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote(str(cache / "depreach.XXXXXXXX")))
     env = {"CI_PROJECT_DIR": str(source), "CI_JOB_ID": "42", "IF_LEAKED": "unrelated-sentinel",
-           "DEEPSEEK_API_KEY": "fake-key-sentinel", "PYTHONPATH": str(source)}
+           "DEEPSEEK_API_KEY": "fake-key-sentinel", "PYTHONPATH": str(source),
+           "DEPREACH_CALLS_ROOT": "wrong-root", "DEPREACH_CALLS_REVISION": "b" * 40}
+    if revision:
+        env["CI_COMMIT_SHA"] = revision
     if tagged:
         env["CI_COMMIT_TAG"] = "synthetic-tag-sentinel"
         assert job["stage"] == ".pre" and job["rules"][-1] == {"if": "$CI_COMMIT_TAG"}
@@ -508,6 +635,8 @@ esac
     assert result.returncode == expected, logs
     assert b"scanned-text-sentinel" not in logs and b"TEST-CONTAINER-1" not in logs
     assert b"synthetic-tag-sentinel" not in logs
+    if calls:
+        assert all(item not in logs for item in (b"private", b"invalid $sha", b"a" * 40, str(source).encode()))
     if case == "setup":
         assert not (output / "started").exists() and snapshot(source) == inputs
         assert not (source / ".depreach-ci").exists()
@@ -526,7 +655,7 @@ esac
         assert snapshot(previous) == untouched and b"earlier-sentinel" not in logs
         if case == "linked-parent":
             assert not (previous / "42").exists()
-        if case != "earlier-job":
+        if case not in ("earlier-job", "calls-retry"):
             assert result.stderr.strip() == (
                 b"DepReach scan failed (exit 4). Check for a fresh checkout and advisory source access.")
     if expected in (0, 1, 3):
@@ -555,13 +684,28 @@ esac
         before = output / "before"
         original = {report / path.relative_to(before): data for path, data in snapshot(before).items()}
         assert not (report / "earlier-sentinel").exists()
-        if case in ("blocked-preview", "empty-preview", "gap-preview", "earlier-job", "spaces"):
+        if calls or case in ("blocked-preview", "empty-preview", "gap-preview", "earlier-job", "spaces"):
             payload, page = report / "deepseek-preview.json", report / "deepseek-preview.html"
             assert extra == {payload, page} and page.stat().st_size
             assert not result.stderr
             data = read(payload)
             assert data["dry_run"] is True and data["scan_exit_code"] == expected
             assert bool(data["entries"]) is (case != "empty-preview")
+            if calls:
+                brief = read(report / "sca-brief.json")
+                evidence = brief["application_calls"]
+                entry, = brief["entries"]
+                html = (report / "sca-brief.html").read_bytes()
+                if case == "calls-retry":
+                    assert evidence["workflow_revision"] == revision
+                    assert entry["application"]["sites"][0]["symbol"] == "fixture.private_call"
+                    assert b"private-entry.py:2" in html
+                else:
+                    assert evidence["workflow_revision"] is None
+                    assert entry["application"] == {"kind": "unknown", "sites": []}
+                    assert b"revision_unavailable" in html
+                for path in extra:
+                    assert b"private" not in artifacts[path] and b"a" * 40 not in artifacts[path]
             assert {p: d for p, d in artifacts.items() if p not in extra} == original
         else:
             assert result.stderr.strip() == b"DepReach dependency preview unavailable. The scan result is unchanged."
@@ -571,10 +715,11 @@ esac
                 assert only.read_text(encoding="utf-8").strip() == "keep"
             else:
                 assert not extra
-    elif case in ("scan-error", "no-report", "no-brief", "brief-error"):
+    elif case in ("scan-error", "no-report", "no-brief", "brief-error", "calls-no-html"):
         hints = {
             "scan-error": "DepReach scan failed (exit 7). Check for a fresh checkout and advisory source access.",
             "no-report": "DepReach scan missing a required artifact. Check free space and report write permissions.",
+            "calls-no-html": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
             "no-brief": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
             "brief-error": "DepReach could not generate the local agent brief. Check this job's scan reports for missing data.",
         }

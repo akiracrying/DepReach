@@ -19,6 +19,7 @@ _MAX_TOTAL = 2 * 1024 * 1024
 _MAX_SOURCE = 256 * 1024
 _MAX_ENTRIES = 6000
 _MAX_MATCHES = 2000
+_MAX_ALIASES = 256
 
 
 class _Gap(Exception):
@@ -67,6 +68,7 @@ def _capture(root, extensions):
     pending = [root]
     visited = size = 0
     files = {}
+    configs = {}
     gaps = set()
     shadows = set()
     while pending:
@@ -98,22 +100,91 @@ def _capture(root, extensions):
                     shadows.add(entry.name.partition(".")[0].casefold())
             if entry.name in discovery.EXCLUDED:
                 continue
-            if extensions == _JS and entry.name in ("tsconfig.json", "jsconfig.json"):
+            config = extensions == _JS and entry.name in ("tsconfig.json", "jsconfig.json")
+            if config:
                 gaps.add("custom_resolution_unchecked")
             if discovery.redirected(info):
                 raise _Gap("linked_entry")
             relative = path.relative_to(root)
             if len(relative.parts) > 24 or len(str(relative)) > 512 or not str(relative).isprintable():
                 raise _Gap("path_limit")
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISDIR(info.st_mode) and not config:
                 pending.append(path)
-            elif path.suffix in extensions:
-                if len(files) >= _MAX_FILES or size + info.st_size > _MAX_TOTAL:
+            elif config or path.suffix in extensions:
+                if len(files) + len(configs) >= _MAX_FILES or size + info.st_size > _MAX_TOTAL:
                     raise _Gap("source_limit")
                 raw = _read(path, min(_MAX_SOURCE, _MAX_TOTAL - size))
                 size += len(raw)
-                files[relative.as_posix()] = raw
-    return files, sorted(gaps), sorted(shadows)
+                captured = configs if config else files
+                captured[relative.as_posix()] = raw
+    return files, sorted(gaps), sorted(shadows), configs
+
+
+def _path_aliases(raw):
+    """Read only literal paths keys. Never open a target or inherited configuration."""
+    try:
+        config = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+        if not isinstance(config, dict) or "extends" in config:
+            return None
+        options = config.get("compilerOptions", {})
+        if not isinstance(options, dict):
+            return None
+        paths = options.get("paths", {})
+        if not isinstance(paths, dict) or len(paths) > _MAX_ALIASES:
+            return None
+        for key, targets in paths.items():
+            if (not key or len(key) > 256 or key.count("*") > 1 or not isinstance(targets, list)
+                    or not targets or not all(isinstance(t, str) and t for t in targets)):
+                return None
+        return tuple(key.partition("*") for key in paths)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _matches_alias(call, aliases):
+    # auto_node joins the import and up to 16 properties with dots. For a
+    # dotted subpath, abstain if any possible import boundary matches.
+    package, symbol = call["package"], call["symbol"]
+    names = [package]
+    if symbol.startswith(package + "/"):
+        names = [symbol]
+        for _ in range(16):
+            base, dot, member = names[-1].rpartition(".")
+            if not dot or not member.replace("$", "_").isidentifier():
+                break
+            names.append(base)
+    for prefix, star, suffix in aliases:
+        for name in names:
+            if not star and name == prefix:
+                return True
+            if (star and len(name) >= len(prefix) + len(suffix)
+                    and name.startswith(prefix) and name.endswith(suffix)):
+                return True
+    return False
+
+
+def _filter_aliases(calls, configs, issues):
+    scopes = []
+    for path, raw in sorted(configs.items()):
+        aliases = _path_aliases(raw)
+        if aliases is None:
+            issues.append("node_config_unresolved")
+        scopes.append((path[:path.rfind("/") + 1], aliases))
+    kept = []
+    for call in calls:
+        rules = []
+        for prefix, aliases in scopes:
+            if call["file"].startswith(prefix):
+                if aliases is None or len(rules) + len(aliases) > _MAX_ALIASES:
+                    issues.append("node_config_unresolved")
+                    break
+                rules.extend(aliases)
+        else:
+            if _matches_alias(call, rules):
+                issues.append("node_path_alias")
+            else:
+                kept.append(call)
+    return kept
 
 
 def _analyze(workspace, project, summary):
@@ -132,18 +203,20 @@ def _analyze(workspace, project, summary):
     else:
         raise _Gap("unsupported_manifest")
     _verify(path, project, summary)
-    files, gaps, shadows = _capture(path.parent, extensions)
+    files, gaps, shadows, configs = _capture(path.parent, extensions)
     if not files:
         raise _Gap("no_application_sources")
     calls, issues = analyze(files)
-    if _capture(path.parent, extensions) != (files, gaps, shadows):
+    if _capture(path.parent, extensions) != (files, gaps, shadows, configs):
         raise _Gap("inputs_changed")
     _verify(path, project, summary)
+    if configs:
+        calls = _filter_aliases(calls, configs, issues)
     blocked = set(shadows)
     if any(c["package"].casefold() in blocked for c in calls):
         issues.append("python_local_module")
         calls = [c for c in calls if c["package"].casefold() not in blocked]
-    hashes = {name: sha256(raw).hexdigest() for name, raw in files.items()}
+    hashes = {name: sha256(raw).hexdigest() for name, raw in (files | configs).items()}
     fingerprint = sha256(json.dumps([hashes, shadows], sort_keys=True).encode()).hexdigest()
     sites = [dict(call, source_sha256=hashes[call["file"]]) for call in calls]
     return sites, {"files": len(files), "snapshot_sha256": fingerprint, "gaps": sorted(set(gaps + issues))}

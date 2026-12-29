@@ -232,6 +232,51 @@ Keep the scan mandatory and review the full pipeline before enabling
 it. A tag-only scan cannot satisfy a required dependency in a branch
 release job. Reapply the reviewed rules when refreshing generated YAML.
 
+## Inspect application calls in the job
+
+To collect local call candidates, preview a GitLab SCA job with a
+[reviewed image](#prepare-a-trusted-runner) that supports this option.
+
+```bash
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --application-calls
+```
+
+Only `--platform gitlab --sca` accepts this flag. The default job skips
+source analysis for the brief. With the flag, only the isolated brief
+step receives `CI_PROJECT_DIR` and `CI_COMMIT_SHA` as `DEPREACH_CALLS_ROOT`
+and `DEPREACH_CALLS_REVISION`. A missing, malformed or all-zero revision
+leaves `workflow_revision` null and records `revision_unavailable` for
+affected projects. A nonzero 40-character lowercase hex SHA identifies
+the job revision. Independently verify the checkout before trusting it.
+
+Open `sca-brief.html` offline alongside `sca-brief.json` from the same
+job. Both can identify source files, lines and symbols. The JSON also
+includes source hashes. Restrict artifact downloads to trusted reviewers
+and keep these files out of logs, public tickets and model prompts.
+The job requires the HTML in addition to the usual JSON and Markdown.
+A missing required file fails the job with exit 4. Adding `--ai-preview`
+keeps the [dry run](#add-a-dependency-preview-to-the-job) limited to
+dependency evidence without application locations, symbols or source.
+
+- Python uses the interpreter's parser for `.py` files with pinned
+  `requirements.txt` or `requirements-*.txt` inputs.
+- JavaScript and TypeScript require a supported npm `package-lock.json`
+  or `npm-shrinkwrap.json` and its `package.json`. The image needs the
+  `node` extra with Tree-sitter and the JavaScript and TypeScript grammars.
+  Missing parsers, workspaces and ambiguous Python inputs leave gaps.
+  Other inventory profiles can still have findings with unsupported
+  application evidence.
+- Analysis reads source without running it. It considers up to 12 affected
+  projects, 6,000 directory entries and 128 captured files per project,
+  256 KiB per file and 2 MiB per project including JS/TS configurations. It attempts up to
+  2,000 installation matches and shows up to five sites per entry in
+  the prioritized brief. Check coverage gaps and the full inventory.
+
+A `package_call` names the affected package. A `parent_call` names a
+parent dependency. Neither proves execution of a vulnerable function.
+Missing candidates cannot establish safety. The scan verdict and
+release policy remain unchanged.
+
 ## Read the result
 
 A generated `depreach-sca` job can report a policy block alongside a
@@ -300,7 +345,7 @@ tokens, environment variables, package names or project paths.
 | `DepReach scan failed` | Check the pinned image, a fresh checkout and advisory source access. A scanner error can leave no brief. |
 | `DepReach needs a checkout writable` | Give the non-root image user write access to a fresh checkout through the runner configuration. |
 | `DepReach scan missing a required artifact` | Check free space and write permissions. Retry with a new job ID and fresh checkout. |
-| `DepReach could not generate the local agent brief` or `DepReach brief missing a required artifact` | Check both brief outputs and [recover locally](#recover-a-missing-brief-offline) only with intact scan evidence. |
+| `DepReach could not generate the local agent brief` or `DepReach brief missing a required artifact` | Check the required brief outputs and [recover locally](#recover-a-missing-brief-offline) only with intact scan evidence. |
 
 If the job reported success but the download is missing, check artifact
 upload and retention for that job. Run a fresh scan if the evidence is
@@ -374,16 +419,32 @@ provider. To recover just the brief from a trusted job, work locally.
    `errors` array. Stop if scan evidence is missing or inconsistent.
 2. Copy that report tree to a new private directory outside the checkout,
    for example `/work/retry-43`. Preserve the project directories. Exclude
-   `sca-brief.json` and `sca-brief.md` from the copy. Reject links and
-   never combine files from different jobs.
-3. From a trusted environment with the same DepReach version installed
-   and `DEPREACH_CALLS_ROOT` unset, run the brief step alone.
+   `sca-brief.json`, `sca-brief.md` and `sca-brief.html` from the copy.
+   Reject links and never combine files from different jobs.
+3. Use a trusted environment with the same DepReach version installed.
+   Unset both `DEPREACH_CALLS_ROOT` and `DEPREACH_CALLS_REVISION`.
+   Choose one command for this copy. For a basic JSON and Markdown brief,
+   run the following command.
 
    ```bash
    python -I -B -m scripts.sca_brief /work/retry-43
    ```
 
-Check both new brief files and compare `scan_exit_code` with the original
+   For [application calls](#inspect-application-calls-in-the-job), first
+   verify that `/work/checkout-43` contains the exact trusted checkout
+   from job 43. Set `JOB_SHA` to the recorded nonzero 40-character
+   lowercase hex commit ID. A supplied SHA cannot authenticate the
+   checkout. Use this command on a fresh copy without any brief files.
+
+   ```bash
+   python -I -B -m scripts.sca_brief /work/retry-43 --calls-root /work/checkout-43 --calls-revision "$JOB_SHA"
+   ```
+
+   This also creates `sca-brief.html`. Keep all reports private and
+   review project coverage for missing or changed inputs. If the exact
+   checkout is unavailable, use the basic brief.
+
+Check the new files and compare `scan_exit_code` with the original
 scan. Exit 0 from this command only confirms brief creation. It cannot
 clear the failed job or authorize publication. On refusal, preserve the
 evidence and investigate the scan inputs before another attempt.
@@ -426,6 +487,36 @@ in both files. A finding outside the preview can still block release.
 Missing evidence can prevent a handoff for the entire scan. Neither an
 omission nor an `unsupported` or `unknown` result with a null reachability
 verdict establishes that a dependency is unreachable.
+
+### Follow a parent call to the affected copy
+
+In a synthetic [application call report](#inspect-application-calls-in-the-job),
+two copies of `leaf@1.2.0` share project 1 and finding 1.
+
+1. Open `sca-brief.html`. The call at `entry.js:4` resolves syntactically
+   to `parent.send`. Find its `parent_call` entry in `sca-brief.json`.
+2. Match `npm-instance:node_modules/parent/node_modules/leaf` to the
+   `component_ref` in `installation_paths` in the first finding of
+   `project-0001/findings.json`. Follow its steps through `parent`.
+   The separate `leaf.run` candidate belongs to `npm-instance:node_modules/leaf`.
+3. Follow **Project coverage** on the parent call card. In this example,
+   `custom_resolution_unchecked` flags a `tsconfig.json`. Check its path
+   aliases against the deployed build, then verify whether `parent.send`
+   calls the affected function in that nested copy. Leave that question
+   open until you have evidence.
+
+A local module can shadow a package. For example, a `paths` rule mapping
+`leaf` to `./local.js` can redirect an import. With
+`custom_resolution_unchecked`, look for `node_path_alias`. DepReach
+withholds matching calls under that configuration, including single
+wildcard patterns. A match alone cannot prove which file was selected.
+Malformed or inherited settings can instead produce
+`node_config_unresolved` and withhold calls in that directory tree.
+The analysis reads bounded JSON configurations alongside source files
+and never follows `extends` or opens alias targets through those rules.
+Compare the import with the trusted build's saved resolution trace or
+bundle manifest offline. If the selected file is unclear, keep the
+installation under review.
 
 ### When a Critical finding has no suggested upgrade
 

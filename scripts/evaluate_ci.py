@@ -162,6 +162,70 @@ def evaluate(output: Path) -> dict:
     return summary
 
 
+def _gitlab_job(root, advisories, *, review=(), revision="a" * 40, node_version=_TARGET["node-version"]):
+    """Replay the generated job's two Python commands in process, without a shell or runner."""
+    from contextlib import redirect_stdout
+    import io
+    import shlex
+    from scripts import gitlab_sca, sca_brief
+
+    args = argparse.Namespace(sca=True, application_calls=True, python_version=None, require_complete=False,
+                              ai_review=False, ai_preview=False, include_tags=False, fail_on="any",
+                              image="registry.invalid/scanner@sha256:" + "a" * 64)
+    job = gitlab_sca.generate(args, False, {})["depreach-sca"]
+    script, = job["script"]
+    command = script.split("-m depreach ci ", 1)[1].split(" >/dev/null", 1)[0]
+    scan = shlex.split(command.replace("\\\n", " "))
+    if (scan != ["$CI_PROJECT_DIR", "--output", "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID", "--fail-on", "any"]
+            or '-m scripts.sca_brief "$report"' not in script or 'DEPREACH_CALLS_ROOT="$CI_PROJECT_DIR"' not in script):
+        raise ValueError("Unexpected GitLab job")
+    scan = [arg.replace("$CI_PROJECT_DIR", str(root)).replace("$CI_JOB_ID", "42") for arg in scan]
+    report = Path(scan[2])
+    # Language-specific reviews require a dedicated scan without the Python and Node options.
+    environment = {**_TARGET, "node-version": node_version}
+    target = [] if review else [arg for key, value in environment.items() for arg in ("--" + key, value)]
+    with redirect_stdout(io.StringIO()):
+        code = ci.main([*scan, "--offline", "--advisories", str(advisories), *target, *review])
+        if (code not in (0, 1) or _read(report / "summary.json")["exit_code"] != code
+                or sca_brief.main([str(report), "--calls-root", str(root), "--calls-revision", revision])):
+            raise ValueError("Incomplete GitLab job")
+    return report
+
+
+def _gitlab_report(report):
+    from scripts import sca_brief
+
+    required = ("summary.json", "findings.json", "results.sarif", "index.html", "summary.md",
+                "sca-brief.json", "sca-brief.md", "sca-brief.html")
+    for name in required:
+        path = report / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError("Missing job artifact")
+    summary, brief = _read(report / "summary.json"), _read(report / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    code = summary["exit_code"]
+    if (summary["errors"] or summary["skipped"] or code not in (0, 1) or summary["policy"]["triggered"] is not bool(code)
+            or brief["scan_exit_code"] != code or brief["policy_triggered"] is not bool(code) or brief["omitted"]
+            or brief["summary_sha256"] != hashlib.sha256((report / "summary.json").read_bytes()).hexdigest()):
+        raise ValueError("Incomplete GitLab report")
+    return brief
+
+
+def _repair_snapshot(tree):
+    """Fingerprint every regular file in the small, authored temporary tree."""
+    import stat
+    files = {}
+    for path in tree.rglob("*"):
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode) or path.stat().st_nlink != 1 or len(files) >= 128:
+            raise ValueError("Unexpected fixture entry")
+        git_mode = "100755" if mode & 0o111 else "100644"
+        files[path.relative_to(tree).as_posix()] = (git_mode, hashlib.sha256(path.read_bytes()).hexdigest())
+    return files
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", type=Path, required=True, help="New evaluation directory")

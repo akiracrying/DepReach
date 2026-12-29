@@ -692,7 +692,7 @@ def _withdraw_eligibility(report, output):
             report["errors"].append({"stage": "proposal", "kind": type(exc).__name__})
 
 
-def _run(args, root, output):
+def _run(args, root, output, *, candidate_request=None):
     from scripts.isolated_tests import NODE_IMAGE
 
     report = _new_report(args)
@@ -1267,6 +1267,9 @@ def _run(args, root, output):
     write_json(output / "summary.json", report)
     with atomic_output(output / "summary.md") as tmp:
         tmp.write_text(_markdown(report), encoding="utf-8")
+    if candidate_request is not None:
+        from scripts.gitlab_sca import _finish_candidate
+        return _finish_candidate(report, root, output, tuple(proposals), candidate_request)
     print(f"DepReach {report['status']} | {report['projects_scanned']} inputs | "
           f"{len(rows)} findings | {report['coverage']} | {len(report['errors'])} errors")
     print("Report " + ascii(str(output / "summary.json")))
@@ -1461,8 +1464,18 @@ def _validate_scan_directory(parser, args):
 
 
 def main(argv=None):
+    return _main(argv)
+
+
+class _CandidateParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("Invalid candidate configuration")
+
+
+def _main(argv, *, candidate_request=None):
     from scripts.review_provenance import add_arguments, validate_arguments
-    parser = argparse.ArgumentParser(prog="depreach ci", description=__doc__, allow_abbrev=False)
+    parser_type = argparse.ArgumentParser if candidate_request is None else _CandidateParser
+    parser = parser_type(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
     parser.add_argument("--scan-directory", help="Read-only service in a detected multi-project workspace")
@@ -2003,8 +2016,12 @@ def main(argv=None):
                     raise ValueError("Go downloads require an external temporary directory")
                 args.download_directory = work
                 return _run(args, root, output)
+        if candidate_request is not None:
+            return _run(args, root, output, candidate_request=candidate_request)
         return _run(args, root, output)
     except (ValueError, OSError) as exc:
+        if candidate_request is not None:
+            return None
         print(f"DepReach could not write a new CI artifact directory ({type(exc).__name__})", file=sys.stderr)
         return 4
 

@@ -4107,3 +4107,47 @@ def test_gitlab_advice_preserves_rejected_target_and_block(tmp_path, monkeypatch
     after = snapshot(job)
     assert after.keys() - before.keys() == {job / "ai-review.json", job / "ai-review.html"}
     assert all(after[path] == raw for path, raw in before.items())
+
+
+@pytest.mark.parametrize("case", ["minimum", "listing", "typed", "stale"])
+def test_gitlab_go_site_needs_supplied_review_and_matching_source(tmp_path, capsys, monkeypatch, offline, case):
+    from tests.test_sca_brief import _go_direct_capture
+    from tests.test_ci_go_list import _CODEC
+
+    capture = _go_direct_capture(tmp_path, "v1.2.4")
+    root = Path(capture[0])
+    if case == "minimum":
+        (root / "go-deps.json").unlink()
+        (root / "go.mod").write_bytes(b"module example.org/application\n\ngo 1.22\n\nrequire example.org/leaf v1.2.3\n")
+    workflow, _ = preview(root, capsys, *SCA, "--application-calls")
+    script, = workflow["depreach-sca"]["script"]
+    assert "--go-calls" not in script and "--go-reviewed-targets" not in script
+    assert 'DEPREACH_CALLS_ROOT="$CI_PROJECT_DIR"' in script and 'scripts.sca_brief "$report"' in script
+    args = _scan_args(script, root)
+    # Only the two dedicated scans receive the pre-existing external review inputs.
+    reviewed = case in ("typed", "stale")
+    extra = capture[4:8] if reviewed else []
+    assert args[-2:] == ["--fail-on", "critical"]
+    assert ci.main([*args, "--offline", "--advisories", capture[3], *extra]) == 0
+    job = Path(args[2])
+    before = snapshot(job)
+    if case == "stale":
+        (root / "main.go").write_bytes(b"package main\nfunc main() {}\n")
+    monkeypatch.setenv("DEPREACH_CALLS_ROOT", str(root))
+    monkeypatch.setenv("DEPREACH_CALLS_REVISION", "a" * 40)
+    assert sca_brief.main([str(job)]) == 0
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+    brief = read(job / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    item, = brief["entries"]
+    version = "v1.2.3" if case == "minimum" else "v1.2.4"
+    assert item["purl"] == "pkg:golang/example.org/leaf@" + version
+    assert item["status"] == ("reachable" if reviewed else "unsupported")
+    assert item["is_reachable"] is (True if reviewed else None)
+    assert item["severity"] == "HIGH" and item["runtime_proven"] is False
+    assert brief["scan_exit_code"] == 0 and not brief["policy_triggered"]
+    expected = {"typed": "package_call", "stale": "unknown"}.get(case, "unsupported")
+    assert item["application"]["kind"] == expected
+    assert [s["package"] for s in item["application"]["sites"]] == ([_CODEC] if case == "typed" else [])
+    assert ("main.go:4" in (job / "sca-brief.html").read_text(encoding="utf-8")) is (case == "typed")
+    assert brief["counts"]["package_call"] == int(case == "typed")

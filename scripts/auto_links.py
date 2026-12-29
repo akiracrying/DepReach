@@ -18,6 +18,9 @@ from scripts.npm_explain_paths import _place
 _PINS = re.compile(r"requirements(?:-.+)?\.txt")
 
 
+_PYTHON_LOCKS = frozenset({"uv.lock", "poetry.lock", "Pipfile.lock"})
+
+
 @dataclass(frozen=True)
 class _Index:
     manifest: str
@@ -130,6 +133,124 @@ def prepare_pnpm(bom, project, *, package, lock, include_dev):
         return "unknown"
 
 
+def _uv_roots(inventory, graph, config):
+    from collections import Counter
+    from scripts import python_locks
+
+    components = inventory.components
+    root = graph.rows[graph.root]
+    declared = Counter()
+    for raw in config["project"]["dependencies"]:
+        req = python_locks.Requirement(raw)
+        if inventory.active(str(req.marker) if req.marker else None):
+            declared[python_locks._name(req.name)] += 1
+    edges = Counter(python_locks._name(e["name"]) for e in root["dependencies"]
+                    if inventory.active(e.get("marker")))
+    roots = {}
+    for ref in inventory.edges["python:root"]:
+        component = components[ref]
+        name = component["name"]
+        if (declared[name] != 1 or edges[name] != 1 or len(graph.by_name[name]) != 1
+                or not name.isidentifier() or name in sys.stdlib_module_names or name == inventory.root["name"]):
+            continue
+        row = graph.rows[graph.by_name[name][0]]
+        if (row["name"] == name and row["version"] == component["version"]
+                and row["source"]["registry"].rstrip("/") == "https://pypi.org/simple"):
+            roots[ref] = name
+    return roots
+
+
+def _poetry_imports(inventory, data, config):
+    dependencies = config["tool"]["poetry"]["dependencies"]
+    roots = {}
+    for ref in inventory.edges["python:root"]:
+        component = inventory.components[ref]
+        name = component["name"]
+        row = data["package"][int(ref.rsplit("#", 1)[1])]
+        if (name.isidentifier() and name not in sys.stdlib_module_names and name in dependencies
+                and row["name"] == name and row["version"] == component["version"]):
+            roots[ref] = name
+    return roots
+
+
+def prepare_python_lock(bom, project, *, lock, manifest, python, include_dev):
+    """Join a verified active root requirement to an explicit same-spelling import only."""
+    from hashlib import sha256
+    import json
+    from scripts import python_locks, python_pin_graph, watch
+    from scripts.reach_explain import _same
+
+    class Inventory(python_locks._Inventory):
+        def active(self, marker, extra=""):
+            if marker is None:
+                return True
+            # The summary pins Python, not the host's other PEP 508 marker values.
+            parsed = python_locks.Marker(marker)
+            python_pin_graph._marker_extras(parsed, self.environment, root=True)
+            return python_pin_graph._active(parsed, self.environment)
+
+    try:
+        provider = project["provider"]
+        if (provider not in _PYTHON_LOCKS or project["manifest"].rsplit("/", 1)[-1] != provider
+                or type(include_dev) is not bool or not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", python)
+                or sha256(lock).hexdigest() != project["input_sha256"]
+                or sha256(manifest).hexdigest() != project["manifest_sha256"]):
+            return "unknown"
+        if provider == "Pipfile.lock":
+            data = json.loads(python_locks._decode(lock), object_pairs_hook=python_locks._unique_object)
+        else:
+            data = python_locks.tomllib.loads(python_locks._decode(lock))
+        config = python_locks.tomllib.loads(python_locks._decode(manifest))
+        # A second resolver or override can change the selected release without changing the lock.
+        if provider != "Pipfile.lock":
+            tools = config.get("tool", {})
+            if (tools.get("uv", {}) != {} or (provider == "uv.lock" and "poetry" in tools)
+                    or "source" in tools.get("poetry", {})):
+                return "unknown"
+        if len(data["default" if provider == "Pipfile.lock" else "package"]) > 4096:
+            return "unknown"
+        environment = {"python_full_version": python, "python_version": ".".join(python.split(".")[:2])}
+        inventory = Inventory(provider, environment, include_dev)
+        if provider in ("poetry.lock", "Pipfile.lock"):
+            expected = ("partial", ["transitive_closure_not_established"])
+            reader = python_locks._pipfile if provider == "Pipfile.lock" else python_locks._poetry
+            reader(inventory, data, manifest)
+        else:
+            expected = ("complete", [])
+            if len(config["project"]["dependencies"]) > 512:
+                return "unknown"
+            graph = python_locks._UvGraph(inventory, data, config)
+            graph.walk()
+        selected = inventory.export()
+        meta = selected.pop("depreach")
+        if ((meta["completeness"], meta["reasons"]) != expected
+                or (project["completeness"], project["inventory_reasons"]) != expected):
+            return "unknown"
+        # The brief receives watch's projection without source properties.
+        # Bind the original scan_summary.write_json bytes before comparing that projection.
+        raw = json.dumps(selected, indent=2, ensure_ascii=False).encode()
+        if project["sbom_sha256"] not in (sha256(raw).hexdigest(), sha256(raw.replace(b"\n", b"\r\n")).hexdigest()):
+            return "unknown"
+        projected, _ = watch._project_bom(selected, project, include_dev=include_dev)
+        _same(bom, projected)
+        components = inventory.components
+        if (type(project["instances"]) is not int or len(components) != project["instances"]
+                or project["packages"] != sorted(c["purl"] for c in components.values())):
+            return "unknown"
+        if provider == "Pipfile.lock":
+            roots = {ref: components[ref]["name"] for ref in inventory.edges["python:root"]
+                     if components[ref]["name"].isidentifier() and components[ref]["name"] not in sys.stdlib_module_names}
+        elif provider == "poetry.lock":
+            roots = _poetry_imports(inventory, data, config)
+        else:
+            roots = _uv_roots(inventory, graph, config)
+        return _Index(project["manifest"], components, dependency_explain._graph(project, selected),
+                      set(), inventory.root["name"], roots)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, OverflowError,
+            python_locks.UndefinedComparison, python_locks.UndefinedEnvironmentName):
+        return "unknown"
+
+
 def prepare_yarn(bom, project, *, path, package, lock, include_dev):
     """Replay the bounded Classic inventory. A lock resolution is not an installed copy."""
     from hashlib import sha256
@@ -238,7 +359,7 @@ def link(row, ref, bom, calls):
         manifest = row["manifest"]
         filename = manifest.rsplit("/", 1)[-1]
         npm = filename in discovery.NPM
-        importer = filename in ("pnpm-lock.yaml", "yarn.lock")
+        importer = filename in _PYTHON_LOCKS or filename in ("pnpm-lock.yaml", "yarn.lock")
         if importer and not isinstance(bom, _Index):
             return "unknown", []
         if not npm and not importer and not _PINS.fullmatch(filename):
@@ -266,6 +387,8 @@ def link(row, ref, bom, calls):
             return "unknown", []
         path = row["installation_paths" if npm else "dependency_paths"][i]
         if importer:
+            if filename in _PYTHON_LOCKS and len(path["steps"]) != 1:
+                return "unknown", []
             name = _importer_name(index, ref, path)
         else:
             name = _npm_name(index, row, ref, path) if npm else _python_name(index, ref, path)

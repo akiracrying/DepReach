@@ -358,6 +358,59 @@ def test_next_step_consumes_original_blocked_scan_bytes(repo, monkeypatch, capsy
     assert snapshot(out) == original
 
 
+@pytest.mark.parametrize("provider,change", [
+    ("uv", "control"), ("uv", "override"), ("uv", "constraints"), ("uv", "index"),
+    ("uv", "late_index"), ("uv", "late_override"), ("uv", "poetry_settings"),
+    ("poetry", "control"), ("poetry", "pipfile"), ("poetry", "late_pipfile"),
+    ("pipenv", "control"), ("pipenv", "project"), ("pipenv", "late_project"),
+])
+def test_python_lock_brief_checks_the_lock_directory(tmp_path, monkeypatch, provider, change):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _bound_pipenv, _poetry_app, _uv_app
+
+    monkeypatch.setitem(evaluate_ci._TARGET, "python-version", "3.11.0")
+    services = tmp_path / "services"
+    for folder in ("a", "b"):
+        (services / folder).mkdir(parents=True)
+    root, database = {"uv": _uv_app, "poetry": _poetry_app, "pipenv": _bound_pipenv}[provider](services / "a")
+    _uv_app(services / "b")
+
+    def add_config():
+        name, raw = {
+            "override": ("pyproject.toml", b'[tool.uv]\noverride-dependencies = ["demo==2.0.0"]\n'),
+            "constraints": ("pyproject.toml", b'[tool.uv]\nconstraint-dependencies = ["demo>=2"]\n'),
+            "poetry_settings": ("pyproject.toml", b'[tool.poetry.dependencies]\ndemo = "^2.0"\n'),
+            "index": ("uv.toml", b'index-url = "https://example.invalid/simple"\n'),
+            "pipfile": ("Pipfile", b'[packages]\ndemo = "==2.0.0"\n'),
+            "project": ("pyproject.toml", b'[project]\nname = "app"\ndependencies = ["demo==2"]\n'),
+        }[change.removeprefix("late_")]
+        with (root / name).open("ab") as stream:
+            stream.write(b"\n" + raw)
+
+    late = change.startswith("late_")
+    if change != "control" and not late:
+        add_config()
+    job = evaluate_ci._gitlab_job(services, database, before_brief=add_config if late else None)
+    brief = read(job / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    summary = read(job / "summary.json")
+    assert brief["scan_exit_code"] == summary["exit_code"] == 1 and brief["policy_triggered"]
+    assert summary["findings"] == brief["counts"]["affected_instances"] == 2
+    first, sibling = sorted(brief["entries"], key=lambda e: e["project_index"])
+    assert first["purl"] == sibling["purl"] == "pkg:pypi/demo@1.0.0"
+    assert first["status"] == sibling["status"] == "unsupported"
+    local, independent = brief["application_calls"]["projects"]
+    assert independent["gaps"] == [] and sibling["application"]["kind"] == "package_call"
+    if change == "control":
+        assert local["gaps"] == [] and first["application"]["kind"] == "package_call"
+    else:
+        gap = {"override": "selection_ambiguous", "constraints": "selection_ambiguous",
+               "poetry_settings": "selection_ambiguous", "late_override": "inputs_changed"}
+        assert local["gaps"] == [gap.get(change, "workspace_resolution")]
+        assert first["application"] == {"kind": "unknown", "sites": []}
+        assert brief["counts"]["package_call"] == 1
+
+
 def _brief(out):
     original = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
     assert sca_brief.main([str(out)]) == 0
@@ -1356,3 +1409,235 @@ def test_alternative_target_requires_separate_verification(tmp_path):
                and "plan_status" not in r for r in brief["entries"])
     assert next_step(brief) == sca_brief.NEXT_STEPS["inconclusive"]
     assert brief["scan_exit_code"] == 1 and brief["verification"] == "not_run"
+
+
+def _go_direct_capture(tmp_path, version="v1.2.3"):
+    from tests.test_ci_go_calls import _APP, _CODEC, _advisory, _fixture, _save
+    from tests.test_ci_go_list import _package
+
+    source = b'package main\nimport "example.org/leaf/codec"\nfunc main() {\n    codec.Writer{}.Encode()\n}\n'
+    library = b"package codec\ntype Writer struct{}\nfunc (Writer) Encode() {}\n"
+    records = [_package(_CODEC, version=version), _package(_APP, [_CODEC], root=True)]
+    _, calls, review = _fixture()
+    calls["files"] = [calls["files"][0], calls["files"][-1]]
+    calls["functions"] = [calls["functions"][0], calls["functions"][-1]]
+    calls["functions"][0]["calls"] = [{"package": _CODEC, "symbol": "Writer.Encode", "line": 4}]
+    for record, capture, name, data in zip(records, calls["files"], ("codec.go", "main.go"), (library, source)):
+        record["GoFiles"] = [name]
+        capture.update(file=name, sha256=sha256(data).hexdigest())
+    calls["functions"][0]["file"] = "main.go"
+    calls["functions"][1]["file"] = "codec.go"
+    review["targets"][0].update(calls["files"][0], purl="pkg:golang/example.org/leaf@" + version)
+    advisory = _advisory()
+    advisory["affected"][0].update(versions=["1.2.3", "1.2.4"], ecosystem_specific={"imports": [{"path": _CODEC}]})
+    args = _save(tmp_path, records, calls, review, advisory=advisory)
+    (Path(args[0]) / "main.go").write_bytes(source)
+    return args
+
+
+@pytest.mark.parametrize("version", ["v1.2.3", "v1.2.4"])
+def test_go_minimum_import_and_typed_call_are_distinct(tmp_path, version):
+    from scripts import evaluate_ci
+    from tests.test_ci_go_calls import _APP, _CODEC
+
+    args = _go_direct_capture(tmp_path, version)
+    database = Path(args[3])
+    selected = Path(args[0])
+    source = (selected / "main.go").read_bytes()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "main.go").write_bytes(source)
+    (plain / "go.mod").write_bytes(b"module example.org/application\n\ngo 1.22\n\nrequire example.org/leaf v1.2.3\n")
+    listing = shutil.copytree(selected, tmp_path / "listing")
+    for root in (plain, listing, selected):
+        job = evaluate_ci._gitlab_job(root, database, review=args[4:8] if root == selected else ())
+        brief = evaluate_ci._gitlab_report(job)
+        project, = read(job / "summary.json")["projects"]
+        row, = read(job / "findings.json")
+        item, = brief["entries"]
+        assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] and item["runtime_proven"] is False
+        if root == selected:
+            assert item["application"] == {"kind": "package_call", "sites": [
+                dict(package=_CODEC, symbol=_CODEC + ".Writer.Encode", file="main.go", line=4,
+                     source_sha256=sha256(source).hexdigest())]}
+            assert "main.go:4" in (job / "sca-brief.html").read_text(encoding="utf-8")
+        else:
+            assert item["application"] == {"kind": "unsupported", "sites": []}
+        if root == plain:
+            assert project["inventory_reasons"] == ["go_requirements_are_minimum_versions"]
+            assert item["purl"] == "pkg:golang/example.org/leaf@v1.2.3"
+            assert "go_package_evidence" not in row and "go_call_evidence" not in row
+            assert item["status"] == "unsupported" and item["is_reachable"] is None
+            continue
+        assert project["provider"] == "go-list" and project["completeness"] == "complete"
+        assert item["purl"] == "pkg:golang/example.org/leaf@" + version
+        assert item["component_ref"] == "go-import:" + _CODEC
+        assert row["go_package_evidence"]["imported_refs"] == [item["component_ref"]]
+        if root == listing:
+            assert "go_call_evidence" not in row and item["status"] == "unsupported"
+            continue
+        witness, = row["go_call_evidence"]["witnesses"]
+        caller, target = witness["steps"]
+        assert caller == dict(package=_APP, symbol="main", line=3, call_line=4, sha256=sha256(source).hexdigest())
+        assert target["package"] == _CODEC and target["symbol"] == "Writer.Encode"
+        assert item["status"] == "reachable" and item["is_reachable"] is True
+
+
+@pytest.mark.parametrize("case", ["changed", "different_version", "replace", "competing", "extra_source",
+                                  "workspace", "dispatch", "mixed", "past_end"])
+def test_go_entry_site_requires_an_unchanged_unambiguous_capture(tmp_path, case):
+    from scripts import evaluate_ci
+    from tests.test_go_capture import _seal
+
+    args = _go_direct_capture(tmp_path)
+    root = Path(args[0])
+    listing = root / "go-deps.json"
+    records = read(listing)
+    if case in ("dispatch", "mixed", "past_end"):
+        calls, review = read(Path(args[5])), read(Path(args[7]))
+        main = calls["functions"][0]
+        if case == "past_end":
+            main["calls"][0]["line"] = 900
+        else:
+            main["gaps"] = ["interface_dispatch"]
+            if case == "dispatch":
+                main["calls"] = []
+        _seal(records, calls, review)
+        write(Path(args[5]), calls)
+        write(Path(args[7]), review)
+
+    def change():
+        if case == "changed":
+            path = root / "main.go"
+            path.write_bytes(path.read_bytes().replace(b"Encode", b"Decode"))
+        elif case == "different_version":
+            records[0]["Module"]["Version"] = "v1.2.4"
+            write(listing, records)
+        elif case == "replace":
+            records[0]["Module"]["Replace"] = {"Path": "../other"}
+            write(listing, records)
+        elif case == "competing":
+            records.append(dict(records[0], Module={"Path": "example.org/leaf/codec", "Version": "v1.0.0"}))
+            write(listing, records)
+        elif case == "extra_source":
+            (root / "second.go").write_bytes(b"package main\n")
+        elif case == "workspace":
+            (root / "go.work").write_bytes(b"use .\n")
+
+    job = evaluate_ci._gitlab_job(root, Path(args[3]), review=args[4:8], before_brief=change)
+    brief = evaluate_ci._gitlab_report(job)
+    item, = brief["entries"]
+    assert item["status"] == ("unknown" if case == "dispatch" else "reachable")
+    assert item["application"]["kind"] in ("unknown", "unsupported") and not item["application"]["sites"]
+    assert item["runtime_proven"] is False and brief["scan_exit_code"] == 1
+    assert brief["counts"]["package_call"] == 0
+    assert brief["application_calls"]["projects"][0]["gaps"]
+
+
+def _go_pair(tmp_path, *, reverse=False, both=False):
+    """Two similar module paths and the same API. Only the named import is called."""
+    from tests.test_ci_go_list import _CODEC, _advisory, _package
+    from tests.test_go_capture import _seal
+
+    args = _go_direct_capture(tmp_path)
+    root = Path(args[0])
+    listing, database = root / "go-deps.json", Path(args[3])
+    records, calls, review = read(listing), read(Path(args[5])), read(Path(args[7]))
+    peer = "example.org/leaf-extra/codec"
+    records.insert(1, dict(_package(peer, version="v1.0.7"), GoFiles=["codec.go"]))
+    records[-1]["Imports"].append(peer)
+    called, other = (peer, _CODEC) if reverse else (_CODEC, peer)
+    source = (f'package main\nimport api "{called}"\nimport _ "{other}"\n'
+              'func main() {\n    api.Writer{}.Encode()\n}\n').encode()
+    (root / "main.go").write_bytes(source)
+    calls["files"][-1]["sha256"] = sha256(source).hexdigest()
+    calls["files"].append(dict(calls["files"][0], package=peer))
+    calls["functions"].append(dict(calls["functions"][1], package=peer))
+    calls["functions"][0].update(line=4, calls=[dict(package=called, symbol="Writer.Encode", line=5)])
+    second = _advisory()
+    second["id"] = "TEST-GO-2"
+    second["affected"][0]["package"]["name"] = "example.org/leaf-extra"
+    second["affected"][0].update(versions=["1.0.7"], ecosystem_specific={"imports": [{"path": peer}]})
+    if reverse:
+        review["targets"][0].update(package=peer, advisory=second["id"], purl="pkg:golang/example.org/leaf-extra@v1.0.7")
+    first, = read(database)
+    write(database, [first, second] if both else [second if reverse else first])
+    _seal(records, calls, review)
+    for path, data in ((listing, records), (Path(args[5]), calls), (Path(args[7]), review)):
+        write(path, data)
+    return args
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("both", [False, True])
+def test_go_entry_and_peer_are_independently_attributable(tmp_path, reverse, both):
+    from scripts import evaluate_ci
+
+    args = _go_pair(tmp_path, reverse=reverse, both=both)
+    root = Path(args[0])
+    job = evaluate_ci._gitlab_job(root, Path(args[3]), review=args[4:8])
+    project, = read(job / "summary.json")["projects"]
+    assert project["go_imports"]["external_packages"] == 2 and not project["go_calls"]["reasons"]
+    assert project["go_calls"]["status"] == ("incomplete" if both else "analyzed")
+    rows = read(job / "findings.json")
+    selected, = [r for r in rows if r["go_call_evidence"]["witnesses"]]
+    witness, = selected["go_call_evidence"]["witnesses"]
+    entry, target = witness["steps"]
+    called = "example.org/leaf-extra/codec" if reverse else "example.org/leaf/codec"
+    assert entry["sha256"] == sha256((root / "main.go").read_bytes()).hexdigest() and entry["call_line"] == 5
+    assert target["package"] == called and target["symbol"] == "Writer.Encode"
+    assert selected["purl"] == ("pkg:golang/example.org/leaf-extra@v1.0.7" if reverse
+                                else "pkg:golang/example.org/leaf@v1.2.3")
+    assert witness["component_ref"] == "go-import:" + called
+    brief = evaluate_ci._gitlab_report(job)
+    assert len(brief["entries"]) == len(rows) == 1 + both
+    for item in brief["entries"]:
+        matched = item["component_ref"] == witness["component_ref"]
+        assert item["status"] == ("reachable" if matched else "unsupported")
+        assert item["runtime_proven"] is False
+        if matched:
+            assert item["application"] == {"kind": "package_call", "sites": [
+                dict(package=called, symbol=called + ".Writer.Encode", file="main.go", line=5,
+                     source_sha256=entry["sha256"])]}
+        else:
+            assert item["application"] == {"kind": "unknown", "sites": []}
+    assert brief["counts"]["package_call"] == 1 and brief["scan_exit_code"] == 1
+    assert brief["application_calls"]["projects"][0]["gaps"] == []
+
+
+@pytest.mark.parametrize("case", ["changed_source", "dispatch", "listing", "replaced", "indirect"])
+def test_go_peer_never_receives_an_unbound_witness(tmp_path, case):
+    from scripts import evaluate_ci
+    from tests.test_go_capture import _seal
+
+    args = _go_pair(tmp_path, both=True)
+    root = Path(args[0])
+    listing = root / "go-deps.json"
+    records, calls, review = read(listing), read(Path(args[5])), read(Path(args[7]))
+    if case == "dispatch":
+        calls["functions"][0]["gaps"] = ["interface_dispatch"]
+    elif case == "replaced":
+        records[1]["Module"]["Replace"] = {"Path": "example.org/other", "Version": "v1.0.0"}
+    elif case == "indirect":
+        records[-1]["Imports"].remove(records[0]["ImportPath"])
+        records[1]["Imports"].append(records[0]["ImportPath"])
+    _seal(records, calls, review)
+    for path, data in ((listing, records), (Path(args[5]), calls), (Path(args[7]), review)):
+        write(path, data)
+    if case in ("replaced", "indirect"):
+        assert ci.main(args) == 4
+        assert not (tmp_path / "report" / "findings.json").exists()
+        return
+
+    def change():
+        if case == "changed_source":
+            (root / "main.go").write_bytes(b"package main\nfunc main() {}\n")
+        if case == "listing":
+            records[1]["Module"]["Version"] = "v1.0.8"
+            write(listing, records)
+
+    job = evaluate_ci._gitlab_job(root, Path(args[3]), review=args[4:8], before_brief=change)
+    brief = evaluate_ci._gitlab_report(job)
+    assert brief["scan_exit_code"] == 1 and brief["counts"]["package_call"] == 0
+    assert sorted(e["status"] for e in brief["entries"]) == ["reachable", "unsupported"]
+    assert all(not e["application"]["sites"] for e in brief["entries"])

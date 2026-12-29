@@ -1146,3 +1146,696 @@ def test_gitlab_yarn_call_reports_keep_selection_and_scanner_bytes(tmp_path, mon
         analysis.start(1, summary["projects"][0], bom, summary)
         assert analysis.projects[0]["gaps"] == ["selection_ambiguous"]
         assert not analysis.calls
+
+
+def _uv_app(tmp_path, case="direct"):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "app.py").write_bytes(b"import demo as api\napi.run()\n")
+    (tmp_path / "outside.py").write_bytes(b"import demo\ndemo.unrelated()\n")
+    (root / "pyproject.toml").write_bytes(
+        b'[project]\nname = "app"\nversion = "1.0"\ndependencies = ["demo>=1"]\n')
+    lock = """version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "app"
+version = "1.0"
+source = { virtual = "." }
+dependencies = [{ name = "demo" }]
+"""
+    versions = ["1.0.0"] if case == "direct" else ["1.0.0", "1.2.0"]
+    for index, version in enumerate(versions):
+        lock += f'\n[[package]]\nname = "demo"\nversion = "{version}"\n'
+        lock += 'source = { registry = "https://pypi.org/simple" }\n'
+        if case == "target":
+            operator = "<" if index == 0 else ">="
+            lock += f"""resolution-markers = ["python_full_version {operator} '3.12'"]\n"""
+    (root / "uv.lock").write_bytes(lock.encode())
+    database = write(tmp_path / "db.json", [advisory()])
+    return root, database
+
+
+@pytest.mark.parametrize("case,python,refs", [
+    ("direct", "3.11.0", ["python:demo@1.0.0#1"]),
+    ("ambiguous", "3.11.0", ["python:demo@1.0.0#1", "python:demo@1.2.0#2"]),
+    ("target", "3.11.0", ["python:demo@1.0.0#1"]),
+    ("target", "3.12.0", ["python:demo@1.2.0#2"]),
+])
+def test_gitlab_uv_resolution_requires_a_unique_active_root(tmp_path, monkeypatch, case, python, refs):
+    from scripts import evaluate_ci, python_locks
+
+    root, database = _uv_app(tmp_path, case)
+    monkeypatch.setitem(evaluate_ci._TARGET, "python-version", python)
+    job = evaluate_ci._gitlab_job(root, database)
+    summary = read(job / "summary.json")
+    project, = summary["projects"]
+    assert project["provider"] == "uv.lock" and summary["python_version"] == python
+    bom, lock, manifest = python_locks.read_python_capture(
+        root / "uv.lock", environment={"python_full_version": python}, include_dev=summary["include_dev"])
+    meta = bom.pop("depreach")
+    assert project["input_sha256"] == sha256(lock).hexdigest()
+    assert project["manifest_sha256"] == sha256(manifest).hexdigest()
+    assert meta["environment"]["python_full_version"] == python and not meta["installed_tree_verified"]
+    assert bom == read(job / "project-0001/sbom.json")
+    assert sorted(c["bom-ref"] for c in bom["components"]) == refs
+    assert all(c["properties"][0] == {"name": "depreach:source-kind", "value": "registry"}
+               for c in bom["components"])
+    graph = {edge["ref"]: edge["dependsOn"] for edge in bom["dependencies"]}
+    assert graph["python:root"] == ([] if case == "ambiguous" else refs)
+    assert ("ambiguous_dependency" in project["inventory_reasons"]) is (case == "ambiguous")
+    brief = evaluate_ci._gitlab_report(job)
+    assert sorted(e["component_ref"] for e in brief["entries"]) == refs
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+    assert all(e["status"] == "unsupported" and e["is_reachable"] is None for e in brief["entries"])
+    analysis, = brief["application_calls"]["projects"]
+    if case == "ambiguous":
+        assert analysis["gaps"] == ["selection_ambiguous"] and analysis["files"] == 0
+        assert all(e["application"] == {"kind": "unknown", "sites": []} for e in brief["entries"])
+    else:
+        assert analysis["gaps"] == [] and analysis["files"] == 1
+        entry, = brief["entries"]
+        assert entry["application"]["kind"] == "package_call"
+        site, = entry["application"]["sites"]
+        assert site["symbol"] == "demo.run" and site["file"] == "app.py" and site["line"] == 2
+        assert site["source_sha256"] == sha256((root / "app.py").read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("change", ["registry", "version", "renamed", "unbound", "shadow", "duplicate", "stale"])
+def test_uv_call_needs_an_exact_distribution_and_import_binding(tmp_path, monkeypatch, change):
+    root, database = _uv_app(tmp_path)
+    lock, manifest = root / "uv.lock", root / "pyproject.toml"
+    if change == "registry":
+        lock.write_bytes(lock.read_bytes().replace(b"pypi.org", b"private.invalid"))
+    elif change == "version":
+        manifest.write_bytes(manifest.read_bytes().replace(b"demo>=1", b"demo>=2"))
+    elif change == "renamed":
+        for path in (lock, manifest):
+            path.write_bytes(path.read_bytes().replace(b"demo", b"demo-tools"))
+        write(database, [advisory(name="demo-tools")])
+        (root / "app.py").write_bytes(b"import demo_tools\ndemo_tools.run()\n")
+    elif change == "unbound":
+        (root / "app.py").write_bytes(b"demo.run()\n")
+    elif change == "shadow":
+        (root / "app.py").write_bytes(b"import demo\ndemo = other\ndemo.run()\n")
+    elif change == "duplicate":
+        manifest.write_bytes(manifest.read_bytes().replace(b'"demo>=1"', b'"demo>=1", "demo<2"'))
+    code, out, _ = run(root, "--fail-on", "any")
+    if change == "stale":
+        lock.write_bytes(lock.read_bytes() + b"\n")
+    brief = _brief(monkeypatch, root, out)
+    assert brief["scan_exit_code"] == code == 1 and brief["policy_triggered"]
+    assert brief["entries"] and all(e["application"] == {"kind": "unknown", "sites": []} for e in brief["entries"])
+    assert brief["counts"]["package_call"] == brief["counts"]["parent_call"] == 0
+
+
+@pytest.mark.parametrize("case,gap", [
+    ("direct", None), ("stale", "inputs_changed"), ("local", "python_local_module"),
+    ("mixed", "ambiguous_python_inputs"), ("overlap", "selection_ambiguous"),
+    ("platform", "selection_ambiguous"), ("transitive", None),
+])
+def test_gitlab_uv_brief_preserves_legacy_scan_and_target_gaps(tmp_path, monkeypatch, case, gap):
+    import shutil
+    from scripts import evaluate_ci, watch
+    from tests.test_ci_explain import snapshot
+
+    root, database = _uv_app(tmp_path, "target" if case in ("direct", "overlap") else "direct")
+    manifest, lock = root / "pyproject.toml", root / "uv.lock"
+    if case == "local":
+        (root / "demo.py").write_bytes(b"def run(): pass\n")
+    elif case == "mixed":
+        (root / "requirements.txt").write_bytes(b"unrelated==1.0.0\n")
+    elif case == "overlap":
+        lock.write_bytes(lock.read_bytes().replace(b">= '3.12'", b">= '3.11'"))
+    elif case == "platform":
+        # The job supplies Python's version but does not bind every interpreter marker.
+        lock.write_bytes(lock.read_bytes() + b"""resolution-markers = ["sys_platform != 'unavailable'"]\n""")
+    elif case == "transitive":
+        manifest.write_bytes(manifest.read_bytes().replace(b"demo>=1", b"bridge>=1"))
+        lock.write_bytes(lock.read_bytes().replace(b'{ name = "demo" }', b'{ name = "bridge" }') + b"""
+[[package]]
+name = "bridge"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "demo" }]
+""")
+    generate = sca_brief.main
+    original = {}
+
+    def after_scan(args):
+        from pathlib import Path
+        original.update(snapshot(Path(args[0])))
+        if case == "stale":
+            manifest.write_bytes(manifest.read_bytes() + b"\n")
+        return generate(args)
+
+    with monkeypatch.context() as context:
+        context.setattr(sca_brief, "main", after_scan)
+        job = evaluate_ci._gitlab_job(root, database)
+    brief = evaluate_ci._gitlab_report(job)
+    legacy = shutil.copytree(job, tmp_path / "legacy", ignore=shutil.ignore_patterns("sca-brief.*"))
+    for name in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+    assert sca_brief.main([str(legacy)]) == 0
+    plain = read(legacy / "sca-brief.json")
+    assert "application_calls" not in plain and not (legacy / "sca-brief.html").exists()
+    assert plain["scan_exit_code"] == brief["scan_exit_code"] == 1
+    assert plain["policy_triggered"] is brief["policy_triggered"] is True
+    assert [{k: v for k, v in e.items() if k != "application"} for e in brief["entries"]] == plain["entries"]
+    assert original and all(path.read_bytes() == raw for path, raw in original.items())
+    uv, = [p for p in brief["application_calls"]["projects"] if p["manifest"] == "uv.lock"]
+    assert uv["gaps"] == ([gap] if gap else [])
+    assert len(brief["entries"]) == (2 if case == "overlap" else 1)
+    assert brief["counts"]["package_call"] == int(case == "direct") and not brief["counts"]["parent_call"]
+    assert all(e["status"] == "unsupported" and e["is_reachable"] is None for e in brief["entries"])
+    html = (job / "sca-brief.html").read_text(encoding="utf-8")
+    assert ("demo.run" in html) == (case == "direct") and "unrelated()" not in html
+    if gap:
+        assert gap in html
+    if case == "direct":
+        summary = read(job / "summary.json")
+        project, = summary["projects"]
+        bom, _ = watch._project_bom(read(job / "project-0001/sbom.json"), project)
+        for metadata, target in ((project, "3.12.0"), (dict(project, sbom_sha256="0" * 64), "3.11.0")):
+            analysis = auto_evidence.Analysis(root, "a" * 40)
+            analysis.start(1, metadata, bom, dict(summary, python_version=target))
+            assert analysis.projects[0]["gaps"] == ["selection_ambiguous"] and not analysis.calls
+    else:
+        assert all(e["application"] == {"kind": "unknown", "sites": []} for e in brief["entries"])
+
+
+def _poetry_app(tmp_path, case="direct"):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "app.py").write_bytes(b"import demo\ndemo.run()\n")
+    declaration = '[tool.poetry.dependencies]\npython = ">=3.10"\n'
+    if case == "optional":
+        declaration += '[tool.poetry.group.extra]\noptional = true\n[tool.poetry.group.extra.dependencies]\n'
+    (root / "pyproject.toml").write_text(
+        '[tool.poetry]\nname = "app"\nversion = "1.0"\n' + declaration + 'demo = "^1.0"\n', encoding="utf-8")
+    rows = []
+    for index, version in enumerate(["1.0.0", "1.2.0"] if case == "split" else ["1.0.0"]):
+        group = "extra" if case == "optional" else "main"
+        row = f'[[package]]\nname = "demo"\nversion = "{version}"\ngroups = ["{group}"]\n'
+        if case == "split":
+            operator = "<" if index == 0 else ">="
+            row += f"""markers = "python_version {operator} '3.12'"\n"""
+        rows.append(row)
+    (root / "poetry.lock").write_text("\n".join(rows), encoding="utf-8")
+    return root, write(tmp_path / "db.json", [advisory()])
+
+
+@pytest.mark.parametrize("case,python,ref,scope", [
+    ("direct", "3.11.0", "python:demo@1.0.0#0", "runtime"),
+    ("optional", "3.11.0", "python:demo@1.0.0#0", "group:extra"),
+    ("split", "3.11.0", "python:demo@1.0.0#0", "runtime"),
+    ("split", "3.12.0", "python:demo@1.2.0#1", "runtime"),
+])
+def test_poetry_gitlab_resolution_distinguishes_optional_and_active_roots(tmp_path, monkeypatch, case, python, ref, scope):
+    from scripts import evaluate_ci, python_locks
+
+    root, database = _poetry_app(tmp_path, case)
+    monkeypatch.setitem(evaluate_ci._TARGET, "python-version", python)
+    job = evaluate_ci._gitlab_job(root, database)
+    summary = read(job / "summary.json")
+    project, = summary["projects"]
+    assert project["provider"] == "poetry.lock" and project["completeness"] == "partial"
+    if case == "optional":
+        assert "poetry_layout_unsupported" in project["inventory_reasons"]
+    else:
+        assert project["inventory_reasons"] == ["transitive_closure_not_established"]
+    bom, raw, companion = python_locks.read_python_capture(
+        root / "poetry.lock", environment={"python_full_version": python}, include_dev=summary["include_dev"])
+    meta = bom.pop("depreach")
+    assert meta["environment"]["python_full_version"] == summary["python_version"] == python
+    assert sha256(raw).hexdigest() == project["input_sha256"]
+    assert companion == (root / "pyproject.toml").read_bytes()
+    assert project["manifest_sha256"] == sha256(companion).hexdigest()
+    assert read(job / "project-0001/inventory.json")["manifest_sha256"] == project["manifest_sha256"]
+    assert bom == read(job / "project-0001/sbom.json")
+    assert bom["dependencies"] == ([] if case == "optional" else [{"ref": "python:root", "dependsOn": [ref]}])
+    component, = bom["components"]
+    properties = {p["name"]: p["value"] for p in component["properties"]}
+    assert component["bom-ref"] == ref and properties["depreach:source-kind"] == "index"
+    assert properties["depreach:dependency-scope"] == scope
+    brief = evaluate_ci._gitlab_report(job)
+    item, = brief["entries"]
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] and brief["coverage"] == "partial"
+    gaps = ["selection_ambiguous"] if case == "optional" else []
+    assert brief["application_calls"]["projects"][0]["gaps"] == gaps
+    assert item["component_ref"] == ref and item["status"] == "unsupported" and item["is_reachable"] is None
+    if case == "optional":
+        assert item["application"] == {"kind": "unknown", "sites": []}
+    else:
+        assert item["application"]["kind"] == "package_call"
+        assert [site["symbol"] for site in item["application"]["sites"]] == ["demo.run"]
+
+
+@pytest.mark.parametrize("kind,reason", [
+    ("missing", "poetry_manifest_missing"), ("broken", "poetry_declaration_ambiguous"),
+    ("duplicate", "poetry_declaration_ambiguous"), ("mixed", "poetry_declaration_ambiguous"),
+    ("large", "poetry_manifest_unavailable"),
+])
+def test_poetry_unusable_companion_preserves_locked_inventory(tmp_path, kind, reason):
+    root, _ = _poetry_app(tmp_path)
+    manifest = root / "pyproject.toml"
+    if kind == "missing":
+        manifest.unlink()
+    elif kind == "large":
+        manifest.write_bytes(b"#" * (1024 * 1024 + 1))
+    else:
+        suffix = {"broken": b"[PRIVATE_SENTINEL", "duplicate": b'Demo = "1"\n',
+                  "mixed": b'[project]\ndependencies = ["other"]\n'}[kind]
+        manifest.write_bytes(manifest.read_bytes() + suffix)
+    code, out, summary = run(root, "--fail-on", "any")
+    project, = summary["projects"]
+    assert project["packages"] == ["pkg:pypi/demo@1.0.0"] and code == 1
+    assert project["completeness"] == "partial" and reason in project["inventory_reasons"]
+    assert not read(out / "project-0001/sbom.json")["dependencies"]
+    digest = None if kind in ("missing", "large") else sha256(manifest.read_bytes()).hexdigest()
+    assert project["manifest_sha256"] == digest
+    assert all(b"PRIVATE_SENTINEL" not in p.read_bytes() for p in out.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("case,gap", [
+    ("transitive", None), ("exact", None), ("release", "poetry_constraint_unverified"),
+    ("python", "poetry_python_unverified"), ("group", "poetry_selection_unverified"),
+    ("ambiguous", "poetry_release_ambiguous"), ("alternate", "poetry_layout_unsupported"),
+    ("marker", "poetry_selection_unverified"), ("stale", "poetry_lock_unverified"),
+    ("metadata", None), ("missing", "poetry_release_ambiguous"),
+])
+def test_poetry_roots_require_selected_main_declarations(tmp_path, case, gap):
+    root, _ = _poetry_app(tmp_path)
+    lock = root / "poetry.lock"
+    manifest = root / "pyproject.toml"
+    raw = lock.read_bytes()
+    declaration = manifest.read_bytes()
+    if case == "transitive":
+        raw += b'[[package]]\nname = "peer"\nversion = "1"\ngroups = ["main"]\n'
+    elif case == "exact":
+        declaration = declaration.replace(b"^1.0", b"1.0.0")
+    elif case == "release":
+        declaration = declaration.replace(b"^1.0", b"^2.0")
+    elif case == "python":
+        declaration = declaration.replace(b">=3.10", b"<3.10")
+    elif case == "group":
+        raw = raw.replace(b'["main"]', b'["test"]')
+    elif case == "ambiguous":
+        raw += raw.replace(b"1.0.0", b"1.1.0")
+    elif case == "alternate":
+        declaration += b'[[tool.poetry.source]]\nname = "private"\n'
+    elif case == "marker":
+        raw += b"""markers = "sys_platform != 'unavailable'"\n"""
+    elif case in ("metadata", "stale"):
+        data = {"dependencies": {"python": ">=3.10", "demo": "^1.0"}, "source": None,
+                "extras": None, "dev-dependencies": None}
+        digest = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        raw += b'[metadata]\nlock-version = "2.1"\npython-versions = ">=3.10"\n'
+        raw += f'content-hash = "{digest}"\n'.encode()
+        if case == "stale":
+            declaration = declaration.replace(b"^1.0", b">=1.0")
+    elif case == "missing":
+        declaration += b'other = "2"\n'
+    manifest.write_bytes(declaration)
+    lock.write_bytes(raw)
+    code, out, summary = run(root, "--fail-on", "any", "--python-version", "3.11.0")
+    project, = summary["projects"]
+    assert project["completeness"] == "partial" and code == 1
+    bom = read(out / "project-0001/sbom.json")
+    if gap:
+        assert gap in project["inventory_reasons"] and not bom["dependencies"] and not bom["metadata"]
+    else:
+        assert project["inventory_reasons"] == ["transitive_closure_not_established"]
+        assert bom["dependencies"] == [{"ref": "python:root", "dependsOn": ["python:demo@1.0.0#0"]}]
+        assert bom["metadata"]["component"]["name"] == "app"
+        path, = read(out / "findings.json")[0]["dependency_paths"]
+        assert len(path["steps"]) == 1 and path["component_ref"] == "python:demo@1.0.0#0"
+
+
+@pytest.mark.parametrize("case", ["changed_root", "groups", "custom_source", "renamed", "stale_lock"])
+def test_poetry_never_borrows_a_direct_import_from_unbound_metadata(tmp_path, monkeypatch, case):
+    from scripts import auto_links, auto_python, python_locks
+
+    root, _ = _poetry_app(tmp_path)
+    manifest, lock = root / "pyproject.toml", root / "poetry.lock"
+    if case == "groups":
+        lock.write_bytes(lock.read_bytes().replace(b'["main"]', b'["main", "test"]'))
+    elif case == "custom_source":
+        lock.write_bytes(lock.read_bytes() + b"""
+[[package]]
+name = "demo"
+version = "1.1.0"
+groups = ["main"]
+source = {type = "git", url = "https://example.invalid/repository"}
+""")
+    elif case == "renamed":
+        (root / "app.py").write_bytes(b"import other as demo\ndemo.run()\n")
+    code, out, summary = run(root, "--fail-on", "any")
+    project, = summary["projects"]
+    bom = read(out / "project-0001/sbom.json")
+    assert project["manifest_sha256"] == sha256(manifest.read_bytes()).hexdigest()
+    assert bool(bom["dependencies"]) is (case not in ("groups", "custom_source"))
+    if case == "changed_root":
+        captured = python_locks.read_python_capture(lock)
+        manifest.write_bytes(manifest.read_bytes().replace(b'demo = "^1.0"', b'other = "^2.0"'))
+        _, same_lock, changed = python_locks.read_python_capture(lock)
+        assert same_lock == captured[1] and changed != captured[2]
+        _, other, second = run(root, "--fail-on", "any", name="rescan")
+        current, = second["projects"]
+        assert current["input_sha256"] == project["input_sha256"]
+        assert current["manifest_sha256"] == sha256(changed).hexdigest() != project["manifest_sha256"]
+        assert (other / "summary.json").read_bytes() != (out / "summary.json").read_bytes()
+    elif case == "stale_lock":
+        lock.write_bytes(lock.read_bytes() + b'\n[metadata]\ncontent-hash = "stale"\n')
+    elif case == "custom_source":
+        assert "unsupported_package_source" in project["inventory_reasons"]
+        assert project["packages"] == ["pkg:pypi/demo@1.0.0"]
+    if case != "renamed":
+        monkeypatch.setattr(auto_python, "analyze", lambda *_: pytest.fail("No verified Poetry root"))
+    brief = _brief(monkeypatch, root, out)
+    assert brief["scan_exit_code"] == code == 1 and brief["policy_triggered"]
+    assert sca_brief.next_step(brief) == sca_brief.NEXT_STEPS["incomplete"]
+    item, = brief["entries"]
+    assert item["application"] == {"kind": "unknown", "sites": []}
+    assert auto_links.prepare(bom, project) == "unsupported"
+    row, = read(out / "findings.json")
+    assert auto_links.link(row, item["component_ref"], bom, [{"package": "demo"}]) == ("unknown", [])
+
+
+@pytest.mark.parametrize("case", ["legacy", "changed_during_analysis", "ambiguous", "source", "snapshot"])
+def test_poetry_replay_refuses_unbound_evidence(tmp_path, monkeypatch, case):
+    from scripts import auto_python, python_locks
+
+    root, _ = _poetry_app(tmp_path)
+    lock = root / "poetry.lock"
+    manifest = root / "pyproject.toml"
+    if case == "ambiguous":
+        lock.write_bytes(lock.read_bytes() + lock.read_bytes().replace(b"1.0.0", b"1.1.0"))
+    if case == "source":
+        manifest.write_bytes(manifest.read_bytes() + b'[[tool.poetry.source]]\nname = "private"\n')
+    with monkeypatch.context() as context:
+        if case == "legacy":
+            from scripts import discovery
+
+            def legacy(path, **kwargs):
+                bom, raw, _ = python_locks.read_python_capture(path, **kwargs)
+                bom.update(metadata={}, dependencies=[])
+                bom["depreach"].update(reasons=["dependency_edges_unavailable"],
+                                       issues=[{"reason": "dependency_edges_unavailable"}])
+                return bom, raw, None
+
+            context.setattr(discovery, "read_python_capture", legacy)
+        code, out, summary = run(root, "--fail-on", "any")
+    if case == "changed_during_analysis":
+        analyze = auto_python.analyze
+
+        def edit(files):
+            manifest.write_bytes(manifest.read_bytes() + b"\n")
+            return analyze(files)
+
+        monkeypatch.setattr(auto_python, "analyze", edit)
+    brief = _brief(monkeypatch, root, out)
+    assert brief["scan_exit_code"] == code == 1 and brief["policy_triggered"]
+    record, = brief["application_calls"]["projects"]
+    if case == "snapshot":
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        _, fresh, rerun = run(root, "--fail-on", "any", name="next")
+        assert summary["projects"][0]["sbom_sha256"] == rerun["projects"][0]["sbom_sha256"]
+        new = _brief(monkeypatch, root, fresh)
+        assert new["entries"][0]["application"] == brief["entries"][0]["application"]
+        assert new["application_calls"]["projects"][0]["snapshot_sha256"] != record["snapshot_sha256"]
+        return
+    gap = {"legacy": "unsupported_manifest", "changed_during_analysis": "inputs_changed"}
+    assert record["gaps"] == [gap.get(case, "selection_ambiguous")]
+    kind = "unsupported" if case == "legacy" else "unknown"
+    assert brief["entries"] and all(e["application"] == {"kind": kind, "sites": []} for e in brief["entries"])
+
+
+@pytest.mark.parametrize("case, gap", [
+    ("siblings", None), ("poetry_shadow", None), ("uv_shadow", "python_local_module"),
+    ("missing_uv", "selection_ambiguous"), ("missing_poetry", None), ("ancestor", "workspace_resolution"),
+])
+def test_mixed_gitlab_python_roots_keep_distinct_call_and_review_scope(tmp_path, monkeypatch, case, gap):
+    import io
+    from scripts import ci_explain, evaluate_ci, gitlab_sca
+    from tests.test_ci_explain import KEY, snapshot
+    from tests.test_gitlab_sca import _review_transport
+
+    root = tmp_path / "services"
+    for folder in ("a", "b"):
+        (root / folder).mkdir(parents=True)
+    uv, _ = _uv_app(root / "a")
+    poetry, _ = _poetry_app(root / "b")
+    (poetry / "app.py").write_bytes(b"import demo\ndemo.private_poetry_call()\n")
+    if case.endswith("_shadow"):
+        service = uv if case == "uv_shadow" else poetry
+        (service / "demo.py").write_bytes(b"def run(): pass\n")
+    elif case.startswith("missing_"):
+        service = uv if case == "missing_uv" else poetry
+        (service / "pyproject.toml").unlink()
+    elif case == "ancestor":
+        (root / "a/uv.toml").write_bytes(b"")
+    job = evaluate_ci._gitlab_job(root, write(tmp_path / "db.json", [advisory()]))
+    brief = evaluate_ci._gitlab_report(job)
+    first, second = brief["application_calls"]["projects"]
+    assert first["manifest"] == "a/checkout/uv.lock" and second["manifest"] == "b/checkout/poetry.lock"
+    poetry_gap = {"poetry_shadow": "python_local_module", "missing_poetry": "selection_ambiguous"}.get(case)
+    assert first["gaps"] == ([gap] if gap else [])
+    assert second["gaps"] == ([poetry_gap] if poetry_gap else [])
+    direct, sibling = sorted(brief["entries"], key=lambda e: e["project_index"])
+    assert direct["purl"] == sibling["purl"] == "pkg:pypi/demo@1.0.0"
+    assert direct["application"]["kind"] == ("unknown" if gap else "package_call")
+    assert [s["symbol"] for s in direct["application"]["sites"]] == ([] if gap else ["demo.run"])
+    assert sibling["application"]["kind"] == ("unknown" if poetry_gap else "package_call")
+    symbols = [site["symbol"] for site in sibling["application"]["sites"]]
+    assert symbols == ([] if poetry_gap else ["demo.private_poetry_call"])
+    assert brief["policy_triggered"] and brief["scan_exit_code"] == 1
+    assert sca_brief.next_step(brief) == sca_brief.NEXT_STEPS["incomplete"]
+    html = (job / "sca-brief.html").read_text(encoding="utf-8")
+    assert ("private_poetry_call" in html) is (not poetry_gap)
+    before = snapshot(job)
+    code, packets, _ = dependency_explain.packets(job, 2)
+    assert code == 1 and [(i, j) for i, j, _ in packets] == [(1, 1), (2, 1)]
+    assert packets[0][2]["evidence"][0]["value"]["direct"] == 1
+    route = "unknown" if case == "missing_poetry" else "direct"
+    assert packets[1][2]["evidence"][0]["value"][route] == 1
+    assert packets[0][2]["evidence"][1]["value"]["inventory_complete"] is (case != "missing_uv")
+    answer = dict(focus="review_direct_constraint", evidence_ids=["e1", "e2", "e3"],
+                  next_steps=["verify_registry_release"])
+    calls = _review_transport(monkeypatch, "openai", answer)
+    args = [str(job), "1", "openai", "offline-model"]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == 0
+    assert calls == [ci_explain._request("openai", "offline-model", packets[0][2], 500)]
+    review = read(job / "ai-review.json")
+    assert review["scan_exit_code"] == 1 and review["omitted"] == {"limit": 1}
+    assert review["entries"][0]["project_index"] == 1 and review["review_coverage"]["findings"] == 2
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def _pipenv_app(tmp_path, case="direct"):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "app.py").write_bytes(b"import demo\ndemo.run()\n")
+    develop = case == "develop"
+    index = "private" if case == "custom" else "pypi"
+    source = {"name": index, "url": "https://example.invalid/simple" if case == "custom"
+              else "https://pypi.org/simple", "verify_ssl": True}
+    declaration = f'[[source]]\nname = "{index}"\nurl = "{source["url"]}"\nverify_ssl = true\n'
+    declaration += '[requires]\npython_version = "3.11"\n[packages]\nparent = "==2"\n'
+    if develop:
+        declaration += "[dev-packages]\n"
+    if case != "transitive":
+        declaration += 'demo = "==1.0.0"\n'
+    (root / "Pipfile").write_bytes(declaration.encode())
+    lock = {"_meta": {"sources": [source], "requires": {"python_version": "3.11"}},
+            "default": {"parent": {"version": "==2", "index": index}}, "develop": {}}
+    lock["develop" if develop else "default"]["demo"] = {
+        "version": "==1.0.0", "index": index, "markers": "python_version < '3.12'"}
+    write(root / "Pipfile.lock", lock)
+    return root, write(tmp_path / "db.json", [advisory()])
+
+
+@pytest.mark.parametrize("case", ["direct", "transitive", "develop", "custom"])
+def test_gitlab_pipenv_lock_scope_does_not_prove_a_direct_import(tmp_path, case):
+    from scripts import evaluate_ci, python_locks
+
+    root, database = _pipenv_app(tmp_path, case)
+    job = evaluate_ci._gitlab_job(root, database)
+    brief = evaluate_ci._gitlab_report(job)
+    summary = read(job / "summary.json")
+    project, = summary["projects"]
+    assert project["provider"] == "Pipfile.lock"
+    assert project["inventory_reasons"] == ["dependency_edges_unavailable"]
+    lock = root / "Pipfile.lock"
+    bom, raw, companion = python_locks.read_python_capture(
+        lock, environment={"python_full_version": summary["python_version"]})
+    assert sha256(raw).hexdigest() == project["input_sha256"] and companion == (root / "Pipfile").read_bytes()
+    assert project["manifest_sha256"] == sha256(companion).hexdigest()
+    assert read(job / "project-0001/inventory.json")["manifest_sha256"] == project["manifest_sha256"]
+    assert bom.pop("depreach")["environment"]["python_full_version"] == "3.11.0"
+    assert bom == read(job / "project-0001/sbom.json") and not bom["dependencies"]
+    demo, = [c for c in bom["components"] if c["name"] == "demo"]
+    props = {p["name"]: p["value"] for p in demo["properties"]}
+    assert props["depreach:source-kind"] == "index"
+    assert props["depreach:dependency-scope"] == ("group:develop" if case == "develop" else "runtime")
+    runtime = python_locks.read_python_lock(lock, environment={"python_full_version": "3.11.0"}, include_dev=False)
+    assert (demo in runtime["components"]) is (case != "develop")
+    later = python_locks.read_python_lock(lock, environment={"python_full_version": "3.12.0"})
+    assert [c["name"] for c in later["components"]] == ["parent"]
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] and brief["coverage"] == "partial"
+    item, = brief["entries"]
+    assert item["component_ref"] == demo["bom-ref"] and item["status"] == "unsupported"
+    assert item["application"] == {"kind": "unsupported", "sites": []}
+
+
+def test_pipenv_same_lock_preserves_distinct_declarations_without_inventing_edges(tmp_path):
+    from scripts import python_locks
+
+    captures = []
+    for case in ("direct", "transitive"):
+        folder = tmp_path / case
+        folder.mkdir()
+        root, _ = _pipenv_app(folder, case)
+        captures.append(python_locks.read_python_capture(root / "Pipfile.lock"))
+        assert (b'demo = "' in (root / "Pipfile").read_bytes()) is (case == "direct")
+    assert captures[0][:2] == captures[1][:2]
+    assert captures[0][2] != captures[1][2]
+    assert not captures[0][0]["dependencies"]
+
+
+@pytest.mark.parametrize("kind", ["missing", "oversize", "changed"])
+def test_pipenv_no_import_guidance_for_unavailable_or_stale_manifest(tmp_path, monkeypatch, kind):
+    root, _ = _pipenv_app(tmp_path)
+    manifest = root / "Pipfile"
+    original = manifest.read_bytes()
+    if kind == "missing":
+        manifest.unlink()
+    elif kind == "oversize":
+        manifest.write_bytes(b"#" * (1024 * 1024 + 1))
+    code, out, summary = run(root, "--fail-on", "any", "--python-version", "3.11.0")
+    project, = summary["projects"]
+    assert project["completeness"] == "partial" and project["instances"] == 2
+    if kind == "changed":
+        manifest.write_bytes(b'[packages]\nother = "*"\n')
+        assert project["manifest_sha256"] == sha256(original).hexdigest()
+    else:
+        assert project["manifest_sha256"] is None
+        reason = "pipenv_manifest_missing" if kind == "missing" else "pipenv_manifest_unavailable"
+        assert reason in project["inventory_reasons"]
+    brief = _brief(monkeypatch, root, out)
+    assert brief["scan_exit_code"] == code == 1
+    assert brief["application_calls"]["projects"][0]["gaps"] == ["unsupported_manifest"]
+    assert brief["entries"][0]["application"] == {"kind": "unsupported", "sites": []}
+
+
+def _bound_pipenv(tmp_path, case="direct"):
+    from scripts.python_locks import tomllib
+
+    root, database = _pipenv_app(tmp_path, case)
+    manifest, file = root / "Pipfile", root / "Pipfile.lock"
+    data = read(file)
+    if case == "stdlib":
+        manifest.write_bytes(manifest.read_bytes().replace(b"demo", b"json"))
+        data["default"]["json"] = data["default"].pop("demo")
+        (root / "app.py").write_bytes(b"import json\njson.run()\n")
+        write(database, [advisory(name="json")])
+    config = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    normalized = {"_meta": dict(data["_meta"]), "default": config["packages"],
+                  "develop": config.get("dev-packages", {})}
+    digest = sha256(json.dumps(normalized, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+    data["_meta"].update({"hash": {"sha256": digest}, "pipfile-spec": 6})
+    write(file, data)
+    return root, database
+
+
+@pytest.mark.parametrize("case", ["direct", "transitive", "custom", "develop", "version", "stale", "missing",
+                                  "other_python", "inactive", "platform", "alias", "index", "ssl", "digest"])
+def test_direct_pipenv_edge_requires_bound_default_selection(tmp_path, case):
+    root, _ = _bound_pipenv(tmp_path, case)
+    manifest, file = root / "Pipfile", root / "Pipfile.lock"
+    data = read(file)
+    if case == "version":
+        data["default"]["demo"]["version"] = "==1.1.0"
+    elif case == "stale":
+        manifest.write_bytes(manifest.read_bytes().replace(b'demo = "==1.0.0"', b""))
+    elif case == "missing":
+        manifest.unlink()
+    elif case in ("inactive", "platform"):
+        data["default"]["demo"]["markers"] = ("python_version < '3.10'" if case == "inactive"
+                                                else "sys_platform != 'unavailable'")
+    elif case == "alias":
+        data["default"]["Demo"] = dict(data["default"]["demo"], version="==1.1.0")
+    elif case == "index":
+        data["default"]["demo"]["index"] = "another"
+    elif case == "ssl":
+        data["_meta"]["sources"][0]["verify_ssl"] = 1
+    elif case == "digest":
+        data["_meta"]["hash"]["sha256"] = "0" * 64
+    write(file, data)
+    target = "3.10.0" if case == "other_python" else "3.11.0"
+    code, out, summary = run(root, "--fail-on", "any", "--python-version", target)
+    project, = summary["projects"]
+    assert project["completeness"] == "partial" and code == (0 if case == "inactive" else 1)
+    bom = read(out / "project-0001/sbom.json")
+    if case in ("direct", "transitive"):
+        refs = ["python:parent@2"]
+        if case == "direct":
+            refs.insert(0, "python:demo@1.0.0")
+        assert bom["dependencies"] == [{"ref": "python:root", "dependsOn": refs}]
+        assert project["inventory_reasons"] == ["transitive_closure_not_established"]
+        path, = read(out / "findings.json")[0]["dependency_paths"]
+        assert path["status"] == ("resolved" if case == "direct" else "unknown")
+    else:
+        assert not bom["dependencies"] and not bom["metadata"]
+        gap = "pipenv_manifest_missing" if case == "missing" else "pipenv_binding_unverified"
+        assert gap in project["inventory_reasons"] and "dependency_edges_unavailable" in project["inventory_reasons"]
+
+
+@pytest.mark.parametrize("case", ["direct", "transitive", "custom", "develop", "stdlib", "local", "stale",
+                                  "wrong_target", "omit_dev", "late_lock", "mixed"])
+def test_pipenv_call_requires_verified_active_import(tmp_path, monkeypatch, case):
+    from scripts import auto_python
+
+    root, _ = _bound_pipenv(tmp_path, "develop" if case == "omit_dev" else case)
+    if case == "local":
+        (root / "demo.py").write_bytes(b"def run(): pass\n")
+    flags = ["--omit-dev"] if case == "omit_dev" else []
+    code, out, summary = run(root, "--fail-on", "any", "--python-version", "3.11.0", *flags)
+    if case == "stale":
+        (root / "Pipfile").write_bytes(b'[packages]\nother = "==1.0.0"\n')
+    elif case == "mixed":
+        (root / "requirements.txt").write_bytes(b"demo==1.0.0\n")
+    elif case == "late_lock":
+        original = auto_python.analyze
+
+        def change(files):
+            lock = root / "Pipfile.lock"
+            lock.write_bytes(lock.read_bytes() + b"\n")
+            return original(files)
+
+        monkeypatch.setattr(auto_python, "analyze", change)
+    elif case == "wrong_target":
+        analysis = auto_evidence.Analysis(root, "a" * 40)
+        bom = read(out / "project-0001/sbom.json")
+        analysis.start(1, summary["projects"][0], bom, dict(summary, python_version="3.10.0"))
+        assert not analysis.calls and analysis.projects[0]["gaps"] == ["selection_ambiguous"]
+        return
+    brief = _brief(monkeypatch, root, out)
+    assert brief["scan_exit_code"] == code == (0 if case == "omit_dev" else 1)
+    if case == "omit_dev":
+        assert not brief["entries"] and summary["projects"][0]["packages"] == ["pkg:pypi/parent@2"]
+        return
+    item, = brief["entries"]
+    assert item["status"] == "unsupported" and item["is_reachable"] is None and item["runtime_proven"] is False
+    if case == "direct":
+        assert item["application"]["kind"] == "package_call"
+        site, = item["application"]["sites"]
+        assert site["symbol"] == "demo.run" and site["line"] == 2 and site["file"] == "app.py"
+        assert site["source_sha256"] == sha256((root / "app.py").read_bytes()).hexdigest()
+    else:
+        assert item["application"] == {"kind": "unknown", "sites": []}
+        gap = {"local": "python_local_module", "stale": "inputs_changed", "late_lock": "inputs_changed",
+               "mixed": "ambiguous_python_inputs", "custom": "selection_ambiguous", "develop": "selection_ambiguous"}
+        if case in gap:
+            assert gap[case] in brief["application_calls"]["projects"][0]["gaps"]

@@ -259,7 +259,59 @@ keeps the [dry run](#add-a-dependency-preview-to-the-job) limited to
 dependency evidence without application locations, symbols or source.
 
 - Python uses the interpreter's parser for `.py` files with pinned
-  `requirements.txt` or `requirements-*.txt` inputs.
+  `requirements.txt` or `requirements-*.txt` inputs. For a single
+  root `uv.lock` with `pyproject.toml`, DepReach checks both file
+  digests and reconstructs the recorded SBOM for the selected Python
+  version and development scope. Only an unambiguous active direct
+  requirement from the public PyPI registry with an explicit same-name
+  import can receive a `package_call`. A local import alias is supported.
+  Distribution-to-module renaming and transitive-only imports are
+  unresolved. A local module can shadow the import. Mixed Python inputs,
+  conflicting versions, stale files, custom sources or markers requiring
+  unrecorded environment values prevent attribution. The check never runs
+  uv or imports the package. A matching name cannot prove module ownership.
+- In a mixed Python repository, independent uv and Poetry services can live in
+  subdirectories. Each service's sources and module checks stay inside the
+  directory containing its own lock and manifest. Parent Python project
+  declarations or uv configuration inside the checkout prevent this
+  attribution. A sibling's same-named import or local module cannot supply
+  or suppress a call. A missing uv manifest leaves the selection uncertain.
+- For Poetry, the scanner records separate hashes of `poetry.lock` and
+  the adjacent `pyproject.toml` (up to 1 MiB). A legacy
+  `[tool.poetry.dependencies]` declaration must select a single active
+  index release from the main group for the chosen Python version.
+  Simple numeric releases, comparisons, `*` and nonzero-major caret
+  constraints such as `^1.0` are supported. When present, lock metadata
+  must match the supported 2.1 declaration digest and Python constraint.
+  Without metadata the comparison establishes compatibility only.
+  Membership in the main group alone cannot establish a direct edge.
+- The job checks both hashes before and after reading sources and
+  reconstructs the recorded SBOM. For example, `demo = "^1.0"` with
+  one active `demo` 1.0.0 can receive a `package_call` for `import demo`
+  followed by `demo.run()`. A shadowing `demo.py`, optional groups,
+  alternate sources, conflicting releases, mixed declarations or stale
+  inputs withhold the hint. Older unbound reports remain readable.
+  Dependency inventory stays partial because transitive edges have
+  not been established. A syntactic hint cannot confirm the installed
+  module or reachability of a vulnerable function. Dependency advice
+  uses the selected finding's path counts. Review each service separately.
+- Pipenv uses the active records in `Pipfile.lock`. The default group
+  includes both direct and transitive packages. Development groups are
+  excluded with `--omit-dev`. A version marker can select a release for
+  Python 3.11 and exclude it for 3.12. Inventory labels an index source
+  without proving which registry supplied the import. For example, with
+  both `parent` and `demo` locked, removing `demo` from `[packages]`
+  leaves the same component without a proven path. The job hashes
+  the adjacent `Pipfile` (up to 1 MiB) independently from the lock.
+  A narrow spec-6 profile checks the normalized declaration digest,
+  one explicit HTTPS PyPI source with certificate verification, an exact
+  default pin, a matching Python major and minor, and an active locked
+  release from that index. Development declarations, ambiguous records,
+  stale inputs and alternative sources prevent a positive hint.
+  A same-name import can receive a `package_call` only for a verified
+  direct edge. Local modules and standard library names are excluded.
+  Without a lock declaration digest the profile remains unsupported.
+  The graph stays partial and does not prove installation or runtime use.
 - JavaScript and TypeScript use the `node` extra with Tree-sitter and
   both language grammars. For npm, provide a supported `package-lock.json`
   or `npm-shrinkwrap.json` alongside `package.json`.
@@ -290,6 +342,39 @@ A `package_call` names the affected package. A `parent_call` names a
 parent dependency. Neither proves execution of a vulnerable function.
 Missing candidates cannot establish safety. The scan verdict and
 release policy remain unchanged.
+
+### Go application evidence
+
+The generated job with `--application-calls` does not run Go, fetch
+modules or create typed captures. A plain `go.mod` provides minimum
+requirements. A supplied `go-deps.json` can establish which package
+and module version a build selected. A separate trusted scan can also
+supply `--go-calls` and `--go-reviewed-targets` outside the checkout.
+
+| Authored input | Application hint | Static target | Runtime |
+| --- | --- | --- | --- |
+| `go.mod` requires `v1.2.3` | `unsupported` | `unsupported` | Unmeasured |
+| Listing selects `v1.2.4` and imports `example.org/leaf/codec` | `unsupported` | `unsupported` | Unmeasured |
+| Same listing, typed direct witness and matching `main.go` | `package_call` at line 4 | `reachable` | Unmeasured |
+| Same reviewed scan, source changed before the brief | `unknown` | `reachable` in the recorded build | Unmeasured |
+
+The hint requires one local entry package, a single selected `main.go`
+and a direct reviewed call from `main`. Multiple external packages are
+supported. The listing and caller hashes, exact import, component reference
+and selected module version must agree. A module prefix alone cannot
+establish that association. In the two-advisory example, only
+`example.org/leaf/codec` receives the line 5 call. The other import,
+`example.org/leaf-extra/codec`, retains an `unknown` hint and an
+`unsupported` target. An unreviewed advisory can leave the overall
+review incomplete while preserving the other package's verified site.
+Conflicting files, replacements and unresolved dispatch prevent the hint.
+Keep the reviewed inputs and checkout immutable and independently trusted.
+
+The example finding is High. The generated job's default Critical gate
+returns 0. With `--fail-on any` the same finding returns 1. The application
+hint never changes that decision. Reproduce the offline comparison from a
+development checkout with
+`python -B -m pytest -q tests/test_gitlab_sca.py -k gitlab_go_site`.
 
 ## Read the result
 

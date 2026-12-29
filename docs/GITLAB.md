@@ -436,6 +436,14 @@ intent outside the report before accepting a new baseline. A manifest
 with an unresolved include can instead yield
 `head_package_inventory_missing`. A stale revision, mismatched project
 IDs or unavailable evidence produces `observation_unverified`.
+For a partial Python inventory, removing a pin can hide a dependency.
+A range or a declaration in `requirements.in` cannot establish the new
+version. To count the old finding as resolved, the same service must
+report a replacement version of the same package. Changed requirements
+with unresolved lines or unsupported directives can still leave the
+result uncertain. Review the missing inputs and rescan before accepting
+the result.
+
 Optional AI output cannot replace a missing observation. Reproduce the
 [offline comparison](../tests/test_sca_brief.py) with
 

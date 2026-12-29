@@ -111,6 +111,22 @@ A static path cannot establish production execution or exploitability.
 `--require-complete` also treats incomplete call review as a gap. Invalid
 inputs cause scan error 4. A watch recheck does not replay method evidence.
 
+### Scope of a negative result
+
+The SCA brief applies `no_path_found` only to the component reference
+for the reviewed framework and optional runtime identifier. For example,
+when the same version appears under `net8.0`, `net9.0` and `net10.0`,
+a disconnected path on `net8.0` leaves the other two installations
+`unknown` with `is_reachable: null`. Their order in the restore file
+does not matter. Entries for this finding carry `dotnet_review_target`.
+Match each reference to the target in the finding's dependency paths.
+
+An unresolved indirect call remains `unknown`. Without a matching reviewed
+method the result is `unsupported`. A missing or inconsistent target in a
+saved IL review prevents brief generation. Preserve the original scan
+decision and regenerate the report with verified inputs. An older brief
+without the selected target cannot rule out calls in sibling installations.
+
 ## F# and Visual Basic entries
 
 Follow the same build and capture procedure. Keep the original casing

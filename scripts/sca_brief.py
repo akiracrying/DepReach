@@ -76,6 +76,20 @@ def _action(fix, candidate):
     return "verify_update" if candidate else "check_upstream"
 
 
+def _dotnet_ref(target, purl):
+    """Reconstruct the exact restore identity, including an optional runtime identifier."""
+    from packageurl import PackageURL
+    from scripts import nuget_assets
+
+    require(type(target) is str and len(target) <= 257 and type(purl) is str and len(purl) <= 2048)
+    framework, slash, rid = target.partition("/")
+    require(nuget_assets.valid_target(framework, rid if slash else None))
+    pkg = PackageURL.from_string(purl)
+    require(pkg.type == "nuget" and not pkg.namespace and not pkg.qualifiers and not pkg.subpath
+            and pkg.version and pkg.version.isascii() and pkg.name.isascii())
+    return nuget_assets.component_ref(target, pkg.name, pkg.version)
+
+
 def _entries(root, reader, summary, rows, analysis):
     if not summary["projects"]:
         require(not rows and summary["exit_code"] == 3 and not summary["versions_checked"])
@@ -105,17 +119,32 @@ def _entries(root, reader, summary, rows, analysis):
             action = _action(fix, risk["candidate_version"])
             review = row[language + "_call_evidence"] if language else row.get("reviewed_static_evidence")
             witnessed = {path["component_ref"] for path in review["witnesses"]} if review else set()
+            negative_target = selected = None
+            if language == "dotnet" and review["status"] == "no_path_found":
+                # shadow_build already verified the unique resolved route against this target.
+                negative_target = review["target"]
+                selected = _dotnet_ref(negative_target, purl)
+            elif language == "jvm" and project["provider"] == "gradle" and review["calls_evaluated"]:
+                # validate_saved reconstructed these selections from the lock, runtime graph and classpath.
+                selected, = (instance["component_ref"] for instance in row["gradle_build_evidence"]["instances"]
+                             if instance["status"] == "selected")
+            if selected is not None:
+                require(selected in row["component_refs"])
             level = watch.severity(row) or "UNKNOWN"
             require(len(purl) <= 2048 and len(advisory) <= 256)
             for ref in row["component_refs"]:
                 require(len(ref) <= 2048)
                 state, value = ("unsupported", None) if not review else (review["status"], review["is_reachable"])
-                if state in _PATHS and ref not in witnessed:
+                if (state in _PATHS and ref not in witnessed) or (selected is not None and ref != selected):
                     state, value = "unknown", None
                 item = {"project_index": number, "finding_index": position, "component_ref": ref,
                         "purl": purl, "advisory": advisory, "severity": level,
                         "status": state, "is_reachable": value, "runtime_proven": False,
                         "fix_status": fix, "candidate_version": risk["candidate_version"], "action": action}
+                if negative_target:
+                    item["dotnet_review_target"] = negative_target
+                elif selected is not None:
+                    item["gradle_review_ref"] = selected
                 if analysis:
                     item["application"] = analysis.match(row, ref)
                 yield item
@@ -197,7 +226,28 @@ def _validate_decision(brief):
     require(code != 1 or total > 0)
     require(brief["verification"] not in ("failed", "blocked") or code == 3)
     visible = dict.fromkeys(("critical", "critical_with_path", "inconclusive", *_ACTIONS), 0)
+    negative_targets = set()
+    runtime_refs = {}
+    scoped = any("dotnet_review_target" in row for row in rows)
     for row in rows:
+        if scoped and row["status"] == "no_path_found":
+            require("dotnet_review_target" in row)
+        if "dotnet_review_target" in row:
+            target = row["dotnet_review_target"]
+            selected = _dotnet_ref(target, row["purl"])
+            negative_targets.add(target)
+            require(len(negative_targets) == 1)
+            require(type(row["component_ref"]) is str
+                    and re.fullmatch(r"depreach:nuget-assets:[a-f0-9]{64}", row["component_ref"]))
+            require(row["status"] == ("no_path_found" if row["component_ref"] == selected else "unknown"))
+        if "gradle_review_ref" in row:
+            selected = row["gradle_review_ref"]
+            require(not scoped and all(type(ref) is str and re.fullmatch(r"depreach:gradle:[1-9][0-9]{0,8}", ref)
+                                       for ref in (selected, row["component_ref"])))
+            key = row["project_index"], row["finding_index"]
+            require(all(type(position) is int and position > 0 for position in key))
+            require(runtime_refs.setdefault(key, selected) == selected)
+            require(row["component_ref"] == selected or row["status"] == "unknown")
         status, fix, candidate = row["status"], row["fix_status"], row["candidate_version"]
         require(row["runtime_proven"] is False and row["is_reachable"] is _REACHABILITY[status]
                 and row["severity"] in LEVELS)
@@ -231,6 +281,15 @@ NEXT_STEPS = {
 }
 
 
+def _unscoped_negative(row):
+    # Older v1 briefs did not identify which installation the review covered.
+    ref = row.get("component_ref")
+    if row["status"] != "no_path_found" or type(ref) is not str:
+        return False
+    return ((ref.startswith("depreach:nuget-assets:") and "dotnet_review_target" not in row)
+            or (ref.startswith("depreach:gradle:") and "gradle_review_ref" not in row))
+
+
 def next_step(brief):
     """Return one fixed suggestion for a parsed brief, without changing the CI decision."""
     try:
@@ -251,7 +310,7 @@ def next_step(brief):
         return NEXT_STEPS["resolve_conflict"]
     if counts["contain"]:
         return NEXT_STEPS["contain"]
-    if counts["inconclusive"]:
+    if counts["inconclusive"] or any(_unscoped_negative(row) for row in brief["entries"]):
         return NEXT_STEPS["inconclusive"]
     if counts["check_upstream"]:
         return NEXT_STEPS["check_upstream"]
@@ -269,6 +328,12 @@ def _markdown(brief):
              f"- Critical finding instances with a reviewed static path · **{counts['critical_with_path']}**",
              f"- Total critical instances · **{counts['critical']}**",
              f"- Unknown or unsupported call checks · **{counts['inconclusive']}**", ""]
+    if any("dotnet_review_target" in entry for entry in brief["entries"]):
+        lines += ["A negative IL result covers only the reviewed .NET target. "
+                  "Other installations need their own review.", ""]
+    if any("gradle_review_ref" in entry for entry in brief["entries"]):
+        lines += ["JVM call results cover only the selected Gradle runtime installation. "
+                  "Other configurations need their own review.", ""]
     if "application_calls" in brief:
         lines += [f"- Installations with a possible package API call · **{counts['package_call']}**",
                   f"- Installations with a call to a parent package · **{counts['parent_call']}**", "",

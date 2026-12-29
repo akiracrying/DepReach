@@ -655,7 +655,10 @@ perform the update. Use a single root npm project with `package-lock.json`
 or pinned Python `requirements.txt`. Supply distinct absolute directories
 for the repair report, original checkout and candidate. Obtain the
 original revision and repair evidence SHA-256 from an independent approval.
-Verify the actual checkout revision separately.
+Verify the actual checkout revision separately. Keep all three directories
+immutable until the command exits. File checks cannot give an atomic
+snapshot. Capture stdout and stderr separately. Keep the final newline
+when comparing the output with independently approved bytes.
 
 ```bash
 python -I -B -m scripts.gitlab_sca --draft-prerequisites "$REPORT" \

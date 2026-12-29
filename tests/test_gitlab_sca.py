@@ -1777,6 +1777,48 @@ def _applied_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None
     return path.parent, tmp_path / "out", candidate, summary, proposal
 
 
+@pytest.mark.parametrize("profile", ["unittest", "two_copies", "nested"])
+@pytest.mark.parametrize("late_side", ["original", "candidate"])
+def test_candidate_rejects_late_declarations_on_either_side(tmp_path, monkeypatch, offline, profile, late_side):
+    from scripts import discovery, gitlab_sca, repair_rank
+
+    npm = profile != "unittest"
+    root, report, candidate, summary, _ = _applied_candidate(
+        tmp_path, monkeypatch, "two_copies" if npm else profile, None if npm else "regression")
+    args = dict(root=root, candidate=candidate, revision="a" * 40,
+                approval=("a" * 40, summary["repair_evidence"]["sha256"]))
+    assert gitlab_sca.candidate_files(report, **args) == "matched"
+    tree = root if late_side == "original" else candidate
+    if profile == "nested":
+        tree = tree / "test"
+    path = tree / ("requirements.txt" if npm else "requirements.in")
+    discover = discovery.discover
+    confirm = repair_rank._Reader.confirm
+
+    def add_declaration():
+        info = tree.stat()
+        path.write_bytes(b"demo==1.0\n")
+        os.utime(tree, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    def during_walk(directory, *a, **kwargs):
+        if directory == candidate:
+            walks.append(directory)
+            if len(walks) == 2 and late_side == "original":
+                add_declaration()
+        return discover(directory, *a, **kwargs)
+
+    def after_walks(reader):
+        confirm(reader)
+        if len(walks) == 2 and late_side == "candidate":
+            add_declaration()
+
+    monkeypatch.setattr(discovery, "discover", during_walk)
+    monkeypatch.setattr(repair_rank._Reader, "confirm", after_walks)
+    walks = []
+    assert gitlab_sca.candidate_files(report, **args) == "unknown"
+    assert path.is_file()
+
+
 def test_candidate_files_rechecks_bytes_after_final_discovery(tmp_path, monkeypatch, offline):
     from scripts import discovery, gitlab_sca
 
@@ -1993,7 +2035,8 @@ def test_opt_in_candidate_command_preserves_default_and_needs_approval(tmp_path,
     for invalid in (flags[:-1] + ["b" * 64], flags[:5] + ["c" * 40] + flags[6:]):
         unknown = _candidate_command(capsys, invalid, candidate)
         assert unknown["candidate_files"] == "unknown" and set(unknown["checks"].values()) == {"unknown"}
-    monkeypatch.setattr(gitlab_sca, "candidate_files", lambda *a, **k: "private-message")
+    monkeypatch.setattr(gitlab_sca, "_draft_checks",
+                        lambda *a, **k: dict(result["checks"], candidate_files="private-message"))
     _candidate_command(capsys, flags, candidate, unavailable=True)
 
 
@@ -2097,3 +2140,68 @@ def test_disposable_npm_candidate_handoff_preserves_the_original_gate(tmp_path, 
         rejected = _candidate_command(capsys, stale_flags, candidate)
         assert rejected["candidate_files"] == "unknown" and set(rejected["checks"].values()) == {"unknown"}
     assert (snapshot(root), snapshot(report), snapshot(gate)) == saved
+
+
+def _checklist_bytes(flags):
+    from contextlib import redirect_stderr, redirect_stdout
+    from scripts import gitlab_sca
+
+    with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as out,
+          io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as err,
+          redirect_stdout(out), redirect_stderr(err)):
+        code = gitlab_sca.main(flags)
+        return code, out.buffer.getvalue(), err.buffer.getvalue()
+
+
+@pytest.mark.parametrize("profile,stale,rescan,files", [
+    ("two_copies", False, "passed", "matched"),
+    ("two_copies", True, "passed", "unknown"),
+    ("unittest", False, "unknown", "matched"),
+])
+def test_candidate_cli_bytes_and_original_policy(tmp_path, monkeypatch, offline, profile, stale, rescan, files):
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, profile)
+    npm = profile == "two_copies"
+    gate = tmp_path / "gate" if npm else report
+    original = read(gate / "summary.json")
+    assert original["exit_code"] == int(npm) and original["policy"]["triggered"] is npm
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    if stale:
+        # Invalidate only the disposable copy after the comparison and approval.
+        (candidate / "package-lock.json").write_bytes((root / "package-lock.json").read_bytes())
+    before = snapshot(root), snapshot(report), snapshot(gate), snapshot(candidate)
+    result = _checklist_bytes([*flags, "--candidate-directory", str(candidate)])
+    expected = ('{"status": "candidate_check_only", "checks": {"binding": "confirmed", '
+                '"scope": "confirmed", "inputs": "confirmed", "comparison": "passed", '
+                f'"rescan": "{rescan}"}}, "candidate_files": "{files}"}}')
+    assert result == (0, (expected + os.linesep).encode("ascii"), b"")
+    assert (snapshot(root), snapshot(report), snapshot(gate), snapshot(candidate)) == before
+
+
+@pytest.mark.parametrize("initially_stale", [False, True])
+def test_candidate_cli_never_combines_observations(tmp_path, monkeypatch, offline, initially_stale):
+    from scripts import gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    lock = candidate / "package-lock.json"
+    updated = lock.read_bytes()
+    if initially_stale:
+        lock.write_bytes((root / lock.name).read_bytes())
+    original = gitlab_sca._draft_checks
+    observations = []
+
+    def changing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        observations.append(kwargs.get("candidate"))
+        # A later read could match a file that was stale during the first observation.
+        if len(observations) == 1:
+            lock.write_bytes(updated if initially_stale else (root / lock.name).read_bytes())
+        return result
+
+    monkeypatch.setattr(gitlab_sca, "_draft_checks", changing)
+    code, out, err = _checklist_bytes([*flags, "--candidate-directory", str(candidate)])
+    assert code == 0 and not err
+    document = json.loads(out)
+    assert document["checks"]["comparison"] == document["checks"]["rescan"] == "passed"
+    assert document["candidate_files"] == ("unknown" if initially_stale else "matched")
+    assert observations == ([candidate, None] if initially_stale else [candidate])

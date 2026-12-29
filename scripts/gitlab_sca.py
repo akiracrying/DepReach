@@ -190,6 +190,8 @@ def draft_prerequisites(report, *, root, revision, approval):
 def candidate_files(report, *, root, candidate, revision, approval):
     """Match only the approved root lock or pins and their companion declaration.
 
+    Keep both checkouts immutable throughout the check. Bounded rechecks
+    can detect changes but cannot guarantee an atomic snapshot.
     Use a separate disposable candidate. The same independently trusted revision
     and receipt as draft_prerequisites are required. A match says nothing about
     other files, branch identity, test success, or permission to submit a draft.
@@ -198,6 +200,38 @@ def candidate_files(report, *, root, candidate, revision, approval):
         return "unknown"
     checks = _draft_checks(report, root=root, revision=revision, approval=approval, candidate=candidate)
     return checks.get("candidate_files", "unknown")
+
+
+def _checkout_layout(tree):
+    """Bound a pass over directory identities and names. Immutable checkouts are still required."""
+    import os
+    import stat
+    from scripts import discovery
+    from scripts.reach_explain import _check
+
+    remaining = discovery.MAX_FILES
+    pending = [(tree, 0)]
+    layout = {}
+    while pending:
+        parent, depth = pending.pop()
+        discovery.check_path(parent)
+        info = parent.lstat()
+        _check(stat.S_ISDIR(info.st_mode) and not discovery.redirected(info))
+        entries = {}
+        with os.scandir(parent) as children:
+            for child in children:
+                remaining -= 1
+                _check(remaining >= 0)
+                if child.name in discovery.EXCLUDED:
+                    continue
+                state = child.stat(follow_symlinks=False)
+                _check(not discovery.redirected(state))
+                entries[child.name] = state.st_mode
+                if stat.S_ISDIR(state.st_mode):
+                    _check(depth < discovery.MAX_DEPTH)
+                    pending.append((parent / child.name, depth + 1))
+        layout[parent] = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, entries)
+    return layout
 
 
 def _draft_checks(report, *, root, revision, approval, candidate=None):
@@ -227,6 +261,10 @@ def _draft_checks(report, *, root, revision, approval, candidate=None):
         # validation on one reader. No priority score or candidate flag is authority.
         repair_rank._candidates(report, 1, reader, Counter())
         proposal, _ = reader(report / "project-0001" / "proposal.json")
+        if candidate is not None:
+            _check(candidate.is_absolute() and candidate.name and not summary["applied"] and "delivery" not in summary)
+            candidate = evidence_bundle._checked(evidence_bundle._absolute(candidate), (root, report), directory=True)
+            layouts = {tree: _checkout_layout(tree) for tree in (root, candidate)}
         paths, gaps = discovery.discover(root)
         _check(paths == [root / name] and not gaps)
         inputs = build_calls.Inputs(root, report)
@@ -258,8 +296,6 @@ def _draft_checks(report, *, root, revision, approval, candidate=None):
                 and rescan["status"] == "passed" and not rescan["remaining"] and rescan["removed"]):
             result["rescan"] = "passed"
         if candidate is not None:
-            _check(candidate.is_absolute() and candidate.name and not summary["applied"] and "delivery" not in summary)
-            candidate = evidence_bundle._checked(evidence_bundle._absolute(candidate), (root, report), directory=True)
             _check(discovery.discover(candidate) == ([candidate / name], []))
             updated, after = inputs.capture(candidate / name, inventory=True)
             _check(after == proposal["after_sha256"])
@@ -278,9 +314,19 @@ def _draft_checks(report, *, root, revision, approval, candidate=None):
             # Discovery can take time. Recheck report and checkout bytes after the last walk.
             for path, state in reader.states.items():
                 _check(discovery.declaration_digest(path, state[2], expected_file=state[:2]) == reader.files[path][1])
-            result["candidate_files"] = "matched"
         inputs.confirm()
         reader.confirm()
+        if candidate is not None:
+            # One side may change while the other is being walked or confirmed.
+            for tree, layout in layouts.items():
+                _check(_checkout_layout(tree) == layout)
+            inputs.confirm()
+            for tree in (root, candidate):
+                if npm:
+                    _check(not repair_rank._exists(tree / "requirements.txt"))
+                elif project["manifest_sha256"] is None:
+                    _check(not repair_rank._exists(tree / "requirements.in"))
+            result["candidate_files"] = "matched"
         return result
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
@@ -420,7 +466,16 @@ def main(argv=None):
         return 0
     try:
         report, root, revision, approval, candidate = _checklist_args(args)
-        result = draft_prerequisites(report, root=root, revision=revision, approval=approval)
+        state = "unknown"
+        if candidate is None:
+            result = draft_prerequisites(report, root=root, revision=revision, approval=approval)
+        else:
+            result = _draft_checks(report, root=root, candidate=candidate, revision=revision, approval=approval)
+            if "candidate_files" in result:
+                state = result.pop("candidate_files")
+            else:
+                # Recover only the original diagnostics. Never retry a match on newer inputs.
+                result = draft_prerequisites(report, root=root, revision=revision, approval=approval)
         allowed = {"binding": ("confirmed", "unknown"), "scope": ("confirmed", "unknown"),
                    "inputs": ("confirmed", "unknown"), "comparison": ("passed", "failed", "unknown"),
                    "rescan": ("passed", "unknown")}
@@ -428,10 +483,8 @@ def main(argv=None):
             raise ValueError("invalid_checklist")
         document = {"status": "checklist_only", "checks": result}
         if candidate is not None:
-            state = "unknown"
-            if all(result[key] == "confirmed" for key in ("binding", "scope", "inputs")):
-                state = candidate_files(report, root=root, candidate=candidate, revision=revision, approval=approval)
-            if state not in ("matched", "unknown"):
+            if state not in ("matched", "unknown") or (
+                    state == "matched" and any(result[k] != "confirmed" for k in ("binding", "scope", "inputs"))):
                 raise ValueError("invalid_candidate_state")
             document.update(status="candidate_check_only", candidate_files=state)
         print(json.dumps(document))

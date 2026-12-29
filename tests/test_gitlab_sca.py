@@ -5324,3 +5324,87 @@ def test_priority_rejects_impossible_source_capture_without_fallback(tmp_path, m
     assert len(sent) == 1 and entry["project_index"] == entry["finding_index"] == 1
     assert data["scan_exit_code"] == 1
     assert all(p.read_bytes() == raw for p, raw in original.items() if p != path)
+
+
+def test_priority_checks_a_wholly_omitted_service_before_one_request(tmp_path, monkeypatch, offline):
+    from scripts import evaluate_ci, gitlab_sca
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_explain import KEY
+
+    _require_node_grammars()
+    root, db = _mixed_service_checkout(tmp_path)
+    python, node = read(db)
+    records = [dict(python, id=f"TEST-{i:03d}", aliases=[f"CVE-2001-{i+1000}"],
+                    database_specific={"severity": "CRITICAL"}) for i in range(100)]
+    write(db, [*records, dict(node, database_specific={"severity": "LOW"})])
+    job = evaluate_ci._gitlab_job(root, db)
+    before = snapshot(job)
+    brief = read(job / "sca-brief.json")
+    assert len(brief["entries"]) == 100 and brief["omitted"] == 1
+    assert {item["project_index"] for item in brief["entries"]} == {1}
+    assert brief["counts"]["package_call"] == 101
+    visible, hidden = brief["application_calls"]["projects"]
+    assert hidden["project_index"] == 2 and hidden["files"] == 1
+    assert brief["policy_triggered"] and brief["scan_exit_code"] == 1
+    answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    tail = ["1", "deepseek", "example-model", "--prioritize-brief"]
+    for field, value in (("project_index", 1), ("input_sha256", visible["input_sha256"]),
+                         ("snapshot_sha256", "invalid"), ("gaps", ["no_application_sources"]), ("files", 0)):
+        copy = shutil.copytree(job, tmp_path / field)
+        path = copy / "sca-brief.json"
+        damaged = read(path)
+        record = damaged["application_calls"]["projects"][1]
+        record[field] = value
+        if field == "files":
+            # A zero-file capture is valid alone, but cannot supply the 101st call.
+            record.pop("snapshot_sha256")
+            record["gaps"] = ["no_application_sources"]
+        write(path, damaged)
+        _pin_review_brief(monkeypatch, copy)
+        calls = _review_transport(monkeypatch, "deepseek", answer)
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies([str(copy), *tail], io.BytesIO((KEY + "\n").encode()))
+        assert not calls and not list(copy.glob("ai-review.*"))
+
+    # A whole project outside the preview still contributes to the aggregate.
+    replay = shutil.copytree(job, tmp_path / "replay")
+
+    def review(replay, gap, *, files=1, total=101):
+        path = replay / "sca-brief.json"
+        changed = json.loads(before[job / "sca-brief.json"])
+        record = changed["application_calls"]["projects"][1]
+        record.update(files=files, gaps=[gap])
+        if not files:
+            record.pop("snapshot_sha256")
+        changed["counts"]["package_call"] = total
+        write(path, changed)
+        _pin_review_brief(monkeypatch, replay)
+        sent = _review_transport(monkeypatch, "deepseek", answer)
+        try:
+            code = gitlab_sca._review_dependencies([str(replay), *tail], io.BytesIO((KEY + "\n").encode()))
+        except ValueError:
+            assert not sent and not list(replay.glob("ai-review.*"))
+            return False
+        assert code == 0 and len(sent) == 1
+        return True
+
+    for gap in ("selection_ambiguous", "inputs_changed", "file_limit", "workspace_resolution",
+                "ambiguous_python_inputs", "unsafe_file", "unsafe_path", "linked_entry", "directory_limit",
+                "source_limit", "path_limit", "unsupported_manifest", "project_limit", "revision_unavailable",
+                "source_unavailable", "no_application_sources"):
+        assert not review(replay, gap), gap
+    assert not review(replay, "unsupported_manifest", files=0)
+    # A gap can coexist with a valid site, or leave no hidden site at all.
+    for gap, files, total in (("node_call_unresolved", 1, 101), ("selection_ambiguous", 1, 100),
+                              ("unsupported_manifest", 0, 100)):
+        replay = shutil.copytree(job, tmp_path / gap)
+        assert review(replay, gap, files=files, total=total)
+
+    _pin_review_brief(monkeypatch, job)
+    calls = _review_transport(monkeypatch, "deepseek", answer)
+    assert gitlab_sca._review_dependencies([str(job), *tail], io.BytesIO((KEY + "\n").encode())) == 0
+    data = read(job / "ai-review.json")
+    entry, = data["entries"]
+    assert entry["project_index"] == entry["finding_index"] == len(calls) == 1
+    assert data["scan_exit_code"] == 1 and data["review_coverage"]["skipped"] == 100
+    assert all(p.read_bytes() == raw for p, raw in before.items())

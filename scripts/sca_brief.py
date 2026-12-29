@@ -443,6 +443,18 @@ def _comparison_run(root, revision, pin, budget):
     return {"summary": summary, "findings": rows}, confirm, brief, baseline
 
 
+def _capture_can_supply_sites(files, gaps, provider):
+    """Bound visible and omitted hints by the same project-wide failures."""
+    # Per-file parser gaps and exhausted match budgets can coexist with earlier calls.
+    if not files or {
+        "selection_ambiguous", "workspace_resolution", "ambiguous_python_inputs",
+        "unsafe_file", "unsafe_path", "linked_entry", "directory_limit", "source_limit", "file_limit", "path_limit",
+    }.intersection(gaps):
+        return False
+    # A Go witness can fail its own line check after another one matched.
+    return provider == "go-list" or "inputs_changed" not in gaps
+
+
 def _validate_call_sites(brief, summary):
     """Check visible sites against their own project's capture, without opening checkout files."""
     from scripts import auto_evidence
@@ -459,15 +471,18 @@ def _validate_call_sites(brief, summary):
                 and type(files) is int and 0 <= files <= auto_evidence._MAX_FILES
                 and type(gaps) is list and all(type(g) is str and g for g in gaps) and len(gaps) == len(set(gaps)))
         if files:
+            # Even a project entirely outside the preview must have a possible capture.
+            require(not {"project_limit", "no_application_sources", "unsupported_manifest",
+                         "revision_unavailable", "source_unavailable"}.intersection(gaps))
             reach_explain._hash(record["snapshot_sha256"])
         else:
             require(gaps and "snapshot_sha256" not in record)
         if ordinal > auto_evidence._MAX_PROJECTS:
             require(not files and gaps == ["project_limit"])
-        captures[number] = (files, set(gaps), {}, project["provider"])
+        captures[number] = (files, set(gaps), {}, _capture_can_supply_sites(files, gaps, project["provider"]))
 
     for entry in brief["entries"]:
-        files, gaps, sources, provider = captures[entry["project_index"]]
+        files, gaps, sources, eligible = captures[entry["project_index"]]
         hint = entry["application"]
         kind, sites = hint["kind"], hint["sites"]
         require(set(hint) == {"kind", "sites"} and type(sites) is list and len(sites) <= 5
@@ -476,14 +491,7 @@ def _validate_call_sites(brief, summary):
                 and (kind == "unsupported") == (gaps == {"unsupported_manifest"}))
         if not sites:
             continue
-        # Per-file parser gaps and exhausted match budgets can coexist with earlier calls.
-        require(files and not gaps.intersection({
-            "project_limit", "no_application_sources", "unsupported_manifest", "revision_unavailable",
-            "source_unavailable", "selection_ambiguous", "workspace_resolution", "ambiguous_python_inputs",
-            "unsafe_file", "unsafe_path", "linked_entry", "directory_limit", "source_limit", "file_limit", "path_limit",
-        }))
-        # A Go witness can fail its own line check after another one matched.
-        require(provider == "go-list" or "inputs_changed" not in gaps)
+        require(eligible)
         for site in sites:
             require(type(site) is dict and set(site) == {"file", "line", "package", "symbol", "source_sha256"}
                     and all(type(site[key]) is str and site[key] for key in ("file", "package", "symbol"))

@@ -348,6 +348,15 @@ def _local_analysis(args):
     return root, analysis
 
 
+def _require_no_html(root):
+    # A basic brief must never inherit an older application-call page or a dangling link.
+    try:
+        (root / "sca-brief.html").lstat()
+    except FileNotFoundError:
+        return
+    raise FileExistsError
+
+
 def main(argv=None):
     try:
         args = sys.argv[1:] if argv is None else argv
@@ -373,6 +382,8 @@ def main(argv=None):
             from scripts import auto_report
             paths.append(root / "sca-brief.html")
         brief = _brief(root, reader, analysis)
+        if not analysis:
+            _require_no_html(root)
         with ci_explain._outputs(*paths) as streams:
             data, page = streams[:2]
             json.dump(brief, data, indent=2, allow_nan=False)
@@ -380,6 +391,8 @@ def main(argv=None):
             if analysis:
                 streams[2].write(auto_report.render(brief))
             reader.confirm()
+            if not analysis:
+                _require_no_html(root)
         return 0
     except Exception:
         # Never echo details from the scanned project into the runner's command stream.

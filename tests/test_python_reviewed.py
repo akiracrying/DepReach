@@ -23,6 +23,37 @@ def _load(tmp_path, doc):
     return catalog
 
 
+@pytest.mark.parametrize("change,expected", [
+    ("advisory", "reviewed_advisory_absent"), ("version", "reviewed_version_unmatched"),
+    ("source", "reviewed_python_module_mismatch"), ("wheel", "reviewed_python_wheel_unverified"),
+    ("references", "ambiguous_reviewed_reference"), ("limit", "ambiguous_reviewed_reference"), ("control", None),
+])
+def test_local_selection_reason_does_not_change_python_evidence(tmp_path, change, expected):
+    doc = deepcopy(DOC)
+    if change == "references":
+        doc["targets"].append(dict(TARGET, qualified_name="leaf.core.other", line=3,
+                                   reference="https://example.test/other"))
+    catalog = _load(tmp_path, doc)
+    row = {"cve": "TEST-99", "aliases": [] if change == "advisory" else ["TEST-123"],
+           "purl": "pkg:pypi/leaf@1.2.1" if change == "version" else WHEEL["purl"],
+           "component_refs": ["python:leaf@1.2.0"]}
+    stats = {"scope": "reviewed_python_static_paths",
+             "reasons": ["reviewed_python_wheel_unverified"] if change == "wheel" else []}
+    paths = {}
+    if change == "source":
+        paths[reviewed._coordinates(TARGET)] = [{"steps": [{"target": {"module_source_sha256": "c" * 64}}]}]
+    evidence = reviewed._record(row, reviewed._matching(row, catalog), stats, paths, catalog)
+    row["reviewed_static_evidence"] = evidence
+    if change == "limit":
+        row["references"] = [TARGET["reference"]] * 129
+    original = deepcopy(row)
+    assert reviewed.selection_reason(row, catalog) == expected
+    assert row == original and evidence["is_reachable"] is None and not evidence["witnesses"]
+    if change in ("advisory", "version"):
+        assert evidence["status"] == "unsupported"
+        assert evidence["reasons"] == ["no_reviewed_target_for_advisory_version"]
+
+
 def test_catalog(tmp_path):
     catalog = _load(tmp_path, DOC)
     assert catalog.targets == (TARGET,)

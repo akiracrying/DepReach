@@ -34,6 +34,58 @@ def document(tmp_path, data):
     return path
 
 
+def test_only_explicit_fix_types_enter_the_local_projection():
+    url = "https://example.invalid/commit/a"
+    original = None
+    for kind in ("WEB", "FIX", "fix", None):
+        item = record(aliases=["CVE-2099-0001"], versions=["1.2.0"], references=[{"url": url, "type": kind}])
+        index = OsvIndex([item])
+        rows, gaps, bindings = index.lookup_with_fixes(PURL)
+        assert (rows, gaps) == index.lookup(PURL)
+        if original is None:
+            original = rows
+        assert original == rows and rows[0]["references"] == [url]
+        expected = {(PURL, "CVE-2099-0001", "TEST-1"): ({"TEST-1", "CVE-2099-0001"}, (url,))}
+        assert bindings == (expected if kind == "FIX" else {})
+        bindings.clear()
+        assert index.lookup_with_fixes("pkg:pypi/demo-client@1.2.1") == ([], [], {})
+        assert index.lookup_with_fixes(PURL)[2] == (expected if kind == "FIX" else {})
+
+
+def test_fix_projection_keeps_the_matching_record_and_its_direct_aliases():
+    def source(name, version):
+        return record(name, aliases=["CVE-2099-0001"], versions=[version],
+                      references=[{"type": "FIX", "url": "https://example.invalid/" + name}] * 2)
+
+    match, sibling = source("TEST-1", "1.2.0"), source("TEST-2", "2.0.0")
+    index = OsvIndex([sibling, match])
+    rows, gaps, bindings = index.lookup_with_fixes(PURL)
+    assert (rows, gaps) == index.lookup(PURL) and gaps == ["osv_alias_disagreement"]
+    key = PURL, "CVE-2099-0001", "TEST-1"
+    assert bindings == {key: ({"TEST-1", "CVE-2099-0001"}, ("https://example.invalid/TEST-1",))}
+    conflict = source("TEST-2", "1.2.0")
+    both = OsvIndex([match, conflict]).lookup_with_fixes(PURL)[2]
+    assert both[key] == bindings[key]
+    assert both[PURL, key[1], "TEST-2"][1] == ("https://example.invalid/TEST-2",)
+    assert not OsvIndex([match, match]).lookup_with_fixes(PURL)[2]
+
+
+@pytest.mark.parametrize("bad", [None, 42, "file:///local", "https://user@example.invalid/path",
+                                 "https://example.invalid/ ", "https://example.invalid/" + "a" * 1024])
+def test_bad_fix_provenance_never_partially_selects_a_record(bad):
+    refs = [{"type": "FIX", "url": url} for url in ("https://example.invalid/fix", bad)]
+    index = OsvIndex([record(versions=["1.2.0"], references=refs)])
+    assert index.lookup_with_fixes(PURL) == (*index.lookup(PURL), {})
+
+
+def test_over_budget_fix_projection_does_not_truncate_to_an_apparent_match():
+    refs = [{"type": "FIX", "url": f"https://example.invalid/{n}"} for n in range(9)]
+    for records in ([record(versions=["1.2.0"], references=refs)],
+                    [record(f"TEST-{i}", versions=["1.2.0"], references=refs[:1]) for i in range(129)]):
+        index = OsvIndex(records)
+        assert index.lookup_with_fixes(PURL) == (*index.lookup(PURL), {})
+
+
 def test_bridge_alias_merges_existing_groups_and_excludes_other_packages_and_withdrawals():
     records = [
         record("GHSA-a", aliases=["TEST-1"], versions=["1.2.0"], references=[

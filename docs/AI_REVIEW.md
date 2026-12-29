@@ -483,6 +483,39 @@ with:
   ai-scope: reachability
 ```
 
+### Match a known fix to a reviewed call path
+
+Use this offline check when a Python or npm scan has a reviewed static
+path and you need to know which approved target matches an OSV fix link.
+Start with a fresh, trusted, single-project CI report for a root
+`requirements.txt` with pinned versions or `package-lock.json`. Use the
+original local advisory snapshot and the sealed [reviewed evidence](CI.md#attach-reviewed-evidence)
+from the same build. Obtain the manifest SHA-256 independently from the
+trusted build. A digest supplied by the report cannot authenticate it.
+
+With DepReach installed, supply separate absolute local paths and the
+64-character lowercase manifest digest.
+
+```bash
+python -I -B -m scripts.reach_explain \
+  --approved-fixes "$REPORT" --advisories "$SNAPSHOT" \
+  --reachability-dir "$SEALED_DIRECTORY" --evidence-sha256 "$DIGEST"
+```
+
+For example, `{"status":"partial","positions":[[2,1,3]]}` refers to
+finding 2 in `findings.json`, the first entry in its `component_refs`
+and target 3 in `reviewed.json`. All positions start at one. Use those
+positions only with the original inputs. The command returns up to
+32 matches. A nonempty result always reports `partial`. An `empty` result
+means no qualifying match was selected and tells you nothing about safety.
+
+The match requires one exact typed OSV `FIX` URL, compatible advisory
+identifiers, the installed package version, and a witness for that
+installation and target. An npm catalog with competing references cannot
+identify a unique target. A matching link never proves runtime impact.
+The command makes no network or model request. It returns 4 for invalid
+inputs. Keep the original CI result for the release gate.
+
 ## Explanations in GitHub Actions
 
 Start with `depreach init . --ai-preview` in a trusted, revision-pinned

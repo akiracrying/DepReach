@@ -644,6 +644,60 @@ def _validate_metadata(record):
             raise ValueError("Invalid OSV description")
 
 
+def _project_fixes(result, purl, primary, group, hits):
+    """Keep local typed provenance per matched record, never in the public finding."""
+    from scripts.review_catalog import _ID, _reference, _text
+
+    if len({r["id"] for r, _ in group}) != len(group):
+        return
+    selected = {}
+    for record, _ in hits:
+        aliases = record.get("aliases", [])
+        references = record.get("references", [])
+        if len(aliases) > 128 or len(references) > 128:
+            return
+        ids = frozenset((record["id"], *aliases))
+        if not all(_text(label, 192, _ID) for label in ids):
+            return
+        urls = set()
+        for ref in references:
+            if ref.get("type") == "FIX":
+                if not _reference(ref.get("url")):
+                    return
+                urls.add(ref["url"])
+                if len(urls) > 8:
+                    return
+        if urls:
+            selected[purl, primary, record["id"]] = ids, tuple(sorted(urls))
+    result.update(selected)
+
+
+def matched_fix(finding, bindings):
+    """Return one exact FIX and the IDs that directly name its matched source records."""
+    if finding.get("source") != "osv":
+        return None
+    records = finding.get("source_records")
+    if not isinstance(records, list) or not 1 <= len(records) <= 128:
+        return None
+    seen, ids, urls = set(), set(), set()
+    for record in records:
+        source = record["id"]
+        if record["matched"] is not True or source in seen:
+            return None
+        seen.add(source)
+        item = bindings.get((finding["purl"], finding["cve"], source))
+        if item is not None:
+            labels, links = item
+            if source not in labels:
+                return None
+            ids.update(labels)
+            urls.update(links)
+    if len(urls) != 1 or not ids.issubset({finding["cve"], *finding["aliases"]}):
+        return None
+    url, = urls
+    return (ids, url) if url in finding["references"] else None
+
+
 class OsvIndex:
     def __init__(self, records):
         self.by_package = defaultdict(list)
@@ -686,6 +740,15 @@ class OsvIndex:
                 self.by_package[key].append((record, rows))
 
     def lookup(self, purl, *, server_matched=False):
+        return self._lookup(purl, server_matched=server_matched)
+
+    def lookup_with_fixes(self, purl):
+        """Return the ordinary local lookup plus a fresh, bounded map of typed FIX links."""
+        bindings = {}
+        findings, issues = self._lookup(purl, server_matched=False, bindings=bindings)
+        return findings, issues, bindings
+
+    def _lookup(self, purl, *, server_matched, bindings=None):
         package = PackageURL.from_string(purl)
         if not supported_coordinate(package, purl):
             return [], ["osv_unsupported_package"]
@@ -740,6 +803,8 @@ class OsvIndex:
             if len(hits) != len(group):
                 issues.add("osv_alias_disagreement")
             primary, *aliases = sorted(all_ids, key=lambda x: (not x.startswith("CVE-"), x))
+            if bindings is not None and package.type in ("pypi", "npm") and len(records) <= 128:
+                _project_fixes(bindings, purl, primary, group, hits)
             severity = [_severity(record, rows) for record, rows in hits]
             findings.append({
                 "package": key[1], "installed_version": package.version,
@@ -756,3 +821,96 @@ class OsvIndex:
                 if scope is not None:
                     findings[-1]["go_import_scope"] = scope
         return sorted(findings, key=lambda f: f["cve"]), sorted(issues)
+
+
+def approved_fix_targets(report, *, snapshot, directory, manifest_sha256):
+    """Project a trusted, freshly verified CI run onto 1-based finding, installation and target positions.
+
+    The caller supplies the approved manifest digest independently. This local projection
+    does not authenticate a report, re-scan the checkout or change any scanner decision.
+    """
+    from scripts import node_reviewed, python_reviewed, reach_explain, review_provenance, shadow_build
+    from scripts.ci_data import Advisories
+    from scripts.reach_explain import _check
+
+    try:
+        for path in (report, snapshot, directory):
+            _check(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
+        receipt, _ = review_provenance._read(directory.absolute(), {}, manifest_sha256)
+        summary, rows, _, boms = reach_explain._packets(report.absolute(), 1, return_records=True)
+        reach_explain._same(summary["evidence_provenance"], review_provenance._summary(receipt, manifest_sha256))
+        target = review_provenance._target(receipt["ecosystem"], receipt["target"])
+        reach_explain._same(target, {key: summary[key] for key in target})
+        shadow_build.validate_policy(summary, rows)
+        project, = summary["projects"]
+        _check(not summary["skipped"] and not summary["errors"] and "/" not in project["manifest"])
+        npm = receipt["ecosystem"] == "npm"
+        _check(project["provider"] == {"npm": "npm", "pypi": "pinned_requirements"}[receipt["ecosystem"]])
+        adapter = node_reviewed if npm else python_reviewed
+        path = directory.absolute() / "reviewed.json"
+        catalog = adapter.load_reviewed(path) if npm else adapter.load_catalog(path)
+        _check_fix_inventory(report, summary, project, boms[project["manifest"]], receipt, catalog)
+        provider = Advisories(snapshot=snapshot, offline=True)
+        reach_explain._same(provider.info, summary["advisories"])
+        return _select_approved(rows, provider.index, adapter, catalog)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
+            OverflowError):
+        raise ValueError("invalid_fix_evidence") from None
+
+
+def _check_fix_inventory(report, summary, project, bom, receipt, catalog):
+    """Compare the saved installation set with the canonical inputs used by the sealing job."""
+    from scripts import review_provenance as provenance
+    from scripts.reach_explain import _check, _same
+    from scripts.review_catalog import read_catalog
+
+    def digest(value):
+        return provenance._digest(provenance._encode(value))
+
+    review = project["static_evidence"]
+    _check(summary["include_dev"] is True and project["artifacts"] == "project-0001")
+    _check(project["input_sha256"] == receipt["inventory_sha256"])
+    _check(catalog.sha256 == receipt["catalog_sha256"] == review["catalog_sha256"])
+    _same(receipt["targets"], len(catalog.targets))
+    _same(receipt["coverage"], "test_evidence" in project)
+    _same(project["entrypoint_discovery"], {"mode": "automatic", "count": len(review["entries"])})
+    _check(digest(review["entries"]) == receipt["entry_sha256"])
+    instances = sorted((item["bom-ref"], item["purl"]) for item in bom["components"])
+    _same(project["instances"], len(instances))
+    _same(receipt["instances"], len(instances))
+    _check(digest(instances) == receipt["instances_sha256"])
+    inventory, _ = read_catalog(report / "project-0001" / "inventory.json", max_bytes=16 << 20)
+    _check(inventory["include_dev"] is True and inventory["provider"] == project["provider"]
+           and inventory["input_sha256"] == receipt["inventory_sha256"])
+    if receipt["ecosystem"] == "npm":
+        _same(inventory["selection"], dict(receipt["target"], omit_dev=False, omit_optional=False))
+        environment = receipt["target"]
+    else:
+        environment = inventory["environment"]
+    _check(digest(environment) == receipt["environment_sha256"])
+
+
+def _select_approved(rows, index, adapter, catalog):
+    from scripts.reach_explain import _same
+
+    selected, lookups = [], {}
+    for number, row in enumerate(rows, 1):
+        review = row.get("reviewed_static_evidence")
+        if not review or not review["witnesses"]:
+            continue
+        purl = row["purl"]
+        if purl not in lookups:
+            lookups[purl] = index.lookup_with_fixes(purl)
+        findings, issues, bindings = lookups[purl]
+        if issues or not bindings:
+            continue
+        source, = (item for item in findings if item["cve"] == row["cve"])
+        for key in ("source_records", "references", "aliases", "installed_version"):
+            _same(source[key], row[key])
+        witnessed = {w["component_ref"] for w in review["witnesses"]}
+        for instance, ref in enumerate(row["component_refs"], 1):
+            if ref in witnessed:
+                target = adapter.select_fix_target(row, catalog, bindings, ref)
+                if target is not None:
+                    selected.append((number, instance, target))
+    return tuple(selected)

@@ -454,3 +454,57 @@ def packets(root: Path, limit: int) -> tuple[int, list[tuple[int, int, dict]], C
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
         raise ValueError("invalid_reachability_evidence") from None
+
+
+def _fix_inputs(argv):
+    import argparse
+    from scripts import evidence_bundle
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise ValueError("invalid_fix_arguments")
+
+    parser = Parser(prog="scripts.reach_explain", add_help=False, allow_abbrev=False)
+    for option in ("--approved-fixes", "--advisories", "--reachability-dir", "--evidence-sha256"):
+        parser.add_argument(option, required=True, action="append")
+    args = parser.parse_args(argv)
+    digest, = args.evidence_sha256
+    _check(re.fullmatch(r"[a-f0-9]{64}", digest))
+    paths = []
+    for values, directory in ((args.approved_fixes, True), (args.advisories, False), (args.reachability_dir, True)):
+        name, = values
+        path = Path(name)
+        _check(path.is_absolute() and path.name and not name.startswith(("//", "\\\\")))
+        paths.append(evidence_bundle._checked(evidence_bundle._absolute(path), paths, directory=directory))
+    return (*paths, digest)
+
+
+def main(argv=None):
+    """Emit only positions in a trusted, freshly verified, single-project report."""
+    import sys
+    from scripts.osv import approved_fix_targets
+
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 1 and args[0] in ("-h", "--help"):
+        print("usage: python -I -B -m scripts.reach_explain --approved-fixes REPORT --advisories SNAPSHOT "
+              "--reachability-dir SEALED_DIRECTORY --evidence-sha256 DIGEST\n"
+              "Use separate absolute local paths, a trusted fresh CI report and an independently approved "
+              "manifest SHA-256. A digest does not authenticate the report.\n"
+              "Output is empty or partial, with up to 32 one-based [finding, installation, target] positions. "
+              "No runtime conclusion. Exit 4 on invalid input. Keep the original CI exit code.")
+        return 0
+    try:
+        report, snapshot, directory, digest = _fix_inputs(args)
+        positions = approved_fix_targets(report, snapshot=snapshot, directory=directory, manifest_sha256=digest)
+        output = []
+        for finding, instance, target in positions[:32]:
+            output.append([_int(i, 1) for i in (finding, instance, target)])
+        print(json.dumps({"status": "partial" if output else "empty", "positions": output}))
+        return 0
+    except Exception:
+        # Never echo parser diagnostics, supplied paths or raw evidence into a job log.
+        return 4
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

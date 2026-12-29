@@ -141,14 +141,82 @@ def _capture(root, exclude):
     return SourceSnapshot(root, False, tuple(files), digest, package)
 
 
-def _matching(row, catalog):
+def _advisory_ids(row):
     aliases = row.get("aliases", [])
     if not isinstance(aliases, list) or len(aliases) > 128:
-        return []
+        return set()
     ids = [row.get("cve"), *aliases]
-    if not all(_text(label, 192, _ID) for label in ids):
+    return set(ids) if all(_text(label, 192, _ID) for label in ids) else set()
+
+
+def _matching(row, catalog):
+    ids = _advisory_ids(row)
+    if not ids:
         return []
     return [t for t in catalog.targets if t["purl"] == row["purl"] and t["advisory"] in ids]
+
+
+def select_fix_target(row, catalog, bindings, component_ref):
+    """Select a unique approved Python target for a validated finding. Never create a witness."""
+    from scripts.osv import matched_fix
+
+    binding = matched_fix(row, bindings)
+    if binding is None:
+        return None
+    ids, url = binding
+    candidates = _matching(row, catalog)
+    if len({t["advisory"] for t in candidates}) != 1:
+        return None
+    matches = [t for t in candidates if t["advisory"] in ids and t["reference"] == url]
+    if len(matches) != 1:
+        return None
+    target, = matches
+    pkg = PackageURL.from_string(target["purl"])
+    if row["installed_version"] != pkg.version or row["component_refs"] != [f"python:{pkg.name}@{pkg.version}"]:
+        return None
+    from scripts.shadow_candidates import _witness_target
+
+    review = row.get("reviewed_static_evidence")
+    if (not review or review["status"] != "reviewed_static_path" or review["catalog_sha256"] != catalog.sha256
+            or component_ref not in row["component_refs"]):
+        return None
+    expected = dict(target, wheel_sha256=catalog.wheels[target["purl"]][1])
+    del expected["reference"]
+    if any(w["component_ref"] == component_ref and _witness_target(w, False) == expected
+           for w in review["witnesses"]):
+        return catalog.targets.index(target) + 1
+    return None
+
+
+def selection_reason(row, catalog):
+    """Explain one binding gap locally. Never replace the saved review or authorize a target."""
+    review = row["reviewed_static_evidence"]
+    if review["catalog_sha256"] != catalog.sha256:
+        return "reviewed_catalog_mismatch"
+    ids = _advisory_ids(row)
+    if not ids:
+        return "advisory_identity_invalid"
+    targets = _matching(row, catalog)
+    if not targets:
+        package = row["purl"].rpartition("@")[0]
+        if any(t["advisory"] in ids and t["purl"].rpartition("@")[0] == package for t in catalog.targets):
+            return "reviewed_version_unmatched"
+        return "reviewed_advisory_absent"
+    if len({t["advisory"] for t in targets}) != 1:
+        return "ambiguous_reviewed_advisory"
+    references = {t["reference"] for t in targets}
+    if len(references) != 1:
+        return "ambiguous_reviewed_reference"
+    supplied = row.get("references", [])
+    if not isinstance(supplied, list) or len(supplied) > 128 or not all(_text(url, 1024) for url in supplied):
+        return "ambiguous_reviewed_reference"
+    if supplied and references.isdisjoint(supplied):
+        return "reviewed_reference_unmatched"
+    for reason in ("finding_version_mismatch", "reviewed_python_incomplete_wheel_set",
+                   "reviewed_python_wheel_unverified", "reviewed_python_module_mismatch"):
+        if reason in review["reasons"]:
+            return reason
+    return None
 
 
 def _record(row, targets, stats, paths, catalog):

@@ -107,6 +107,40 @@ def check(inputs, models, status):
     return result
 
 
+@pytest.mark.parametrize("change,expected", [
+    ("advisory", "reviewed_advisory_absent"), ("version", "reviewed_version_unmatched"),
+    ("source", "module_capture_mismatch"), ("capture", "verified_capture_unavailable"),
+    ("references", "ambiguous_reviewed_reference"), ("limit", "ambiguous_reviewed_reference"), ("control", None),
+])
+def test_local_selection_reason_preserves_npm_witnesses(tmp_path, change, expected):
+    inputs = scan(tmp_path)
+    finding, _, report = inputs
+    doc = catalog()
+    if change == "advisory":
+        finding["aliases"] = []
+    elif change == "version":
+        doc["targets"][0]["purl"] = "pkg:npm/inner@1.2.4"
+    elif change == "source":
+        doc["targets"][0]["source_sha256"] = "b" * 64
+    elif change == "capture":
+        report.pop("_verified_modules")
+    elif change == "references":
+        doc["review"]["references"].append("https://example.invalid/another")
+    path = tmp_path / "targets.json"
+    write(path, doc)
+    models = load_reviewed(path)
+    status = ("unsupported" if change in ("advisory", "version") else
+              "unknown" if change in ("source", "capture") else "reviewed_static_path")
+    finding["reviewed_static_evidence"] = check(inputs, models, status)
+    if change == "limit":
+        finding["references"] = ["https://example.invalid/fixture"] * 129
+    assert "example.invalid" not in repr(models)
+    original = deepcopy(finding)
+    assert node_reviewed.selection_reason(finding, models) == expected and finding == original
+    if status == "unsupported":
+        assert finding["reviewed_static_evidence"]["reasons"] == ["no_reviewed_target_for_advisory_version"]
+
+
 def test_alias_to_exact_nested_copy_and_no_changes_to_the_finding(tmp_path, monkeypatch):
     inputs = scan(tmp_path)
     models = load(tmp_path)

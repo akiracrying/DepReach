@@ -560,6 +560,36 @@ def select_service(job, *, revision, brief_sha256, allowed_services):
         return abstain("observation_unverified")
 
 
+def _unverified_pin_loss(previous, current, resolved):
+    """A partial requirements inventory cannot prove that a dependency was removed.
+
+    A declaration in a sibling requirements.in is not a selected version.
+    Compare only the pins captured in the same service's inventory.
+    """
+    from scripts import ci_diff
+
+    losses = {}
+    for row in resolved:
+        losses.setdefault(row["manifest"], set()).add(row["purl"])
+    old = {p["manifest"]: p for p in previous if p["provider"] == "pinned_requirements"}
+    for project in current:
+        path = project["manifest"]
+        if path not in losses or path not in old or project["provider"] != "pinned_requirements":
+            continue
+        before = old[path]
+        # An unchanged reason set can hide a lost pin behind another
+        # unresolved line or a changed include.
+        if (project["input_sha256"] != before["input_sha256"]
+                and set(project["inventory_reasons"]) - {"transitive_closure_not_established"}):
+            return True
+        if project["completeness"] == "partial":
+            added = set(project["packages"]) - set(before["packages"])
+            replacements = {ci_diff._package(value).name for value in added}
+            if any(ci_diff._package(value).name not in replacements for value in losses[path]):
+                return True
+    return False
+
+
 def _compare_roots(previous, current):
     """The host authenticates the project, revisions and pins independently of either job."""
     from scripts import ci_diff, evidence_bundle
@@ -588,17 +618,7 @@ def _compare_roots(previous, current):
         reasons.add("advisory_snapshot_changed_or_unknown")
     if base["summary"]["skipped"] or head["summary"]["skipped"]:
         reasons.add("skipped_inputs")
-    # A stable reason set can hide a lost pin behind another unresolved line
-    # or a changed include. Do not count that loss as a verified resolution.
-    old_inputs = {p["manifest"]: p["input_sha256"] for p in previous_projects
-                  if p["provider"] == "pinned_requirements"}
-    uncertain_pins = {
-        p["manifest"] for p in head["summary"]["projects"]
-        if p["provider"] == "pinned_requirements"
-        and p["input_sha256"] != old_inputs.get(p["manifest"])
-        and set(p["inventory_reasons"]) - {"transitive_closure_not_established"}
-    }
-    if diff["uncertain"] or any(row["manifest"] in uncertain_pins for row in diff["resolved"]):
+    if diff["uncertain"] or _unverified_pin_loss(previous_projects, head["summary"]["projects"], diff["resolved"]):
         reasons.add("uncertain_findings")
     if reasons or not diff["comparable"]:
         return dict(result, status="coverage_gap", reasons=sorted(reasons))
@@ -611,6 +631,8 @@ def _compare_roots_main(args):
         print("usage: python -m scripts.sca_brief --compare-roots "
               "--previous JOB PROJECT_ID REVISION BRIEF_SHA256 --current JOB PROJECT_ID REVISION BRIEF_SHA256\n"
               "Use trusted pins from one GitLab instance and absolute job directories. "
+              "Partial Python pins need an observed replacement in the same inventory. "
+              "Declarations alone cannot confirm a version. "
               "Exit 0 for comparable observations, 3 for a gap. Scan exits remain independent.")
         return 0
     try:

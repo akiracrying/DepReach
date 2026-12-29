@@ -1755,6 +1755,39 @@ def test_compare_roots_checks_losses_hidden_by_unchanged_requirement_reasons(
         assert result["resolved_findings"] == result["remaining_findings"] == 1
 
 
+@pytest.mark.parametrize("declaration,replacement", [
+    (True, ""), (False, ""), (True, "demo-extra==1.3.0\n"), (True, "demo==1.3.0\n"),
+])
+def test_compare_roots_partial_python_needs_a_replacement_in_the_same_inventory(
+        tmp_path, capsys, declaration, replacement):
+    from scripts import evaluate_ci
+    from tests.test_gitlab_sca import _mixed_service_checkout
+
+    def scan(revision, pin):
+        root, db = _mixed_service_checkout(tmp_path / revision)
+        (root / "api/requirements.txt").write_bytes((pin + "stable==1.0.0\n").encode())
+        if declaration:
+            (root / "api/requirements.in").write_bytes(b"demo>=1\n")
+        report = evaluate_ci._gitlab_job(root, db, revision=revision * 40)
+        summary = read(report / "summary.json")
+        api, web = summary["projects"]
+        assert api["manifest"] == "api/requirements.txt" and web["manifest"] == "web/package-lock.json"
+        assert api["completeness"] == "partial" and api["inventory_reasons"] == ["transitive_closure_not_established"]
+        assert summary["exit_code"] == 1
+        return _job_pins(report, revision * 40), api
+
+    previous, base = scan("a", "demo==1.0.0\n")
+    current, head = scan("b", replacement)
+    assert "pkg:pypi/demo@1.0.0" in base["packages"] and "pkg:pypi/demo@1.0.0" not in head["packages"]
+    updated = replacement == "demo==1.3.0\n"
+    assert ("pkg:pypi/demo@1.3.0" in head["packages"]) == updated
+    result = _root_check(capsys, previous, current, 0 if updated else 3)
+    if updated:
+        assert result["resolved_findings"] == result["remaining_findings"] == 1
+    else:
+        assert result["reasons"] == ["uncertain_findings"] and "remaining_findings" not in result
+
+
 def test_compare_roots_checks_full_jobs_without_changing_their_original_gate(tmp_path, capsys):
     old = _mixed_observation(tmp_path / "old", "original", "a" * 40)
     previous = _job_pins(old, "a" * 40)

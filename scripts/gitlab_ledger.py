@@ -39,8 +39,13 @@ class DraftLedger:
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
             db.execute("PRAGMA trusted_schema = OFF")
             db.execute("PRAGMA synchronous = FULL")
-            if not provisioning and db.execute("PRAGMA user_version").fetchone() != (1,):
-                raise ValueError("Unrecognized draft database")
+            if not provisioning:
+                version = db.execute("PRAGMA user_version").fetchone()
+                schema = db.execute(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name='drafts' AND type IN ('table', 'trigger')"
+                ).fetchall()
+                if version != (1,) or len(schema) != 1 or (schema[0][0] or "").strip() != _SCHEMA.strip():
+                    raise ValueError("Unrecognized draft database")
             with db:
                 yield db
 
@@ -85,7 +90,8 @@ class DraftLedger:
             key = self._key(identity)
             with self._connect(self.path) as db:
                 result = db.execute(
-                    "INSERT INTO drafts VALUES (?, ?, ?, ?, 'pending') ON CONFLICT DO NOTHING", key)
+                    "INSERT INTO drafts VALUES (?, ?, ?, ?, 'pending') "
+                    "ON CONFLICT(project_id, base_sha, candidate_sha, receipt_sha256) DO NOTHING", key)
                 claimed = result.rowcount == 1
         except _ERRORS:
             return None

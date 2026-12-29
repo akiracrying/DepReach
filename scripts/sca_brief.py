@@ -443,6 +443,55 @@ def _comparison_run(root, revision, pin, budget):
     return {"summary": summary, "findings": rows}, confirm, brief, baseline
 
 
+def _validate_call_sites(brief, summary):
+    """Check visible sites against their own project's capture, without opening checkout files."""
+    from scripts import auto_evidence
+
+    records = brief["application_calls"]["projects"]
+    require(type(records) is list)
+    expected = [(i, project) for i, project in enumerate(summary["projects"], 1) if project["findings"]]
+    require(len(records) == len(expected))
+    captures = {}
+    for ordinal, (record, (number, project)) in enumerate(zip(records, expected), 1):
+        files, gaps = record["files"], record["gaps"]
+        require(type(record["project_index"]) is int and record["project_index"] == number
+                and record["manifest"] == project["manifest"] and record["input_sha256"] == project["input_sha256"]
+                and type(files) is int and 0 <= files <= auto_evidence._MAX_FILES
+                and type(gaps) is list and all(type(g) is str and g for g in gaps) and len(gaps) == len(set(gaps)))
+        if files:
+            reach_explain._hash(record["snapshot_sha256"])
+        else:
+            require(gaps and "snapshot_sha256" not in record)
+        if ordinal > auto_evidence._MAX_PROJECTS:
+            require(not files and gaps == ["project_limit"])
+        captures[number] = (files, set(gaps), {}, project["provider"])
+
+    for entry in brief["entries"]:
+        files, gaps, sources, provider = captures[entry["project_index"]]
+        hint = entry["application"]
+        kind, sites = hint["kind"], hint["sites"]
+        require(set(hint) == {"kind", "sites"} and type(sites) is list and len(sites) <= 5
+                and kind in ("package_call", "parent_call", "unknown", "unsupported")
+                and bool(sites) == (kind in ("package_call", "parent_call"))
+                and (kind == "unsupported") == (gaps == {"unsupported_manifest"}))
+        if not sites:
+            continue
+        # Per-file parser gaps and exhausted match budgets can coexist with earlier calls.
+        require(files and not gaps.intersection({
+            "project_limit", "no_application_sources", "unsupported_manifest", "revision_unavailable",
+            "source_unavailable", "selection_ambiguous", "workspace_resolution", "ambiguous_python_inputs",
+            "unsafe_file", "unsafe_path", "linked_entry", "directory_limit", "source_limit", "file_limit", "path_limit",
+        }))
+        # A Go witness can fail its own line check after another one matched.
+        require(provider == "go-list" or "inputs_changed" not in gaps)
+        for site in sites:
+            require(type(site) is dict and set(site) == {"file", "line", "package", "symbol", "source_sha256"}
+                    and all(type(site[key]) is str and site[key] for key in ("file", "package", "symbol"))
+                    and type(site["line"]) is int and site["line"] > 0)
+            digest = reach_explain._hash(site["source_sha256"])
+            require(sources.setdefault(site["file"], digest) == digest and len(sources) <= files)
+
+
 def select_service(job, *, revision, brief_sha256, allowed_services):
     """Select a review position only. The host authenticates the job and supplies allowed directories."""
     from scripts import ci_components, evidence_bundle
@@ -469,11 +518,7 @@ def select_service(job, *, revision, brief_sha256, allowed_services):
 
         for field in ("verification", "delivery"):
             reach_explain._same(brief[field], baseline[field])
-        for item in entries:
-            hint = item["application"]
-            require(hint["kind"] in ("package_call", "parent_call", "unknown", "unsupported")
-                    and type(hint["sites"]) is list
-                    and bool(hint["sites"]) == (hint["kind"] in ("package_call", "parent_call")))
+        _validate_call_sites(brief, summary)
         counts = dict(baseline["counts"])
         for kind in ("package_call", "parent_call"):
             counts[kind] = sum(entry["application"]["kind"] == kind for entry in entries)

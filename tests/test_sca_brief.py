@@ -2507,3 +2507,84 @@ def test_offline_service_selection_score(tmp_path, monkeypatch, capsys):
         print(json.dumps(score, sort_keys=True))
     assert score == dict(jobs=9, correct_choices=2, safe_abstentions=7, wrong_choices=0,
                          unexpected_abstentions=0, installations=315, unseen=3)
+
+
+def _service_hint_job(tmp_path):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_risk import _project
+
+    _require_node_grammars()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _project(checkout / "web", nested=True)
+    (checkout / "web/app.js").write_bytes(b'import demo from "demo"; import wrapper from "wrapper";\n'
+                                         b'demo.send(); wrapper.send();\n')
+    return evaluate_ci._gitlab_job(checkout, write(tmp_path / "db.json", [advisory("npm")]))
+
+
+def _contradict_service_hints(brief, damage):
+    project, = brief["application_calls"]["projects"]
+    assert project["files"] == 1 and not project["gaps"]
+    direct, nested = brief["entries"]
+    assert direct["project_index"] == nested["project_index"] == project["project_index"]
+    assert (direct["application"]["kind"], nested["application"]["kind"]) == ("package_call", "parent_call")
+    first, = direct["application"]["sites"]
+    second, = nested["application"]["sites"]
+    assert first["file"] == second["file"] == "app.js" and first["source_sha256"] == second["source_sha256"]
+    if damage == "digest":
+        second["source_sha256"] = "b" * 64
+    elif damage == "files":
+        second["file"] = "other.js"
+    else:
+        project["gaps"] = [damage]
+
+
+@pytest.mark.parametrize("damage", ["digest", "files", "no_application_sources", "project_limit"])
+def test_repinned_service_hint_contradictions_cannot_redirect_priority(tmp_path, damage):
+    job = _service_hint_job(tmp_path)
+    path = job / "sca-brief.json"
+    original = snapshot(job)
+
+    def select():
+        return sca_brief.select_service(job, revision="a" * 40, allowed_services=("web",),
+                                        brief_sha256=sha256(path.read_bytes()).hexdigest())
+
+    expected = dict(status="review", project_index=1, finding_index=1, installation_index=1)
+    assert select() == expected
+    brief = read(path)
+    _contradict_service_hints(brief, damage)
+    write(path, brief)
+    refused = dict(status="abstain", reason="observation_unverified")
+    assert select() == refused
+    direct, nested = brief["entries"]
+    direct["application"], nested["application"] = nested["application"], direct["application"]
+    brief["entries"].reverse()
+    write(path, brief)
+    assert select() == refused
+    assert all(p.read_bytes() == raw for p, raw in original.items() if p != path)
+
+
+def test_select_service_scopes_repeated_call_sites_to_each_project(tmp_path):
+    from scripts import evaluate_ci
+
+    root = tmp_path / "services"
+    for folder, package in (("api", "demo"), ("worker", "other")):
+        service = root / folder
+        service.mkdir(parents=True)
+        (service / "requirements.txt").write_text(f"{package}==1.0.0\n", encoding="utf-8")
+        (service / "app.py").write_text(f"import {package}\n{package}.run()\ngetattr(obj, name)()\n", encoding="utf-8")
+    records = [
+        dict(advisory(), database_specific={"severity": "CRITICAL"}),
+        dict(advisory(), id="TEST-2", aliases=["CVE-2000-0002"]),
+        dict(advisory(name="other"), id="TEST-3", aliases=["CVE-2000-0003"]),
+    ]
+    job = evaluate_ci._gitlab_job(root, write(tmp_path / "db.json", records))
+    brief = read(job / "sca-brief.json")
+    first, repeated, sibling = [entry["application"]["sites"][0] for entry in brief["entries"]]
+    assert first == repeated and first["file"] == sibling["file"] == "app.py"
+    assert first["source_sha256"] != sibling["source_sha256"]
+    assert all(p["gaps"] == ["python_dynamic_call"] for p in brief["application_calls"]["projects"])
+    assert sca_brief.select_service(job, revision="a" * 40, allowed_services=("api", "worker"),
+                                    brief_sha256=_job_pins(job, "a" * 40)[-1]) == dict(
+        status="review", project_index=1, finding_index=1, installation_index=1)

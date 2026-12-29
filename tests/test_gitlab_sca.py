@@ -2734,6 +2734,31 @@ def pinned_merge_example(prepared_npm_example):
                         merge_revision=revision, job=job, brief_sha256=pin)
 
 
+def test_merged_candidate_requires_supported_npm_range_validation(pinned_merge_example, capsys):
+    from scripts import gitlab_sca
+
+    report, args = pinned_merge_example
+    job = args["job"]
+    inventory = job / "project-0001" / "inventory.json"
+    baseline = read(inventory)
+    assert baseline["version_range_validation"] == "checked_supported_ranges"
+    assert gitlab_sca.merged_candidate(report, **args) == "matched"
+    fixed = snapshot(report), (job / "sca-brief.json").read_bytes(), (job / "summary.json").read_bytes()
+    for field, value in (("version_range_validation", "not_performed"), ("version_range_validation", None),
+                         ("version_range_validation", True), ("installed_tree_verified", 0),
+                         ("source_artifacts_verified", True), ("include_dev", int(baseline["include_dev"])),
+                         ("selection", dict(baseline["selection"], omit_optional=0))):
+        changed = dict(baseline)
+        if value is None:
+            del changed[field]
+        else:
+            changed[field] = value
+        inventory.write_text(json.dumps(changed), encoding="utf-8")
+        assert gitlab_sca.merged_candidate(report, **args) == "unknown", field
+    assert fixed == (snapshot(report), (job / "sca-brief.json").read_bytes(), (job / "summary.json").read_bytes())
+    assert capsys.readouterr() == ("", "")
+
+
 def test_merged_candidate_requires_independent_job_and_repair_pins(pinned_merge_example, capsys):
     from scripts import gitlab_sca
 

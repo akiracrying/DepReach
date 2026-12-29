@@ -334,6 +334,7 @@ def _validate_merge_job(reader, report, root, merged, merge, approved, proposal,
     _same(reader(folder / "sbom.json")[0], reader(report / "project-0001/proposed-sbom.json")[0])
     inventory, _ = reader(folder / "inventory.json")
     _check(inventory["provider"] == "npm" and inventory["evidence"] == "lockfile"
+           and inventory["version_range_validation"] == "checked_supported_ranges"
            and inventory["input_sha256"] == project["input_sha256"] and inventory["completeness"] == "complete"
            and inventory["reasons"] == [] and inventory["include_dev"] is fresh["include_dev"]
            and inventory["installed_tree_verified"] is False and inventory["source_artifacts_verified"] is False)

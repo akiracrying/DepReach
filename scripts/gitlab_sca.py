@@ -392,7 +392,7 @@ class PythonMergeInputs(NamedTuple):
 
 def _python_merge_job(job, trusted, reader):
     from collections import Counter
-    from scripts import repair_rank, sca_brief
+    from scripts import fleet_sources, repair_rank, sca_brief
     from scripts.reach_explain import _check, _same
 
     _check(job.name == trusted.job_id)
@@ -401,17 +401,26 @@ def _python_merge_job(job, trusted, reader):
     sca_brief._validate_decision(brief)
     _same(brief["application_calls"], dict(workflow_revision=trusted.revision,
                                             scope="syntactic_import_calls", projects=[]))
+    # The producer analyzes only projects with findings. A clean job has neither
+    # per-project call details nor hidden hints, even when local calls are enabled.
+    _same(brief["counts"], dict.fromkeys(("affected_instances", "critical", "critical_with_path",
+                                         "inconclusive", *sca_brief._ACTIONS, "package_call", "parent_call"), 0))
     fresh, digest = reader(job / "summary.json")
+    fleet_sources._preflight(fresh, fleet_sources.Budget())
+    _same([fresh["errors"], fresh["skipped"], fresh["applied"]], [[], [], []])
     _check(brief["verification"] == "not_run" and brief["delivery"] is None)
     _check(digest == brief["summary_sha256"] and not brief["entries"] and not brief["omitted"]
-           and fresh["exit_code"] == brief["scan_exit_code"] == 0 and not fresh["policy"]["triggered"]
-           and not fresh["errors"] and not fresh["skipped"] and not fresh["applied"]
+           and fresh["exit_code"] == brief["scan_exit_code"] == 0 and fresh["policy"]["triggered"] is False
+           and fresh["status"] == "observed" and fresh["projects_scanned"] == 1
+           and fresh["scope"] == "declarative_inventory" and not fresh.get("inventory_reused", False)
            and fresh["python_version"] == trusted.python_version and fresh["include_dev"] is True
            and fresh["coverage"] == brief["coverage"] == "partial"
            and not {"delivery", "verification", "project_directory", "repair_evidence"} & fresh.keys())
     project, = fresh["projects"]
     _check(project["manifest"] == "requirements.txt" and project["provider"] == "pinned_requirements"
-           and project["update"] == "not_requested" and not project["lookup_issues"]
+           and project["update"] == "not_requested" and project["lookup_issues"] == []
+           and project["status"] == "scanned" and project["artifacts"] == "project-0001"
+           and project["completeness"] == "partial"
            and project["inventory_reasons"] == ["transitive_closure_not_established"])
     _same([fresh["findings"], project["findings"], fresh["versions_checked"], project["versions_checked"],
            project["instances"]], [0, 0, 1, 1, 1])

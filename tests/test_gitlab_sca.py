@@ -4885,6 +4885,53 @@ def _merge_pins(args, job, approved_export):
         releases=args["releases"], advisories=args["advisories"], wheelhouse=args["cache"])
 
 
+def test_python_observation_rejects_repinned_false_clean_jobs(tmp_path, monkeypatch, offline):
+    from hashlib import sha256
+    from scripts import gitlab_sca
+
+    args, checks, approval, report, merged, job = _fresh_python_merge(tmp_path, monkeypatch)
+    original = snapshot(job)
+    trusted = _merge_pins(args, job, tmp_path / "staged")
+
+    def observe(source, pins):
+        return gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=source, trusted=pins)
+
+    def compare(source, pins, digest):
+        return gitlab_sca.merged_candidate(
+            report, root=args["root"], revision=approval.revision, approval=approval, merged=merged,
+            merge_revision=pins.revision, job=source, brief_sha256=pins.brief_sha256,
+            python_observation=(pins, digest))
+
+    clean = observe(job, trusted)
+    assert clean and compare(job, trusted, clean) == "matched"
+    for case in ("applied", "package_call", "parent_call", "projects", "missing_count", "errors", "skipped",
+                 "exit_code", "projects_scanned", "lookup_issues", "completeness", "status", "artifacts"):
+        source = shutil.copytree(job, tmp_path / case / job.name)
+        summary, brief = read(source / "summary.json"), read(source / "sca-brief.json")
+        if case in ("applied", "errors", "skipped"):
+            summary[case] = {}
+        elif case in ("exit_code", "projects_scanned"):
+            summary[case] = bool(summary[case])
+        elif case in ("package_call", "parent_call"):
+            brief["counts"][case] = 5 if case == "package_call" else False
+        elif case == "missing_count":
+            del brief["counts"]["package_call"]
+        elif case == "projects":
+            brief["application_calls"]["projects"] = [{"project_index": 1}]
+        else:
+            summary["projects"][0][case] = {"lookup_issues": {}, "completeness": "complete",
+                                            "status": "skipped", "artifacts": "project-0002"}[case]
+        path = write(source / "summary.json", summary)
+        brief["summary_sha256"] = sha256(path.read_bytes()).hexdigest()
+        write(source / "sca-brief.json", brief)
+        pins = _merge_pins(args, source, tmp_path / "staged")
+        assert pins.brief_sha256 != trusted.brief_sha256
+        altered = observe(source, pins)
+        assert compare(source, pins, altered or clean) == "unknown", case
+        assert altered is None, case
+    assert observe(job, trusted) == clean and snapshot(job) == original and checks == ["check"] * 4
+
+
 def test_observe_python_merge_checks_independent_host_pins(tmp_path, monkeypatch, offline):
     from scripts import gitlab_sca
 

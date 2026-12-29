@@ -2621,3 +2621,85 @@ def test_select_service_scopes_repeated_call_sites_to_each_project(tmp_path):
     assert sca_brief.select_service(job, revision="a" * 40, allowed_services=("api", "worker"),
                                     brief_sha256=_job_pins(job, "a" * 40)[-1]) == dict(
         status="review", project_index=1, finding_index=1, installation_index=1)
+
+
+def _check_pinned_priority(job, monkeypatch, *, accepted):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+    from tests.test_gitlab_sca import _pin_review_brief, _review_transport
+
+    before = snapshot(job)
+    _pin_review_brief(monkeypatch, job)
+    answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    sent = _review_transport(monkeypatch, "deepseek", answer)
+    args = [str(job), "1", "deepseek", "example-model", "--prioritize-brief"]
+    stream = io.BytesIO((KEY + "\n").encode())
+    if accepted:
+        assert gitlab_sca._review_dependencies(args, stream) == 0
+        assert len(sent) == 1 and read(job / "ai-review.json")["scan_exit_code"] == 1
+    else:
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies(args, stream)
+        assert not sent and not list(job.glob("ai-review.*"))
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+@pytest.mark.parametrize("change", ["valid", "swap", "wrong_package"])
+def test_npm_hints_bind_to_each_installation_before_selection_or_review(tmp_path, monkeypatch, change):
+    job = _service_hint_job(tmp_path)
+    path = job / "sca-brief.json"
+    brief = read(path)
+    direct, nested = brief["entries"]
+    assert direct["purl"] == nested["purl"] and direct["component_ref"] != nested["component_ref"]
+    assert [item["application"]["kind"] for item in (direct, nested)] == ["package_call", "parent_call"]
+    if change == "swap":
+        direct["application"], nested["application"] = nested["application"], direct["application"]
+        brief["entries"].reverse()
+    elif change == "wrong_package":
+        nested["application"]["sites"] = direct["application"]["sites"]
+    write(path, brief)
+    result = sca_brief.select_service(job, revision="a" * 40, allowed_services=("web",),
+                                      brief_sha256=sha256(path.read_bytes()).hexdigest())
+    if change == "valid":
+        assert result == dict(status="review", project_index=1, finding_index=1, installation_index=1)
+    else:
+        assert result == dict(status="abstain", reason="observation_unverified")
+    _check_pinned_priority(job, monkeypatch, accepted=change == "valid")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_npm_hints_bound_omitted_counts_by_route_kind(tmp_path, monkeypatch, nested):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_risk import _project
+    from tests.test_gitlab_sca import _mixed_service_checkout
+
+    _require_node_grammars()
+    if nested:
+        # 51 notices across both copies leave two parent calls beyond the preview.
+        root = tmp_path / "web"
+        _project(root, nested=True)
+        (root / "app.js").write_bytes(b'import * as demo from "demo"; demo.open();\n'
+                                      b'import * as wrapper from "wrapper"; wrapper.open();\n')
+        records = [dict(advisory("npm"), id=f"TEST-{i:03d}", aliases=[f"CVE-2001-{i+1000}"]) for i in range(51)]
+        db = write(tmp_path / "db.json", records)
+    else:
+        # Only the direct npm copy is hidden behind the critical Python findings.
+        root, db = _mixed_service_checkout(tmp_path)
+        python, node = read(db)
+        records = [dict(python, id=f"TEST-{i:03d}", aliases=[f"CVE-2001-{i+1000}"],
+                        database_specific={"severity": "CRITICAL"}) for i in range(100)]
+        write(db, [*records, dict(node, database_specific={"severity": "LOW"})])
+    job = evaluate_ci._gitlab_job(root, db)
+    brief = read(job / "sca-brief.json")
+    assert len(brief["entries"]) == 100 and brief["omitted"] == (2 if nested else 1)
+    assert {item["project_index"] for item in brief["entries"]} == {1}
+    assert brief["counts"]["package_call"] == (51 if nested else 101)
+    assert brief["counts"]["parent_call"] == (51 if nested else 0)
+    changed = shutil.copytree(job, tmp_path / "changed")
+    original, impossible = ("parent_call", "package_call") if nested else ("package_call", "parent_call")
+    brief["counts"][original] -= 1
+    brief["counts"][impossible] += 1
+    write(changed / "sca-brief.json", brief)
+    _check_pinned_priority(job, monkeypatch, accepted=True)
+    _check_pinned_priority(changed, monkeypatch, accepted=False)

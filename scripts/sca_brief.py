@@ -95,7 +95,54 @@ def _dotnet_ref(target, purl):
     return nuget_assets.component_ref(target, pkg.name, pkg.version)
 
 
-def _entries(root, reader, summary, rows, analysis):
+def _visible_hints(brief):
+    return {(entry["project_index"], entry["finding_index"], entry["component_ref"]): entry["application"]
+            for entry in brief["entries"]}
+
+
+def _check_npm_routes(summary, grouped, boms, hints, records):
+    """Bind visible npm calls and bound the possible kinds of omitted calls by installation path."""
+    from scripts import auto_links
+
+    captures = {record["project_index"]: record for record in records}
+    capacity = {"package_call": 0, "parent_call": 0}
+    omitted_npm = False
+    for number, project in enumerate(summary["projects"], 1):
+        if not project["findings"]:
+            continue
+        record = captures[number]
+        if not _capture_can_supply_sites(record["files"], record["gaps"], project["provider"]):
+            continue
+        manifest = project["manifest"]
+        npm = project["provider"] == "npm"
+        if npm:
+            index = auto_links.prepare(boms[manifest], project)
+        for position, row in enumerate(grouped[manifest], 1):
+            for offset, ref in enumerate(row["component_refs"]):
+                key = number, position, ref
+                if not npm:
+                    # Other providers retain the shared aggregate bound across both kinds.
+                    if key not in hints:
+                        for kind in capacity:
+                            capacity[kind] += 1
+                    continue
+                if key in hints:
+                    hint = hints[key]
+                    if hint["sites"]:
+                        require(type(hint["sites"]) is list and len(hint["sites"]) <= 5)
+                        kind, sites = auto_links.link(row, ref, index, hint["sites"])
+                        require(kind == hint["kind"] and sites == hint["sites"])
+                else:
+                    omitted_npm = True
+                    if not isinstance(index, auto_links._Index):
+                        continue
+                    path = row["installation_paths"][offset]
+                    if auto_links._npm_name(index, row, ref, path):
+                        capacity["parent_call" if len(path["steps"]) > 1 else "package_call"] += 1
+    return capacity if omitted_npm else None
+
+
+def _entries(root, reader, summary, rows, analysis, *, selected=None):
     if not summary["projects"]:
         require(not rows and summary["exit_code"] == 3 and not summary["versions_checked"])
         return
@@ -103,6 +150,22 @@ def _entries(root, reader, summary, rows, analysis):
     plans = repair_rank._Reader(repair_rank._MAX_RUN)
     language = shadow_build.validate(summary, rows, boms)
     grouped = watch._by_project(rows)
+    if selected is not None:
+        _check_npm_routes(summary, grouped, boms, _visible_hints(selected), selected["application_calls"]["projects"])
+    elif hasattr(analysis, "hints"):
+        # The GitLab priority replay supplies visible hints only. Recheck aggregate claims
+        # from the bounded job artifact when there are omitted installations.
+        capacity = _check_npm_routes(summary, grouped, boms, analysis.hints, analysis.records)
+        if capacity is not None:
+            saved = repair_rank._Reader(_MAX_BRIEF_BYTES)
+            brief, _ = saved(root / "sca-brief.json")
+            require(brief["summary_sha256"] == reader(root / "summary.json")[1])
+            reach_explain._same(brief["application_calls"]["projects"], analysis.records)
+            require(_visible_hints(brief) == analysis.hints)
+            for kind, limit in capacity.items():
+                visible = sum(hint["kind"] == kind for hint in analysis.hints.values())
+                require(brief["counts"][kind] <= visible + limit)
+            saved.confirm()
     for number, project in enumerate(summary["projects"], 1):
         folder = root / f"project-{number:04d}"
         local, _ = reader(folder / "findings.json")
@@ -166,7 +229,7 @@ def _priority(item):
             {"package_call": 0, "parent_call": 1}.get(kind, 2))
 
 
-def _brief(root, reader, analysis=None):
+def _brief(root, reader, analysis=None, *, selected=None):
     summary, digest = reader(root / "summary.json")
     fleet_sources._preflight(summary, reader.budget)
     require(summary["format"] == "depreach.ci" and summary["schema_version"] == 1
@@ -189,7 +252,7 @@ def _brief(root, reader, analysis=None):
         counts.update(package_call=0, parent_call=0)
 
     def counted():
-        for item in _entries(root, reader, summary, rows, analysis):
+        for item in _entries(root, reader, summary, rows, analysis, selected=selected):
             critical = item["severity"] == "CRITICAL"
             counts["affected_instances"] += 1
             counts["critical"] += critical
@@ -409,7 +472,7 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError("Invalid brief arguments")
 
 
-def _comparison_run(root, revision, pin, budget):
+def _comparison_run(root, revision, pin, budget, *, selection=False):
     """Reuse the GitLab brief binding and the full inventory behind its bounded preview."""
     from scripts.discovery import declaration_digest
 
@@ -426,7 +489,7 @@ def _comparison_run(root, revision, pin, budget):
     require(checksum == brief["summary_sha256"] and summary["exit_code"] in (0, 1)
             and not {"delivery", "verification", "project_directory", "repair_evidence"} & summary.keys()
             and all(p["update"] == "not_requested" for p in summary["projects"]))
-    baseline = _brief(root, reader)
+    baseline = _brief(root, reader, selected=brief if selection and not brief["omitted"] else None)
     for key in ("summary_sha256", "scan_exit_code", "policy_triggered", "omitted", "coverage"):
         reach_explain._same(brief[key], baseline[key])
     rows, _ = reader(root / "findings.json")
@@ -516,7 +579,8 @@ def select_service(job, *, revision, brief_sha256, allowed_services):
     try:
         require(type(job) is type(Path()) and job.is_absolute() and job.name)
         job = evidence_bundle._checked(evidence_bundle._absolute(job), (), directory=True)
-        run, confirm, brief, baseline = _comparison_run(job, revision, brief_sha256, fleet_sources.Budget())
+        run, confirm, brief, baseline = _comparison_run(job, revision, brief_sha256, fleet_sources.Budget(),
+                                                        selection=True)
         summary = run["summary"]
         if brief["omitted"] or summary["skipped"] or not summary["include_dev"]:
             return abstain("incomplete_scope")

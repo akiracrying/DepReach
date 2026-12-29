@@ -423,3 +423,103 @@ def test_fix_command_binds_inventory_and_entries_to_sealed_inputs(bundle, tmp_pa
     (report / "summary.json").write_bytes(original[report / "summary.json"])
     assert reach_explain.main(args) == 0
     assert json.loads(capsys.readouterr().out)["positions"]
+
+
+def _ambiguous_review(bundle, monkeypatch, *, one_path=False, reviewed=True):
+    """Keep package imports intact while withholding a dynamic call target."""
+    if bundle.ecosystem == "npm":
+        pytest.importorskip("tree_sitter_javascript")
+        pytest.importorskip("tree_sitter_typescript")
+        entry = b"const outer = require('outer'); const lib = require('inner');\n"
+        (bundle.root / "main.cjs").write_bytes(entry + (
+            b"outer.start(); lib[privateSelector]();\n" if one_path else b"outer[privateSelector]();\n"))
+    else:
+        (bundle.root / "app.py").write_bytes(
+            b"import outer.api\ndef main(privateSelector):\n    return getattr(outer.api, privateSelector)('private')\n")
+    record, = read(bundle.db)
+    write(bundle.db, [record, dict(record, id="TEST-PRIVATE-SIBLING", aliases=["CVE-2099-9999"])])
+    return _scan(bundle, monkeypatch, "--fail-on", "any", *(bundle.review if reviewed else []), code=1)
+
+
+@pytest.mark.parametrize("bundle,one_path", [("pypi", False), ("npm", False), ("npm", True)], indirect=["bundle"])
+def test_ambiguous_call_packet_never_includes_the_unsupported_sibling(bundle, one_path, monkeypatch, capsys):
+    from tests.test_ci_explain import mock_provider
+    from tests.test_ci_explain_reach import _explain, _private_absent
+
+    report = _ambiguous_review(bundle, monkeypatch, one_path=one_path)
+    row, sibling = read(report / "findings.json")
+    assert sibling["reviewed_static_evidence"]["status"] == "unsupported"
+    assert row["reachability"]["is_reachable"] is sibling["reachability"]["is_reachable"] is None
+    expected = _packet(bundle.ecosystem, "not_provided", None)
+    expected["evidence"][0]["value"].update(status="reviewed_static_path" if one_path else "unknown",
+                                             paths=int(one_path))
+    assert reach_explain.packets(report, 2) == (1, [(1, 1, expected)], Counter(unreviewed_finding=1))
+    answer = dict(focus="collect_test_coverage", next_steps=[], evidence_ids=["e1", "e2", "e3"])
+    calls = mock_provider(monkeypatch, "openai", answer)
+    result, _ = _explain(report, monkeypatch, capsys)
+    request, = calls
+    assert json.loads(request["input"]) == expected
+    _private_absent(json.dumps(request))
+    assert "privateSelector" not in json.dumps(request) and "TEST-PRIVATE-SIBLING" not in json.dumps(request)
+    assert result["omitted"] == {"unreviewed_finding": 1}
+    entry, = result["entries"]
+    assert entry["opinion"]["next_steps"] == ["collect_test_coverage"]
+    assert entry["evidence"] == expected["evidence"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "deepseek", "claude"])
+def test_ambiguous_call_advice_cannot_supply_a_path_or_a_different_installation(bundle, provider, monkeypatch, capsys):
+    import requests
+
+    from tests.test_ci_explain import mock_provider
+    from tests.test_ci_explain_reach import _explain, _private_absent
+
+    report = _ambiguous_review(bundle, monkeypatch)
+    row, _ = read(report / "findings.json")
+    review = row["reviewed_static_evidence"]
+    assert review["status"] == "unknown" and review["is_reachable"] is None and not review["witnesses"]
+    answer = dict(focus="extend_path_analysis", next_steps=["collect_test_coverage"], evidence_ids=["e1", "e2", "e3"])
+    expected = _packet(bundle.ecosystem, "not_provided", None)
+    expected["evidence"][0]["value"].update(status="unknown", paths=0)
+    for name, response in (
+        ("valid", answer),
+        ("invented", dict(answer, witnesses=[{"entry": "private-selector"}])),
+        ("conflict", dict(answer, component_ref="private-other-installation")),
+        ("unsupported", dict(answer, focus="add_targeted_tests")),
+        ("timeout", requests.Timeout("private-timeout")),
+    ):
+        calls = mock_provider(monkeypatch, provider, response)
+        data, _ = _explain(report, monkeypatch, capsys, provider=provider, name=name)
+        request, = calls
+        _private_absent(json.dumps(request))
+        body = request["input"] if provider == "openai" else request["messages"][-1]["content"]
+        assert json.loads(body) == expected
+        assert data["status"] == "partial" and data["omitted"] == {"unreviewed_finding": 1}
+        entry, = data["entries"]
+        assert entry["evidence"] == expected["evidence"]
+        if name == "valid":
+            assert entry["opinion"]["next_steps"] == ["extend_path_analysis", "collect_test_coverage"]
+        else:
+            assert entry["status"] == "error" and "opinion" not in entry
+    assert read(report / "findings.json")[0] == row
+
+
+@pytest.mark.parametrize("bundle", ["npm"], indirect=True)
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_ambiguous_call_without_review_or_with_cross_copy_witness_never_sends(bundle, reviewed, monkeypatch, capsys):
+    from tests.test_ci_explain import mock_provider
+    from tests.test_ci_explain_reach import _explain
+
+    report = _ambiguous_review(bundle, monkeypatch, reviewed=reviewed, one_path=True)
+    calls = mock_provider(monkeypatch, "openai", {})
+    if reviewed:
+        rows = read(report / "findings.json")
+        witness, = rows[0]["reviewed_static_evidence"]["witnesses"]
+        other, = set(rows[0]["component_refs"]) - {witness["component_ref"]}
+        witness["component_ref"] = other
+        _rewrite(report, read(report / "summary.json"), rows)
+        _explain(report, monkeypatch, capsys, reject=True)
+    else:
+        data, _ = _explain(report, monkeypatch, capsys)
+        assert not data["entries"] and data["omitted"] == {"unreviewed_finding": 2}
+    assert not calls

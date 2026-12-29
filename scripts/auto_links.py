@@ -25,6 +25,7 @@ class _Index:
     graph: object
     locations: set
     root_name: str | None
+    pnpm_roots: dict | None = None
 
 
 def prepare(bom, project):
@@ -67,6 +68,78 @@ def prepare(bom, project):
         return "unknown"
 
 
+def prepare_pnpm(bom, project, *, package, lock, include_dev):
+    """Join a single root importer to exact selected snapshot IDs, never npm filesystem paths."""
+    from hashlib import sha256
+    from scripts import npm_fix, pnpm_fix
+
+    try:
+        if (project["provider"] != "pnpm" or project["manifest"].split("/")[-1] != "pnpm-lock.yaml"
+                or project["completeness"] != "complete" or project["inventory_reasons"]
+                or "workspace_files" in project or type(include_dev) is not bool
+                or sha256(package).hexdigest() != project["manifest_sha256"]
+                or sha256(lock).hexdigest() != project["input_sha256"]):
+            return "unknown"
+        # This bounded v9 profile rejects aliases, peer variants, optional or
+        # platform-dependent packages, workspaces and inconsistent declarations.
+        root = pnpm_fix._manifest(package, None)
+        if "engines" in root:
+            return "unknown"
+        data = pnpm_fix.Lock(lock).data
+        incoming = pnpm_fix._graph(data, root)
+        origins, children = {}, {}
+        for key, sources in incoming.items():
+            for source in sources:
+                if source[0] == "importers":
+                    if include_dev or source[2] == "dependencies":
+                        origins[key] = source[3]
+                else:
+                    children.setdefault(source[1], set()).add(key)
+
+        def ref(key):
+            return "depreach:pnpm:" + sha256(key.encode()).hexdigest()
+
+        edges = {"depreach:root": sorted(map(ref, origins))}
+        expected, pending = {}, list(origins)
+        while pending:
+            key = pending.pop()
+            identity = ref(key)
+            if identity in expected:
+                continue
+            name, _, version = key.rpartition("@")
+            namespace, _, short = name.rpartition("/")
+            purl = PackageURL(type="npm", namespace=namespace or None, name=short, version=version).to_string()
+            expected[identity] = (name, version, purl)
+            if key in children:
+                edges[identity] = sorted(map(ref, children[key]))
+                pending.extend(children[key])
+        components = {item["bom-ref"]: item for item in bom["components"]}
+        graph = {edge["ref"]: sorted(edge["dependsOn"]) for edge in bom["dependencies"]}
+        if (bom["metadata"]["component"]["bom-ref"] != "depreach:root"
+                or len(components) != len(bom["components"]) or type(project["instances"]) is not int
+                or len(components) != project["instances"] or project["packages"] != sorted(v[2] for v in expected.values())
+                or len(graph) != len(bom["dependencies"]) or graph != edges
+                or {r: (c["name"], c["version"], c["purl"]) for r, c in components.items()} != expected):
+            return "unknown"
+        roots = {ref(key): name for key, name in origins.items()
+                 if name != root.get("name") and name not in BUILTINS}
+        return _Index(project["manifest"], components, dependency_explain._graph(project, bom),
+                      set(), root.get("name"), roots)
+    except (npm_fix._Blocked, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return "unknown"
+
+
+def _pnpm_name(index, ref, path):
+    from scripts.reach_explain import _same
+
+    _same(path, index.graph.path(ref))
+    if (index.pnpm_roots is None or path["status"] != "resolved" or not path["steps"]
+            or any(step["alternate_parents"] or step["omitted_parent_count"] for step in path["steps"])):
+        return None
+    # Only the direct importer edge can supply a name, even for a nested finding.
+    return index.pnpm_roots.get(path["steps"][0]["to"])
+
+
 def _npm_name(index, row, ref, path):
     if path["status"] != "resolved" or path["truncated"] or path["reasons"]:
         return None
@@ -104,7 +177,10 @@ def link(row, ref, bom, calls):
         manifest = row["manifest"]
         filename = manifest.rsplit("/", 1)[-1]
         npm = filename in discovery.NPM
-        if not npm and not _PINS.fullmatch(filename):
+        pnpm = filename == "pnpm-lock.yaml"
+        if pnpm and not isinstance(bom, _Index):
+            return "unknown", []
+        if not npm and not pnpm and not _PINS.fullmatch(filename):
             return "unsupported", []
         index = bom
         if isinstance(bom, dict):
@@ -127,7 +203,10 @@ def link(row, ref, bom, calls):
         if refs[i] != ref:
             return "unknown", []
         path = row["installation_paths" if npm else "dependency_paths"][i]
-        name = _npm_name(index, row, ref, path) if npm else _python_name(index, ref, path)
+        if pnpm:
+            name = _pnpm_name(index, ref, path)
+        else:
+            name = _npm_name(index, row, ref, path) if npm else _python_name(index, ref, path)
         if name:
             matches = [call for call in calls if call["package"] == name][:5]
             if matches:

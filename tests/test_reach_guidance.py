@@ -95,3 +95,33 @@ def test_isolated_preview_preserves_a_failed_policy_and_never_uses_credentials(b
     page = (out / "ai-review.html").read_text(encoding="utf-8")
     assert "Reviewed reachability" in page
     assert not any(v in page + json.dumps(report) for v in ("private-key-123", bundle.root.name + "/", "main.cjs"))
+
+
+@pytest.mark.parametrize("state,coverage,kind,expected", [
+    ("unsupported", "complete_for_inputs", "parent_call", "analyzer support"),
+    ("unknown", "partial", "parent_call", "scan coverage"),
+    ("unknown", "unknown", "unknown", "scan coverage"),
+    ("no_path_found", "complete_for_inputs", "parent_call", "does not establish safety"),
+    ("unknown", "complete_for_inputs", "parent_call", "Trace the parent call"),
+    ("unknown", "complete_for_inputs", "package_call", "unsupported calls"),
+    ("reviewed_static_path", "complete_for_inputs", "parent_call", "preconditions"),
+    ("reachable", "complete_for_inputs", "unknown", "preconditions"),
+])
+def test_local_check_is_per_installation_and_does_not_change_the_brief(state, coverage, kind, expected):
+    entry = {"status": state, "runtime_proven": False, "application": {"kind": kind, "sites": ["private"]}}
+    before = json.dumps(entry)
+    choice, text = reach_guidance.next_check(entry, coverage=coverage)
+    assert (choice, text) == reach_guidance.next_check(entry, coverage=coverage)
+    assert expected in text and "private" not in text and json.dumps(entry) == before
+    if state in ("unknown", "reviewed_static_path"):
+        assert choice in reach_guidance.task(_packet("not_provided", state))[1]
+
+
+def test_local_check_cannot_infer_a_parent_call_from_a_label_or_anonymous_packet():
+    entry = {"status": "unknown", "application": {"kind": "parent_call", "sites": []}}
+    check = reach_guidance.next_check
+    assert check(entry, coverage="complete_for_inputs") == check({"status": "unknown"}, coverage="complete_for_inputs")
+    with pytest.raises(ValueError):
+        check({"status": "parent_call"}, coverage="complete_for_inputs")
+    with pytest.raises(ValueError):
+        check(entry, coverage="complete")

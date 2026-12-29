@@ -19,6 +19,33 @@ _TEST = {
 }
 
 
+def next_check(entry, *, coverage):
+    """Choose one local check from an in-memory SCA brief installation.
+
+    Provider packets aggregate installations and omit unsupported findings.
+    Never reconstruct a packet or attribute a sibling's path to this entry.
+    """
+    state = entry["status"]
+    if state not in ("unknown", "unsupported", "no_path_found", "reviewed_static_path", "reachable"):
+        raise ValueError("invalid_explanation")
+    if coverage not in ("complete_for_inputs", "partial", "unknown"):
+        raise ValueError("invalid_explanation")
+    if state == "unsupported":
+        return "extend_path_analysis", "Check analyzer support for this installation and advisory target."
+    if coverage != "complete_for_inputs":
+        return "extend_path_analysis", "Resolve gaps in scan coverage before relying on the path assessment."
+    if state == "no_path_found":
+        return "extend_path_analysis", "Review entry points outside the search. No path found does not establish safety."
+    if state in ("reviewed_static_path", "reachable"):
+        return "review_advisory_conditions", _TEXT["review_advisory_conditions"]
+    application = entry.get("application", {})
+    if application.get("kind") == "parent_call" and application.get("sites"):
+        return "extend_path_analysis", (
+            "Trace the parent call to this installation. A parent call alone does not establish a path."
+        )
+    return "extend_path_analysis", _TEXT["extend_path_analysis"]
+
+
 def task(packet):
     static, observation, _ = (fact["value"] for fact in packet["evidence"])
     steps = ["review_advisory_conditions"]

@@ -1721,6 +1721,40 @@ def _root_check(capsys, previous, current, code, *extra):
     return result
 
 
+@pytest.mark.parametrize("old,new,web_update,gap", [
+    ("demo==1.0.0\nstable==1.0.0\nmisc>=1", "demo>=1.0.0\nstable==1.0.0\nmisc>=1", False, True),
+    ("demo==1.0.0\nstable==1.0.0\n-r other.txt", "-r hidden.txt\nstable==1.0.0", False, True),
+    ("demo==1.0.0\nstable==1.0.0\nmisc>=1\n-r other.txt",
+     "stable==1.0.0\ndemo>=1.0.0\n-r hidden.txt", False, True),
+    ("demo==1.0.0\nstable==1.0.0", "demo==1.3.0\nstable==1.0.0", False, False),
+    ("demo==1.0.0\nmisc>=1", "demo==1.0.0\nmisc>=1", True, False),
+])
+def test_compare_roots_checks_losses_hidden_by_unchanged_requirement_reasons(
+        tmp_path, capsys, old, new, web_update, gap):
+    from scripts import evaluate_ci
+    from tests.test_gitlab_sca import _mixed_service_checkout, npm_project
+
+    def observe(text, revision, update=False):
+        root, db = _mixed_service_checkout(tmp_path / revision)
+        (root / "api/requirements.txt").write_bytes((text + "\n").encode())
+        if update:
+            npm_project(root / "web", version="1.3.0")
+        job = evaluate_ci._gitlab_job(root, db, revision=revision * 40)
+        return _job_pins(job, revision * 40), read(job / "summary.json")
+
+    previous, base = observe(old, "a")
+    current, head = observe(new, "b", web_update)
+    assert base["projects"][0]["inventory_reasons"] == head["projects"][0]["inventory_reasons"]
+    assert base["exit_code"] == head["exit_code"] == 1
+    assert (base["findings"], head["findings"]) == (2, 1)
+    result = _root_check(capsys, previous, current, 3 if gap else 0)
+    if gap:
+        assert result["reasons"] == ["uncertain_findings"]
+        assert "remaining_findings" not in result
+    else:
+        assert result["resolved_findings"] == result["remaining_findings"] == 1
+
+
 def test_compare_roots_checks_full_jobs_without_changing_their_original_gate(tmp_path, capsys):
     old = _mixed_observation(tmp_path / "old", "original", "a" * 40)
     previous = _job_pins(old, "a" * 40)

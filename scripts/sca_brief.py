@@ -543,7 +543,17 @@ def _compare_roots(previous, current):
         reasons.add("advisory_snapshot_changed_or_unknown")
     if base["summary"]["skipped"] or head["summary"]["skipped"]:
         reasons.add("skipped_inputs")
-    if diff["uncertain"]:
+    # A stable reason set can hide a lost pin behind another unresolved line
+    # or a changed include. Do not count that loss as a verified resolution.
+    old_inputs = {p["manifest"]: p["input_sha256"] for p in previous_projects
+                  if p["provider"] == "pinned_requirements"}
+    uncertain_pins = {
+        p["manifest"] for p in head["summary"]["projects"]
+        if p["provider"] == "pinned_requirements"
+        and p["input_sha256"] != old_inputs.get(p["manifest"])
+        and set(p["inventory_reasons"]) - {"transitive_closure_not_established"}
+    }
+    if diff["uncertain"] or any(row["manifest"] in uncertain_pins for row in diff["resolved"]):
         reasons.add("uncertain_findings")
     if reasons or not diff["comparable"]:
         return dict(result, status="coverage_gap", reasons=sorted(reasons))

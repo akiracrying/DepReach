@@ -181,6 +181,8 @@ def _brief(root, reader, analysis=None):
         require(summary["exit_code"] == 3 and policy["fail_on"] in ("never", "any", "high", "critical")
                 and policy["triggered"] == _matches_policy(rows, policy["fail_on"]))
     else:
+        # The producer attaches failure reasons only to failed or blocked verification.
+        require(summary.get("verification_reasons", []) == [])
         shadow_build.validate_policy(summary, rows)
     counts = dict.fromkeys(("affected_instances", "critical", "critical_with_path", "inconclusive", *_ACTIONS), 0)
     if analysis:

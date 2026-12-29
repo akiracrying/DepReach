@@ -5408,3 +5408,77 @@ def test_priority_checks_a_wholly_omitted_service_before_one_request(tmp_path, m
     assert entry["project_index"] == entry["finding_index"] == len(calls) == 1
     assert data["scan_exit_code"] == 1 and data["review_coverage"]["skipped"] == 100
     assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+def _selected_python_service(tmp_path, monkeypatch):
+    from scripts import evaluate_ci, isolated_tests
+    from tests.test_sca_brief import _job_pins, _repairable_services
+
+    root, db, node, python, checks = _repairable_services(tmp_path, monkeypatch)
+    records = read(db)
+    for record, level in zip(records, ("CRITICAL", "HIGH"), strict=True):
+        record["database_specific"]["severity"] = level
+    write(db, records)
+    job = evaluate_ci._gitlab_job(root, db, node_version=isolated_tests.NODE_VERSION)
+    revision = python["revision"]
+    selection = sca_brief.select_service(job, revision=revision, brief_sha256=_job_pins(job, revision)[-1],
+                                          allowed_services=("api", "web"))
+    assert selection == dict(status="review", project_index=1, finding_index=1, installation_index=1)
+    api, web = read(job / "summary.json")["projects"]
+    assert api["manifest"] == "api/requirements.txt" and python["root"] == root / "api"
+    assert web["manifest"] == "web/package-lock.json" and node["root"] == root / "web"
+    assert not checks
+    return root, job, python
+
+
+def test_priority_verification_reasons_must_agree_with_the_scan(tmp_path, monkeypatch, offline):
+    from hashlib import sha256
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    _, scan, service = _selected_python_service(tmp_path, monkeypatch)
+    repair = tmp_path / "verified"
+    assert gitlab_sca.prepare_candidate(**service, output=repair, approval=lambda: None) is None
+    assert sca_brief.main([str(repair), "--calls-root", str(service["root"]),
+                           "--calls-revision", service["revision"]]) == 0
+    assert read(repair / "summary.json")["verification"] == "passed"
+    assert "verification" not in read(scan / "summary.json")
+    for original in (scan, repair):
+        assert "verification_reasons" not in read(original / "summary.json")
+        for index, reasons in enumerate((None, [], ["after_failed"], ["test_suite_changed"])):
+            job = shutil.copytree(original, tmp_path / f"{original.name}-{index}")
+            summary, brief = read(job / "summary.json"), read(job / "sca-brief.json")
+            if reasons is not None:
+                summary["verification_reasons"] = reasons
+                raw = write(job / "summary.json", summary).read_bytes()
+                brief["summary_sha256"] = sha256(raw).hexdigest()
+                write(job / "sca-brief.json", brief)
+            before = snapshot(job)
+            digest = sha256(before[job / "sca-brief.json"]).hexdigest()
+            fingerprint = sha256(before[job / "summary.json"]).digest()
+            _pin_review_brief(monkeypatch, job)
+            if reasons:
+                with pytest.raises(ValueError):
+                    gitlab_sca._brief_selection(job, fingerprint)
+            else:
+                positions, confirm = gitlab_sca._brief_selection(job, fingerprint)
+                assert positions == [(1, 1)]
+                confirm()
+
+            choice = sca_brief.select_service(job, revision=service["revision"], brief_sha256=digest,
+                                              allowed_services=("api", "web"))
+            _pin_review_brief(monkeypatch, job)
+            answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+            sent = _review_transport(monkeypatch, "deepseek", answer)
+            args = [str(job), str(summary["exit_code"]), "deepseek", "example-model", "--prioritize-brief"]
+            stream = io.BytesIO((KEY + "\n").encode())
+            # Both consumers require an ordinary scan even when a repair passed its own tests.
+            if original == repair or reasons:
+                assert choice == dict(status="abstain", reason="observation_unverified")
+                with pytest.raises(ValueError):
+                    gitlab_sca._review_dependencies(args, stream)
+                assert not sent and not list(job.glob("ai-review.*"))
+            else:
+                assert choice["status"] == "review" and choice["project_index"] == 1
+                assert gitlab_sca._review_dependencies(args, stream) == 0 and len(sent) == 1
+            assert all(p.read_bytes() == raw for p, raw in before.items())

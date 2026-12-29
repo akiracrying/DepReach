@@ -1,5 +1,6 @@
 """Build a read-only GitLab job from validated setup inputs."""
 import shlex
+from pathlib import Path
 from typing import NamedTuple
 
 _SETUP = """\
@@ -93,14 +94,16 @@ esac
 """
 
 
-def _review_step(provider, model):
+def _review_step(provider, model, *, prioritize=False):
     if not valid_review(provider, model):
         raise ValueError("Invalid dependency review configuration")
+    selection = " --prioritize-brief" if prioritize else ""
+    environment = _ENV + ('  DEPREACH_AI_BRIEF_SHA256="$brief_digest" ' if prioritize else "")
     # Keep the protected key out of env(1) arguments and skip the step under shell tracing.
     return _REVIEW_GUARD + f"""\
 if review_allowed; then
-  if ! {_ENV}  DEPREACH_AI_TRUSTED_PUSH=1 /usr/bin/timeout -k 2s 25s \\
-{_INTERPRETER}scripts.gitlab_sca --review-dependencies "$report" "$status" {provider} {model} \\
+  if ! {environment}  DEPREACH_AI_TRUSTED_PUSH=1 /usr/bin/timeout -k 2s 25s \\
+{_INTERPRETER}scripts.gitlab_sca --review-dependencies "$report" "$status" {provider} {model}{selection} \\
     >/dev/null 2>&1 <<DEPREACH_PRIVATE_INPUT
 ${{DEPREACH_AI_KEY-}}
 DEPREACH_PRIVATE_INPUT
@@ -111,11 +114,17 @@ fi
 """
 
 
-def _script(scan, sca, preview, application_calls, review=""):
+def _script(scan, sca, preview, application_calls, review="", *, prioritize=False):
     if not sca:
         return _SETUP + scan + "\n"
 
     brief_python = _ENV + _CALLS_ENV + _INTERPRETER if application_calls else _PYTHON
+    brief_command = f'{brief_python}scripts.sca_brief "$report" >/dev/null 2>&1'
+    if prioritize:
+        # Capture the digest directly from the isolated producer. The review never receives the checkout.
+        environment = _ENV + (_CALLS_ENV if application_calls else "")
+        brief_command = (f'brief_digest=$({environment}  DEPREACH_BRIEF_DIGEST=1 '
+                         f'{_INTERPRETER}scripts.sca_brief "$report" 2>/dev/null)')
     html = " sca-brief.html" if application_calls else ""
     # A policy block or incomplete scan still has evidence. Keep command
     # output away from the runner log and emit only fixed diagnostics and codes.
@@ -140,7 +149,7 @@ case "$status" in
      exit "$status" ;;
 esac
 require_reports summary.json findings.json results.sarif index.html summary.md
-if ! {brief_python}scripts.sca_brief "$report" >/dev/null 2>&1; then
+if ! {brief_command}; then
   echo "DepReach could not generate the local agent brief. Check this job's scan reports for missing data." >&2
   exit 4
 fi
@@ -160,7 +169,8 @@ def generate(args, included, inputs):
     if args.require_complete:
         signals += " --require-complete"
     scan = _PYTHON + 'depreach ci "$CI_PROJECT_DIR" \\\n  --output "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID" --fail-on '
-    review = _review_step(args.ai_provider, args.ai_model) if args.ai_review else ""
+    prioritize = bool(args.ai_review and getattr(args, "ai_prioritize_brief", False))
+    review = _review_step(args.ai_provider, args.ai_model, prioritize=prioritize) if args.ai_review else ""
     name = "depreach-sca" if args.sca else "depreach-review"
     rules = [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
              {"if": '$CI_PIPELINE_SOURCE == "web"'}, {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}]
@@ -173,7 +183,7 @@ def generate(args, included, inputs):
         "image": {"name": args.image, "entrypoint": [""]},
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
         "rules": rules,
-        "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview, args.application_calls, review)],
+        "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview, args.application_calls, review, prioritize=prioritize)],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}
 
@@ -201,6 +211,102 @@ def candidate_files(report, *, root, candidate, revision, approval):
         return "unknown"
     checks = _draft_checks(report, root=root, revision=revision, approval=approval, candidate=candidate)
     return checks.get("candidate_files", "unknown")
+
+
+class PythonApproval(NamedTuple):
+    """Trusted in-memory approval for one exact root pin and an external OSV snapshot."""
+    revision: str
+    receipt_sha256: str
+    before_sha256: str
+    after_sha256: str
+    advisories: Path
+
+
+def _python_scope(summary):
+    """A resolved root and one locked distribution are necessary but not sufficient."""
+    if len(summary.get("projects", ())) != 1:
+        return False
+    project, = summary["projects"]
+    return (project.get("provider") == "pinned_requirements" and project.get("manifest") == "requirements.txt"
+            and bool(project.get("manifest_sha256")) and project.get("instances") == 1
+            and project.get("pin_graph", {}).get("status") == "resolved"
+            and project.get("inventory_reasons") == ["transitive_closure_not_established"]
+            and summary.get("coverage") == project.get("completeness") == "partial"
+            and "python_checks" in summary and "migration" not in summary and "hash_mode" not in project)
+
+
+def _python_rescan(reader, report, root, inputs, summary, proposal, approval, before, after):
+    """Rescan the entire isolated one-wheel selection. The project inventory stays partial."""
+    import hashlib
+    import re
+    from packaging.requirements import Requirement
+    from scripts import ci_data, evidence_bundle, isolated_tests
+    from scripts.reach_explain import _check, _same
+
+    project, = summary["projects"]
+    rescan = proposal["rescan"]
+    _check(_python_scope(summary) and summary["exit_code"] == 0 and summary["verification"] == "passed"
+           and not summary["applied"] and "delivery" not in summary and "project_directory" not in summary
+           and rescan["status"] == "passed" and not rescan["remaining"] and rescan["removed"]
+           and rescan["completeness"] == "partial" and proposal["apply_eligible"] is True)
+    graph = dict(status="resolved", reasons=[], pins=1, roots=1, reachable=1, metadata_checked=1, edges=1)
+    for record in (project, rescan):
+        _same(record["pin_graph"], graph)
+        _same([record["instances"], record["versions_checked"]], [1, 1])
+    declaration, digest = inputs.capture(root / "requirements.in", inventory=True, limit=4096)
+    _check(digest == project["manifest_sha256"])
+    line, = declaration.decode("ascii").splitlines()
+    requirement = Requirement(line)
+    _check(not requirement.extras and not requirement.url and not requirement.marker)
+    purls = []
+    for raw, approved, record in ((before, approval.before_sha256, project), (after, approval.after_sha256, rescan)):
+        _check(type(approved) is str and hashlib.sha256(raw).hexdigest() == approved == record["input_sha256"])
+        _check(len(raw) <= 512)
+        match = re.fullmatch(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?", raw)
+        _check(match)
+        name, version = (value.decode("ascii") for value in match.groups())
+        _check(name == requirement.name and version in requirement.specifier)
+        purls.append(f"pkg:pypi/{name}@{version}")
+    action, = proposal["actions"]
+    _check(project["packages"] == [purls[0]] and action["purl"] == purls[0] and action["target_purl"] == purls[1])
+    verification, _ = reader(report / "verification.json")
+    _check(verification["wheel_preparation"]["source"] == "wheelhouse")
+    verified = isolated_tests.confirm(root, [(root / "requirements.txt", before, after)], verification,
+                                      image=isolated_tests.PYTHON_IMAGE, timeout=verification["timeout_seconds"],
+                                      exclude=(), python_profile=summary["python_checks"]["profile"])
+    _check(verified is not None)
+    _same(verified, summary["verified_inputs"])
+    # The checker requires the installed set to equal the pins on each side.
+    # Replay every selected advisory lookup independently of the proposal.
+    path = approval.advisories
+    _check(type(path) is type(Path()) and path.is_absolute())
+    path = evidence_bundle._checked(evidence_bundle._absolute(path), (root, report))
+    _, digest = inputs.capture(path, inventory=True)
+    provider = ci_data.Advisories(snapshot=path, offline=True)
+    _same(provider.info, summary["advisories"])
+    _check(provider.info["sha256"] == digest and not provider.info["withdrawn"])
+    findings = provider.checked(purls[0])
+    _same(sorted(row["cve"] for row in findings), sorted(item["advisory"] for item in rescan["removed"]))
+    _check(not provider.checked(purls[1]))
+
+
+def _python_tree(tree, before, after, verification, *, staged):
+    """Match both entire exports to the isolated checks, reversing just the pin on the staged side."""
+    from scripts import isolated_tests
+    from scripts.reach_explain import _check, _same
+
+    path = tree / "requirements.txt"
+    _check(not path.lstat().st_mode & 0o111 and verification["excluded_entries"] == 0)
+    update = (path, after, before) if staged else (path, before, after)
+    try:
+        hashes, excluded, identities = isolated_tests._snapshots(tree, [update], (None, None), set())
+    except isolated_tests._Blocked:
+        raise ValueError("Unverified Python tree") from None
+    _check(not excluded)
+    sides = ("after", "before") if staged else ("before", "after")
+    _same(hashes, [verification[side]["snapshot_sha256"] for side in sides])
+    _same(identities, dict(before=verification["verified_inputs"][sides[0]],
+                           after=verification["verified_inputs"][sides[1]]))
 
 
 class HostChange(NamedTuple):
@@ -264,11 +370,171 @@ def candidate_delta(report, *, root, candidate, revision, candidate_revision, ap
     return checks.get("candidate_delta", "unknown")
 
 
-def merged_candidate(report, *, root, revision, approval, merged, merge_revision, job, brief_sha256):
-    """Compare one approved root npm repair with a trusted, independently pinned GitLab scan.
+class PythonMergeInputs(NamedTuple):
+    """Independent host pins and local sources for one immutable GitLab merge job."""
+
+    revision: str
+    job_id: str
+    brief_sha256: str
+    before_sha256: str
+    after_sha256: str
+    declaration_sha256: str
+    export_sha256: str
+    python_version: str
+    image: str
+    releases_sha256: str
+    advisories_sha256: str
+    wheel_sha256: str
+    releases: Path
+    advisories: Path
+    wheelhouse: Path
+
+
+def _python_merge_job(job, trusted, reader):
+    from collections import Counter
+    from scripts import fleet_sources, repair_rank, sca_brief
+    from scripts.reach_explain import _check, _same
+
+    _check(job.name == trusted.job_id)
+    brief, digest = reader(job / "sca-brief.json")
+    _check(digest == trusted.brief_sha256)
+    sca_brief._validate_decision(brief)
+    _same(brief["application_calls"], dict(workflow_revision=trusted.revision,
+                                            scope="syntactic_import_calls", projects=[]))
+    # The producer analyzes only projects with findings. A clean job has neither
+    # per-project call details nor hidden hints, even when local calls are enabled.
+    _same(brief["counts"], dict.fromkeys(("affected_instances", "critical", "critical_with_path",
+                                         "inconclusive", *sca_brief._ACTIONS, "package_call", "parent_call"), 0))
+    fresh, digest = reader(job / "summary.json")
+    fleet_sources._preflight(fresh, fleet_sources.Budget())
+    _same([fresh["errors"], fresh["skipped"], fresh["applied"]], [[], [], []])
+    _check(brief["verification"] == "not_run" and brief["delivery"] is None)
+    _check(digest == brief["summary_sha256"] and not brief["entries"] and not brief["omitted"]
+           and fresh["exit_code"] == brief["scan_exit_code"] == 0 and fresh["policy"]["triggered"] is False
+           and fresh["status"] == "observed" and fresh["projects_scanned"] == 1
+           and fresh["scope"] == "declarative_inventory" and not fresh.get("inventory_reused", False)
+           and fresh["python_version"] == trusted.python_version and fresh["include_dev"] is True
+           and fresh["coverage"] == brief["coverage"] == "partial"
+           and not {"delivery", "verification", "project_directory", "repair_evidence"} & fresh.keys())
+    project, = fresh["projects"]
+    _check(project["manifest"] == "requirements.txt" and project["provider"] == "pinned_requirements"
+           and project["update"] == "not_requested" and project["lookup_issues"] == []
+           and project["status"] == "scanned" and project["artifacts"] == "project-0001"
+           and project["completeness"] == "partial"
+           and project["inventory_reasons"] == ["transitive_closure_not_established"])
+    _same([fresh["findings"], project["findings"], fresh["versions_checked"], project["versions_checked"],
+           project["instances"]], [0, 0, 1, 1, 1])
+    code, _, _, candidates = repair_rank._candidates(job, 1, reader, Counter())
+    _check(code == 0 and not candidates)
+    folder = job / "project-0001"
+    _check(reader(folder / "open-risks.json")[1] == project["open_risks_sha256"])
+    for path in (job / "findings.json", folder / "findings.json", folder / "open-risks.json"):
+        _same(reader(path)[0], [])
+    return fresh, project, folder
+
+
+def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude=()):
+    """Reconstruct the declared selection. Nothing here observes a running interpreter or deployment."""
+    import hashlib
+    import json
+    import re
+    from packaging.requirements import Requirement
+    from scripts import checked_wheels, ci_data, discovery, evidence_bundle, isolated_tests
+    from scripts.reach_explain import _check, _same
+
+    _check(type(trusted) is PythonMergeInputs and all(type(value) is str for value in trusted[:-3]))
+    _check(re.fullmatch("[0-9a-f]{40}", trusted.revision) and trusted.revision != "0" * 40
+           and re.fullmatch("[1-9][0-9]{0,19}", trusted.job_id)
+           and trusted.python_version == "3.11" and trusted.image == isolated_tests.PYTHON_IMAGE)
+    checked = []
+    for path in (root, merged, job, trusted.wheelhouse, trusted.advisories, trusted.releases):
+        _check(type(path) is type(Path()) and path.is_absolute() and path.name)
+        checked.append(evidence_bundle._checked(evidence_bundle._absolute(path), (*exclude, *checked),
+                                                directory=len(checked) < 4))
+    root, merged, job, cache, database, metadata = checked
+    fresh, project, folder = _python_merge_job(job, trusted, reader)
+    layout = _checkout_layout(merged)
+    pin = merged / "requirements.txt"
+    _check(discovery.discover(merged) == ([pin], []) and not pin.lstat().st_mode & 0o111)
+    before, initial = inputs.capture(root / pin.name, inventory=True, limit=512)
+    raw, current = inputs.capture(pin, inventory=True, limit=512)
+    declaration, manifest = inputs.capture(merged / "requirements.in", inventory=True, limit=4096)
+    _check(initial == trusted.before_sha256 and current == trusted.after_sha256 == project["input_sha256"]
+           and manifest == trusted.declaration_sha256 == project["manifest_sha256"])
+    exact = re.compile(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?")
+    old, new = exact.fullmatch(before), exact.fullmatch(raw)
+    _check(old and new and old[1] == new[1] and old[2] != new[2])
+    name, version = (value.decode("ascii") for value in new.groups())
+    line, = declaration.decode("ascii").splitlines()
+    requirement = Requirement(line)
+    _check(requirement.name == name and not requirement.url and not requirement.marker and not requirement.extras
+           and version in requirement.specifier)
+    purl = f"pkg:pypi/{name}@{version}"
+    _check(project["packages"] == [purl])
+    _check(inputs.capture(metadata, inventory=True)[1] == trusted.releases_sha256
+           and inputs.capture(database, inventory=True)[1] == trusted.advisories_sha256)
+    releases = ci_data.Releases(snapshot=metadata)
+    advisories = ci_data.Advisories(snapshot=database, offline=True)
+    _check(releases.info["sha256"] == trusted.releases_sha256
+           and advisories.info["sha256"] == trusted.advisories_sha256 and not advisories.info["withdrawn"])
+    _same(advisories.info, fresh["advisories"])
+    options = dict(include_dev=True, python_version=trusted.python_version)
+    plain, inventory, *_ = discovery.load_inventory(pin, **options)
+    _same(reader(folder / "inventory.json")[0], inventory)
+    _same(reader(folder / "sbom.json")[0], plain)
+    _same(project["pin_graph"], inventory["pin_graph"])
+    resolved, selection, *_ = discovery.load_inventory(pin, pin_lookup=releases.lookup, **options)
+    _same(selection["pin_graph"], dict(status="resolved", reasons=[], pins=1, roots=1,
+                                       reachable=1, metadata_checked=1, edges=1))
+    component, = resolved["components"]
+    _check(component["purl"] == purl)
+    try:
+        wheel = checked_wheels._select(name, version, releases.lookup, False)
+        data, digest = inputs.capture(cache / wheel.filename, inventory=True, limit=checked_wheels._MAX_WHEEL)
+        checked_wheels._size(wheel, len(data), checked_wheels._MAX_WHEEL)
+    except checked_wheels._Blocked:
+        raise ValueError("Unverified wheel") from None
+    _check(digest == trusted.wheel_sha256 == wheel.sha256 and not advisories.checked(purl))
+    locked = f"{name}=={version} --hash=sha256:{digest}\n".encode("ascii")
+    manifest = hashlib.sha256(locked).hexdigest()
+    try:
+        hashes, excluded, _ = isolated_tests._snapshots(merged, [(pin, raw, before)], (None, None), set())
+    except isolated_tests._Blocked:
+        raise ValueError("Unverified export") from None
+    _check(not excluded and hashes[0] == trusted.export_sha256 and discovery.discover(merged) == ([pin], []))
+    _check(_checkout_layout(merged) == layout)
+    evidence = ["python-merge-v1", *trusted[:-3], hashes[1], purl, wheel.filename, manifest, selection["pin_graph"]]
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return digest, resolved, manifest
+
+
+def observe_python_merge(*, root, merged, job, trusted):
+    """Return a fresh selection digest or None. The host authenticates the job and all expected values."""
+    from scripts import build_calls, repair_rank
+
+    try:
+        if not all(type(path) is type(Path()) and path.is_absolute() for path in (root, merged, job)):
+            return None
+        reader = repair_rank._Reader(repair_rank._MAX_RUN)
+        inputs = build_calls.Inputs(merged, job)
+        digest, _, _ = _observe_python_merge(root, merged, job, trusted, reader, inputs)
+        inputs.confirm()
+        reader.confirm()
+        return digest
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
+            OverflowError):
+        return None
+
+
+def merged_candidate(report, *, root, revision, approval, merged, merge_revision, job, brief_sha256,
+                     python_observation=None):
+    """Compare one approved root repair with a trusted, independently pinned GitLab scan.
+
+    A PythonApproval also requires (PythonMergeInputs, observation_sha256) from
+    an independent observe_python_merge run. The same selection is checked again.
 
     The caller authenticates the repository, immutable checkouts and job provenance.
-    Supply the approved (base revision, repair receipt digest) and the independently
+    For npm supply the approved (base revision, repair receipt digest) and the independently
     recorded SHA-256 of that merge job's sca-brief.json. The brief binds its workflow
     revision to summary.json. A self-reported digest cannot authenticate the job.
     Return "matched" for consistent evidence or "unknown". No delivery authority,
@@ -283,9 +549,32 @@ def merged_candidate(report, *, root, revision, approval, merged, merge_revision
             or type(revision) is not str or merge_revision in (revision, "0" * 40)
             or type(brief_sha256) is not str or not re.fullmatch("[a-f0-9]{64}", brief_sha256)):
         return "unknown"
+    if (type(approval) is PythonApproval) != (python_observation is not None):
+        return "unknown"
     checks = _draft_checks(report, root=root, revision=revision, approval=approval, candidate=merged,
-                           merge=(job, merge_revision, brief_sha256))
+                           merge=(job, merge_revision, brief_sha256), python_observation=python_observation)
     return checks.get("merge_evidence", "unknown")
+
+
+def _match_python_merge(reader, report, root, merged, merge, approved, verification, approval, observation):
+    from scripts import build_calls
+    from scripts.reach_explain import _check, _same
+
+    _check(type(observation) is tuple and len(observation) == 2)
+    trusted, expected = observation
+    job, revision, pin = merge
+    _check(type(trusted) is PythonMergeInputs and type(expected) is str)
+    inputs = build_calls.Inputs(merged, job)
+    digest, bom, manifest = _observe_python_merge(root, merged, job, trusted, reader, inputs, exclude=(report,))
+    _check(digest == expected and trusted.revision == revision and trusted.brief_sha256 == pin
+           and trusted.before_sha256 == approval.before_sha256 and trusted.after_sha256 == approval.after_sha256
+           and trusted.declaration_sha256 == approved["projects"][0]["manifest_sha256"]
+           and trusted.export_sha256 == verification["after"]["snapshot_sha256"]
+           and trusted.python_version == approved["python_version"] and trusted.image == verification["image"]
+           and trusted.releases_sha256 == approved["releases"]["pypi"]["sha256"])
+    _same(verification["wheel_preparation"]["after"], dict(wheels=1, manifest_sha256=manifest))
+    _same(reader(report / "project-0001/proposed-sbom.json")[0], bom)
+    return inputs
 
 
 def _validate_merge_job(reader, report, root, merged, merge, approved, proposal, manifest):
@@ -428,8 +717,11 @@ def request_draft(*, root, output, revision, advisories, releases, cache, profil
 
         def current():
             pair = approval()
-            return (type(pair) is tuple and len(pair) == 2 and all(type(v) is str for v in pair)
-                    and pair == approved and candidate_delta(
+            valid = (type(pair) is PythonApproval and type(approved) is PythonApproval
+                     and all(type(v) is str for v in pair[:4]) and type(pair.advisories) is type(Path()))
+            if type(approved) is tuple:
+                valid = type(pair) is tuple and len(pair) == 2 and all(type(v) is str for v in pair)
+            return (valid and pair == approved and candidate_delta(
                         output, root=root, candidate=candidate, revision=revision, candidate_revision=pin,
                         approval=pair, delta=delta) == "matched")
 
@@ -481,7 +773,7 @@ def _finish_candidate(report, root, output, proposals, request):
     """Keep retained bytes inside this process until the host independently approves the completed run."""
     revision, approve = request
     if (report.get("exit_code") != 0 or report.get("verification") != "passed"
-            or report.get("coverage") != "complete_for_inputs" or len(proposals) != 1
+            or (report.get("coverage") != "complete_for_inputs" and not _python_scope(report)) or len(proposals) != 1
             or "repair_evidence" not in report or report.get("applied") != [] or "delivery" in report):
         return None
     digest = report["repair_evidence"]["sha256"]
@@ -494,8 +786,9 @@ def _finish_candidate(report, root, output, proposals, request):
         approval = approve()
     except Exception:
         return None
-    if (type(approval) is not tuple or len(approval) != 2 or any(type(value) is not str for value in approval)
-            or approval != (revision, digest)):
+    pair = approval[:2] if type(approval) is PythonApproval else approval
+    if (type(pair) is not tuple or len(pair) != 2 or any(type(value) is not str for value in pair)
+            or pair != (revision, digest)):
         return None
     return select_proposal(output, root=root, revision=revision, approval=approval, proposals=proposals)
 
@@ -556,7 +849,8 @@ def _checkout_layout(tree):
     return layout
 
 
-def _draft_checks(report, *, root, revision, approval, candidate=None, host=None, retained=None, merge=None):
+def _draft_checks(report, *, root, revision, approval, candidate=None, host=None, retained=None, merge=None,
+                  python_observation=None):
     from collections import Counter
     import hashlib
     import re
@@ -565,8 +859,9 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
 
     unknown = dict.fromkeys(("binding", "scope", "inputs", "comparison", "rescan"), "unknown")
     try:
-        _check(type(approval) is tuple and len(approval) == 2)
-        original, digest = approval
+        python_approval = type(approval) is PythonApproval
+        _check(python_approval or (type(approval) is tuple and len(approval) == 2))
+        original, digest = approval[:2]
         _check(type(original) is str and type(revision) is str and revision == original
                and re.fullmatch(r"[a-f0-9]{40}", revision) and revision != "0" * 40)
         _hash(digest)
@@ -578,6 +873,7 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         _check(summary["repair_evidence"]["sha256"] == digest and not summary["errors"] and not summary["skipped"])
         project, = summary["projects"]
         npm = project["provider"] == "npm"
+        _check(not python_approval or (not npm and (retained is not None or candidate is not None)))
         name = {"npm": "package-lock.json", "pinned_requirements": "requirements.txt"}[project["provider"]]
         _check(project["manifest"] == name and project["update"] == "proposed")
         # Reuse the complete receipt, inventory, repair_changes and repair_checks
@@ -608,7 +904,7 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
             roots = root / "requirements.in"
             if project["manifest_sha256"] is None:
                 _check(not repair_rank._exists(roots))
-            else:
+            elif not python_approval:
                 _check(inputs.capture(roots, inventory=True)[1] == project["manifest_sha256"])
         result = dict(unknown, binding="confirmed", scope="confirmed", inputs="confirmed")
         if summary.get("verification") == "passed" and ("node_checks" if npm else "python_checks") in summary:
@@ -626,7 +922,6 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                 path, original_bytes, updated = retained
                 _check(type(path) is type(root) and str(path) == str(root / name))
                 _check(summary["applied"] == [] and "delivery" not in summary and summary["exit_code"] == 0)
-                _check(result["comparison"] == result["rescan"] == "passed")
                 _check(original_bytes == raw and updated != raw)
                 after = hashlib.sha256(updated).hexdigest()
             else:
@@ -639,13 +934,26 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                 else:
                     _check(not repair_rank._exists(candidate / "requirements.in"))
             _check(after == proposal["after_sha256"])
+            if python_approval:
+                if candidate is not None:
+                    evidence_bundle._external(approval.advisories, (candidate,))
+                _python_rescan(reader, report, root, inputs, summary, proposal, approval, raw, updated)
+                verification, _ = reader(report / "verification.json")
+                result["rescan"] = "passed"
+            if retained is not None:
+                _check(result["comparison"] == result["rescan"] == "passed")
             if npm:
                 _check(npm_inventory.input_digest(package, updated, options) == rescan["input_sha256"])
             elif retained is not None:
                 _check(after == rescan["input_sha256"])
             if merge is not None:
-                _check(npm and result["comparison"] == result["rescan"] == "passed" and summary["exit_code"] == 0)
-                _validate_merge_job(reader, report, root, candidate, merge, summary, proposal, manifest)
+                _check(result["comparison"] == result["rescan"] == "passed" and summary["exit_code"] == 0)
+                if npm:
+                    _validate_merge_job(reader, report, root, candidate, merge, summary, proposal, manifest)
+                else:
+                    _check(python_approval)
+                    observed = _match_python_merge(reader, report, root, candidate, merge, summary, verification,
+                                                    approval, python_observation)
             if host is not None:
                 candidate_revision, delta = host
                 _validate_host_delta(delta, revision=revision, candidate_revision=candidate_revision,
@@ -663,6 +971,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         if trees:
             # One side may change while the other is being walked or confirmed.
             for tree, layout in layouts.items():
+                if python_approval:
+                    _python_tree(tree, raw, updated, verification, staged=tree == candidate)
                 _check(_checkout_layout(tree) == layout)
             inputs.confirm()
             for tree in trees:
@@ -677,6 +987,9 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
             if host is not None:
                 result["candidate_delta"] = "matched"
             if merge is not None:
+                if python_approval:
+                    observed.confirm()
+                    reader.confirm()
                 result["merge_evidence"] = "matched"
         return result
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
@@ -684,7 +997,148 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         return unknown
 
 
-def _review_coverage(root, fingerprint, data):
+class _PinnedCalls:
+    """Replay only the producer's visible tie breakers. Never resolve a checkout or open a source file."""
+
+    index = None
+
+    def __init__(self, brief):
+        import re
+        from scripts.reach_explain import _check
+
+        calls = brief["application_calls"]
+        _check(type(calls) is dict and type(calls["projects"]) is list)
+        self.revision = calls["workflow_revision"]
+        _check(type(self.revision) is str and re.fullmatch("[0-9a-f]{40}", self.revision)
+               and self.revision != "0" * 40 and calls["scope"] == "syntactic_import_calls")
+        self.records = calls["projects"]
+        self.projects = []
+        self.hints = {}
+        for entry in brief["entries"]:
+            key = entry["project_index"], entry["finding_index"], entry["component_ref"]
+            _check(all(type(i) is int and i > 0 for i in key[:2]) and type(key[2]) is str and key not in self.hints)
+            self.hints[key] = entry["application"]
+
+    def start(self, number, project, bom, summary):
+        from scripts import auto_evidence
+        from scripts.reach_explain import _check, _hash, _same
+
+        record = self.records[len(self.projects)]
+        files, gaps = record["files"], record["gaps"]
+        _check(type(files) is int and 0 <= files <= auto_evidence._MAX_FILES and type(gaps) is list
+               and all(type(gap) is str and gap for gap in gaps) and len(gaps) == len(set(gaps)))
+        expected = dict(project_index=number, manifest=project["manifest"], input_sha256=project["input_sha256"],
+                        files=files, gaps=gaps)
+        if files:
+            expected["snapshot_sha256"] = _hash(record["snapshot_sha256"])
+        else:
+            _check(bool(gaps))
+        _same(record, expected)
+        self.projects.append(expected)
+        self.number, self.position, self.previous = number, 0, None
+
+    def match(self, row, ref):
+        from scripts.reach_explain import _check, _hash
+
+        if row is not self.previous:
+            self.previous = row
+            self.position += 1
+        key = self.number, self.position, ref
+        if key not in self.hints:
+            # Omitted installations get the lowest hint rank. They still compete on every scan field.
+            return {"kind": "unknown", "sites": []}
+        hint = self.hints[key]
+        _check(type(hint) is dict and set(hint) == {"kind", "sites"})
+        kind, sites = hint["kind"], hint["sites"]
+        _check(kind in ("package_call", "parent_call", "unsupported", "unknown")
+               and type(sites) is list and len(sites) <= 5
+               and bool(sites) == (kind in ("package_call", "parent_call")))
+        project = self.projects[-1]
+        _check((kind == "unsupported") == (project["gaps"] == ["unsupported_manifest"]))
+        for site in sites:
+            _check(project["files"] and type(site) is dict
+                   and set(site) == {"file", "line", "package", "symbol", "source_sha256"}
+                   and all(type(site[name]) is str and site[name] for name in ("package", "symbol", "file"))
+                   and type(site["line"]) is int and site["line"] > 0)
+            _hash(site["source_sha256"])
+        return hint
+
+
+def _validate_pinned_brief(root, reader, brief):
+    from scripts import sca_brief
+    from scripts.reach_explain import _check, _same
+
+    try:
+        calls = _PinnedCalls(brief) if "application_calls" in brief else None
+        baseline = sca_brief._brief(root, reader, calls)
+        if calls:
+            # Only aggregate hint counts survive outside the preview.
+            hidden = 0
+            for kind in ("package_call", "parent_call"):
+                total = brief["counts"][kind]
+                visible = baseline["counts"][kind]
+                _check(type(total) is int and total >= visible)
+                hidden += total - visible
+                baseline["counts"][kind] = total
+            _check(hidden <= baseline["omitted"])
+        _same(brief, baseline)
+    except (KeyError, TypeError, IndexError, AttributeError, RecursionError, OverflowError):
+        raise ValueError("Invalid pinned brief") from None
+
+
+def _brief_selection(root, fingerprint):
+    """Bind the producer ranking to the original scan without opening checkout sources."""
+    import os
+    from scripts import action_explain, fleet_sources, repair_rank, sca_brief
+
+    require = action_explain._require
+    saved = repair_rank._Reader(sca_brief._MAX_BRIEF_BYTES)
+    brief, digest = saved(root / "sca-brief.json")
+    require(digest == os.environ.pop("DEPREACH_AI_BRIEF_SHA256", ""))
+    sca_brief._validate_decision(brief)
+    require(brief["summary_sha256"] == fingerprint.hex())
+    reader = fleet_sources._Reader(root, fleet_sources.Budget())
+    _validate_pinned_brief(root, reader, brief)
+    priority = []
+    if brief["entries"]:
+        top = brief["entries"][0]
+        number, index = top["project_index"], top["finding_index"]
+        summary, _ = reader(root / "summary.json")
+        require(type(number) is int and 1 <= number <= len(summary["projects"]))
+        project = summary["projects"][number - 1]
+        rows, _ = reader(root / f"project-{number:04d}" / "findings.json")
+        require(type(index) is int and 1 <= index <= len(rows))
+        row = rows[index - 1]
+        require(row["manifest"] == project["manifest"] and row["purl"] == top["purl"]
+                and row["cve"] == top["advisory"] and row["component_refs"].count(top["component_ref"]) == 1)
+        priority.append((number, index))
+
+    def confirm():
+        reader.confirm()
+        saved.confirm()
+
+    confirm()
+    return priority, confirm
+
+
+def _prioritized_review(root, fingerprint, code, provider, model):
+    """Use the ordinary dependency packet and budgets. Only local indices affect selection."""
+    import json
+    from types import SimpleNamespace
+    from scripts import action_explain, ci_explain, dependency_explain, explain_html
+
+    priority, confirm = _brief_selection(root, fingerprint)
+    actual, packets, omitted = dependency_explain.packets(root, 1, priority=priority)
+    action_explain._require(actual == code and [item[:2] for item in packets] == priority)
+    confirm()
+    options = SimpleNamespace(provider=provider, model=model, scope="dependencies", dry_run=False,
+                              max_tokens=500, max_total_tokens=500, max_input_chars=12000, timeout=10)
+    data = ci_explain._explain(options, actual, packets, omitted)
+    confirm()
+    return json.dumps(data), explain_html.render(data), priority, confirm
+
+
+def _review_coverage(root, fingerprint, data, priority=None):
     """Count findings and their installation references, never model-provided totals."""
     from scripts import action_explain, fleet_sources
 
@@ -703,12 +1157,16 @@ def _review_coverage(root, fingerprint, data):
     if attempts:
         entry, = data["entries"]
         first = next((i for i, project in enumerate(summary["projects"], 1) if project["findings"]), None)
-        require(type(entry["project_index"]) is int and entry["project_index"] == first
-                and type(entry["finding_index"]) is int and entry["finding_index"] == 1)
+        expected, = priority if priority is not None else [(first, 1)]
+        number, index = expected
+        require(type(entry["project_index"]) is int and entry["project_index"] == number
+                and type(entry["finding_index"]) is int and entry["finding_index"] == index
+                and 1 <= number <= len(summary["projects"]) and 1 <= index <= summary["projects"][number - 1]["findings"])
         require(entry["status"] in ("completed", "error"))
         usable = int(entry["status"] == "completed")
         require(bool(usable) == ("opinion" in entry))
-        selected = len(rows[0]["component_refs"])
+        offset = sum(project["findings"] for project in summary["projects"][:number - 1])
+        selected = len(rows[offset + index - 1]["component_refs"])
     total = sum(len(row["component_refs"]) for row in rows)
     return {
         "scan_coverage": summary["coverage"], "skipped_inputs": len(summary["skipped"]),
@@ -740,8 +1198,9 @@ def _review_dependencies(args, stream):
     import tempfile
     from scripts import action_explain as explain, ai_review, ci_explain, evidence_bundle
 
-    report, status, provider, model = args
+    report, status, provider, model, *options = args
     require = explain._require
+    require(not options or options == ["--prioritize-brief"])
     require(os.environ.pop("DEPREACH_AI_TRUSTED_PUSH", "") == "1" and valid_review(provider, model))
     require(status in ("0", "1", "3") and Path(report).is_absolute())
     root = evidence_bundle._checked(evidence_bundle._absolute(Path(report)), (), directory=True)
@@ -768,12 +1227,16 @@ def _review_dependencies(args, stream):
         argv = [str(root), "--scope", "dependencies", "--provider", provider, "--model", model,
                 "--output", str(files[0]), "--html", str(files[1]), "--limit", "1", "--max-input-chars", "12000",
                 "--max-tokens", "500", "--max-total-tokens", "500", "--timeout", "10"]
+        priority = None
         os.environ[variable] = key
         try:
-            require(ci_explain.main(argv) == 0)
+            if options:
+                text, page, priority, confirm = _prioritized_review(root, fingerprint, code, provider, model)
+            else:
+                require(ci_explain.main(argv) == 0)
+                text, page = (explain._read(path, explain._MIB).decode("utf-8") for path in files)
         finally:
             os.environ.pop(variable, None)
-        text, page = (explain._read(path, explain._MIB).decode("utf-8") for path in files)
         data = explain._document(text, {key})
         require(data["format"] == "depreach.explain" and data["scope"] == scope and data["provider"] == provider
                 and data["model"] == model and data["dry_run"] is False and data["advisory_only"] is True
@@ -781,7 +1244,7 @@ def _review_dependencies(args, stream):
                 and type(data["scan_exit_code"]) is int and data["scan_exit_code"] == code
                 and data["status"] in ("completed", "partial") and len(data["entries"]) <= 1
                 and data["reserved_output_tokens"] == len(data["entries"]) * 500 and data["input_chars"] <= 12000)
-        counts = _review_coverage(root, fingerprint, data)
+        counts = _review_coverage(root, fingerprint, data, priority)
         data["review_coverage"] = counts
         text = json.dumps(data, indent=2)
         require(page.count("<main>") == 1)
@@ -791,6 +1254,8 @@ def _review_dependencies(args, stream):
         explain._clean(page, {key})
         explain._clean(html.unescape(page), {key})
         require(explain._summary(root, {key}, scope) == (code, fingerprint, scope))
+        if options:
+            confirm()
         with ci_explain._outputs(*destinations) as outputs:
             outputs[0].write(text)
             outputs[1].write(page)

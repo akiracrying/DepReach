@@ -466,13 +466,17 @@ def main(argv=None):
             _require_no_html(root)
         with ci_explain._outputs(*paths) as streams:
             data, page = streams[:2]
-            json.dump(brief, data, indent=2, allow_nan=False)
+            encoded = json.dumps(brief, indent=2, allow_nan=False)
+            data.write(encoded)
             page.write(_markdown(brief))
             if analysis:
                 streams[2].write(auto_report.render(brief))
             reader.confirm()
             if not analysis:
                 _require_no_html(root)
+        if os.environ.get("DEPREACH_BRIEF_DIGEST") == "1":
+            import hashlib
+            print(hashlib.sha256(encoded.encode("utf-8")).hexdigest())
         return 0
     except Exception:
         # Never echo details from the scanned project into the runner's command stream.

@@ -5088,3 +5088,180 @@ def test_python_handoff_from_request_to_independent_merge_observation(tmp_path, 
     assert observed and observed != approval.receipt_sha256
     assert gitlab_sca.merged_candidate(report, **options, python_observation=(trusted, observed)) == "matched"
     assert snapshot(tmp_path) == saved and checks == ["check"] * 4 and len(requests) == 1
+
+
+def _mixed_service_checkout(directory):
+    root = directory / "checkout"
+    api, web = root / "api", root / "web"
+    api.mkdir(parents=True)
+    (api / "requirements.txt").write_bytes(b"demo==1.0.0\n")
+    (api / "app.py").write_bytes(b"import demo\ndemo.run()\n")
+    npm_project(web)
+    (web / "app.ts").write_bytes(b'import {send} from "demo"; send();\n')
+    python = advisory(name="demo", fix="1.2.0")
+    node = {"id": "TEST-JS", "aliases": ["CVE-2000-0002"], "database_specific": {"severity": "CRITICAL"},
+            "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}]}
+    return root, write(directory / "db.json", [python, node])
+
+
+def test_mixed_gitlab_job_keeps_same_spelling_separate_by_ecosystem(tmp_path, offline):
+    from hashlib import sha256
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+
+    _require_node_grammars()
+    root, database = _mixed_service_checkout(tmp_path)
+    before = snapshot(root)
+    job = evaluate_ci._gitlab_job(root, database)
+    summary = read(job / "summary.json")
+    brief = evaluate_ci._gitlab_report(job)
+    assert summary["exit_code"] == brief["scan_exit_code"] == 1 and brief["policy_triggered"]
+    assert summary["coverage"] == "partial" and summary["projects_scanned"] == 2
+    assert summary["findings"] == brief["counts"]["affected_instances"] == 2 and not brief["omitted"]
+    assert brief["counts"]["critical"] == 1 and not brief["counts"]["critical_with_path"]
+    assert [entry["project_index"] for entry in brief["entries"]] == [2, 1]
+    expected = [
+        ("api/requirements.txt", 1, "pkg:pypi/demo@1.0.0", "python:demo@1.0.0", "CVE-2000-0001",
+         "candidate", "1.2.0", "verify_update", "app.py", 2, "demo.run"),
+        ("web/package-lock.json", 2, "pkg:npm/demo@1.0.0", "npm-instance:node_modules/demo", "CVE-2000-0002",
+         "unknown", None, "check_upstream", "app.ts", 1, "demo.send"),
+    ]
+    for number, (manifest, count, purl, ref, cve, fix, version, action, file, line, symbol) in enumerate(expected, 1):
+        project = summary["projects"][number - 1]
+        assert (project["manifest"], project["instances"], project["findings"]) == (manifest, count, 1)
+        row, = read(job / f"project-{number:04d}/findings.json")
+        entry, = [e for e in brief["entries"] if e["project_index"] == number]
+        assert entry["finding_index"] == 1 and row["manifest"] == manifest
+        assert row["purl"] == entry["purl"] == purl and row["cve"] == entry["advisory"] == cve
+        assert row["component_refs"] == [ref] and entry["component_ref"] == ref
+        assert row["reachability"]["status"] == entry["status"] == "unsupported"
+        assert row["reachability"]["is_reachable"] is entry["is_reachable"] is None and not entry["runtime_proven"]
+        assert (entry["fix_status"], entry["candidate_version"], entry["action"]) == (fix, version, action)
+        assert row["osv_fix_versions"] == ([version] if version else [])
+        analysis = brief["application_calls"]["projects"][number - 1]
+        assert (analysis["project_index"], analysis["manifest"], analysis["gaps"]) == (number, manifest, [])
+        assert entry["application"]["kind"] == "package_call"
+        site, = entry["application"]["sites"]
+        assert (site["file"], site["line"], site["symbol"]) == (file, line, symbol)
+        assert site["source_sha256"] == sha256(before[(root / manifest).parent / file]).hexdigest()
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def _mixed_job_variant(directory, variant, **options):
+    from scripts import evaluate_ci
+
+    root, database = _mixed_service_checkout(directory)
+    before = snapshot(root)
+    changes = set()
+    if variant in ("updated", "updated-missing"):
+        npm_project(root / "web", version="1.3.0")  # Authored input, never a scanner write.
+        changes.add(root / "web/package-lock.json")
+    if variant in ("missing", "updated-missing"):
+        (root / "api/requirements.txt").unlink()
+        changes.add(root / "api/requirements.txt")
+    inputs = snapshot(root)
+    assert {path for path in before if before[path] != inputs.get(path)} == changes
+    job = evaluate_ci._gitlab_job(root, database, **options)
+    assert all(path.read_bytes() == raw for path, raw in inputs.items())
+    return job
+
+
+def test_mixed_gitlab_job_reindexes_after_a_missing_manifest_without_reassigning_advice(tmp_path, offline):
+    from hashlib import sha256
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+
+    _require_node_grammars()
+    baseline = _mixed_job_variant(tmp_path / "before", "original")
+    subjects = {item["purl"]: item for item in evaluate_ci._gitlab_report(baseline)["entries"]}
+    assert len(subjects) == 2
+    reference = read(baseline / "summary.json")
+    for variant, remaining, manifest, action, candidate, suggestion in (
+            ("updated", "pkg:pypi/demo@1.0.0", "api/requirements.txt", "verify_update", "1.2.0", "incomplete"),
+            ("missing", "pkg:npm/demo@1.0.0", "web/package-lock.json", "check_upstream", None, "inconclusive")):
+        job = _mixed_job_variant(tmp_path / variant, variant)
+        summary = read(job / "summary.json")
+        brief = evaluate_ci._gitlab_report(job)
+        assert summary["advisories"] == reference["advisories"]
+        assert summary["exit_code"] == brief["scan_exit_code"] == 1 and brief["policy_triggered"]
+        assert summary["findings"] == brief["counts"]["affected_instances"] == 1
+        assert summary["projects_scanned"] == (2 if variant == "updated" else 1)
+        assert summary["projects"][0]["manifest"] == manifest
+        row, = read(job / "findings.json")
+        assert [row] == read(job / "project-0001/findings.json")
+        entry, = brief["entries"]
+        assert subjects[remaining]["project_index"] == (1 if variant == "updated" else 2)
+        assert entry == dict(subjects[remaining], project_index=1)
+        assert (row["manifest"], row["purl"], row["cve"]) == (manifest, remaining, entry["advisory"])
+        assert (entry["action"], entry["candidate_version"]) == (action, candidate)
+        assert sca_brief.next_step(brief) == sca_brief.NEXT_STEPS[suggestion]
+        analysis, = brief["application_calls"]["projects"]
+        assert (analysis["project_index"], analysis["manifest"]) == (1, manifest)
+        site, = entry["application"]["sites"]
+        source = (job.parents[1] / manifest).parent / site["file"]
+        assert sha256(source.read_bytes()).hexdigest() == site["source_sha256"]
+        if variant == "updated":
+            assert read(job / "project-0002/findings.json") == []
+            assert "pkg:npm/demo@1.3.0" in summary["projects"][1]["packages"]
+
+    # A missing input is outside the denominator, even when its source is still present.
+    job = _mixed_job_variant(tmp_path / "only-web", "updated-missing")
+    summary = read(job / "summary.json")
+    brief = evaluate_ci._gitlab_report(job)
+    assert (job.parents[1] / "api/app.py").is_file()
+    assert summary["projects_scanned"] == 1 and summary["projects"][0]["manifest"] == "web/package-lock.json"
+    assert brief["scan_exit_code"] == 0 and not brief["policy_triggered"] and brief["coverage"] == "complete_for_inputs"
+    assert not brief["entries"] and not brief["application_calls"]["projects"] and not summary["skipped"]
+
+
+@pytest.mark.parametrize("variant,number,purl,advisory_id", [
+    ("original", 2, "pkg:npm/demo@1.0.0", "CVE-2000-0002"),
+    ("updated", 1, "pkg:pypi/demo@1.0.0", "CVE-2000-0001"),
+    ("missing", 1, "pkg:npm/demo@1.0.0", "CVE-2000-0002"),
+    ("updated-missing", None, None, None),
+])
+def test_mixed_gitlab_job_priority_uses_only_this_scan(tmp_path, monkeypatch, offline, variant, number, purl, advisory_id):
+    from scripts import evaluate_ci, gitlab_sca
+    from tests.test_ai_dependencies import _anonymous
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_explain import KEY
+
+    _require_node_grammars()
+    script = evaluate_ci._gitlab_script(priority=True)
+    digest = io.StringIO()
+    with monkeypatch.context() as context:
+        context.setenv("DEPREACH_BRIEF_DIGEST", "1")
+        job = _mixed_job_variant(tmp_path, variant, script=script, brief_output=digest)
+    monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", digest.getvalue().strip())
+    brief = evaluate_ci._gitlab_report(job)
+    before = snapshot(job.parents[1])
+    focus = "verify_registry_release" if variant == "updated" else "monitor_fix_hints"
+    answer = dict(focus=focus, evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    calls = _review_transport(monkeypatch, "deepseek", answer)
+    tail = script.split("--review-dependencies ", 1)[1].split("\\\n", 1)[0]
+    args = [str(job), str(brief["scan_exit_code"]), *shlex.split(tail)[2:]]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == 0
+    data = read(job / "ai-review.json")
+    assert data["scan_exit_code"] == brief["scan_exit_code"] == int(number is not None)
+    assert data["review_coverage"]["attempted"] == data["review_coverage"]["usable"] == len(calls)
+    assert data["review_coverage"]["skipped"] == int(variant == "original")
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+    if number is None:
+        assert not calls and not data["entries"] and not brief["entries"]
+        return
+
+    entry, = data["entries"]
+    body, = calls
+    assert (entry["project_index"], entry["finding_index"]) == (number, 1)
+    row, = read(job / f"project-{number:04d}/findings.json")
+    top = brief["entries"][0]
+    assert (row["purl"], row["cve"]) == (top["purl"], top["advisory"]) == (purl, advisory_id)
+    assert row["component_refs"] == [top["component_ref"]]
+    assert entry["opinion"]["next_steps"] == [focus]
+    assert data["reserved_output_tokens"] == 500 and data["input_chars"] <= 12000
+    packet = dict(scope="dependency_paths_only", includes_code=False, evidence=entry["evidence"])
+    assert body == ci_explain._request("deepseek", "example-model", packet, 500)
+    _anonymous(json.dumps(body))
+    public = json.dumps([body, data]) + (job / "ai-review.html").read_text(encoding="utf-8")
+    assert not any(token in public for token in (KEY, purl, advisory_id, row["manifest"], top["component_ref"],
+                                                "demo", "app.ts", "app.py", "1.2.0", digest.getvalue().strip()))

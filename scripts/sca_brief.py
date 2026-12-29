@@ -407,6 +407,171 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError("Invalid brief arguments")
 
 
+def _comparison_run(root, revision, pin, budget):
+    """Reuse the GitLab brief binding and the full inventory behind its bounded preview."""
+    from scripts.discovery import declaration_digest
+
+    require(re.fullmatch("[0-9a-f]{40}", revision) and revision != "0" * 40)
+    require(re.fullmatch("[0-9a-f]{64}", pin))
+    saved = repair_rank._Reader(_MAX_BRIEF_BYTES)
+    brief, digest = saved(root / "sca-brief.json")
+    require(pin == digest)
+    _validate_decision(brief)
+    calls = brief["application_calls"]
+    require(calls["workflow_revision"] == revision and calls["scope"] == "syntactic_import_calls")
+    reader = fleet_sources._Reader(root, budget)
+    summary, checksum = reader(root / "summary.json")
+    require(checksum == brief["summary_sha256"] and summary["exit_code"] in (0, 1)
+            and not {"delivery", "verification", "project_directory", "repair_evidence"} & summary.keys()
+            and all(p["update"] == "not_requested" for p in summary["projects"]))
+    baseline = _brief(root, reader)
+    for key in ("summary_sha256", "scan_exit_code", "policy_triggered", "omitted", "coverage"):
+        reach_explain._same(brief[key], baseline[key])
+    rows, _ = reader(root / "findings.json")
+    budget.projects += len(summary["projects"])
+    budget.occurrences += len(rows)
+
+    def confirm():
+        # Check the byte chain again, including same-size replacements on Windows.
+        for source, name in ((saved, "sca-brief.json"), (reader, "summary.json"), (reader, "findings.json")):
+            path = root / name
+            state = source.states[path]
+            require(declaration_digest(path, state[2], expected_file=state[:2]) == source(path)[1])
+        saved.confirm()
+        reader.confirm()
+
+    return {"summary": summary, "findings": rows}, confirm, brief, baseline
+
+
+def select_service(job, *, revision, brief_sha256, allowed_services):
+    """Select a review position only. The host authenticates the job and supplies allowed directories."""
+    from scripts import ci_components, evidence_bundle
+
+    def abstain(reason):
+        return {"status": "abstain", "reason": reason}
+
+    if (type(allowed_services) is not tuple or not 1 <= len(allowed_services) <= 8
+            or not all(ci_components.valid_path(path) for path in allowed_services)
+            or len(set(path.casefold() for path in allowed_services)) != len(allowed_services)):
+        return abstain("invalid_scope")
+    try:
+        require(type(job) is type(Path()) and job.is_absolute() and job.name)
+        job = evidence_bundle._checked(evidence_bundle._absolute(job), (), directory=True)
+        run, confirm, brief, baseline = _comparison_run(job, revision, brief_sha256, fleet_sources.Budget())
+        summary = run["summary"]
+        if brief["omitted"] or summary["skipped"] or not summary["include_dev"]:
+            return abstain("incomplete_scope")
+        entries = brief["entries"]
+        # Trusted local hints may change the order. Rebind every installation and action
+        # to the scan, then apply the brief's priority before considering allowed scope.
+        def identity(item):
+            return item["project_index"], item["finding_index"], item["component_ref"]
+
+        for field in ("verification", "delivery"):
+            reach_explain._same(brief[field], baseline[field])
+        for item in entries:
+            hint = item["application"]
+            require(hint["kind"] in ("package_call", "parent_call", "unknown", "unsupported")
+                    and type(hint["sites"]) is list
+                    and bool(hint["sites"]) == (hint["kind"] in ("package_call", "parent_call")))
+        counts = dict(baseline["counts"])
+        for kind in ("package_call", "parent_call"):
+            counts[kind] = sum(entry["application"]["kind"] == kind for entry in entries)
+        reach_explain._same(brief["counts"], counts)
+        if not entries:
+            return abstain("no_findings")
+        plain = [{k: v for k, v in entry.items() if k != "application"} for entry in entries]
+        reach_explain._same(sorted(plain, key=identity), sorted(baseline["entries"], key=identity))
+        priorities = [_priority(entry) for entry in entries]
+        require(priorities == sorted(priorities))
+        if len(entries) > 1 and priorities[0] == priorities[1]:
+            return abstain("ambiguous_priority")
+        top = entries[0]
+        if top["action"] != "verify_update" or not top["candidate_version"]:
+            return abstain("priority_blocked")
+        number, finding = top["project_index"], top["finding_index"]
+        project = summary["projects"][number - 1]
+        path = project["manifest"]
+        directory, _, filename = path.rpartition("/")
+        if directory not in allowed_services:
+            return abstain("outside_scope")
+        if (project["provider"], filename) not in (("npm", "package-lock.json"),
+                                                  ("pinned_requirements", "requirements.txt")):
+            return abstain("unsupported_service")
+        selected = directory.casefold() + "/"
+        for other in summary["projects"]:
+            if other is project:
+                continue
+            sibling = other["manifest"].rpartition("/")[0].casefold() + "/"
+            if sibling == "/" or sibling.startswith(selected) or selected.startswith(sibling):
+                return abstain("ambiguous_service")
+        refs = watch._by_project(run["findings"])[path][finding - 1]["component_refs"]
+        require(refs.count(top["component_ref"]) == 1)
+        installation = refs.index(top["component_ref"]) + 1
+        confirm()
+        return {"status": "review", "project_index": number, "finding_index": finding,
+                "installation_index": installation}
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, RuntimeError, OverflowError):
+        return abstain("observation_unverified")
+
+
+def _compare_roots(previous, current):
+    """The host authenticates the project, revisions and pins independently of either job."""
+    from scripts import ci_diff, evidence_bundle
+
+    old, project, before, previous_pin = previous
+    new, current_project, after, current_pin = current
+    require(re.fullmatch("[1-9][0-9]{0,18}", project) and project == current_project and before != after)
+    require(Path(old).is_absolute() and Path(new).is_absolute())
+    old = evidence_bundle._checked(evidence_bundle._absolute(old), (), directory=True)
+    new = evidence_bundle._checked(evidence_bundle._absolute(new), (old,), directory=True)
+    budget = fleet_sources.Budget()
+    base, confirm_base, _, _ = _comparison_run(old, before, previous_pin, budget)
+    head, confirm_head, _, _ = _comparison_run(new, after, current_pin, budget)
+    diff = ci_diff.compare_runs(base, head)
+    confirm_base()
+    confirm_head()
+    gaps = diff["coverage_regressions"]
+    missing = {g["manifest"] for g in gaps if g["reason"] == "project_missing"}
+    previous_projects = base["summary"]["projects"]
+    result = {"previous_projects": len(previous_projects), "current_projects": len(head["summary"]["projects"]),
+              "missing_previous_projects": [i for i, p in enumerate(previous_projects, 1)
+                                            if ci_diff._relative(p["manifest"]) in missing]}
+    # Return only fixed classifications and project indexes. Never print manifest names in a job log.
+    reasons = {g["reason"] for g in gaps}
+    if not diff["same_source"]:
+        reasons.add("advisory_snapshot_changed_or_unknown")
+    if base["summary"]["skipped"] or head["summary"]["skipped"]:
+        reasons.add("skipped_inputs")
+    if diff["uncertain"]:
+        reasons.add("uncertain_findings")
+    if reasons or not diff["comparable"]:
+        return dict(result, status="coverage_gap", reasons=sorted(reasons))
+    return dict(result, status="comparable", resolved_findings=len(diff["resolved"]),
+                remaining_findings=len(head["findings"]))
+
+
+def _compare_roots_main(args):
+    if args in (["-h"], ["--help"]):
+        print("usage: python -m scripts.sca_brief --compare-roots "
+              "--previous JOB PROJECT_ID REVISION BRIEF_SHA256 --current JOB PROJECT_ID REVISION BRIEF_SHA256\n"
+              "Use trusted pins from one GitLab instance and absolute job directories. "
+              "Exit 0 for comparable observations, 3 for a gap. Scan exits remain independent.")
+        return 0
+    try:
+        parser = _Parser(prog="scripts.sca_brief", add_help=False, allow_abbrev=False)
+        for flag in ("--previous", "--current"):
+            parser.add_argument(flag, nargs=4, action="append", required=True)
+        options = parser.parse_args(args)
+        previous, = options.previous
+        current, = options.current
+        result = _compare_roots(previous, current)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, RuntimeError, OverflowError):
+        result = {"status": "coverage_gap", "reasons": ["observation_unverified"]}
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["status"] == "comparable" else 3
+
+
 def _local_analysis(args):
     from scripts import auto_evidence, evidence_bundle
 
@@ -440,11 +605,14 @@ def _require_no_html(root):
 def main(argv=None):
     try:
         args = sys.argv[1:] if argv is None else argv
+        if args[:1] == ["--compare-roots"]:
+            return _compare_roots_main(args[1:])
         if "--next-step" in args:
             return next_step_main(args[1:] if args[0] == "--next-step" else args)
         if len(args) == 1 and args[0] in ("-h", "--help"):
             print("usage: python -I -m scripts.sca_brief REPORT [--calls-root CHECKOUT --calls-revision SHA]\n"
                   "Use absolute directories and a nonzero 40-digit lowercase hex revision.\n"
+                  "For two trusted GitLab jobs use --compare-roots --help.\n"
                   "For an existing brief use --next-step < sca-brief.json.")
             return 0
         if len(args) == 1:

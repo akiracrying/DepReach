@@ -95,6 +95,13 @@ li:target{outline:2px solid #08786d;outline-offset:4px;scroll-margin:1rem}
                  f'<p><a href="#{number}">Project coverage · {label}</a></p>',
                  '<p><strong>' + _LABEL[application["kind"]] + '</strong> · Target review · '
                  + escape(item["status"]) + '</p>']
+        if "dotnet_review_target" in item:
+            page.append('<p>The negative IL result covers only <code>'
+                        + escape(item["dotnet_review_target"]) + '</code>. Other targets remain inconclusive.</p>')
+        if "gradle_review_ref" in item:
+            page.append('<p>Selected Gradle runtime installation.</p>'
+                        if item["gradle_review_ref"] == item["component_ref"]
+                        else '<p>Outside the reviewed classpath. Check this installation separately.</p>')
         for site in application["sites"]:
             page.append('<p><code>' + escape(site["file"]) + f':{site["line"]} → '
                         + escape(site["symbol"]) + '</code></p>')

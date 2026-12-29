@@ -975,3 +975,138 @@ def test_trusted_automatic_draft_status(repo, monkeypatch, docker, verification)
     if not ok:
         assert "`verification.json`" in page and read(out / "verification.json")["status"] == verification
     assert (repo / "requirements.txt").read_bytes() == original
+
+
+@pytest.mark.parametrize("mode,status", [
+    ("transitive", "reachable"), ("unresolved", "unknown"), ("unused", "no_path_found"),
+])
+def test_gradle_brief_reviews_only_the_selected_runtime_copy(tmp_path, offline, mode, status):
+    from tests.test_jvm_gradle import _prepare
+
+    args = _prepare(tmp_path, mode=mode)
+    assert ci.main(args) == 1
+    out = Path(args[-1])
+    row, = read(out / "findings.json")
+    assert row["reachability"]["status"] == "unsupported" and row["reachability"]["is_reachable"] is None
+    proof = row["jvm_call_evidence"]
+    assert proof["status"] == status and proof["runtime_proven"] is False
+    instances = {item["status"]: item["component_ref"] for item in row["gradle_build_evidence"]["instances"]}
+    assert instances == {"selected": "depreach:gradle:3", "other_configuration": "depreach:gradle:2"}
+    before = snapshot(out)
+    assert sca_brief.main([str(out)]) == 0
+    brief = read(out / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+    assert len(brief["entries"]) == 2 and not brief["omitted"]
+    by_ref = {entry["component_ref"]: entry for entry in brief["entries"]}
+    selected, sibling = by_ref[instances["selected"]], by_ref[instances["other_configuration"]]
+    assert selected["purl"] == sibling["purl"] == row["purl"]
+    assert selected["runtime_proven"] is sibling["runtime_proven"] is False
+    assert selected["status"] == status and selected["is_reachable"] is proof["is_reachable"]
+    assert brief["counts"]["inconclusive"] == (2 if mode == "unresolved" else 1)
+    assert sibling["status"] == "unknown" and sibling["is_reachable"] is None
+
+
+@pytest.mark.parametrize("mode", ["peer", "peer_gap"])
+def test_deno_brief_leaves_the_unreviewed_peer_unknown(tmp_path, offline, mode):
+    from tests.test_ci_deno_calls import _scan, build
+
+    out = tmp_path / "out"
+    _scan(build(tmp_path, mode=mode), out)
+    row, = read(out / "findings.json")
+    proof = row["deno_call_evidence"]
+    assert "unreviewed_instances" in proof["reasons"] and len(row["component_refs"]) == 2
+    assert sca_brief.main([str(out)]) == 0
+    brief = read(out / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    witnessed = {item["component_ref"] for item in proof["witnesses"]}
+    assert len(witnessed) == int(mode == "peer")
+    assert {item["component_ref"] for item in brief["entries"]} == set(row["component_refs"])
+    for item in brief["entries"]:
+        covered = item["component_ref"] in witnessed
+        assert item["status"] == ("reachable" if covered else "unknown")
+        assert item["is_reachable"] is (True if covered else None)
+        assert item["runtime_proven"] is False
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "foreign"])
+def test_negative_gradle_brief_requires_one_bound_runtime_copy(tmp_path, offline, damage):
+    from tests.test_jvm_gradle import _prepare
+    from tests.test_shadow_candidates import _rewrite
+
+    args = _prepare(tmp_path, mode="unused")
+    assert ci.main(args) == 1
+    out = Path(args[-1])
+    rows = read(out / "findings.json")
+    row, = rows
+    test, runtime = row["gradle_build_evidence"]["instances"]
+    assert row["jvm_call_evidence"]["status"] == "no_path_found"
+    if damage == "missing":
+        runtime.update(status="other_configuration", steps=[])
+        del runtime["jar_sha256"]
+    elif damage == "duplicate":
+        test.update(runtime, component_ref=test["component_ref"])
+    else:
+        runtime["component_ref"] = "depreach:gradle:1"
+    _rewrite(out, rows)
+    saved = snapshot(out)
+    assert sca_brief.main([str(out)]) == 4
+    assert snapshot(out) == saved and not list(out.glob("sca-brief.*"))
+    assert read(out / "summary.json")["exit_code"] == 1
+
+
+@pytest.mark.parametrize("mode,selected_status", [("unused", "no_path_found"), ("transitive", "reachable")])
+def test_gradle_scope_stays_local_to_the_brief(tmp_path, monkeypatch, offline, mode, selected_status):
+    from scripts import ci_explain
+    from tests.test_ci_explain import mock_provider
+    from tests.test_jvm_gradle import _prepare
+
+    args = _prepare(tmp_path, mode=mode)
+    assert ci.main(args) == 1
+    out = Path(args[-1])
+    assert sca_brief.main([str(out), "--calls-root", args[0], "--calls-revision", "a" * 40]) == 0
+    before = snapshot(out)
+    brief = read(out / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    assert brief["coverage"] == "partial" and brief["scan_exit_code"] == 1 and brief["policy_triggered"]
+    assert "only the selected Gradle runtime" in (out / "sca-brief.md").read_text(encoding="utf-8")
+    page = (out / "sca-brief.html").read_text(encoding="utf-8")
+    cards = [part.split("</article>", 1)[0] for part in page.split("<article>")[1:]]
+    for item in brief["entries"]:
+        assert item["gradle_review_ref"] == "depreach:gradle:3"
+        selected = item["component_ref"] == item["gradle_review_ref"]
+        card, = [part for part in cards if item["component_ref"] in part]
+        status = selected_status if selected else "unknown"
+        assert item["status"] == status and f"Target review \u00b7 {status}</p>" in card
+        assert ("Selected Gradle runtime installation." if selected else "Outside the reviewed classpath.") in card
+    stale = read(out / "sca-brief.json")
+    stale["entries"][0]["gradle_review_ref"] = "depreach:gradle:2"
+    assert next_step(stale) == sca_brief._UNAVAILABLE
+    answer = dict(focus="check_each_instance", evidence_ids=["e1", "e2", "e3"], next_steps=["monitor_fix_hints"])
+    calls = mock_provider(monkeypatch, "openai", answer)
+    for scope in ("reachability", "dependencies"):
+        dest, html = tmp_path / (scope + ".json"), tmp_path / (scope + ".html")
+        assert ci_explain.main([str(out), "--scope", scope, "--provider", "openai", "--model", "offline-model",
+                                "--output", str(dest), "--html", str(html)]) == 0
+        data = read(dest)
+        assert data["scan_exit_code"] == 1 and data["scan_unchanged"] is True
+        if scope == "reachability":
+            assert not calls and not data["entries"] and data["omitted"] == {"unreviewed_finding": 1}
+        else:
+            body, = calls
+            entry, = data["entries"]
+            assert json.loads(body["input"]) == dict(scope="dependency_paths_only", includes_code=False, evidence=[
+                dict(id="e1", kind="dependency_paths", value=dict(
+                    instances=2, direct=0, transitive=0, unknown=2, max_depth=0, alternate_parents=False)),
+                dict(id="e2", kind="remediation_signals", value=dict(
+                    fix_hints=0, inventory_complete=False, lookup_complete=True)),
+                dict(id="e3", kind="dependency_limits", value=dict(runtime_verified=False, fix_verified=False)),
+            ])
+            assert "Runtime exposure remains unverified" in entry["opinion"]["summary"]
+        exposed = json.dumps(calls) + json.dumps(data) + html.read_text(encoding="utf-8")
+        assert all(value not in exposed for value in (
+            "runtimeClasspath", "testCompileClasspath", "depreach:gradle:", "org.example", "TEST-JAVA",
+            "sample/Codec", "no_path_found", "never execute this build", "pkg:maven/",
+        ))
+    assert snapshot(out) == before

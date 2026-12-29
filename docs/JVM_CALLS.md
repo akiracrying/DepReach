@@ -104,6 +104,20 @@ copy with the same PURL can have a different reference. A different
 version used only in tests remains in the advisory gate. The static review
 does not establish the absence of calls in that test configuration.
 
+In the SCA brief, `gradle_review_ref` identifies the one selected
+runtime installation for an evaluated JVM finding. Match it against
+`component_ref`. Only this copy can receive `reachable` or
+`no_path_found`. A copy in another configuration stays `unknown`
+with `is_reachable: null`, even when the version and PURL match.
+Missing or conflicting runtime selection invalidates the saved review.
+The inventory remains partial and the original policy still applies.
+
+Dependency advice uses anonymous counts from the inventory. It receives
+no classpath selection, configuration names, package identifiers or
+bytecode. A locked path can remain unknown even with a separate JVM
+witness. The reachability explanation skips this JVM review. Inspect
+the local brief and the selected classpath evidence directly.
+
 `projects[0].jvm_calls` records the scope `gradle_main_static_v1`, the
 approved build digest and separate hashes of the ordered classpath and
 saved JVM findings. [Offline ranking](AI_REVIEW.md#rank-build-witnesses)

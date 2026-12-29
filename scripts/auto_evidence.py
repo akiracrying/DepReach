@@ -118,7 +118,7 @@ def _verify(path, project, summary, workspace):
         raise _Gap("inputs_changed")
 
 
-def _capture(root, extensions, *, yarn=False):
+def _capture(root, extensions, *, yarn=False, python_lock=None):
     pending = [root]
     visited = size = 0
     files = {}
@@ -145,6 +145,16 @@ def _capture(root, extensions, *, yarn=False):
                     raise _Gap("workspace_resolution")
         if folder == root and extensions == _PY and sum(discovery._reader(e.name) == "python" for e in entries) > 1:
             raise _Gap("ambiguous_python_inputs")
+        if folder == root and python_lock:
+            companion = "Pipfile" if python_lock == "Pipfile.lock" else "pyproject.toml"
+            for entry in entries:
+                if entry.name in (python_lock, companion):
+                    continue
+                name = entry.name.casefold().rstrip(". ")
+                if (name in {"pyproject.toml", "uv.toml", "poetry.toml", "pipfile", "pipfile.lock",
+                             "setup.py", "setup.cfg", "requirements.in", "pip-inspect.json"}
+                        or discovery._reader(name) == "python"):
+                    raise _Gap("workspace_resolution")
         if folder != root and any(
                 (e.name == "package.json" or e.name in discovery.NPM if extensions == _JS else
                  e.name == "pyproject.toml" or discovery._reader(e.name) == "python") for e in entries):
@@ -368,11 +378,12 @@ def _analyze(workspace, project, summary, bom):
             raise _Gap("selection_ambiguous")
     else:
         index = auto_links.prepare(bom, project)
-    files, gaps, shadows, configs = _capture(path.parent, extensions, yarn=yarn)
+    options = {"yarn": yarn, "python_lock": path.name if python_lock else None}
+    files, gaps, shadows, configs = _capture(path.parent, extensions, **options)
     if not files:
         raise _Gap("no_application_sources")
     calls, issues = analyze(files)
-    if _capture(path.parent, extensions, yarn=yarn) != (files, gaps, shadows, configs):
+    if _capture(path.parent, extensions, **options) != (files, gaps, shadows, configs):
         raise _Gap("inputs_changed")
     if _verify(path, project, summary, workspace) != original:
         raise _Gap("inputs_changed")

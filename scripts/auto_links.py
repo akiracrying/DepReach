@@ -201,6 +201,12 @@ def prepare_python_lock(bom, project, *, lock, manifest, python, include_dev):
         else:
             data = python_locks.tomllib.loads(python_locks._decode(lock))
         config = python_locks.tomllib.loads(python_locks._decode(manifest))
+        # A second resolver or override can change the selected release without changing the lock.
+        if provider != "Pipfile.lock":
+            tools = config.get("tool", {})
+            if (tools.get("uv", {}) != {} or (provider == "uv.lock" and "poetry" in tools)
+                    or "source" in tools.get("poetry", {})):
+                return "unknown"
         if len(data["default" if provider == "Pipfile.lock" else "package"]) > 4096:
             return "unknown"
         environment = {"python_full_version": python, "python_version": ".".join(python.split(".")[:2])}
@@ -211,8 +217,7 @@ def prepare_python_lock(bom, project, *, lock, manifest, python, include_dev):
             reader(inventory, data, manifest)
         else:
             expected = ("complete", [])
-            settings = config.get("tool", {}).get("uv", {})
-            if "sources" in settings or "workspace" in settings or len(config["project"]["dependencies"]) > 512:
+            if len(config["project"]["dependencies"]) > 512:
                 return "unknown"
             graph = python_locks._UvGraph(inventory, data, config)
             graph.walk()

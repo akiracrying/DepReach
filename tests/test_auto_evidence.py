@@ -1713,7 +1713,7 @@ def test_pipenv_no_import_guidance_for_unavailable_or_stale_manifest(tmp_path, m
         manifest.unlink()
     elif kind == "oversize":
         manifest.write_bytes(b"#" * (1024 * 1024 + 1))
-    code, out, summary = run(root, "--fail-on", "any")
+    code, out, summary = run(root, "--fail-on", "any", "--python-version", "3.11.0")
     project, = summary["projects"]
     assert project["completeness"] == "partial" and project["instances"] == 2
     if kind == "changed":

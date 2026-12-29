@@ -358,6 +358,59 @@ def test_next_step_consumes_original_blocked_scan_bytes(repo, monkeypatch, capsy
     assert snapshot(out) == original
 
 
+@pytest.mark.parametrize("provider,change", [
+    ("uv", "control"), ("uv", "override"), ("uv", "constraints"), ("uv", "index"),
+    ("uv", "late_index"), ("uv", "late_override"), ("uv", "poetry_settings"),
+    ("poetry", "control"), ("poetry", "pipfile"), ("poetry", "late_pipfile"),
+    ("pipenv", "control"), ("pipenv", "project"), ("pipenv", "late_project"),
+])
+def test_python_lock_brief_checks_the_lock_directory(tmp_path, monkeypatch, provider, change):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _bound_pipenv, _poetry_app, _uv_app
+
+    monkeypatch.setitem(evaluate_ci._TARGET, "python-version", "3.11.0")
+    services = tmp_path / "services"
+    for folder in ("a", "b"):
+        (services / folder).mkdir(parents=True)
+    root, database = {"uv": _uv_app, "poetry": _poetry_app, "pipenv": _bound_pipenv}[provider](services / "a")
+    _uv_app(services / "b")
+
+    def add_config():
+        name, raw = {
+            "override": ("pyproject.toml", b'[tool.uv]\noverride-dependencies = ["demo==2.0.0"]\n'),
+            "constraints": ("pyproject.toml", b'[tool.uv]\nconstraint-dependencies = ["demo>=2"]\n'),
+            "poetry_settings": ("pyproject.toml", b'[tool.poetry.dependencies]\ndemo = "^2.0"\n'),
+            "index": ("uv.toml", b'index-url = "https://example.invalid/simple"\n'),
+            "pipfile": ("Pipfile", b'[packages]\ndemo = "==2.0.0"\n'),
+            "project": ("pyproject.toml", b'[project]\nname = "app"\ndependencies = ["demo==2"]\n'),
+        }[change.removeprefix("late_")]
+        with (root / name).open("ab") as stream:
+            stream.write(b"\n" + raw)
+
+    late = change.startswith("late_")
+    if change != "control" and not late:
+        add_config()
+    job = evaluate_ci._gitlab_job(services, database, before_brief=add_config if late else None)
+    brief = read(job / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    summary = read(job / "summary.json")
+    assert brief["scan_exit_code"] == summary["exit_code"] == 1 and brief["policy_triggered"]
+    assert summary["findings"] == brief["counts"]["affected_instances"] == 2
+    first, sibling = sorted(brief["entries"], key=lambda e: e["project_index"])
+    assert first["purl"] == sibling["purl"] == "pkg:pypi/demo@1.0.0"
+    assert first["status"] == sibling["status"] == "unsupported"
+    local, independent = brief["application_calls"]["projects"]
+    assert independent["gaps"] == [] and sibling["application"]["kind"] == "package_call"
+    if change == "control":
+        assert local["gaps"] == [] and first["application"]["kind"] == "package_call"
+    else:
+        gap = {"override": "selection_ambiguous", "constraints": "selection_ambiguous",
+               "poetry_settings": "selection_ambiguous", "late_override": "inputs_changed"}
+        assert local["gaps"] == [gap.get(change, "workspace_resolution")]
+        assert first["application"] == {"kind": "unknown", "sites": []}
+        assert brief["counts"]["package_call"] == 1
+
+
 def _brief(out):
     original = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
     assert sca_brief.main([str(out)]) == 0

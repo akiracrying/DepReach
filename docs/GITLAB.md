@@ -603,6 +603,47 @@ current authority at delivery and reconcile an uncertain claim against
 that project's drafts before any retry. Revocation must block new
 requests without deleting the historical record.
 
+### Persist delivery across retries
+
+A trusted host can use `scripts.gitlab_ledger.DraftLedger` with
+`request_draft`. Provision once with `DraftLedger.initialize(path)` in a
+protected directory on a persistent local filesystem. Use a separate database
+per GitLab instance and a trusted numeric project ID. All processes for a
+project must share the same database. Keep it outside the checkout, runner
+artifacts and untrusted jobs. Do not initialize a new file on each attempt.
+
+```python
+from scripts.gitlab_ledger import DraftLedger
+
+ledger = DraftLedger(path, project_id)
+callbacks = {
+    "lookup": ledger.lookup,
+    "request_once": lambda key: ledger.request_once(key, deliver),
+}
+```
+
+Pass `**callbacks` alongside the existing trusted inputs and staging callback.
+The host supplies `deliver(key)`. Recheck permission and the staged revision
+there, issue one request with transport retries disabled, and return exactly
+`True` only after verifying the matching draft. The ledger records the base
+revision, candidate revision and receipt digest before calling the transport.
+Use the same identity across retries. A different candidate is a new request.
+
+A crash or lost response leaves a pending reservation. Even a crash before
+the send can leave it pending. A retry returns `unknown` without another
+send. After independently verifying a matching delivery in GitLab, the host
+can call `ledger.confirm(key)` to record it. Never clear a reservation on a
+timeout. Missing storage also blocks delivery. Protect backups against
+rollback and reconcile any restored state before enabling writes.
+
+The ledger covers one host. It cannot authorize delivery, verify a merge or
+coordinate replicas with independent disks. The GitLab transport remains a
+host responsibility. The generated job stays read-only.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_ledger.py
+```
+
 ### Retry one approved Python pin offline
 
 Run the following test from the development checkout.

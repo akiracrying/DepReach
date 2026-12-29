@@ -109,7 +109,7 @@ def prepare_pnpm(bom, project, *, package, lock, include_dev):
             name, _, version = key.rpartition("@")
             namespace, _, short = name.rpartition("/")
             purl = PackageURL(type="npm", namespace=namespace or None, name=short, version=version).to_string()
-            expected[identity] = (name, version, purl)
+            expected[identity] = (namespace, short, version, purl)
             if key in children:
                 edges[identity] = sorted(map(ref, children[key]))
                 pending.extend(children[key])
@@ -117,9 +117,10 @@ def prepare_pnpm(bom, project, *, package, lock, include_dev):
         graph = {edge["ref"]: sorted(edge["dependsOn"]) for edge in bom["dependencies"]}
         if (bom["metadata"]["component"]["bom-ref"] != "depreach:root"
                 or len(components) != len(bom["components"]) or type(project["instances"]) is not int
-                or len(components) != project["instances"] or project["packages"] != sorted(v[2] for v in expected.values())
+                or len(components) != project["instances"] or project["packages"] != sorted(v[3] for v in expected.values())
                 or len(graph) != len(bom["dependencies"]) or graph != edges
-                or {r: (c["name"], c["version"], c["purl"]) for r, c in components.items()} != expected):
+                or {r: (c.get("group", ""), c["name"], c["version"], c["purl"])
+                    for r, c in components.items()} != expected):
             return "unknown"
         roots = {ref(key): name for key, name in origins.items()
                  if name != root.get("name") and name not in BUILTINS}
@@ -195,8 +196,11 @@ def link(row, ref, bom, calls):
         if not isinstance(index, _Index) or manifest != index.manifest or not calls:
             return "unknown", []
         component = index.components[ref]
+        package = component["name"]
+        if pnpm and component.get("group"):
+            package = component["group"] + "/" + package
         if (row["purl"], row["package"], row["installed_version"]) != (
-                component["purl"], component["name"], component["version"]):
+                component["purl"], package, component["version"]):
             return "unknown", []
         refs = row["component_refs"]
         i = bisect_left(refs, ref)

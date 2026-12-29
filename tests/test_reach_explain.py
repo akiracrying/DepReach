@@ -327,3 +327,35 @@ def test_offline_fix_command_from_trusted_job(bundle, tmp_path, monkeypatch, cap
     invoke(report, bundle.db, _HASH, 4)
     invoke(unsupported, bundle.db, digest, 4)
     assert snapshot(tmp_path) == original
+
+
+def test_fix_command_rejects_mismatched_target_and_typed_receipt(bundle, tmp_path, monkeypatch, capsys):
+    from tests.test_auto_reachability import _prepare_approved
+
+    sealed, digest, options = _prepare_approved(bundle, tmp_path, monkeypatch, capsys, "single")
+    report = _scan(bundle, monkeypatch, *options, name="verified")
+    args = ["--approved-fixes", str(report), "--advisories", str(bundle.db),
+            "--reachability-dir", str(sealed), "--evidence-sha256", digest]
+    path = report / "summary.json"
+    original = path.read_bytes()
+    capsys.readouterr()
+    assert reach_explain.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["positions"]
+    changes = [("evidence_provenance", "targets", True), ("evidence_provenance", "runtime_proven", 0),
+               ("evidence_provenance", "coverage", 1), ("advisories", "records", True),
+               ("advisories", "withdrawn", False)]
+    for key in read(sealed / "provenance.json")["target"]:
+        changes.append((None, key, {"python_version": "3.8.9", "target_cpu": "arm64", "target_os": "darwin",
+                                    "node_version": "22.0.0", "libc": "musl"}[key]))
+    for section, key, value in changes:
+        summary = json.loads(original)
+        fields = summary[section] if section else summary
+        assert json.dumps(fields[key]) != json.dumps(value)
+        fields[key] = value
+        write(path, summary)
+        before = snapshot(report)
+        assert reach_explain.main(args) == 4, key
+        assert capsys.readouterr() == ("", "") and snapshot(report) == before
+    path.write_bytes(original)
+    assert reach_explain.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["positions"]

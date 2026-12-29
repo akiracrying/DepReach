@@ -838,7 +838,9 @@ def approved_fix_targets(report, *, snapshot, directory, manifest_sha256):
             _check(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
         receipt, _ = review_provenance._read(directory.absolute(), {}, manifest_sha256)
         summary, rows, _, _ = reach_explain._packets(report.absolute(), 1, return_records=True)
-        _check(summary["evidence_provenance"] == review_provenance._summary(receipt, manifest_sha256))
+        reach_explain._same(summary["evidence_provenance"], review_provenance._summary(receipt, manifest_sha256))
+        target = review_provenance._target(receipt["ecosystem"], receipt["target"])
+        reach_explain._same(target, {key: summary[key] for key in target})
         shadow_build.validate_policy(summary, rows)
         project, = summary["projects"]
         _check(not summary["skipped"] and not summary["errors"] and "/" not in project["manifest"])
@@ -849,7 +851,7 @@ def approved_fix_targets(report, *, snapshot, directory, manifest_sha256):
         catalog = adapter.load_reviewed(path) if npm else adapter.load_catalog(path)
         _check(catalog.sha256 == receipt["catalog_sha256"] == project["static_evidence"]["catalog_sha256"])
         provider = Advisories(snapshot=snapshot, offline=True)
-        _check(provider.info == summary["advisories"])
+        reach_explain._same(provider.info, summary["advisories"])
         return _select_approved(rows, provider.index, adapter, catalog)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
@@ -857,6 +859,8 @@ def approved_fix_targets(report, *, snapshot, directory, manifest_sha256):
 
 
 def _select_approved(rows, index, adapter, catalog):
+    from scripts.reach_explain import _same
+
     selected, lookups = [], {}
     for number, row in enumerate(rows, 1):
         review = row.get("reviewed_static_evidence")
@@ -869,8 +873,8 @@ def _select_approved(rows, index, adapter, catalog):
         if issues or not bindings:
             continue
         source, = (item for item in findings if item["cve"] == row["cve"])
-        if any(source[key] != row[key] for key in ("source_records", "references", "aliases", "installed_version")):
-            raise ValueError("invalid_fix_evidence")
+        for key in ("source_records", "references", "aliases", "installed_version"):
+            _same(source[key], row[key])
         witnessed = {w["component_ref"] for w in review["witnesses"]}
         for instance, ref in enumerate(row["component_refs"], 1):
             if ref in witnessed:

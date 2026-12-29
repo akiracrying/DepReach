@@ -1514,6 +1514,9 @@ _REVIEW = ["--ai-review", "--ai-provider", "deepseek", "--ai-model", "example-mo
 
 @pytest.mark.parametrize("options", [
     [*GH, *_REVIEW], [*GH, "--sca", *_REVIEW], [*GL, *_REVIEW],
+    [*SCA, "--ai-prioritize-brief"], [*SCA, "--ai-preview", "--ai-prioritize-brief"],
+    [*SCA, *_REVIEW, "--ai-prioritize-brief", "--ai-prioritize-brief"],
+    [*GH, "--sca", *_REVIEW, "--ai-prioritize-brief"],
     [*SCA, "--ai-review"], [*SCA, *_REVIEW[1:]], [*SCA, *_REVIEW[:3]],
     [*SCA, *_REVIEW, "--ai-preview"], [*SCA, *_REVIEW, "--ai-scope", "reachability"],
     [*SCA, *_REVIEW, "--ai-review"], [*SCA, *_REVIEW, "--ai-provider", "claude"],
@@ -1643,7 +1646,7 @@ def deny(event, args):
 sys.addaudithook(deny)
 import requests
 from scripts import ai_review
-provider = sys.argv[-2]
+provider = sys.argv[8]
 case = (home / "mode").read_text(encoding="utf-8")
 key = "credential-sentinel"
 answer = {"focus": "review_parent_dependency", "next_steps": ["monitor_fix_hints"], "evidence_ids": ["e1","e2","e3"]}
@@ -1689,6 +1692,7 @@ runpy.run_module("scripts.gitlab_sca", run_name="__main__")
 @pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX review job on Linux")
 @pytest.mark.parametrize("provider,case,code", [
     ("deepseek", "ok", 1), ("openai", "ok", 0), ("claude", "ok", 3),
+    ("deepseek", "priority", 1), ("claude", "priority-mr", 1),
     ("deepseek", "timeout", 3), ("claude", "invalid", 1), ("openai", "missing", 0),
     ("openai", "debug", 1), ("openai", "trace", 1), ("openai", "mr", 1), ("openai", "manual", 3),
     ("deepseek", "unprotected", 0), ("deepseek", "tag", 1), ("deepseek", "wrong-project", 1),
@@ -1701,6 +1705,8 @@ def test_generated_isolated_advice(tmp_path, capsys, provider, case, code):
     (root / "scripts.py").write_bytes(b"raise SystemExit(99)\n")
     database = write(tmp_path / "db.json", [_advisory("transitive")])
     flags = {0: [], 1: ["--fail-on", "high"], 3: ["--require-complete"]}[code]
+    if case.startswith("priority"):
+        flags.append("--ai-prioritize-brief")
     workflow, _ = preview(root, capsys, *SCA, *flags, "--application-calls", "--ai-review",
                           "--ai-provider", provider, "--ai-model", "offline-model")
     script, = workflow["depreach-sca"]["script"]
@@ -1714,12 +1720,14 @@ def test_generated_isolated_advice(tmp_path, capsys, provider, case, code):
     (tmp_path / "trusted").write_text(str(Path(__file__).resolve().parents[1]), encoding="utf-8")
     probe = tmp_path / "probe.py"
     probe.write_text(_REVIEW_PROBE, encoding="utf-8")
+    from hashlib import sha256
+    brief_digest = sha256((report / "sca-brief.json").read_bytes()).hexdigest()
     wrapper = tmp_path / "runner"
     wrapper.write_text(f"""set -eu
 test -z "${{DEPREACH_AI_KEY+x}}${{CI_JOB_TOKEN+x}}${{OPENAI_API_KEY+x}}${{PYTHONPATH+x}}"
 case "$4" in
   depreach) exit {code} ;;
-  scripts.sca_brief) exit 0 ;;
+  scripts.sca_brief) if [ -n "${{DEPREACH_BRIEF_DIGEST-}}" ]; then echo {brief_digest}; fi; exit 0 ;;
   scripts.gitlab_sca) exec {shlex.quote(str(sys.executable))} -I -B {shlex.quote(str(probe))} "$@" ;;
   *) exit 92 ;;
 esac
@@ -1730,6 +1738,8 @@ esac
                OPENAI_API_KEY="unrelated-sentinel", PYTHONPATH=str(root), DEPREACH_AI_KEY="credential-sentinel")
     if case == "missing":
         env.pop("DEPREACH_AI_KEY")
+    if case == "priority-mr":
+        env["CI_PIPELINE_SOURCE"] = "merge_request_event"
     env.update({"debug": {"CI_DEBUG_TRACE": "true"}, "mr": {"CI_PIPELINE_SOURCE": "merge_request_event"},
                 "manual": {"CI_PIPELINE_SOURCE": "web"}, "tag": {"CI_COMMIT_TAG": "v1"},
                 "unprotected": {"CI_COMMIT_REF_PROTECTED": "false"},
@@ -1744,14 +1754,14 @@ esac
     assert all(after[path] == raw for path, raw in before.items())
     for secret in (b"model-sentinel", b"credential-sentinel", b"unrelated-sentinel"):
         assert secret not in logs and secret not in script.encode() and all(secret not in raw for raw in after.values())
-    if case in ("ok", "timeout", "invalid"):
+    if case in ("ok", "timeout", "invalid", "priority"):
         _packet(read(tmp_path / "body"), "transitive", provider)
         assert set(after) - set(before) == {report / "ai-review.json", report / "ai-review.html"}
         data = read(report / "ai-review.json")
         entry, = data["entries"]
         assert data["scan_exit_code"] == code and data["advisory_only"] and not data["includes_code"]
-        assert ("opinion" in entry) == (case == "ok")
-        assert entry["status"] == ("completed" if case == "ok" else "error")
+        assert ("opinion" in entry) == (case in ("ok", "priority"))
+        assert entry["status"] == ("completed" if case in ("ok", "priority") else "error")
     else:
         assert not (tmp_path / "body").exists() and after == before
         assert (tmp_path / "review-started").exists() == (case == "missing")
@@ -4151,3 +4161,827 @@ def test_gitlab_go_site_needs_supplied_review_and_matching_source(tmp_path, caps
     assert [s["package"] for s in item["application"]["sites"]] == ([_CODEC] if case == "typed" else [])
     assert ("main.go:4" in (job / "sca-brief.html").read_text(encoding="utf-8")) is (case == "typed")
     assert brief["counts"]["package_call"] == int(case == "typed")
+
+
+def _python_draft_case(tmp_path, monkeypatch, case="direct", *, fail=False):
+    """Use inert wheel bytes and a simulated checker. Never execute a target or install a package."""
+    from scripts import isolated_tests
+    from tests.test_ci import repo
+    from tests.test_ci_python_profile import _setup
+
+    root = repo.__wrapped__(tmp_path)
+    cache = _setup(root)
+    file = root / "requirements.txt"
+    file.write_bytes(b"demo==1.2.0\n")
+    if case == "direct":
+        (root / "requirements.in").write_bytes(b"demo>=1\n")
+    elif case == "constraint":
+        file.write_bytes(b"-c constraints.txt\n")
+        (root / "constraints.txt").write_bytes(b"demo==1.2.0\n")
+    elif case == "duplicate":
+        file.write_bytes(b"demo==1.2.0\nDemo==1.2.0\n")
+    calls = []
+
+    def invoke(args, *_, stdout):
+        assert args[:2] == ["mock-docker", "run"] and args[-1] == "unittest"
+        calls.append("check")
+        if fail and len(calls) % 2 == 0:
+            return 1
+        stdout.write(json.dumps(dict(tests=2, suite_sha256="b" * 64)).encode())
+        return 0
+
+    monkeypatch.setattr(isolated_tests, "_docker", lambda _: "mock-docker")
+    monkeypatch.setattr(isolated_tests, "_invoke", invoke)
+    return dict(root=root, output=tmp_path / "report", revision="a" * 40, advisories=tmp_path / "db.json",
+                releases=tmp_path / "releases.json", cache=cache, profile="unittest"), calls
+
+
+@pytest.mark.parametrize("case", ["direct", "flat", "constraint", "duplicate"])
+def test_python_draft_distinguishes_a_passed_comparison_from_complete_coverage(tmp_path, monkeypatch, offline, case):
+    from scripts import gitlab_sca
+
+    args, checks = _python_draft_case(tmp_path, monkeypatch, case)
+    root, output = args["root"], args["output"]
+    original = snapshot(root)
+
+    def unexpected(*_):
+        pytest.fail("Incomplete evidence cannot reach staging or delivery")
+
+    # Only the resolved single root can be presented for independent approval.
+    approve = (lambda: None) if case == "direct" else unexpected
+    assert gitlab_sca.request_draft(**args, approval=approve, stage=unexpected,
+                                    lookup=unexpected, request_once=unexpected) == "refused"
+    assert snapshot(root) == original
+    summary = read(output / "summary.json")
+    project, = summary["projects"]
+    assert summary["coverage"] == "partial" and not summary["applied"]
+    if case in ("constraint", "duplicate"):
+        assert not checks and "verification" not in summary
+        assert project["update"] == ("blocked" if case == "duplicate" else "incomplete_inputs")
+        return
+    assert checks == ["check", "check"] and summary["verification"] == "passed"
+    assert project["inventory_reasons"] == ["transitive_closure_not_established"]
+    assert project["completeness"] == "partial" and project["instances"] == 1
+    proposal = read(output / "project-0001/proposal.json")
+    rescan = proposal["rescan"]
+    assert proposal["verification"] == "verified_wheels" and proposal["apply_eligible"] is True
+    assert rescan["status"] == "passed" and not rescan["remaining"] and rescan["completeness"] == "partial"
+    if case == "direct":
+        assert project["pin_graph"] == rescan["pin_graph"] == dict(
+            status="resolved", reasons=[], pins=1, roots=1, reachable=1, metadata_checked=1, edges=1)
+    else:
+        assert "pin_graph" not in project and "pin_graph" not in rescan
+    approval = (args["revision"], summary["repair_evidence"]["sha256"])
+    assert gitlab_sca.draft_prerequisites(output, root=root, revision=args["revision"], approval=approval) == dict(
+        binding="confirmed", scope="confirmed", inputs="confirmed", comparison="passed", rescan="unknown")
+
+
+def _approved_python_run(tmp_path, monkeypatch):
+    from scripts import gitlab_sca
+    from hashlib import sha256
+
+    args, checks = _python_draft_case(tmp_path, monkeypatch)
+    before, after = b"demo==1.2.0\n", b"demo==1.3.0\n"
+    assert gitlab_sca.prepare_candidate(**args, approval=lambda: None) is None
+    prior = read(args["output"] / "summary.json")
+    approval = gitlab_sca.PythonApproval(args["revision"], prior["repair_evidence"]["sha256"],
+                                         sha256(before).hexdigest(), sha256(after).hexdigest(), args["advisories"])
+    return args, checks, approval, ("requirements.txt", before, after)
+
+
+def test_one_exact_python_root_requires_independent_pin_approval(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    args, checks, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root = args["root"]
+    original = snapshot(root)
+    args["output"] = tmp_path / "approved"
+    assert gitlab_sca.prepare_candidate(**args, approval=lambda: approval) == expected
+    assert checks == ["check"] * 4 and snapshot(root) == original
+    report = args["output"]
+    assert read(report / "summary.json")["coverage"] == "partial"
+    proposals = ((root / expected[0], *expected[1:]),)
+
+    def select(current):
+        return gitlab_sca.select_proposal(report, root=root, revision=args["revision"],
+                                          approval=current, proposals=proposals)
+
+    assert select(approval) == expected
+    for invalid in (approval[:2], approval._replace(before_sha256="b" * 64), approval._replace(after_sha256="f" * 64),
+                    approval._replace(receipt_sha256="a" * 64), approval._replace(revision="d" * 40),
+                    approval._replace(advisories=root / "requirements.in")):
+        assert select(invalid) is None
+    (root / "extra.py").write_bytes(b"# changed since verification\n")
+    assert select(approval) is None
+    (root / "extra.py").unlink()
+    assert select(approval) == expected
+    from scripts.ci_data import Advisories
+    lookup = Advisories.lookup
+    for result in (([], ["incomplete"]), ([{"cve": "OTHER"}], [])):
+        seen = []
+
+        def observe(provider, purl):
+            seen.append(purl)
+            return result if purl.endswith("@1.3.0") else lookup(provider, purl)
+
+        with monkeypatch.context() as context:
+            context.setattr(Advisories, "lookup", observe)
+            assert select(approval) is None
+        assert seen == ["pkg:pypi/demo@1.2.0", "pkg:pypi/demo@1.3.0"]
+    write(args["advisories"], [advisory(fix="1.4.0")])
+    assert select(approval) is None
+
+
+def _python_stage(root, candidate, proposal):
+    """An independent synthetic host owns the export and supplies the full comparison."""
+    from hashlib import sha256
+    name, before, after = proposal
+    assert name == "requirements.txt" and before == (root / name).read_bytes()
+    shutil.copytree(root, candidate)
+    (candidate / name).write_bytes(after)
+    delta = _host_delta(name, sha256((root / name).read_bytes()).hexdigest(),
+                        sha256((candidate / name).read_bytes()).hexdigest())
+    return candidate, delta.candidate_revision, delta
+
+
+@pytest.mark.parametrize("case", ["exact", "unrelated", "second_copy", "stale", "partial_delta", "approval",
+                                  "excluded", "wrong_hash", "after_lookup"])
+def test_python_draft_rechecks_each_export_and_host_delta(tmp_path, monkeypatch, offline, case):
+    from scripts import gitlab_sca
+
+    args, _, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root, candidate = args["root"], tmp_path / "candidate"
+    original = snapshot(root)
+    args["output"] = tmp_path / "attempt"
+    events = []
+    current = approval
+
+    def stage(proposal):
+        nonlocal current
+        assert proposal == expected
+        events.append("stage")
+        _, pin, delta = _python_stage(root, candidate, proposal)
+        if case == "unrelated":
+            (candidate / "other.py").write_bytes(b"# outside the approved change\n")
+        elif case == "second_copy":
+            sibling = candidate / "other"
+            sibling.mkdir()
+            (sibling / "requirements.txt").write_bytes(expected[1])
+        elif case == "stale":
+            (candidate / "requirements.txt").write_bytes(expected[1])
+        elif case == "excluded":
+            (candidate / ".hidden").write_bytes(b"not compared by checker")
+        elif case == "partial_delta":
+            delta = delta._replace(complete=False)
+        elif case == "wrong_hash":
+            delta = delta._replace(changes=(delta.changes[0]._replace(after_sha256="0" * 64),))
+        elif case == "approval":
+            current = approval._replace(after_sha256="f" * 64)
+        return candidate, pin, delta
+
+    def lookup(key):
+        events.append("lookup")
+        assert key == (approval.revision, "b" * 40, approval.receipt_sha256)
+        if case == "after_lookup":
+            (candidate / "tests.py").write_bytes(b"# changed before delivery\n")
+        return False
+
+    def request_once(key):
+        events.append("request")
+        assert key == (approval.revision, "b" * 40, approval.receipt_sha256)
+        return True
+
+    result = gitlab_sca.request_draft(**args, approval=lambda: current, stage=stage, lookup=lookup,
+                                      request_once=request_once)
+    assert result == ("confirmed" if case == "exact" else "refused")
+    assert events == (["stage", "lookup", "request"] if case == "exact" else
+                      ["stage", "lookup"] if case == "after_lookup" else ["stage"])
+    assert snapshot(root) == original
+
+
+def test_python_repair_walkthrough(tmp_path, monkeypatch, capsys, offline):
+    """Simulate a repository-scoped ledger and checker, using real local repair and retry checks."""
+    from scripts import gitlab_sca, isolated_tests
+
+    args, checks, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root = args["root"]
+    original = snapshot(root)
+    capsys.readouterr()
+    workflow, _ = preview(root, capsys, *SCA)
+    assert set(workflow) == {"depreach-sca"}
+    script, = workflow["depreach-sca"]["script"]
+    assert "-m depreach ci " in script
+    assert not any(token in script for token in ("--apply", "--verify-python", "gitlab_sca", "draft", "pip install"))
+    staged, lookups, requests = [], [], []
+
+    def stage(proposal):
+        assert proposal == expected
+        if not staged:
+            staged.append(_python_stage(root, tmp_path / "candidate", proposal))
+        return staged[0]
+
+    def lookup(key):
+        lookups.append(key)
+        return key in requests
+
+    def send(key):
+        requests.append(key)
+        return True
+
+    def attempt(name, authorized):
+        report = tmp_path / name
+        result = gitlab_sca.request_draft(**dict(args, output=report), approval=lambda: authorized,
+                                          stage=stage, lookup=lookup, request_once=send)
+        summary = read(report / "summary.json")
+        assert snapshot(root) == original and not summary["applied"]
+        return result, summary
+
+    invoke = isolated_tests._invoke
+
+    def regression(*args, **kwargs):
+        status = invoke(*args, **kwargs)
+        return 1 if len(checks) % 2 == 0 else status
+
+    with monkeypatch.context() as context:
+        context.setattr(isolated_tests, "_invoke", regression)
+        result, failed = attempt("failed", approval)
+    assert result == "refused" and failed["exit_code"] == 3 and failed["verification_reasons"] == ["after_failed"]
+    failed_digest = failed["repair_evidence"]["sha256"]
+    assert failed_digest != approval.receipt_sha256
+    result, passed = attempt("wrong-receipt", approval._replace(receipt_sha256=failed_digest))
+    assert result == "refused" and passed["verification"] == "passed"
+    assert not staged and not lookups and not requests
+
+    for name, outcome in (("approved", "confirmed"), ("retry", "existing")):
+        result, report = attempt(name, approval)
+        assert result == outcome and report["exit_code"] == 0 and report["coverage"] == "partial"
+        assert report["repair_evidence"]["sha256"] == approval.receipt_sha256
+    key = (approval.revision, staged[0][1], approval.receipt_sha256)
+    assert checks == ["check"] * 10 and lookups == [key, key] and requests == [key]
+
+
+def _python_merge_inputs(tmp_path, monkeypatch):
+    from scripts import evaluate_ci, gitlab_sca
+
+    args, checks, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root = args["root"]
+    report = tmp_path / "approved"
+    proposal = gitlab_sca.prepare_candidate(**dict(args, output=report), approval=lambda: approval)
+    assert proposal == expected
+    staged, pin, delta = _python_stage(root, tmp_path / "staged", proposal)
+    assert gitlab_sca.candidate_delta(report, root=root, revision=args["revision"], approval=approval,
+                                      candidate=staged, candidate_revision=pin, delta=delta) == "matched"
+    assert read(report / "summary.json")["python_version"] == "3.11"
+    monkeypatch.setitem(evaluate_ci._TARGET, "python-version", "3.11")
+    return args, checks, approval, report, staged
+
+
+def test_python_merge_job_binds_the_pin_but_cannot_distinguish_stale_wheels(tmp_path, monkeypatch, offline):
+    from hashlib import sha256
+    from scripts import checked_wheels, ci_data, evaluate_ci, gitlab_sca
+
+    args, checks, approval, report, staged = _python_merge_inputs(tmp_path, monkeypatch)
+    original = snapshot(args["root"]), snapshot(report), snapshot(staged)
+    lookup = ci_data.Releases(snapshot=args["releases"]).lookup
+    approved = read(report / "verification.json")["wheel_preparation"]["after"]
+    stale = tmp_path / "stale-cache"
+    stale.mkdir()
+    shutil.copy(next(args["cache"].glob("demo-1.2.0-*.whl")), stale)
+    digests = {}
+    for case in ("clean", "stale", "extra"):
+        revision = "d" * 40 if case == "extra" else "c" * 40
+        merged = shutil.copytree(staged, tmp_path / case)
+        if case == "extra":
+            (merged / "service").mkdir()
+            (merged / "service/requirements.txt").write_bytes(b"demo>=1\n")
+        pin = (merged / "requirements.txt").read_bytes()
+        # Independent control. The generated job does not consult the host's wheelhouse.
+        wheels = checked_wheels.prepare_wheels(
+            (args["root"] / "requirements.txt").read_bytes(), pin, tmp_path / (case + "-wheels"),
+            lookup_release=lookup, wheelhouse=stale if case == "stale" else args["cache"], download=False)
+        if case == "stale":
+            assert wheels["status"] == "blocked" and wheels["after"] != approved
+        else:
+            assert wheels["status"] == "prepared" and wheels["after"] == approved
+
+        export = shutil.copytree(merged, tmp_path / (case + "-job"))
+        job = evaluate_ci._gitlab_job(export, args["advisories"], revision=revision)
+        digest = sha256((job / "sca-brief.json").read_bytes()).hexdigest()
+        digests[case] = digest
+        brief = evaluate_ci._gitlab_report(job)
+        assert brief["application_calls"]["workflow_revision"] == revision
+        summary = read(job / "summary.json")
+        assert summary["exit_code"] == 0 and not summary["findings"] and summary["coverage"] == "partial"
+        assert summary["python_version"] == "3.11" and "verified_inputs" not in summary
+        assert not (job / "verification.json").exists()
+        project, *others = summary["projects"]
+        assert project["input_sha256"] == approval.after_sha256 == sha256(pin).hexdigest()
+        assert project["manifest_sha256"] == sha256((merged / "requirements.in").read_bytes()).hexdigest()
+        assert project["packages"] == ["pkg:pypi/demo@1.3.0"] and project["versions_checked"] == 1
+        assert project["pin_graph"]["metadata_checked"] == 0
+        if case == "extra":
+            extra, = others
+            assert extra["instances"] == 0 and "unresolved_requirement" in extra["inventory_reasons"]
+        else:
+            assert not others
+        assert gitlab_sca.merged_candidate(
+            report, root=args["root"], revision=approval.revision, approval=approval, merged=merged,
+            merge_revision=revision, job=job, brief_sha256=digest) == "unknown"
+    assert digests["clean"] == digests["stale"]
+    assert checks == ["check"] * 4
+    assert (snapshot(args["root"]), snapshot(report), snapshot(staged)) == original
+
+
+def test_python_merge_job_without_proposal_has_no_fresh_checker_receipt(tmp_path, monkeypatch, offline):
+    """Even explicit checker options only compare proposals. Never reuse draft evidence as a merge run."""
+    from hashlib import sha256
+    from scripts import checked_wheels, ci_data, evaluate_ci, gitlab_sca
+
+    args, checks, approval, report, staged = _python_merge_inputs(tmp_path, monkeypatch)
+    merged = shutil.copytree(staged, tmp_path / "merged")
+    revision = "c" * 40
+    original = snapshot(merged), snapshot(report)
+    digests = []
+    for case in ("approved", "substituted"):
+        wheels = shutil.copytree(args["cache"], tmp_path / (case + "-cache"))
+        if case == "substituted":
+            next(wheels.glob("demo-1.3.0-*.whl")).write_bytes(next(wheels.glob("demo-1.2.0-*.whl")).read_bytes())
+        control = checked_wheels.prepare_wheels(
+            (args["root"] / "requirements.txt").read_bytes(), (merged / "requirements.txt").read_bytes(),
+            tmp_path / (case + "-selection"), lookup_release=ci_data.Releases(snapshot=args["releases"]).lookup,
+            wheelhouse=wheels, download=False)
+        assert control["status"] == ("prepared" if case == "approved" else "blocked")
+
+        job = tmp_path / (case + "-job")
+        assert ci.main([str(merged), "--offline", "--advisories", str(args["advisories"]),
+                        "--releases", str(args["releases"]), "--verify-python", "unittest",
+                        "--wheelhouse", str(wheels), "--fail-on", "any", "--output", str(job)]) == 0
+        assert sca_brief.main([str(job), "--calls-root", str(merged), "--calls-revision", revision]) == 0
+        assert evaluate_ci._gitlab_report(job)["application_calls"]["workflow_revision"] == revision
+        summary = read(job / "summary.json")
+        project, = summary["projects"]
+        assert project["input_sha256"] == approval.after_sha256 and project["update"] == "no_changes"
+        assert project["pin_graph"]["status"] == "resolved" and project["pin_graph"]["metadata_checked"] == 1
+        assert summary["coverage"] == "partial" and summary["python_version"] == "3.11"
+        assert not {"verified_inputs", "python_checks", "verification"} & summary.keys()
+        assert not (job / "verification.json").exists() and checks == ["check"] * 4
+        digest = sha256((job / "sca-brief.json").read_bytes()).hexdigest()
+        digests.append(digest)
+        assert gitlab_sca.merged_candidate(
+            report, root=args["root"], revision=approval.revision, approval=approval, merged=merged,
+            merge_revision=revision, job=job, brief_sha256=digest) == "unknown"
+    assert digests[0] == digests[1]
+    assert (snapshot(merged), snapshot(report)) == original
+
+
+def _late_critical_review(tmp_path, monkeypatch, earlier_pins):
+    from tests.test_ci_python_review import _args, project
+
+    root = project.__wrapped__(tmp_path, monkeypatch)
+    database = tmp_path / "db.json"
+    critical, = read(database)
+    critical["database_specific"]["severity"] = "CRITICAL"
+    critical["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    records, pins = [], []
+    for index in range(earlier_pins or 1):
+        name = f"dep{index:03d}" if earlier_pins else "inner"
+        low = dict(advisory(name=name), id=f"LOW-{index:03d}", aliases=[f"CVE-2000-{index + 1000}"])
+        low["database_specific"]["severity"] = "LOW"
+        records.append(low)
+        pins.append(f"{name}==1.0.0\n")
+    if earlier_pins:
+        (root / "requirements-extra.txt").write_bytes("".join(pins).encode())
+    write(database, [*records, critical])
+    report = tmp_path / "report"
+    assert ci.main(_args(root, report, threshold="critical")) == 1
+    assert sca_brief.main([str(report)]) == 0
+    return report
+
+
+@pytest.mark.parametrize("earlier", [0, 1, 100], ids=["same-purl", "other-project", "cutoff"])
+def test_gitlab_review_defaults_to_report_order_even_when_critical_path_ranks_first(
+        tmp_path, monkeypatch, offline, earlier):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    report = _late_critical_review(tmp_path, monkeypatch, earlier)
+    before = snapshot(report)
+    brief = read(report / "sca-brief.json")
+    sca_brief._validate_decision(brief)
+    top = brief["entries"][0]
+    assert (top["project_index"], top["finding_index"]) == ((2, 1) if earlier else (1, 2))
+    assert top["severity"] == "CRITICAL" and top["status"] == "reviewed_static_path"
+    assert top["candidate_version"] is None and not top["runtime_proven"]
+    assert brief["counts"]["critical_with_path"] == 1 and brief["omitted"] == int(earlier == 100)
+    first, *_, last = read(report / "findings.json")
+    assert sca_brief.watch.severity(first) == "LOW"
+    assert first["cve"] == "CVE-2000-1000" and last["cve"] == top["advisory"]
+    assert (first["purl"] == last["purl"]) is (earlier == 0)
+    assert first["osv_fix_versions"] and not last["osv_fix_versions"]
+
+    answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    calls = _review_transport(monkeypatch, "deepseek", answer)
+    assert gitlab_sca._review_dependencies([str(report), "1", "deepseek", "example-model"],
+                                           io.BytesIO((KEY + "\n").encode())) == 0
+    data = read(report / "ai-review.json")
+    entry, = data["entries"]
+    assert len(calls) == 1 and entry["project_index"] == entry["finding_index"] == 1
+    assert entry["status"] == "completed" and entry["evidence"][1]["value"]["fix_hints"] == 1
+    assert data["review_coverage"]["skipped"] == max(1, earlier)
+    assert data["scan_exit_code"] == brief["scan_exit_code"] == 1
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def _pin_review_brief(monkeypatch, report):
+    from hashlib import sha256
+    monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", sha256((report / "sca-brief.json").read_bytes()).hexdigest())
+
+
+@pytest.mark.parametrize("earlier", [0, 1, 100])
+def test_gitlab_priority_review_selects_the_validated_finding(tmp_path, monkeypatch, offline, earlier):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    report = _late_critical_review(tmp_path, monkeypatch, earlier)
+    before = snapshot(report)
+    _pin_review_brief(monkeypatch, report)
+    answer = dict(focus="monitor_fix_hints", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    calls = _review_transport(monkeypatch, "deepseek", answer)
+    args = [str(report), "1", "deepseek", "example-model", "--prioritize-brief"]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == 0
+    data = read(report / "ai-review.json")
+    top = read(report / "sca-brief.json")["entries"][0]
+    entry, = data["entries"]
+    assert (entry["project_index"], entry["finding_index"]) == (top["project_index"], top["finding_index"])
+    assert entry["status"] == "completed" and entry["evidence"][1]["value"]["fix_hints"] == 0
+    assert len(calls) == 1 and data["review_coverage"]["skipped"] == max(1, earlier)
+    assert data["scan_exit_code"] == 1 and data["advisory_only"] and not data["includes_code"]
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+@pytest.mark.parametrize("damage", ["project", "finding", "ref", "advisory", "digest", "order", "duplicate",
+                                    "rollup", "during_selection", "during_request"])
+def test_gitlab_priority_review_rejects_stale_or_ambiguous_evidence(tmp_path, monkeypatch, offline, damage):
+    from scripts import dependency_explain, gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    report = _late_critical_review(tmp_path, monkeypatch, 1)
+    _pin_review_brief(monkeypatch, report)
+    path = report / "sca-brief.json"
+    brief = read(path)
+    top, second = brief["entries"]
+    answer = dict(focus="monitor_fix_hints", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    calls = _review_transport(monkeypatch, "deepseek", answer)
+    if damage in ("during_selection", "during_request"):
+        module, name = (dependency_explain, "packets") if damage == "during_selection" else (ci_explain, "_ask")
+        original = getattr(module, name)
+
+        def changed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            write(path, {})
+            return result
+
+        monkeypatch.setattr(module, name, changed)
+    elif damage == "rollup":
+        write(report / "findings.json", [])
+    else:
+        if damage == "project":
+            top["project_index"] = 1
+        elif damage == "finding":
+            top["finding_index"] = True
+        elif damage == "ref":
+            top["component_ref"] = second["component_ref"]
+        elif damage == "advisory":
+            top["advisory"] = second["advisory"]
+        elif damage == "digest":
+            brief["summary_sha256"] = "0" * 64
+        elif damage == "order":
+            brief["entries"].reverse()
+        else:
+            brief["entries"][1] = top
+        write(path, brief)
+        if damage != "digest":
+            _pin_review_brief(monkeypatch, report)  # Even a supplied digest cannot replace the scan comparison.
+    args = [str(report), "1", "deepseek", "example-model", "--prioritize-brief"]
+    with pytest.raises(ValueError):
+        gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode()))
+    assert len(calls) == int(damage == "during_request") and not list(report.glob("ai-review.*"))
+    assert read(report / "summary.json")["exit_code"] == 1
+
+
+@pytest.mark.parametrize("case", ["ok", "timeout", "missing", "denied", "unbound"])
+@pytest.mark.parametrize("provider", ["deepseek", "openai", "claude"])
+def test_generated_gitlab_priority_review(tmp_path, capsys, monkeypatch, offline, provider, case):
+    import requests
+    from scripts import gitlab_sca
+    from tests.test_ai_dependencies import _anonymous
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_explain import KEY
+
+    _require_node_grammars()
+    root = tmp_path / "checkout"
+    root.mkdir()
+    npm_project(root / "private-a")
+    npm_project(root / "private-b", nested=True)
+    (root / "private-b/app.js").write_bytes(b'import demo from "demo"; demo.run("private-source");\n')
+    db = write(tmp_path / "db.json", [
+        {"id": f"TEST-{index:03d}", "database_specific": {"severity": "CRITICAL" if index == 33 else "LOW"},
+         "affected": [{"package": {"ecosystem": "npm", "name": "demo"}, "versions": ["1.0.0"]}]}
+        for index in range(34)])
+    flags = [*SCA, "--application-calls", "--ai-review", "--ai-provider", provider, "--ai-model", "example-model"]
+    _, default = preview(root, capsys, *SCA)
+    _, standard = preview(root, capsys, *flags)
+    assert "--review-dependencies" not in default.out and "--prioritize-brief" not in standard.out
+    workflow, _ = preview(root, capsys, *flags, "--ai-prioritize-brief")
+    script, = workflow["depreach-sca"]["script"]
+    assert script.count("--review-dependencies") == 1 and gitlab_sca._REVIEW_GUARD in script
+    step = script.split("if review_allowed; then", 1)[1]
+    assert 'DEPREACH_AI_BRIEF_SHA256="$brief_digest"' in step and "DEPREACH_CALLS_ROOT" not in step
+    assert "brief_digest=$(" in script and "DEPREACH_BRIEF_DIGEST=1" in script
+    scan = _scan_args(script, root)
+    assert ci.main([*scan, "--offline", "--advisories", str(db)]) == 1
+    capsys.readouterr()
+    report = Path(scan[2])
+    with monkeypatch.context() as context:
+        context.setenv("DEPREACH_CALLS_ROOT", str(root))
+        context.setenv("DEPREACH_CALLS_REVISION", "a" * 40)
+        context.setenv("DEPREACH_BRIEF_DIGEST", "1")
+        assert sca_brief.main([str(report)]) == 0
+    digest = capsys.readouterr().out.strip()
+    brief = read(report / "sca-brief.json")
+    top = brief["entries"][0]
+    assert (top["project_index"], top["finding_index"], top["application"]["kind"]) == (2, 34, "package_call")
+    assert brief["omitted"] == 2 and brief["counts"]["critical"] == 3
+    assert top["purl"] == read(report / "project-0001/findings.json")[33]["purl"]
+    if case == "missing":
+        (report / "sca-brief.json").unlink()
+    before = snapshot(root)
+    answer = dict(focus="monitor_fix_hints", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    calls = _review_transport(monkeypatch, provider, requests.Timeout(KEY) if case == "timeout" else answer)
+    if case == "denied":
+        monkeypatch.delenv("DEPREACH_AI_TRUSTED_PUSH")
+    if case != "unbound":
+        monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", digest)
+    tail = step.split("--review-dependencies ", 1)[1].split("\\\n", 1)[0]
+    args = shlex.split(tail)
+    assert args[:2] == ["$report", "$status"] and args[-1] == "--prioritize-brief"
+    args[:2] = [str(report), "1"]
+    key = io.BytesIO((KEY + "\n").encode())
+    if case not in ("ok", "timeout"):
+        with pytest.raises((ValueError, FileNotFoundError)):
+            gitlab_sca._review_dependencies(args, key)
+        assert not calls and snapshot(root) == before
+        return
+    assert gitlab_sca._review_dependencies(args, key) == (3 if case == "timeout" else 0)
+    body, = calls
+    _anonymous(json.dumps(body))
+    data = read(report / "ai-review.json")
+    entry, = data["entries"]
+    assert (entry["project_index"], entry["finding_index"]) == (2, 34)
+    assert data["schema_version"] == 1 and data["scan_exit_code"] == 1 and data["omitted"] == {"limit": 67}
+    assert entry["status"] == ("error" if case == "timeout" else "completed")
+    usable = int(case == "ok")
+    assert data["review_coverage"] == dict(
+        scan_coverage="complete_for_inputs", skipped_inputs=0, findings=68, attempted=1, usable=usable, skipped=67,
+        finding_installations=102, attempted_installations=2, usable_installations=2 * usable, skipped_installations=100)
+    packet = dict(scope="dependency_paths_only", includes_code=False, evidence=entry["evidence"])
+    assert body == ci_explain._request(provider, "example-model", packet, 500)
+    public = json.dumps([body, data]) + (report / "ai-review.html").read_text(encoding="utf-8")
+    assert not any(token in public for token in (
+        "private-", "app.js", "demo", "TEST-033", top["component_ref"], KEY, digest, "a" * 40))
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def _fresh_python_merge(tmp_path, monkeypatch):
+    from scripts import evaluate_ci
+
+    args, checks, approval, report, staged = _python_merge_inputs(tmp_path, monkeypatch)
+    merged = shutil.copytree(staged, tmp_path / "merged")
+    export = shutil.copytree(merged, tmp_path / "job-source")
+    job = evaluate_ci._gitlab_job(export, args["advisories"], revision="c" * 40)
+    return args, checks, approval, report, merged, job
+
+
+def test_fresh_python_selection_is_observable_without_a_second_proposal(tmp_path, monkeypatch, offline):
+    """Observe the approved export, target and local inputs separately from the ordinary job."""
+    from hashlib import sha256
+    from scripts import checked_wheels, ci_data, discovery, evaluate_ci, isolated_tests
+
+    args, checks, approval, report, merged, job = _fresh_python_merge(tmp_path, monkeypatch)
+    saved = snapshot(report), snapshot(merged), snapshot(job)
+    brief = evaluate_ci._gitlab_report(job)
+    assert job.name == "42" and brief["application_calls"]["workflow_revision"] == "c" * 40
+    summary = read(job / "summary.json")
+    assert summary["coverage"] == "partial" and summary["exit_code"] == 0
+    assert summary["python_version"] == "3.11" and summary["projects"][0]["update"] == "not_requested"
+    pin = merged / "requirements.txt"
+    raw = pin.read_bytes()
+    baseline = (args["root"] / pin.name).read_bytes()
+    assert sha256(raw).hexdigest() == approval.after_sha256
+    assert sha256(baseline).hexdigest() == approval.before_sha256
+    hashes, excluded, _ = isolated_tests._snapshots(merged, [(pin, raw, baseline)], (None, None), set())
+    reference = read(report / "verification.json")
+    assert excluded == 0 and hashes == [reference[side]["snapshot_sha256"] for side in ("after", "before")]
+    assert reference["image"] == isolated_tests.PYTHON_IMAGE
+
+    releases = ci_data.Releases(snapshot=args["releases"])
+    advisories = ci_data.Advisories(snapshot=args["advisories"], offline=True)
+    assert releases.info["sha256"] == sha256(args["releases"].read_bytes()).hexdigest()
+    assert advisories.info == summary["advisories"]
+    bom, inventory, *_ = discovery.load_inventory(pin, python_version="3.11", include_dev=True,
+                                                   pin_lookup=releases.lookup)
+    assert inventory["manifest_sha256"] == sha256((merged / "requirements.in").read_bytes()).hexdigest()
+    assert inventory["pin_graph"] == dict(status="resolved", reasons=[], pins=1, roots=1,
+                                           reachable=1, metadata_checked=1, edges=1)
+    component, = bom["components"]
+    assert component["purl"] == "pkg:pypi/demo@1.3.0" and not advisories.checked(component["purl"])
+    assert bom == read(report / "project-0001/proposed-sbom.json")
+    # Both slots contain the current pin. No old wheel or project execution is needed.
+    cache = tmp_path / "fresh-cache"
+    cache.mkdir()
+    wheel = Path(shutil.copy(next(args["cache"].glob("demo-1.3.0-*.whl")), cache))
+    evidence = checked_wheels.prepare_wheels(raw, raw, tmp_path / "selection", lookup_release=releases.lookup,
+                                             wheelhouse=cache, download=False)
+    assert evidence["status"] == "prepared" and evidence["unique_releases"] == 1
+    assert evidence["after"] == reference["wheel_preparation"]["after"]
+    wheel.write_bytes(b"1.2.0")
+    assert checked_wheels.prepare_wheels(raw, raw, tmp_path / "stale", lookup_release=releases.lookup,
+                                         wheelhouse=cache, download=False)["status"] == "blocked"
+    assert checks == ["check"] * 4 and (snapshot(report), snapshot(merged), snapshot(job)) == saved
+
+
+def _merge_pins(args, job, approved_export):
+    """Model the host's records before the observation, independently of any draft receipt."""
+    from hashlib import sha256
+    from scripts import gitlab_sca, isolated_tests
+
+    path = approved_export / "requirements.txt"
+    before, after = b"demo==1.2.0\n", b"demo==1.3.0\n"
+    hashes, excluded, _ = isolated_tests._snapshots(approved_export, [(path, after, before)], (None, None), set())
+    assert not excluded
+    return gitlab_sca.PythonMergeInputs(
+        revision="c" * 40, job_id="42", brief_sha256=sha256((job / "sca-brief.json").read_bytes()).hexdigest(),
+        before_sha256=sha256(before).hexdigest(), after_sha256=sha256(after).hexdigest(),
+        declaration_sha256=sha256(b"demo>=1\n").hexdigest(), export_sha256=hashes[0],
+        python_version="3.11", image=isolated_tests.PYTHON_IMAGE,
+        releases_sha256=sha256(args["releases"].read_bytes()).hexdigest(),
+        advisories_sha256=sha256(args["advisories"].read_bytes()).hexdigest(), wheel_sha256=sha256(b"1.3.0").hexdigest(),
+        releases=args["releases"], advisories=args["advisories"], wheelhouse=args["cache"])
+
+
+def test_observe_python_merge_checks_independent_host_pins(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    args, checks, _, report, merged, job = _fresh_python_merge(tmp_path, monkeypatch)
+    trusted = _merge_pins(args, job, tmp_path / "staged")
+    original = snapshot(tmp_path)
+
+    def observe(pins):
+        return gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=job, trusted=pins)
+
+    digest = observe(trusted)
+    assert digest and len(bytes.fromhex(digest)) == 32
+    assert digest != read(report / "summary.json")["repair_evidence"]["sha256"]
+    assert observe(None) is None and observe(tuple(trusted)) is None
+    for field in trusted._fields:
+        changed = {"revision": "d" * 40, "job_id": "43", "python_version": "3.12", "image": "unapproved",
+                   "releases": tmp_path / "missing", "wheelhouse": merged, "advisories": args["releases"]}
+        assert observe(trusted._replace(**{field: changed.get(field, "0" * 64)})) is None, field
+    assert snapshot(tmp_path) == original and checks == ["check"] * 4
+
+    selected = next(args["cache"].glob("demo-1.3.0-*.whl"))
+    for path, replacement in (
+            (selected, b"1.2.0"), (selected, None), (merged / "requirements.txt", b"demo==1.2.0\n"),
+            (merged / "requirements.in", b"demo>=0\n"), (merged / "requirements-extra.txt", b"demo>=1\n"),
+            (merged / "app.py", b"# unexpected edit\n"), (job / "project-0001/inventory.json", b"{}"),
+            (args["advisories"], b"[]"), (args["releases"], b"[]")):
+        if replacement is None:
+            path.unlink()
+        else:
+            path.write_bytes(replacement)
+        assert observe(trusted) is None, path.name
+        if path in original:
+            path.write_bytes(original[path])
+        else:
+            path.unlink()
+    assert observe(trusted) == digest and snapshot(tmp_path) == original and checks == ["check"] * 4
+
+
+def test_merged_candidate_requires_a_fresh_python_observation(tmp_path, monkeypatch, offline):
+    from hashlib import sha256
+    from scripts import evaluate_ci, gitlab_sca
+
+    args, checks, approval, report, merged, job = _fresh_python_merge(tmp_path, monkeypatch)
+    trusted = _merge_pins(args, job, tmp_path / "staged")
+    digest = gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=job, trusted=trusted)
+    assert digest
+    options = dict(root=args["root"], revision=approval.revision, approval=approval, merged=merged,
+                   merge_revision=trusted.revision, job=job, brief_sha256=trusted.brief_sha256)
+    original = snapshot(tmp_path)
+
+    def compare(observation=(trusted, digest), **overrides):
+        return gitlab_sca.merged_candidate(report, **dict(options, **overrides), python_observation=observation)
+
+    assert compare() == "matched"
+    assert compare(None) == compare((trusted, approval.receipt_sha256)) == "unknown"
+    assert compare((trusted._replace(python_version="3.12"), digest)) == "unknown"
+    assert compare(approval=approval[:2]) == compare(approval=approval._replace(after_sha256="b" * 64)) == "unknown"
+    assert compare(merge_revision="b" * 40) == compare(brief_sha256="0" * 64) == "unknown"
+    assert snapshot(tmp_path) == original
+
+    other = shutil.copytree(job, job.parent / "43")
+    assert compare(job=other) == "unknown"
+    assert compare((trusted._replace(job_id="43"), digest), job=other) == "unknown"
+    extra = merged / "requirements-extra.txt"
+    extra.write_bytes(b"demo>=1\n")
+    assert compare() == "unknown"
+    extra.unlink()
+    wheel = next(args["cache"].glob("demo-1.3.0-*.whl"))
+    wheel.unlink()
+    assert compare() == "unknown"
+    wheel.write_bytes(b"1.2.0")
+    assert compare() == "unknown"
+    wheel.write_bytes(original[wheel])
+    assert compare() == "matched"
+
+    with monkeypatch.context() as context:
+        context.setitem(evaluate_ci._TARGET, "python-version", "3.12")
+        changed = evaluate_ci._gitlab_job(shutil.copytree(merged, tmp_path / "other-target"),
+                                           args["advisories"], revision=trusted.revision)
+    assert read(changed / "summary.json")["exit_code"] == 0
+    target = trusted._replace(brief_sha256=sha256((changed / "sca-brief.json").read_bytes()).hexdigest())
+    assert gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=changed, trusted=target) is None
+    assert compare((target, digest), job=changed, brief_sha256=target.brief_sha256) == "unknown"
+
+    # An authentic subsequent job can report a new alert on exactly the approved bytes.
+    database = write(tmp_path / "current.json", [advisory(fix="1.4.0")])
+    fresh = evaluate_ci._gitlab_job(shutil.copytree(merged, tmp_path / "current"), database,
+                                     revision=trusted.revision)
+    assert read(fresh / "summary.json")["exit_code"] == 1
+    current = trusted._replace(advisories=database, advisories_sha256=sha256(database.read_bytes()).hexdigest(),
+                               brief_sha256=sha256((fresh / "sca-brief.json").read_bytes()).hexdigest())
+    assert gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=fresh, trusted=current) is None
+    assert compare((current, digest), job=fresh, brief_sha256=current.brief_sha256) == "unknown"
+    assert checks == ["check"] * 4 and all(path.read_bytes() == raw for path, raw in original.items())
+
+
+def test_merged_candidate_rechecks_wheel_after_export_validation(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    args, _, approval, report, merged, job = _fresh_python_merge(tmp_path, monkeypatch)
+    trusted = _merge_pins(args, job, tmp_path / "staged")
+    digest = gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=job, trusted=trusted)
+    assert digest
+    validate = gitlab_sca._python_tree
+    wheel = next(args["cache"].glob("demo-1.3.0-*.whl"))
+
+    def change(*args, **kwargs):
+        validate(*args, **kwargs)
+        if kwargs["staged"]:
+            wheel.write_bytes(b"1.2.0")
+
+    monkeypatch.setattr(gitlab_sca, "_python_tree", change)
+    assert gitlab_sca.merged_candidate(
+        report, root=args["root"], revision=approval.revision, approval=approval, merged=merged,
+        merge_revision=trusted.revision, job=job, brief_sha256=trusted.brief_sha256,
+        python_observation=(trusted, digest)) == "unknown"
+    assert wheel.read_bytes() == b"1.2.0"
+
+
+def test_python_handoff_from_request_to_independent_merge_observation(tmp_path, monkeypatch, offline):
+    """The host owns approvals, staging, delivery and the independent post-merge record."""
+    from scripts import evaluate_ci, gitlab_sca
+
+    args, checks, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root, staged, report = args["root"], tmp_path / "candidate", tmp_path / "draft"
+    original = snapshot(root)
+    requests = []
+
+    def stage(proposal):
+        assert proposal == expected
+        return _python_stage(root, staged, proposal)
+
+    def send(identity):
+        requests.append(identity)
+        return True
+
+    assert gitlab_sca.request_draft(
+        **dict(args, output=report), approval=lambda: approval, stage=stage, lookup=lambda key: key in requests,
+        request_once=send) == "confirmed"
+    assert requests == [(approval.revision, "b" * 40, approval.receipt_sha256)]
+    assert snapshot(root) == original and (staged / "requirements.txt").read_bytes() == expected[2]
+
+    merged = shutil.copytree(staged, tmp_path / "merged")
+    monkeypatch.setitem(evaluate_ci._TARGET, "python-version", "3.11")
+    job = evaluate_ci._gitlab_job(shutil.copytree(merged, tmp_path / "scan"), args["advisories"], revision="c" * 40)
+    trusted = _merge_pins(args, job, staged)
+    fresh = read(job / "summary.json")
+    assert fresh["exit_code"] == 0 and fresh["coverage"] == "partial" and not fresh["findings"]
+    saved = snapshot(tmp_path)
+    options = dict(root=root, revision=approval.revision, approval=approval, merged=merged,
+                   merge_revision=trusted.revision, job=job, brief_sha256=trusted.brief_sha256)
+    assert gitlab_sca.merged_candidate(report, **options) == "unknown"
+    observed = gitlab_sca.observe_python_merge(root=root, merged=merged, job=job, trusted=trusted)
+    assert observed and observed != approval.receipt_sha256
+    assert gitlab_sca.merged_candidate(report, **options, python_observation=(trusted, observed)) == "matched"
+    assert snapshot(tmp_path) == saved and checks == ["check"] * 4 and len(requests) == 1

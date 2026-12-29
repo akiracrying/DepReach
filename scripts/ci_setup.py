@@ -50,6 +50,8 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.ai_prioritize_brief and (args.ai_prioritize_brief != 1 or not args.ai_review):
+        parser.error("--ai-prioritize-brief requires --ai-review and may be supplied only once.")
     if args.ai_review or args.ai_provider or args.ai_model:
         from scripts.gitlab_sca import valid_review
 
@@ -69,7 +71,7 @@ def _validate(parser, args):
         allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
         if args.platform == "gitlab":
             allowed.update(("image", "ai_preview", "ai_scope", "include_tags", "gitlab_layout", "application_calls",
-                            "ai_review", "ai_provider", "ai_model"))
+                            "ai_review", "ai_provider", "ai_model", "ai_prioritize_brief"))
             if args.ai_scope and (args.ai_scope != "dependencies" or not (args.ai_preview or args.ai_review)):
                 parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview or --ai-review.")
         else:
@@ -653,6 +655,8 @@ def main(argv=None):
                         help="Read the approved non-secret policy from the DEPREACH_MITIGATIONS repository variable")
     parser.add_argument("--require-complete", action="store_true",
                         help="With --watch or --sca, stop on gaps in the scan or recheck")
+    parser.add_argument("--ai-prioritize-brief", action="count",
+                        help="Use the highest-ranked validated GitLab brief finding for --ai-review.")
     parser.add_argument("--ai-review", action="count",
                         help="Opt into dependency advice on protected GitLab --sca pushes with a trusted host.")
     parser.add_argument("--ai-provider", action="append", metavar="PROVIDER",

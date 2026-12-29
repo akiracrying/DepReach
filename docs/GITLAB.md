@@ -603,6 +603,42 @@ current authority at delivery and reconcile an uncertain claim against
 that project's drafts before any retry. Revocation must block new
 requests without deleting the historical record.
 
+### Retry one approved Python pin offline
+
+Run the following test from the development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k python_repair_walkthrough
+```
+
+The example uses `prepare_candidate` to capture a separate reference run,
+then calls `request_draft` with the `unittest` profile, a local release
+snapshot, inert wheel files and a simulated checker and host. It updates
+`demo==1.2.0` to `demo==1.3.0` only in a disposable export. The original
+`requirements.in` permits both versions. The generated job still only scans.
+No container, package code or GitLab service runs in this test.
+
+For npm the approval pair identifies the base commit and repair receipt.
+For this Python case the trusted callback must return
+`scripts.gitlab_sca.PythonApproval(revision, receipt_sha256, before_sha256, after_sha256, advisories)`.
+Independently approve the base revision, the successful reference run's
+`repair_evidence.sha256`, both raw `requirements.txt` digests and the absolute
+`Path` to the same local advisory snapshot. Keep the approved wheelhouse
+outside both exports. Never authorize a retry from its own report.
+
+| Attempt | Result | Host effect |
+| --- | --- | --- |
+| Proposed suite fails after a passing baseline | `refused`, repair exit 3 | No staging or lookup |
+| Both suites pass with the failed run's receipt supplied | `refused` | No staging or lookup |
+| Both pass with the approved receipt and complete comparison | `confirmed` | One simulated request |
+| Fresh report, same approval and immutable candidate revision | `existing` | Second lookup, no second request |
+
+This exception requires a resolved single root, one exact pin, matching
+wheel and suite evidence, and a fresh advisory check of both selections.
+Use clean exports without excluded files, including Git metadata. Only
+the approved pin may change. The project still reports `partial` coverage.
+A draft gives no assurance about the deployed environment or merged commit.
+
 ### Prepare bytes without requesting a draft
 
 A trusted host can use the following Python function. Unlike the tests,
@@ -723,14 +759,101 @@ a checkout that has diverged from its pinned revision.
   `"100644"` on both sides, exact approved bytes, a passed comparison and
   a complete rescan covering every installation with no remaining findings.
   Missing evidence, stale revisions and additional edits give `unknown`.
-- Python pins retain partial coverage even with a resolved declaration
-  graph and validated wheel hashes. The installed dependency closure
-  remains unverified, so this check returns `unknown` for those proposals.
+- With the approval pair alone, Python returns `unknown`. A trusted caller
+  can use [the single-pin approval](#retry-one-approved-python-pin-offline)
+  for the isolated wheel selection. Broader Python inventories stay partial.
 
 Neither result grants draft permissions. The caller owns disposal of a
 rejected candidate. The helper does not run Git, tests or a scanner, change
 the checkout, write a report or contact GitLab. [Recheck the merged commit](#check-a-draft-against-the-merged-commit)
 before relying on the result for a release.
+
+### Why a Python merge can still be unknown
+
+Reproduce the boundary with inert wheel bytes and a simulated draft
+checker from a development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k python_merge_job
+```
+
+The [single-pin draft](#retry-one-approved-python-pin-offline) passes its
+host comparison. A fresh job on the merged revision then records the
+approved file digests, the Python 3.11 target and the new package version.
+The job exits 0 even when a second service adds an unresolved requirement.
+Coverage stays `partial`. The ordinary scan produces the same brief digest
+with a complete wheelhouse or one containing only the old wheel.
+
+Even a separate offline scan with `--releases`, `--verify-python unittest`
+and `--wheelhouse` resolves the pin graph without running the checker
+when there is no new proposal. Replacing the approved wheel's contents
+changes the independent wheel validation result, yet leaves the job digest
+unchanged. There is no fresh `verification.json` or `verified_inputs`.
+
+Keep the risk open on this evidence alone. Even an independently pinned
+brief leaves `merged_candidate` at `unknown` without the separate observation
+below. The earlier draft receipt only covers its own comparison.
+
+### Compare one approved Python pin after merge
+
+Run the offline handoff and counterexamples from a development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k "python_handoff_from_request or fresh_python_observation or observe_python_merge"
+```
+
+The example goes through [the trusted draft host](#retry-one-approved-python-pin-offline).
+It simulates one confirmed request, then scans a separate export at a new
+revision. It checks inert wheel bytes locally without installing packages,
+running the application, invoking Docker or contacting GitLab. The new job
+still has exit 0 and partial coverage. Only the trusted Python API supports
+the additional comparison. The generated job and merge CLI do not perform it.
+
+The trusted host must authenticate the project, revisions, immutable
+exports and job origin before using these functions. Keep the original
+repair report, original export, merged export, job directory, wheelhouse
+and local snapshots separate. Use absolute `Path` objects. Preserve the
+numeric job ID as the job directory name. Pin the following inputs outside
+the downloaded artifacts in a `scripts.gitlab_sca.PythonMergeInputs` record.
+
+| Source of trust | Fields and checks |
+| --- | --- |
+| Merge pipeline | `revision`, `job_id` and independently captured `brief_sha256` for the fresh calls-enabled job in this project. The job must scan the same offline OSV snapshot as the observation. |
+| Approved change | `before_sha256` and `after_sha256` for the exact root pin bytes, `declaration_sha256` for unchanged `requirements.in`, and `export_sha256` for the full approved candidate using the isolated checker's after-snapshot digest. |
+| Runner policy | `python_version` exactly `"3.11"` and `image` exactly the approved digest-pinned `isolated_tests.PYTHON_IMAGE`. Independently verify the actual runner. The API checks target consistency and does not launch or attest an interpreter. |
+| Trusted dependency sources | `releases` with `releases_sha256` for the approved release metadata, `wheelhouse` with `wheel_sha256` for the sole compatible universal wheel, and `advisories` with `advisories_sha256` for the current offline advisory snapshot. |
+
+Use lowercase SHA-256 values. The first call belongs to the independent
+observer. Preserve its result in a trusted record scoped to this project
+and job. The second caller retrieves that record and the original
+`PythonApproval` from the approval service.
+
+```python
+from scripts.gitlab_sca import merged_candidate, observe_python_merge
+
+
+def observe(original, merged, job, pins):
+    return observe_python_merge(root=original, merged=merged, job=job, trusted=pins)
+
+
+def compare(report, original, base_revision, approval, merged, job, pins, observed_digest):
+    if observed_digest is None:
+        return "unknown"
+    return merged_candidate(
+        report, root=original, revision=base_revision, approval=approval,
+        merged=merged, merge_revision=pins.revision, job=job,
+        brief_sha256=pins.brief_sha256, python_observation=(pins, observed_digest),
+    )
+```
+
+The observer rebuilds the one-root graph, checks the selected wheel name,
+version and bytes, and queries the current advisory snapshot for that
+distribution. The comparison repeats these checks and matches the approved
+export, resolved SBOM and wheel manifest. Missing evidence, another job,
+a changed target, an extra unresolved requirement or a new finding leaves
+the result `unknown`. A `matched` result covers only this declared selection.
+It does not verify installed packages, prove deployment, authorize a release
+or close a finding automatically.
 
 ### Check a draft against the merged commit
 
@@ -1102,7 +1225,44 @@ model to decide reachability. A provider may charge for the request.
 Treat `ai-review.json` and `ai-review.html` in the job directory as
 private advisory output. Missing credentials, an invalid reply or a
 timeout can leave advice unavailable. The scan exit code still governs
-the job. Remove all three review options to disable the step.
+the job. Remove the review options to disable the step.
+
+### Prioritize one finding for AI review
+
+By default, the job reviews the first finding in report order. To review
+the finding behind the first installation in the validated brief, add
+`--ai-prioritize-brief` to the same generation command.
+
+Enable priority review only with a
+matching CLI and runner image. The isolated brief step supplies the digest
+directly to the trusted review. The review validates the summary, ranking
+and installation against this job's reports. Critical severity comes first,
+followed by static path evidence, containment, severity level and optional
+[application hints](#inspect-application-calls-in-the-job). Report order breaks remaining ties.
+With `--application-calls`, the producer's digest binds the local hints
+without sending source to the reviewer. Missing or inconsistent evidence
+withholds priority advice. There is no fallback to another finding or retry
+after a failed request. The scan exit and policy remain in force.
+
+To compare both modes offline from a development checkout, use the
+authored fixtures and simulated provider transport.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k "gitlab_review_defaults or gitlab_priority_review"
+```
+
+In the two-finding example, project 1 has a low-severity finding followed
+by a critical advisory on the same package version with a reviewed static
+path and no approved patch. The default reviews finding 1. Priority mode
+reviews finding 2. Neither establishes runtime exposure.
+
+The two-service example uses 68 findings with 102 installation references.
+The brief shows 100 references and omits two. The priority request covers
+project 2, finding 34, with two references. Project 1's critical finding
+for the same advisory and package remains unreviewed. A successful response
+leaves 67 findings and 100 references outside that request. A timeout
+leaves all 68 findings without usable advice. Use the complete local
+reports to account for every critical copy, including omitted entries.
 
 ## Check proposed files offline
 

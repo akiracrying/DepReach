@@ -271,17 +271,16 @@ def _draft_checks(report, *, root, revision, approval, candidate=None):
                 _check(inputs.capture(candidate / "requirements.in", inventory=True)[1] == project["manifest_sha256"])
             else:
                 _check(not repair_rank._exists(candidate / "requirements.in"))
-            # Recheck report bytes as well as file identity before returning a content match.
+            for tree in (root, candidate):
+                _check(discovery.discover(tree) == ([tree / name], []))
+                if not npm and project["manifest_sha256"] is None:
+                    _check(not repair_rank._exists(tree / "requirements.in"))
+            # Discovery can take time. Recheck report and checkout bytes after the last walk.
             for path, state in reader.states.items():
                 _check(discovery.declaration_digest(path, state[2], expected_file=state[:2]) == reader.files[path][1])
             result["candidate_files"] = "matched"
         inputs.confirm()
         reader.confirm()
-        if candidate is not None:
-            for tree in (root, candidate):
-                _check(discovery.discover(tree) == ([tree / name], []))
-                if not npm and project["manifest_sha256"] is None:
-                    _check(not repair_rank._exists(tree / "requirements.in"))
         return result
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):

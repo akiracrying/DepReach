@@ -1777,6 +1777,32 @@ def _applied_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None
     return path.parent, tmp_path / "out", candidate, summary, proposal
 
 
+def test_candidate_files_rechecks_bytes_after_final_discovery(tmp_path, monkeypatch, offline):
+    from scripts import discovery, gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    revision = "a" * 40
+    approval = (revision, summary["repair_evidence"]["sha256"])
+    lock = candidate / "package-lock.json"
+    original = discovery.discover
+    seen = []
+
+    def change(directory, *args, **kwargs):
+        found = original(directory, *args, **kwargs)
+        if directory == candidate:
+            seen.append(directory)
+            if len(seen) == 2:
+                info = lock.stat()
+                data = lock.read_bytes()
+                lock.write_bytes(b" " + data[1:])
+                os.utime(lock, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return found
+
+    monkeypatch.setattr(discovery, "discover", change)
+    state = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=revision, approval=approval)
+    assert len(seen) == 2 and state == "unknown"
+
+
 def test_gitlab_checklist_only_binds_original_inputs_and_proposal(tmp_path, monkeypatch, offline):
     import hashlib
     from scripts import gitlab_sca, npm_inventory

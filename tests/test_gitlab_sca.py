@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+from subprocess import Popen as _cli_process
 import sys
 
 import pytest
@@ -1756,8 +1757,8 @@ esac
         assert (tmp_path / "review-started").exists() == (case == "missing")
 
 
-def _applied_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None):
-    """Apply only the bytes offered to the real comparison, in a disposable copy."""
+def _retained_proposals(tmp_path, monkeypatch, profile="two_copies", failure=None):
+    """Test-only observation of the in-process tuple. No bytes are extracted from a report."""
     from tests.test_repair_checks import _builtin
 
     captured = []
@@ -1765,12 +1766,19 @@ def _applied_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None
 
     def record(report, output, root, proposals):
         original(report, output, root, proposals)
-        captured.extend(proposals)
+        captured.append(proposals)
 
     with monkeypatch.context() as context:
         context.setattr(ci, "_record_verification", record)
         summary, _, [(_, proposal)] = _builtin(tmp_path, profile, context, failure)
-    (path, before, after), = captured
+    proposals, = captured
+    return summary, proposal, proposals
+
+
+def _applied_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None):
+    """Apply only the bytes offered to the real comparison, in a disposable copy."""
+    summary, proposal, proposals = _retained_proposals(tmp_path, monkeypatch, profile, failure)
+    (path, before, after), = proposals
     candidate = shutil.copytree(path.parent, tmp_path / "candidate")
     ci.apply_updates([(candidate / path.name, before, after)])
     assert path.read_bytes() == before and (candidate / path.name).read_bytes() == after
@@ -1783,7 +1791,7 @@ def test_candidate_rejects_late_declarations_on_either_side(tmp_path, monkeypatc
     from scripts import discovery, gitlab_sca, repair_rank
 
     npm = profile != "unittest"
-    root, report, candidate, summary, _ = _applied_candidate(
+    root, report, candidate, summary, proposal = _applied_candidate(
         tmp_path, monkeypatch, "two_copies" if npm else profile, None if npm else "regression")
     args = dict(root=root, candidate=candidate, revision="a" * 40,
                 approval=("a" * 40, summary["repair_evidence"]["sha256"]))
@@ -1814,35 +1822,15 @@ def test_candidate_rejects_late_declarations_on_either_side(tmp_path, monkeypatc
 
     monkeypatch.setattr(discovery, "discover", during_walk)
     monkeypatch.setattr(repair_rank._Reader, "confirm", after_walks)
-    walks = []
-    assert gitlab_sca.candidate_files(report, **args) == "unknown"
-    assert path.is_file()
-
-
-def test_candidate_files_rechecks_bytes_after_final_discovery(tmp_path, monkeypatch, offline):
-    from scripts import discovery, gitlab_sca
-
-    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
-    revision = "a" * 40
-    approval = (revision, summary["repair_evidence"]["sha256"])
-    lock = candidate / "package-lock.json"
-    original = discovery.discover
-    seen = []
-
-    def change(directory, *args, **kwargs):
-        found = original(directory, *args, **kwargs)
-        if directory == candidate:
-            seen.append(directory)
-            if len(seen) == 2:
-                info = lock.stat()
-                data = lock.read_bytes()
-                lock.write_bytes(b" " + data[1:])
-                os.utime(lock, ns=(info.st_atime_ns, info.st_mtime_ns))
-        return found
-
-    monkeypatch.setattr(discovery, "discover", change)
-    state = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=revision, approval=approval)
-    assert len(seen) == 2 and state == "unknown"
+    for check in (["files", "delta"] if npm else ["files"]):
+        walks = []
+        if check == "files":
+            state = gitlab_sca.candidate_files(report, **args)
+        else:
+            delta = _host_delta("package-lock.json", proposal["before_sha256"], proposal["after_sha256"])
+            state = gitlab_sca.candidate_delta(report, **args, candidate_revision="b" * 40, delta=delta)
+        assert path.is_file() and state == "unknown"
+        path.unlink()
 
 
 def test_gitlab_checklist_only_binds_original_inputs_and_proposal(tmp_path, monkeypatch, offline):
@@ -2142,6 +2130,815 @@ def test_disposable_npm_candidate_handoff_preserves_the_original_gate(tmp_path, 
     assert (snapshot(root), snapshot(report), snapshot(gate)) == saved
 
 
+def _host_delta(name, before, after):
+    from scripts.gitlab_sca import HostChange, HostDelta
+
+    change = HostChange("modified", name, name, "100644", "100644", before, after)
+    return HostDelta("a" * 40, "b" * 40, True, 1, (change,))
+
+
+@pytest.mark.parametrize("name", ["package-lock.json", "requirements.txt"])
+def test_host_delta_requires_one_complete_regular_root_modification(name, offline):
+    from scripts.gitlab_sca import _validate_host_delta
+
+    facts = dict(revision="a" * 40, candidate_revision="b" * 40, name=name, before="c" * 64, after="d" * 64)
+    delta = _host_delta(name, facts["before"], facts["after"])
+    change, = delta.changes
+    _validate_host_delta(delta, **facts)
+    for bad in (None, tuple(delta), delta._replace(complete=False), delta._replace(complete=1),
+                delta._replace(total_changes=True), delta._replace(total_changes=2), delta._replace(changes=()),
+                delta._replace(changes=[change]), delta._replace(changes=(change, change), total_changes=2),
+                delta._replace(original_revision="e" * 40), delta._replace(candidate_revision="f" * 40)):
+        with pytest.raises(ValueError):
+            _validate_host_delta(bad, **facts)
+    for pin in ("a" * 40, "0" * 40, "B" * 40, "b" * 39, "b" * 41, "main", None):
+        with pytest.raises(ValueError):
+            _validate_host_delta(delta._replace(candidate_revision=pin), **dict(facts, candidate_revision=pin))
+    for edit in (dict(kind="added"), dict(kind="deleted"), dict(kind="renamed"), dict(new_path="other"),
+                 dict(old_path="../" + name), dict(old_path="nested/" + name, new_path="nested/" + name),
+                 dict(old_mode="120000"), dict(new_mode="100755"), dict(new_mode="160000"),
+                 dict(before_sha256="e" * 64), dict(after_sha256="C" * 64), dict(after_sha256=None)):
+        with pytest.raises(ValueError):
+            _validate_host_delta(delta._replace(changes=(change._replace(**edit),)), **facts)
+    for path in ("package.json", "requirements.in", "app.py", "./" + name):
+        with pytest.raises(ValueError):
+            _validate_host_delta(_host_delta(path, facts["before"], facts["after"]), **dict(facts, name=path))
+
+
+def _host_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None):
+    root, report, candidate, summary, proposal = _applied_candidate(tmp_path, monkeypatch, profile, failure)
+    name = "package-lock.json" if profile == "two_copies" else "requirements.txt"
+    delta = _host_delta(name, proposal["before_sha256"], proposal["after_sha256"])
+    approval = (delta.original_revision, summary["repair_evidence"]["sha256"])
+    args = dict(root=root, candidate=candidate, revision=delta.original_revision,
+                candidate_revision=delta.candidate_revision, approval=approval, delta=delta)
+    return report, args
+
+
+@pytest.mark.parametrize("profile,failure,expected", [
+    ("two_copies", None, "matched"), ("two_copies", "regression", "unknown"),
+    ("unittest", None, "unknown"), ("unittest", "regression", "unknown"),
+])
+def test_candidate_delta_requires_successful_comparison_and_complete_rescan(
+        tmp_path, monkeypatch, offline, profile, failure, expected):
+    from scripts import gitlab_sca
+
+    report, args = _host_candidate(tmp_path, monkeypatch, profile, failure)
+    before = snapshot(tmp_path)
+    base = {key: args[key] for key in ("root", "revision", "approval")}
+    checks = gitlab_sca.draft_prerequisites(report, **base)
+    assert checks["comparison"] == ("failed" if failure else "passed")
+    # The supplied Python pins lack a complete dependency graph even when the simulated tests pass.
+    assert checks["rescan"] == ("passed" if profile == "two_copies" else "unknown")
+    assert gitlab_sca.candidate_files(report, candidate=args["candidate"], **base) == "matched"
+    assert gitlab_sca.candidate_delta(report, **args) == expected
+    assert snapshot(tmp_path) == before
+
+
+def test_candidate_delta_rejects_incomplete_or_extra_host_changes(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    report, args = _host_candidate(tmp_path, monkeypatch)
+    delta = args["delta"]
+    change, = delta.changes
+    assert gitlab_sca.candidate_delta(report, **args) == "matched"
+    for bad in (None, delta._replace(complete=False), delta._replace(total_changes=2),
+                delta._replace(changes=()), delta._replace(total_changes=2, changes=(change, change))):
+        assert gitlab_sca.candidate_delta(report, **dict(args, delta=bad)) == "unknown"
+    assert gitlab_sca.candidate_delta(report, **dict(args, candidate_revision=args["revision"])) == "unknown"
+    for field in ("approval", "candidate", "candidate_revision", "revision"):
+        assert gitlab_sca.candidate_delta(report, **dict(args, **{field: None})) == "unknown"
+    for edit in (dict(kind="added"), dict(kind="deleted"), dict(kind="renamed"), dict(new_mode="100755"),
+                 dict(old_mode="120000"), dict(new_mode="120000"), dict(new_path="../package-lock.json"),
+                 dict(old_path="package.json", new_path="package.json"), dict(before_sha256="e" * 64),
+                 dict(after_sha256="f" * 64)):
+        changed = delta._replace(changes=(change._replace(**edit),))
+        assert gitlab_sca.candidate_delta(report, **dict(args, delta=changed)) == "unknown"
+    for path in ("test/basic.test.cjs", "package.json"):
+        extra = change._replace(old_path=path, new_path=path)
+        extra_delta = delta._replace(total_changes=2, changes=(change, extra))
+        assert gitlab_sca.candidate_delta(report, **dict(args, delta=extra_delta)) == "unknown"
+    source = args["candidate"] / "test" / "basic.test.cjs"
+    source.write_bytes(b"// Unrelated candidate edit\n")
+    files = {key: args[key] for key in ("root", "candidate", "revision", "approval")}
+    assert gitlab_sca.candidate_files(report, **files) == "matched"
+    extra = change._replace(old_path="test/basic.test.cjs", new_path="test/basic.test.cjs")
+    observed = delta._replace(total_changes=2, changes=(change, extra))
+    assert gitlab_sca.candidate_delta(report, **dict(args, delta=observed)) == "unknown"
+
+
+def test_candidate_delta_is_read_only_and_cannot_replay_another_pair(tmp_path, monkeypatch, capsys, offline):
+    from scripts import gitlab_sca
+
+    report, args = _host_candidate(tmp_path, monkeypatch)
+    root, candidate, delta = args["root"], args["candidate"], args["delta"]
+    revision, digest = args["approval"]
+    flags = _checklist_flags(report, root, digest)
+    gate = tmp_path / "gate" / "summary.json"
+    assert read(gate)["exit_code"] == 1 and read(gate)["policy"]["triggered"] is True
+    before = snapshot(tmp_path)
+    checklist = _candidate_command(capsys, flags, candidate)
+    assert checklist["candidate_files"] == "matched"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A host delta observation must not scan, apply, execute or dispatch")
+
+    for obj, name in ((ci, "main"), (ci, "apply_updates"), (gitlab_sca, "generate"),
+                      (subprocess, "Popen"), (os, "system")):
+        monkeypatch.setattr(obj, name, forbidden)
+    assert gitlab_sca.candidate_delta(report, **args) == "matched"
+    for change in (
+        dict(candidate_revision="c" * 40), dict(revision="c" * 40),
+        dict(approval=("c" * 40, digest)), dict(approval=(revision, "f" * 64)),
+        dict(delta=delta._replace(original_revision="c" * 40)),
+        dict(delta=delta._replace(candidate_revision="d" * 40)),
+        dict(delta=delta._replace(original_revision=delta.candidate_revision, candidate_revision=revision)),
+    ):
+        assert gitlab_sca.candidate_delta(report, **dict(args, **change)) == "unknown"
+    assert capsys.readouterr() == ("", "")
+    assert _candidate_command(capsys, flags, candidate) == checklist
+    assert snapshot(tmp_path) == before
+
+    lock = candidate / "package-lock.json"
+    lock.write_bytes(lock.read_bytes() + b"\n")
+    assert gitlab_sca.candidate_delta(report, **args) == "unknown"
+    assert gate.read_bytes() == before[gate]
+
+
+def test_candidate_delta_rechecks_bytes_after_final_discovery(tmp_path, monkeypatch, offline):
+    from scripts import discovery, gitlab_sca
+
+    report, args = _host_candidate(tmp_path, monkeypatch)
+    candidate = args["candidate"]
+    lock = candidate / "package-lock.json"
+    original = discovery.discover
+    seen = []
+
+    def change(root, *a, **kwargs):
+        found = original(root, *a, **kwargs)
+        if root == candidate:
+            seen.append(root)
+            if len(seen) == 2:
+                info = lock.stat()
+                data = lock.read_bytes()
+                lock.write_bytes(b" " + data[1:])
+                os.utime(lock, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return found
+
+    monkeypatch.setattr(discovery, "discover", change)
+    state = gitlab_sca.candidate_delta(report, **args)
+    assert len(seen) == 2 and state == "unknown"
+
+
+@pytest.mark.parametrize("with_roots", [False, True])
+def test_python_resolved_pin_edges_do_not_establish_installed_closure(tmp_path, monkeypatch, offline, with_roots):
+    from scripts import gitlab_sca
+    from tests import test_ci_pin_update as pins
+    from tests import test_python_environment as installed
+
+    root = pins.repo.__wrapped__(tmp_path, monkeypatch)
+    pins._source(root, roots=pins._ROOTS if with_roots else None)
+    summary, project, folder, inventory = pins._scan(root)
+    rescan = read(folder / "proposal.json")["rescan"]
+    assert project["inventory_reasons"] == ["transitive_closure_not_established"]
+    assert inventory["installed_tree_verified"] is inventory["source_artifacts_verified"] is False
+    assert summary["coverage"] == project["completeness"] == rescan["completeness"] == "partial"
+    assert rescan["status"] == "passed" and not rescan["remaining"] and rescan["versions_checked"] == 4
+    if with_roots:
+        before, after = inventory["pin_graph"], rescan["pin_graph"]
+        assert before["status"] == after["status"] == "resolved"
+        assert before["metadata_checked"] == after["metadata_checked"] == 4
+        assert (before["edges"], after["edges"]) == (5, 6)
+        assert (pins._NEW, pins._HELPER) in pins._edges(read(folder / "proposed-sbom.json"))
+    else:
+        assert "pin_graph" not in inventory and "pin_graph" not in rescan
+
+    approval = ("a" * 40, summary["repair_evidence"]["sha256"])
+    args = dict(root=root, revision=approval[0], approval=approval)
+    checks = gitlab_sca.draft_prerequisites(folder.parent, **args)
+    assert checks == dict(binding="confirmed", scope="confirmed", inputs="confirmed",
+                          comparison="unknown", rescan="unknown")
+    if with_roots:
+        # Even a supplied metadata record for every pin has no authenticated environment scope.
+        path = installed.inspect_report(root, *[
+            installed.package(row["info"]["name"], row["info"]["version"],
+                              requires=row["info"]["requires_dist"], requested=key != "old")
+            for key, row in pins._records().items() if key != "new"
+        ])
+        evidence = installed.read(path)
+        assert len(evidence["components"]) == 4
+        assert "environment_scope_unverified" in evidence["depreach"]["reasons"]
+        assert set(gitlab_sca.draft_prerequisites(folder.parent, **args).values()) == {"unknown"}
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_candidate_delta_with_hash_checked_python_wheels_still_requires_closure(tmp_path, monkeypatch, offline, paired):
+    from scripts import gitlab_sca, isolated_tests
+    from tests.test_hashed_pin_smoke import _case, _run, _sha, _SUITE
+
+    case = _case(tmp_path, paired=paired)
+    checks = []
+
+    def simulate(args, *_, stdout):
+        assert args[:2] == ["synthetic-docker", "run"]
+        checks.append("simulated")
+        stdout.write(json.dumps({"tests": 1, "suite_sha256": _SUITE}).encode())
+        return 0
+
+    # Stage actual authored archive bytes. No wheel is installed or loaded.
+    monkeypatch.setattr(isolated_tests, "_docker", lambda *_: "synthetic-docker")
+    monkeypatch.setattr(isolated_tests, "_invoke", simulate)
+    report, summary = _run(case, "--verify-python", "unittest", "--wheelhouse", str(case.wheels))
+    project, = summary["projects"]
+    assert project["declared_hashes_verified"] is True and not summary["applied"]
+    proposal = read(report / "project-0001/proposal.json")
+    rescan = proposal["rescan"]
+    assert rescan["status"] == "passed" and rescan["completeness"] == "partial"
+    if paired:
+        assert project["pin_graph"]["status"] == rescan["pin_graph"]["status"] == "resolved"
+    candidate = shutil.copytree(case.root, tmp_path / "candidate")
+    pin = candidate / "requirements.txt"
+    pin.write_bytes(case.after)
+    delta = _host_delta(pin.name, _sha(case.before), _sha(case.after))
+    approval = (delta.original_revision, summary["repair_evidence"]["sha256"])
+    base = dict(root=case.root, revision=delta.original_revision, approval=approval)
+    args = dict(base, candidate=candidate)
+    original = snapshot(case.root), snapshot(report)
+    states = gitlab_sca.draft_prerequisites(report, **base)
+    assert states["comparison"] == "passed" and states["rescan"] == "unknown"
+    assert gitlab_sca.candidate_files(report, **args) == "matched"
+    assert gitlab_sca.candidate_delta(report, **args, candidate_revision=delta.candidate_revision, delta=delta) == "unknown"
+
+    # The original archive hash cannot authorize a different version, even if the host saw those exact bytes.
+    stale = case.before.replace(b"demo==1.0", b"demo==1.1")
+    assert stale != case.after and stale != case.before
+    pin.write_bytes(stale)
+    observed = _host_delta(pin.name, _sha(case.before), _sha(stale))
+    assert gitlab_sca.candidate_files(report, **args) == "unknown"
+    assert gitlab_sca.candidate_delta(report, **args, candidate_revision=delta.candidate_revision,
+                                      delta=observed) == "unknown"
+    assert (snapshot(case.root), snapshot(report)) == original
+    assert checks == ["simulated", "simulated"]
+
+
+@pytest.mark.parametrize("reason", ["extra_source", "regression", "partial_rescan"])
+def test_npm_host_delta_rollback_discards_only_disposable_candidate(tmp_path, monkeypatch, offline, reason):
+    import hashlib
+    from scripts import gitlab_sca, repair_rank
+
+    failure = "regression" if reason == "regression" else None
+    report, args = _host_candidate(tmp_path, monkeypatch, failure=failure)
+    root, candidate, approval = args["root"], args["candidate"], args["approval"]
+    gate = tmp_path / "gate"
+    original = snapshot(root), snapshot(gate), snapshot(report)
+    assert read(gate / "summary.json")["policy"]["triggered"] is True
+    assert len(read(gate / "findings.json")[0]["component_refs"]) == 2
+    checks = {key: args[key] for key in ("root", "revision", "approval")}
+    state = gitlab_sca.draft_prerequisites(report, **checks)
+    assert state["rescan"] == "passed"
+    assert state["comparison"] == ("failed" if failure else "passed")
+    checked = report
+    if reason == "extra_source":
+        assert gitlab_sca.candidate_delta(report, **args) == "matched"
+        name = "test/basic.test.cjs"
+        source = candidate / name
+        before = hashlib.sha256(source.read_bytes()).hexdigest()
+        source.write_bytes(b"// Unrelated candidate edit\n")
+        after = hashlib.sha256(source.read_bytes()).hexdigest()
+        extra = gitlab_sca.HostChange("modified", name, name, "100644", "100644", before, after)
+        delta = args["delta"]
+        args["delta"] = delta._replace(total_changes=2, changes=(*delta.changes, extra))
+    elif reason == "partial_rescan":
+        # Fault injection on a separate copy. The real npm proposal requires a complete graph.
+        checked = shutil.copytree(report, tmp_path / "partial")
+        path = checked / "project-0001/proposal.json"
+        proposal = read(path)
+        proposal["rescan"]["completeness"] = "partial"
+        write(path, proposal)
+        summary = read(checked / "summary.json")
+        repair_rank.record(checked, summary)
+        write(checked / "summary.json", summary)
+        assert summary["repair_evidence"]["sha256"] != approval[1]
+        # Even a receipt matching the damaged report cannot turn partial coverage into success.
+        updated = (approval[0], summary["repair_evidence"]["sha256"])
+        assert gitlab_sca.candidate_delta(checked, **dict(args, approval=updated)) == "unknown"
+    assert gitlab_sca.candidate_files(report, candidate=candidate, **checks) == "matched"
+    assert gitlab_sca.candidate_delta(checked, **args) == "unknown"
+
+    # Rollback belongs to this test host, never to the read-only library.
+    assert candidate.resolve(strict=True) == tmp_path.resolve(strict=True) / "candidate"
+    assert all(not tree.resolve().is_relative_to(candidate.resolve()) for tree in (root, gate, report))
+    shutil.rmtree(candidate)
+    assert not candidate.exists()
+    assert (snapshot(root), snapshot(gate), snapshot(report)) == original
+    assert args["approval"] == (args["revision"], read(report / "summary.json")["repair_evidence"]["sha256"])
+    assert gitlab_sca.candidate_delta(report, **args) == "unknown"
+
+
+def test_only_separate_repair_retains_proposed_bytes_until_the_receipt(tmp_path, monkeypatch, capsys, offline):
+    import hashlib
+
+    workflow, _ = preview(tmp_path, capsys, *SCA, "--fail-on", "any")
+    prepared = []
+    prepare = ci.prepare
+
+    def trace(*args, **kwargs):
+        status, proposal = prepare(*args, **kwargs)
+        if proposal is not None:
+            prepared.append(proposal)
+        return status, proposal
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Neither run may write changes to the checkout")
+
+    monkeypatch.setattr(ci, "prepare", trace)
+    monkeypatch.setattr(ci, "apply_updates", forbidden)
+    summary, proposal, proposals = _retained_proposals(tmp_path, monkeypatch)
+    item, = proposals
+    assert type(proposals) is tuple and len(prepared) == 1 and prepared[0] is item
+    path, before, after = item
+    assert path == tmp_path / "project/package-lock.json"
+    assert type(before) is type(after) is bytes and path.read_bytes() == before != after
+    assert proposal["before_sha256"] == hashlib.sha256(before).hexdigest()
+    assert proposal["after_sha256"] == hashlib.sha256(after).hexdigest()
+    assert summary["verification"] == "passed" and summary["repair_evidence"]["sha256"]
+    assert not summary["applied"] and "delivery" not in summary
+    original = snapshot(path.parent)
+    prepared.clear()
+    checkout = shutil.copytree(path.parent, tmp_path / "scan")
+    command = _scan_args(workflow["depreach-sca"]["script"][0], checkout)
+    assert command[3:] == ["--fail-on", "any"]
+    assert ci.main([*command, "--offline", "--advisories", str(tmp_path / "advisories.json")]) == 1
+    gate = read(Path(command[2]) / "summary.json")
+    assert gate["policy"]["triggered"] and "repair_evidence" not in gate
+    assert not prepared and snapshot(path.parent) == original
+
+
+def test_select_proposal_only_returns_the_existing_approved_pair(tmp_path, monkeypatch, capsys, offline):
+    from scripts import gitlab_sca, isolated_tests
+
+    summary, _, proposals = _retained_proposals(tmp_path, monkeypatch)
+    (path, before, after), = proposals
+    report = tmp_path / "out"
+    approval = ("a" * 40, summary["repair_evidence"]["sha256"])
+    args = dict(root=path.parent, revision=approval[0], approval=approval)
+    original = snapshot(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Selection must not run checks, generate proposals or change files")
+
+    for obj, name in ((ci, "prepare"), (ci, "main"), (ci, "apply_updates"), (ci, "write_json"),
+                      (isolated_tests, "_docker"), (isolated_tests, "_invoke"), (subprocess, "Popen")):
+        monkeypatch.setattr(obj, name, forbidden)
+    capsys.readouterr()
+    name, old, updated = gitlab_sca.select_proposal(report, proposals=proposals, **args)
+    assert name == "package-lock.json" and old is before and updated is after
+    for invalid in (None, (), list(proposals), (None,), (list(proposals[0]),), ((path, before),),
+                    ((path, bytearray(before), after),), ((path, before, memoryview(after)),),
+                    ((path.name, before, after),), ((Path(path.name), before, after),),
+                    ((path.with_name(path.name.upper()), before, after),),
+                    ((path, before + b" ", after),), ((path, before, after + b" "),)):
+        assert gitlab_sca.select_proposal(report, proposals=invalid, **args) is None
+    assert gitlab_sca.select_proposal(report, proposals=proposals, **dict(args, approval=None)) is None
+    assert capsys.readouterr() == ("", "")
+    assert snapshot(tmp_path) == original
+
+
+@pytest.mark.parametrize("case", ["applied", "delivered", "stale", "failed"])
+def test_select_proposal_refuses_consumed_or_unconfirmed_repair(tmp_path, monkeypatch, offline, case):
+    from scripts import gitlab_sca
+
+    summary, _, proposals = _retained_proposals(tmp_path, monkeypatch,
+                                                failure="regression" if case == "failed" else None)
+    report = tmp_path / "out"
+    if case == "applied":
+        write(report / "summary.json", dict(summary, applied=["package-lock.json"]))
+    elif case == "delivered":
+        write(report / "summary.json", dict(summary, delivery={}))
+    elif case == "stale":
+        evidence = report / "project-0001/proposal.json"
+        evidence.write_bytes(evidence.read_bytes() + b" ")
+    approval = ("a" * 40, summary["repair_evidence"]["sha256"])
+    original = snapshot(tmp_path)
+    assert gitlab_sca.select_proposal(report, root=proposals[0][0].parent, revision=approval[0],
+                                      approval=approval, proposals=proposals) is None
+    assert snapshot(tmp_path) == original
+
+
+def test_select_proposal_to_host_delta_covers_both_npm_copies(tmp_path, monkeypatch, capsys, offline):
+    import hashlib
+    from scripts import gitlab_sca
+    from tests.test_node_checker_smoke import LEAF, NEW, OLD
+
+    summary, _, proposals = _retained_proposals(tmp_path, monkeypatch)
+    (path, before, after), = proposals
+    root, gate, report = path.parent, tmp_path / "gate", tmp_path / "out"
+    original = snapshot(root), snapshot(gate), snapshot(report)
+    base = "a" * 40
+    args = dict(root=root, revision=base, approval=(base, summary["repair_evidence"]["sha256"]))
+    capsys.readouterr()
+    assert gitlab_sca.select_proposal(report, proposals=proposals, **dict(args, revision="b" * 40)) is None
+    for invalid in (proposals + proposals, ((path, after, before),),
+                    ((path, before, after.replace(NEW.encode(), OLD.encode(), 1)),)):
+        assert gitlab_sca.select_proposal(report, proposals=invalid, **args) is None
+
+    # A fresh checkout of the same approved input must also match both declarations.
+    fresh = shutil.copytree(root, tmp_path / "fresh")
+    fresh_args = dict(args, root=fresh)
+    lock = fresh / path.name
+    retained = ((lock, before, after),)
+    selected = gitlab_sca.select_proposal(report, proposals=retained, **fresh_args)
+    assert selected is not None
+    name, previous, updated = selected
+    assert name == "package-lock.json" and previous is before and updated is after
+    for file in (lock, fresh / "package.json"):
+        saved = file.read_bytes()
+        file.write_bytes(saved + b"\n")
+        assert gitlab_sca.select_proposal(report, proposals=retained, **fresh_args) is None
+        file.write_bytes(saved)
+
+    # The synthetic host alone stages the change and compares every file in the disposable copy.
+    candidate = shutil.copytree(fresh, tmp_path / "staging")
+    target = candidate / name
+    ci.apply_updates([(target, previous, updated)])
+    left = {p.relative_to(fresh): data for p, data in snapshot(fresh).items()}
+    right = {p.relative_to(candidate): data for p, data in snapshot(candidate).items()}
+    assert left.keys() == right.keys() and [p for p in left if left[p] != right[p]] == [Path(name)]
+    for location in ("node_modules/leaf", LEAF):
+        assert read(lock)["packages"][location]["version"] == OLD
+        assert read(target)["packages"][location]["version"] == NEW
+    delta = _host_delta(name, hashlib.sha256(left[Path(name)]).hexdigest(),
+                        hashlib.sha256(right[Path(name)]).hexdigest())
+    check = dict(fresh_args, candidate=candidate, candidate_revision=delta.candidate_revision, delta=delta)
+    assert gitlab_sca.candidate_delta(report, **check) == "matched"
+    companion = candidate / "package.json"
+    companion.write_bytes(companion.read_bytes() + b"\n")
+    assert gitlab_sca.candidate_delta(report, **check) == "unknown"
+    assert capsys.readouterr() == ("", "")
+    assert (snapshot(root), snapshot(gate), snapshot(report)) == original
+    assert read(gate / "summary.json")["exit_code"] == 1
+
+
+def test_select_proposal_keeps_partial_python_out_of_staging(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    summary, proposal, proposals = _retained_proposals(tmp_path, monkeypatch, "unittest")
+    assert summary["verification"] == "passed" and proposal["rescan"]["completeness"] == "partial"
+    original = snapshot(tmp_path)
+    approval = ("a" * 40, summary["repair_evidence"]["sha256"])
+    assert gitlab_sca.select_proposal(tmp_path / "out", root=proposals[0][0].parent, revision=approval[0],
+                                      approval=approval, proposals=proposals) is None
+    assert snapshot(tmp_path) == original
+
+
+def test_prepare_candidate_rejects_an_unsafe_request_before_comparison(tmp_path, monkeypatch, capsys, offline):
+    from scripts import gitlab_sca, isolated_tests
+    from tests.test_node_checker_smoke import _fixture
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A rejected request cannot start verification or request approval")
+
+    root, cache, _ = _fixture(tmp_path, "passing")
+    monkeypatch.setattr(isolated_tests, "_docker", forbidden)
+    args = dict(root=root, output=tmp_path / "report", revision="a" * 40, approval=forbidden, profile="node:test",
+                advisories=tmp_path / "advisories.json", releases=tmp_path / "releases.json", cache=cache)
+    original = snapshot(tmp_path)
+    for change in (dict(revision="main"), dict(revision="0" * 40), dict(approval=None),
+                   dict(approval=("a" * 40, "b" * 64)), dict(profile="--apply"),
+                   dict(output=root / "report"), dict(output=cache), dict(output=root),
+                   dict(cache=root), dict(advisories=root / "package.json"),
+                   dict(releases=tmp_path / "missing.json"), dict(root=Path("relative"))):
+        assert gitlab_sca.prepare_candidate(**dict(args, **change)) is None
+    assert capsys.readouterr() == ("", "")
+    assert not args["output"].exists() and snapshot(tmp_path) == original
+
+
+@pytest.fixture
+def critical_npm_transition(tmp_path, monkeypatch, offline):
+    """Two trusted snapshots of one critical advisory and one time-bounded assessment."""
+    from tests.test_mitigations import _entry, _policy
+    from tests.test_repair_checks import _builtin
+    from tests.test_sca_brief import _review_clock
+
+    _review_clock(monkeypatch)
+    _builtin(tmp_path, "two_copies", monkeypatch)
+    record, = read(tmp_path / "advisories.json")
+    record["database_specific"] = {"severity": "CRITICAL"}
+    published = write(tmp_path / "published.json", [record])
+    record["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    previous = write(tmp_path / "previous.json", [record])
+    control = _entry(purl="pkg:npm/leaf@1.0.0", advisory=record["id"], review_by="2030-01-31")
+    policy = write(tmp_path / "control.json", _policy(control))
+    reviewed = write(tmp_path / "reviewed.json", _policy(dict(control, upstream="fix_available")))
+    return tmp_path / "project", previous, published, policy, reviewed
+
+
+def _critical_npm_scan(root, db, policy, out):
+    from scripts import isolated_tests
+
+    assert ci.main([str(root), "--offline", "--advisories", str(db), "--mitigations", str(policy),
+                    "--fail-on", "critical", "--target-os", "linux", "--target-cpu", "x64", "--libc", "glibc",
+                    "--node-version", isolated_tests.NODE_VERSION, "-o", str(out)]) == 1
+    assert sca_brief.main([str(out)]) == 0
+    summary = read(out / "summary.json")
+    brief = read(out / "sca-brief.json")
+    risk, = read(out / "project-0001/open-risks.json")
+    assert summary["exit_code"] == brief["scan_exit_code"] == 1
+    assert summary["policy"]["triggered"] is brief["policy_triggered"] is True
+    assert brief["coverage"] == "complete_for_inputs"
+    return summary, brief, risk
+
+
+def test_new_candidate_cannot_bypass_an_active_no_fix_assessment(critical_npm_transition, monkeypatch):
+    from scripts import gitlab_sca
+
+    root, previous, published, policy, reviewed = critical_npm_transition
+    parent = root.parent
+    before, after = parent / "before", parent / "after"
+    first, initial, old = _critical_npm_scan(root, previous, policy, before)
+    original = snapshot(before)
+    second, current, conflict = _critical_npm_scan(root, published, policy, after)
+    assert first["advisories"]["sha256"] != second["advisories"]["sha256"]
+    assert first["mitigations_sha256"] == second["mitigations_sha256"]
+    for risk, brief, fix, action, version in (
+        (old, initial, "no_fix_available", "contain", None),
+        (conflict, current, "conflicting", "resolve_conflict", "1.1.0"),
+    ):
+        assert risk["status"] == "open" and risk["mitigation_status"] == "active"
+        assert risk["fix_status"] == fix and risk["candidate_version"] == version
+        assert brief["counts"]["critical"] == brief["counts"][action] == 2
+        assert {item["component_ref"] for item in brief["entries"]} == set(risk["component_refs"]) == {
+            "npm-instance:node_modules/leaf", "npm-instance:node_modules/wrapper/node_modules/leaf"}
+        assert sca_brief.next_step(brief) == sca_brief.NEXT_STEPS[action]
+    assert conflict["next_action"]["kind"] == "reconcile_evidence"
+    saved = snapshot(after), snapshot(root)
+    for assessment, allowed in ((policy, False), (reviewed, True)):
+        # Record independent evidence from a separate comparison against this exact policy.
+        reference = parent / ("reference-" + assessment.stem)
+        retained = []
+        record = ci._record_verification
+
+        def capture(summary, output, checkout, proposals):
+            record(summary, output, checkout, proposals)
+            retained.append(proposals)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ci, "_record_verification", capture)
+            assert ci.main([str(root), "--offline", "--advisories", str(published), "--mitigations", str(assessment),
+                            "--verify-node", "--npm-releases", str(parent / "releases.json"),
+                            "--npm-archive-cache", str(parent / "archives"), "-o", str(reference)]) == 0
+        baseline = read(reference / "summary.json")
+        assert baseline["verification"] == "passed"
+        approval = ("a" * 40, baseline["repair_evidence"]["sha256"])
+        selected = gitlab_sca.select_proposal(reference, root=root, revision=approval[0], approval=approval,
+                                              proposals=retained[0])
+        assert (selected is not None) is allowed
+        # Even a separately staged copy cannot bypass a conflicting assessment.
+        candidate = shutil.copytree(root, parent / ("copy-" + assessment.stem))
+        (path, old_bytes, updated), = retained[0]
+        ci.apply_updates([(candidate / path.name, old_bytes, updated)])
+        delta = _example_delta(root, candidate, approval[0], "b" * 40)
+        assert gitlab_sca.candidate_delta(
+            reference, root=root, candidate=candidate, revision=approval[0], candidate_revision="b" * 40,
+            approval=approval, delta=delta,
+        ) == ("matched" if allowed else "unknown")
+        requested = []
+
+        def approve():
+            requested.append(True)
+            return approval
+
+        report = parent / ("prepared-" + assessment.stem)
+        result = gitlab_sca.prepare_candidate(
+            root=root, output=report, revision=approval[0], approval=approve, profile="node:test",
+            advisories=published, releases=parent / "releases.json", cache=parent / "archives", mitigations=assessment,
+        )
+        assert read(report / "summary.json") == baseline
+        assert requested == ([True] if allowed else []) and result == selected
+    assert snapshot(before) == original and (snapshot(after), snapshot(root)) == saved
+
+
+@pytest.fixture
+def pinned_merge_example(prepared_npm_example):
+    import hashlib
+    from scripts import isolated_tests, evaluate_ci
+
+    root, report, candidate, approval = prepared_npm_example
+    merged = shutil.copytree(candidate, root.parent / "merged")
+    revision = "c" * 40
+    job = evaluate_ci._gitlab_job(merged, root.parent / "advisories.json", revision=revision,
+                                  node_version=isolated_tests.NODE_VERSION)
+    # Model the trusted host recording the artifact at job completion, before any consumer reads it.
+    pin = hashlib.sha256((job / "sca-brief.json").read_bytes()).hexdigest()
+    return report, dict(root=root, revision=approval[0], approval=approval, merged=merged,
+                        merge_revision=revision, job=job, brief_sha256=pin)
+
+
+def test_merged_candidate_requires_supported_npm_range_validation(pinned_merge_example, capsys):
+    from scripts import gitlab_sca
+
+    report, args = pinned_merge_example
+    job = args["job"]
+    inventory = job / "project-0001" / "inventory.json"
+    baseline = read(inventory)
+    assert baseline["version_range_validation"] == "checked_supported_ranges"
+    assert gitlab_sca.merged_candidate(report, **args) == "matched"
+    fixed = snapshot(report), (job / "sca-brief.json").read_bytes(), (job / "summary.json").read_bytes()
+    for field, value in (("version_range_validation", "not_performed"), ("version_range_validation", None),
+                         ("version_range_validation", True), ("installed_tree_verified", 0),
+                         ("source_artifacts_verified", True), ("include_dev", int(baseline["include_dev"])),
+                         ("selection", dict(baseline["selection"], omit_optional=0))):
+        changed = dict(baseline)
+        if value is None:
+            del changed[field]
+        else:
+            changed[field] = value
+        inventory.write_text(json.dumps(changed), encoding="utf-8")
+        assert gitlab_sca.merged_candidate(report, **args) == "unknown", field
+    assert fixed == (snapshot(report), (job / "sca-brief.json").read_bytes(), (job / "summary.json").read_bytes())
+    assert capsys.readouterr() == ("", "")
+
+
+def test_merged_candidate_requires_independent_job_and_repair_pins(pinned_merge_example, capsys):
+    from scripts import gitlab_sca
+
+    report, args = pinned_merge_example
+    original = snapshot(report.parent)
+    assert gitlab_sca.merged_candidate(report, **args) == "matched"
+    for change in (dict(merge_revision=None), dict(merge_revision="0" * 40), dict(merge_revision=args["revision"]),
+                   dict(merge_revision="d" * 40), dict(brief_sha256=None), dict(brief_sha256="0" * 64),
+                   dict(approval=None), dict(approval=(args["revision"], "f" * 64)),
+                   dict(job=report), dict(merged=args["root"])):
+        assert gitlab_sca.merged_candidate(report, **dict(args, **change)) == "unknown"
+    assert snapshot(report.parent) == original and capsys.readouterr() == ("", "")
+
+
+@pytest.fixture
+def prepared_npm_example(tmp_path, monkeypatch, capsys, offline):
+    import hashlib
+    from scripts import gitlab_sca
+    from tests.test_repair_checks import _builtin
+
+    # A separate authored reference run provides an expected receipt before this request exists.
+    baseline, _, [(_, proposal)] = _builtin(tmp_path, "two_copies", monkeypatch)
+    approved = ("a" * 40, baseline["repair_evidence"]["sha256"])
+    root, output = tmp_path / "project", tmp_path / "prepared"
+    original = snapshot(root), snapshot(tmp_path / "gate")
+    requests = []
+
+    def authorize():
+        assert (output / "summary.md").is_file()
+        assert read(output / "summary.json") == baseline
+        requests.append("checked")
+        return approved
+
+    capsys.readouterr()
+    selected = gitlab_sca.prepare_candidate(
+        root=root, output=output, revision=approved[0], approval=authorize, profile="node:test",
+        advisories=tmp_path / "advisories.json", releases=tmp_path / "releases.json", cache=tmp_path / "archives",
+    )
+    assert requests == ["checked"] and selected is not None
+    name, previous, updated = selected
+    assert name == "package-lock.json" and previous == (root / name).read_bytes()
+    assert hashlib.sha256(updated).hexdigest() == proposal["after_sha256"]
+    assert type(previous) is type(updated) is bytes and previous != updated
+    assert capsys.readouterr() == ("", "")
+    assert (snapshot(root), snapshot(tmp_path / "gate")) == original
+
+    # A disposable test host observes both snapshots. The library never writes the candidate.
+    candidate = shutil.copytree(root, tmp_path / "disposable")
+    ci.apply_updates([(candidate / name, previous, updated)])
+    saved = snapshot(output)
+    yield root, output, candidate, approved
+    assert snapshot(output) == saved
+    for data in saved.values():
+        assert previous not in data and updated not in data
+        assert str(tmp_path).encode() not in data and tmp_path.as_posix().encode() not in data
+        assert json.dumps(str(tmp_path))[1:-1].encode() not in data
+    assert (snapshot(root), snapshot(tmp_path / "gate")) == original
+    assert read(tmp_path / "gate/summary.json")["exit_code"] == 1
+    assert capsys.readouterr() == ("", "")
+
+
+def _example_delta(root, candidate, base, revision):
+    """Stand in for an unfiltered host comparison of these two synthetic trees."""
+    from scripts import evaluate_ci, gitlab_sca
+
+    left, right = map(evaluate_ci._repair_snapshot, (root, candidate))
+    assert left.keys() == right.keys()  # This example models modifications only.
+    changes = tuple(
+        gitlab_sca.HostChange("modified", path, path, left[path][0], right[path][0], left[path][1], right[path][1])
+        for path in sorted(left) if left[path] != right[path]
+    )
+    return gitlab_sca.HostDelta(base, revision, True, len(changes), changes)
+
+
+def _example_handoff(root, report, candidate, base, revision, delta, approve, consume):
+    """A test-only host for a single synthetic repository. The consumer sees no files or credentials."""
+    from scripts import gitlab_sca
+
+    approval = approve()
+    if approval is None:
+        return "refused"
+    status = gitlab_sca.candidate_delta(
+        report, root=root, candidate=candidate, revision=base, candidate_revision=revision, approval=approval, delta=delta,
+    )
+    if status != "matched":
+        return "refused"
+    return consume((base, revision, approval[1]))
+
+
+@pytest.mark.parametrize("case", ["matched", "extra_edit", "incomplete"])
+def test_prepare_candidate_uses_the_completed_independently_approved_run(prepared_npm_example, case):
+    from tests.test_node_checker_smoke import LEAF, NEW, OLD
+
+    root, report, candidate, approved = prepared_npm_example
+    # Follow the retained proposal from this exact run to the simulated host boundary.
+    plan, = read(report / "project-0001/plan.json")["actions"]
+    assert (plan["status"], plan["candidate_version"], len(plan["instances"])) == ("review_candidate", NEW, 2)
+    proposal = read(report / "project-0001/proposal.json")
+    assert proposal["status"] == "proposed" and proposal["project_tests"] == "passed"
+    assert proposal["rescan"]["status"] == "passed" and proposal["rescan"]["remaining"] == []
+    checks = read(report / "verification.json")
+    assert checks["before"]["suite_sha256"] == checks["after"]["suite_sha256"]
+    assert checks["before"]["tests"] == checks["after"]["tests"] == 2
+    summary = read(report / "summary.json")
+    assert not summary["applied"] and "delivery" not in summary
+    base, revision = approved[0], "b" * 40
+    if case == "extra_edit":
+        (candidate / "test/basic.test.cjs").write_bytes(b"// Unrelated candidate edit\n")
+    delta = _example_delta(root, candidate, base, revision)
+    if case == "incomplete":
+        delta = delta._replace(complete=False)
+    assert delta.total_changes == (2 if case == "extra_edit" else 1)
+    for location in ("node_modules/leaf", LEAF):
+        assert read(root / "package-lock.json")["packages"][location]["version"] == OLD
+        assert read(candidate / "package-lock.json")["packages"][location]["version"] == NEW
+
+    drafts = []
+
+    def consume(identity):
+        drafts.append(identity)
+        return "simulated"
+
+    status = _example_handoff(root, report, candidate, base, revision, delta, lambda: approved, consume)
+    assert status == ("simulated" if case == "matched" else "refused")
+    assert drafts == ([(base, revision, approved[1])] if case == "matched" else [])
+
+
+@pytest.mark.parametrize("reason", ["declined", "exception", "stale", "revision", "failed", "partial"])
+def test_prepare_candidate_never_releases_bytes_without_independent_approval(
+        tmp_path, monkeypatch, capsys, offline, reason):
+    from scripts import gitlab_sca
+    from tests.test_repair_checks import _builtin
+
+    python = reason == "partial"
+    reference, _, _ = _builtin(tmp_path, "unittest" if python else "two_copies", monkeypatch)
+    if reason == "failed":
+        from scripts import isolated_tests
+
+        calls = []
+
+        def regression(command, *_, stdout):
+            assert command[:2] == ["mock-docker", "run"]
+            calls.append(True)
+            if len(calls) == 2:
+                return 1
+            stdout.write(json.dumps({"tests": 2, "suite_sha256": "a" * 64}).encode())
+            return 0
+
+        monkeypatch.setattr(isolated_tests, "_invoke", regression)
+    root = tmp_path / ("source" if python else "project")
+    output = tmp_path / "prepared"
+    original = snapshot(root), snapshot(tmp_path / "out"), snapshot(tmp_path / "gate")
+    requested = []
+
+    def authorize():
+        requested.append(True)
+        if reason == "declined":
+            return None
+        if reason == "exception":
+            raise RuntimeError("private approval detail")
+        if reason == "revision":
+            return "b" * 40, reference["repair_evidence"]["sha256"]
+        return "a" * 40, "f" * 64
+
+    capsys.readouterr()
+    result = gitlab_sca.prepare_candidate(
+        root=root, output=output, revision="a" * 40, approval=authorize, profile="unittest" if python else "node:test",
+        advisories=tmp_path / ("db.json" if python else "advisories.json"),
+        releases=tmp_path / "releases.json", cache=tmp_path / ("wheels" if python else "archives"),
+    )
+    assert result is None and capsys.readouterr() == ("", "")
+    assert requested == ([] if reason in {"failed", "partial"} else [True])
+    summary = read(output / "summary.json")
+    assert summary["verification"] == ("failed" if reason == "failed" else "passed")
+    assert summary["coverage"] == ("partial" if python else "complete_for_inputs")
+    assert not summary["applied"] and "delivery" not in summary
+    assert (snapshot(root), snapshot(tmp_path / "out"), snapshot(tmp_path / "gate")) == original
+    assert all(b"private approval detail" not in data for data in snapshot(output).values())
+
+
 def _checklist_bytes(flags):
     from contextlib import redirect_stderr, redirect_stdout
     from scripts import gitlab_sca
@@ -2153,27 +2950,45 @@ def _checklist_bytes(flags):
         return code, out.buffer.getvalue(), err.buffer.getvalue()
 
 
-@pytest.mark.parametrize("profile,stale,rescan,files", [
-    ("two_copies", False, "passed", "matched"),
-    ("two_copies", True, "passed", "unknown"),
-    ("unittest", False, "unknown", "matched"),
+@pytest.mark.parametrize("profile,stale,failure,rescan,files", [
+    ("two_copies", False, None, "passed", "matched"),
+    ("two_copies", True, None, "passed", "unknown"),
+    ("two_copies", False, "regression", "passed", "matched"),
+    ("unittest", False, None, "unknown", "matched"),
 ])
-def test_candidate_cli_bytes_and_original_policy(tmp_path, monkeypatch, offline, profile, stale, rescan, files):
-    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, profile)
+def test_candidate_cli_bytes_and_original_policy(
+        tmp_path, monkeypatch, offline, profile, stale, failure, rescan, files):
+    from scripts import gitlab_sca
+
+    # Simulate the independent approval record with a separate reproducible run.
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    approved, _, _ = _retained_proposals(reference, monkeypatch, profile, failure)
+    approval = ("a" * 40, approved["repair_evidence"]["sha256"])
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, profile, failure)
+    assert summary["exit_code"] == (3 if failure else 0)
     npm = profile == "two_copies"
     gate = tmp_path / "gate" if npm else report
     original = read(gate / "summary.json")
     assert original["exit_code"] == int(npm) and original["policy"]["triggered"] is npm
-    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    flags = _checklist_flags(report, root, approval[1])
     if stale:
         # Invalidate only the disposable copy after the comparison and approval.
         (candidate / "package-lock.json").write_bytes((root / "package-lock.json").read_bytes())
     before = snapshot(root), snapshot(report), snapshot(gate), snapshot(candidate)
-    result = _checklist_bytes([*flags, "--candidate-directory", str(candidate)])
-    expected = ('{"status": "candidate_check_only", "checks": {"binding": "confirmed", '
-                '"scope": "confirmed", "inputs": "confirmed", "comparison": "passed", '
-                f'"rescan": "{rescan}"}}, "candidate_files": "{files}"}}')
-    assert result == (0, (expected + os.linesep).encode("ascii"), b"")
+    checks = dict(binding="confirmed", scope="confirmed", inputs="confirmed",
+                  comparison="failed" if failure else "passed", rescan=rescan)
+    args = dict(root=root, revision=approval[0], approval=approval)
+    assert gitlab_sca.draft_prerequisites(report, **args) == checks
+    assert gitlab_sca.candidate_files(report, candidate=candidate, **args) == files
+    for options, document in (
+        (flags, dict(status="checklist_only", checks=checks)),
+        ([*flags, "--candidate-directory", str(candidate)],
+         dict(status="candidate_check_only", checks=checks, candidate_files=files)),
+    ):
+        # An exact allowlist also excludes paths, source, versions, digests and additional log lines.
+        expected = (json.dumps(document) + os.linesep).encode("ascii")
+        assert _checklist_bytes(options) == (0, expected, b"")
     assert (snapshot(root), snapshot(report), snapshot(gate), snapshot(candidate)) == before
 
 
@@ -2205,3 +3020,1034 @@ def test_candidate_cli_never_combines_observations(tmp_path, monkeypatch, offlin
     assert document["checks"]["comparison"] == document["checks"]["rescan"] == "passed"
     assert document["candidate_files"] == ("unknown" if initially_stale else "matched")
     assert observations == ([candidate, None] if initially_stale else [candidate])
+
+
+def _review_services(tmp_path, candidate_first):
+    root = tmp_path / "private-services"
+    versions = ("1.2.0", "2.0.0") if candidate_first else ("2.0.0", "1.2.0")
+    for service, version in zip(("private-a", "private-b"), versions):
+        directory = root / service
+        npm(directory)
+        lock = read(directory / "package-lock.json")
+        packages = lock["packages"]
+        packages[""]["dependencies"]["leaf"] = version
+        packages["node_modules/parent"]["dependencies"]["leaf"] = version
+        packages["node_modules/leaf"] = {"version": version}
+        packages["node_modules/parent/node_modules/leaf"] = {"version": version}
+        write(directory / "package.json", packages[""])
+        write(directory / "package-lock.json", lock)
+        (directory / "secret.js").write_bytes(b"// private-source-sentinel\n")
+    fixed = advisory("npm", "leaf")
+    open_risk = dict(advisory("npm", "leaf"), id="TEST-2", aliases=["CVE-2000-0002"])
+    open_risk["affected"][0]["ranges"][0]["events"] = [{"introduced": "2.0.0"}]
+    return root, write(tmp_path / "database.json", [fixed, open_risk])
+
+
+def _review_transport(monkeypatch, provider, answer):
+    import requests
+    from tests.test_ci_explain import KEY
+
+    calls = []
+
+    def post(session, url, **kwargs):
+        assert url == ai_review.PROVIDERS[provider][0] and kwargs["timeout"] == (10, 10)
+        assert not session.trust_env and not kwargs["allow_redirects"] and KEY in str(kwargs["headers"])
+        calls.append(kwargs["json"])
+        text = json.dumps(answer)
+        if provider == "openai":
+            data = {"status": "completed", "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+        elif provider == "deepseek":
+            data = {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+        else:
+            data = {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
+        response = requests.Response()
+        response.status_code = 200
+        response.raw = io.BytesIO(json.dumps(data).encode())
+        return response
+
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(requests.Session, "post", post)
+    monkeypatch.setenv("DEPREACH_AI_TRUSTED_PUSH", "1")
+    return calls
+
+
+@pytest.mark.parametrize("candidate_first", [False, True])
+@pytest.mark.parametrize("provider", ["openai", "deepseek", "claude"])
+@pytest.mark.parametrize("usable", [True, False])
+def test_bounded_dependency_review_selects_one_finding(
+        tmp_path, monkeypatch, capsys, offline, candidate_first, provider, usable):
+    from scripts import gitlab_sca
+    from tests.test_ai_dependencies import _anonymous
+    from tests.test_ci_explain import KEY
+
+    root, database = _review_services(tmp_path, candidate_first)
+    _, default = preview(root, capsys, *SCA)
+    assert "--review-dependencies" not in default.out
+    workflow, _ = preview(root, capsys, *SCA, "--fail-on", "high", "--ai-review",
+                          "--ai-provider", provider, "--ai-model", "example-model")
+    script, = workflow["depreach-sca"]["script"]
+    scan = _scan_args(script, root)
+    assert ci.main([*scan, "--offline", "--advisories", str(database)]) == 1
+    report = Path(scan[2])
+    first, second = read(report / "findings.json")
+    assert [row["manifest"] for row in (first, second)] == [
+        "private-a/package-lock.json", "private-b/package-lock.json"]
+    assert all(len(row["component_refs"]) == 2 for row in (first, second))
+    assert bool(first["osv_fix_versions"]) is candidate_first
+    assert bool(second["osv_fix_versions"]) is not candidate_first
+    assert sca_brief.main([str(report)]) == 0
+    before = snapshot(root)
+    focus, other = ("verify_registry_release", "monitor_fix_hints")
+    if not candidate_first:
+        focus, other = other, focus
+    answer = dict(focus=focus, evidence_ids=["e1", "e2", "e3"], next_steps=["check_each_instance"])
+    if not usable:
+        answer["focus"] = other  # Valid only for the omitted sibling.
+    calls = _review_transport(monkeypatch, provider, answer)
+    args = [str(report), "1", provider, "example-model"]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == (0 if usable else 3)
+    body, = calls
+    evidence = [
+        dict(id="e1", kind="dependency_paths", value=dict(
+            instances=2, direct=1, transitive=1, unknown=0, max_depth=2, alternate_parents=False)),
+        dict(id="e2", kind="remediation_signals", value=dict(
+            fix_hints=int(candidate_first), inventory_complete=True, lookup_complete=True)),
+        dict(id="e3", kind="dependency_limits", value=dict(runtime_verified=False, fix_verified=False)),
+    ]
+    packet = dict(scope="dependency_paths_only", includes_code=False, evidence=evidence)
+    assert body == ci_explain._request(provider, "example-model", packet, 500)
+    _anonymous(json.dumps(body))
+    data = read(report / "ai-review.json")
+    page = (report / "ai-review.html").read_text(encoding="utf-8")
+    assert data["status"] == "partial" and data["omitted"] == {"limit": 1}
+    assert data["scan_exit_code"] == 1 and data["reserved_output_tokens"] == 500
+    entry, = data["entries"]
+    assert entry["project_index"] == entry["finding_index"] == 1 and entry["evidence"] == evidence
+    if usable:
+        assert entry["opinion"]["next_steps"] == [focus, "check_each_instance"]
+    else:
+        assert entry["status"] == "error" and "opinion" not in entry
+    assert data["review_coverage"] == dict(
+        scan_coverage="complete_for_inputs", skipped_inputs=0, findings=2, attempted=1, usable=int(usable), skipped=1,
+        finding_installations=4, attempted_installations=2, usable_installations=2 * usable, skipped_installations=2,
+    )
+    assert "Review attempts 1 of 2" in page
+    assert f"Installation references in findings with advice {2 * usable} of 4" in page
+    capsys.readouterr()
+    _, generated = preview(root, capsys, *SCA)
+    assert generated.out == default.out and read(report / "summary.json")["exit_code"] == 1
+    assert "Project 1 \u00b7 Finding 1" in page and "Project 2" not in page
+    assert other not in json.dumps(data) and other not in page
+    after = snapshot(root)
+    assert after.keys() - before.keys() == {report / "ai-review.json", report / "ai-review.html"}
+    assert all(after[path] == raw for path, raw in before.items())
+
+
+@pytest.mark.parametrize("case", ["empty", "unsupported_input", "invalid_response", "changed_rollup"])
+def test_gitlab_review_coverage_counts_only_validated_inputs(tmp_path, monkeypatch, offline, case):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    root, database = _review_services(tmp_path, False)
+    report = tmp_path / "report"
+    empty = case in ("empty", "unsupported_input")
+    if empty:
+        write(database, [])
+    if case == "unsupported_input":
+        (root / "bun.lockb").write_bytes(b"")
+    code = ci.main([str(root), "--offline", "--advisories", str(database), "--fail-on", "high", "-o", str(report)])
+    assert code == (0 if empty else 1)
+    original = snapshot(report)
+    answer = dict(focus="check_each_instance", evidence_ids=["e1", "e2", "e3"], next_steps=[], usable=999)
+    calls = _review_transport(monkeypatch, "openai", answer)
+    args = [str(report), str(code), "openai", "example-model"]
+    key = io.BytesIO((KEY + "\n").encode())
+    if case == "changed_rollup":
+        explain = ci_explain.main
+
+        def changed(*args, **kwargs):
+            result = explain(*args, **kwargs)
+            write(report / "findings.json", [])
+            return result
+
+        monkeypatch.setattr(ci_explain, "main", changed)
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies(args, key)
+        assert len(calls) == 1 and not list(report.glob("ai-review.*"))
+        return
+    assert gitlab_sca._review_dependencies(args, key) == (0 if empty else 3)
+    assert len(calls) == int(not empty)
+    data = read(report / "ai-review.json")
+    counts = data["review_coverage"]
+    skipped = case == "unsupported_input"
+    assert counts["scan_coverage"] == ("partial" if skipped else "complete_for_inputs")
+    assert counts["skipped_inputs"] == int(skipped)
+    assert counts["attempted"] == counts["skipped"] == int(not empty)
+    assert counts["usable"] == counts["usable_installations"] == 0
+    assert counts["findings"] == (0 if empty else 2)
+    assert all("opinion" not in entry for entry in data["entries"])
+    assert "Findings with usable advice 0" in (report / "ai-review.html").read_text(encoding="utf-8")
+    assert all(path.read_bytes() == raw for path, raw in original.items())
+
+
+@pytest.mark.parametrize("stage", ["prepare", "original", "candidate"])
+@pytest.mark.parametrize("name", ["requirements.txt", "package.json", "package-lock.json"])
+def test_trusted_candidate_refuses_late_input_drift(tmp_path, monkeypatch, offline, stage, name):
+    """Inject drift after discovery. The trusted host must still supply immutable snapshots."""
+    from scripts import discovery, gitlab_sca, repair_rank
+    from tests.test_repair_checks import _builtin
+
+    baseline, _, [(_, proposal)] = _builtin(tmp_path, "two_copies", monkeypatch)
+    approval = ("a" * 40, baseline["repair_evidence"]["sha256"])
+    root, report, candidate = tmp_path / "project", tmp_path / "prepared", tmp_path / "candidate"
+    gate = snapshot(tmp_path / "gate")
+    discover, confirm = discovery.discover, repair_rank._Reader.confirm
+    watched = root if stage == "prepare" else candidate
+    changed = (candidate if stage == "candidate" else root) / name
+    walks = []
+    injected = []
+
+    def observe(directory, *args, **kwargs):
+        result = discover(directory, *args, **kwargs)
+        if directory == watched:
+            walks.append(directory)
+        return result
+
+    def late_change(reader):
+        confirm(reader)
+        if len(walks) != 2 or injected:
+            return
+        injected.append(changed)
+        if name == "requirements.txt":
+            assert not changed.exists()
+            changed.write_bytes(b"demo==1.0\n")
+        else:
+            info, raw = changed.stat(), changed.read_bytes()
+            replacement = raw[:-1] + bytes([raw[-1] ^ 1])
+            changed.write_bytes(replacement)
+            os.utime(changed, ns=(info.st_atime_ns, info.st_mtime_ns))
+            assert changed.stat().st_size == info.st_size and changed.stat().st_mtime_ns == info.st_mtime_ns
+
+    def authorize():
+        # Arm only after the comparison and rescan are complete.
+        monkeypatch.setattr(discovery, "discover", observe)
+        monkeypatch.setattr(repair_rank._Reader, "confirm", late_change)
+        return approval
+
+    selected = gitlab_sca.prepare_candidate(
+        root=root, output=report, revision=approval[0], approval=authorize, profile="node:test",
+        advisories=tmp_path / "advisories.json", releases=tmp_path / "releases.json", cache=tmp_path / "archives",
+    )
+    if stage == "prepare":
+        assert selected is None
+    else:
+        assert selected is not None and not injected
+        filename, before, after = selected
+        shutil.copytree(root, candidate)
+        ci.apply_updates([(candidate / filename, before, after)])
+        delta = _host_delta(filename, proposal["before_sha256"], proposal["after_sha256"])
+        saved = snapshot(report)
+        assert gitlab_sca.candidate_delta(
+            report, root=root, candidate=candidate, revision=approval[0], candidate_revision=delta.candidate_revision,
+            approval=approval, delta=delta,
+        ) == "unknown"
+        assert snapshot(report) == saved
+    assert len(walks) == 2 and injected == [changed]
+    assert read(report / "summary.json") == baseline and snapshot(tmp_path / "gate") == gate
+
+
+def test_prepare_candidate_reconciles_ambiguous_draft_by_verified_identity(prepared_npm_example):
+    """Simulate a lost acknowledgement after a successful insert in a single repository."""
+    root, report, candidate, approved = prepared_npm_example
+    base, first, second = approved[0], "b" * 40, "c" * 40
+    original = snapshot(candidate)
+    approval = approved
+    ledger, attempts, created = {}, [], []
+
+    def consume(identity):
+        attempts.append(identity)
+        if identity in ledger:
+            return ledger[identity]
+        created.append(identity)
+        ledger[identity] = len(created)
+        if len(created) == 1:
+            raise TimeoutError("Synthetic response lost after creation")
+        return ledger[identity]
+
+    def attempt(revision, comparison):
+        return _example_handoff(root, report, candidate, base, revision, comparison, lambda: approval, consume)
+
+    delta = _example_delta(root, candidate, base, first)
+    with pytest.raises(TimeoutError):
+        attempt(first, delta)
+    first_key = (base, first, approved[1])
+    assert attempts == created == [first_key]
+
+    # Revalidate before consulting the consumer, including on an already recorded identity.
+    approval = None
+    assert attempt(first, delta) == "refused"
+    approval = (base, "0" * 64)
+    assert attempt(first, delta) == "refused"
+    approval = approved
+    assert attempt(second, delta) == "refused"
+    assert attempts == [first_key]
+    assert attempt(first, delta) == 1
+    assert attempts == [first_key, first_key] and created == [first_key]
+
+    # Identical fixture bytes do not make a comparison portable to another revision.
+    fresh = _example_delta(root, candidate, base, second)
+    assert attempt(first, fresh) == "refused"
+    assert attempt(second, fresh) == 2
+    assert attempt(second, fresh) == 2
+    second_key = (base, second, approved[1])
+    assert attempts == [first_key, first_key, second_key, second_key]
+    assert created == [first_key, second_key] and ledger == {first_key: 1, second_key: 2}
+    assert snapshot(candidate) == original
+
+
+def _merged_npm_job(checkout, revision, *, default_target=False):
+    """Replay the generated GitLab scan on a separate host-supplied snapshot."""
+    from scripts import evaluate_ci, isolated_tests
+
+    options = {} if default_target else {"node_version": isolated_tests.NODE_VERSION}
+    report = evaluate_ci._gitlab_job(checkout, checkout.parent / "advisories.json", revision=revision, **options)
+    brief = evaluate_ci._gitlab_report(report)
+    assert brief["application_calls"]["workflow_revision"] == revision
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == brief["scan_exit_code"] and not summary["errors"] and not summary["skipped"]
+    return summary, read(report / "project-0001/sbom.json"), read(report / "findings.json"), brief
+
+
+@pytest.mark.parametrize("case", ["unchanged", "merged", "different_node"])
+def test_merge_result_is_a_fresh_scan_of_the_pinned_npm_copies(prepared_npm_example, case):
+    import hashlib
+    from scripts import isolated_tests
+
+    root, report, candidate, approval = prepared_npm_example
+    delta = _example_delta(root, candidate, approval[0], "b" * 40)
+    assert _example_handoff(root, report, candidate, approval[0], "b" * 40, delta, lambda: approval,
+                            lambda identity: identity) == (approval[0], "b" * 40, approval[1])
+    # The host supplies a distinct merge revision even for the no-change replay.
+    revision = "c" * 40
+    changed = case != "unchanged"
+    checkout = shutil.copytree(candidate if changed else root, root.parent / "merged")
+    proposal = read(report / "project-0001/proposal.json")
+    manifest = (root / "package.json").read_bytes()
+    lock = (checkout / "package-lock.json").read_bytes()
+    assert hashlib.sha256(lock).hexdigest() == proposal["after_sha256" if changed else "before_sha256"]
+    summary, bom, alerts, brief = _merged_npm_job(checkout, revision, default_target=case == "different_node")
+    assert (checkout / "package.json").read_bytes() == manifest and (checkout / "package-lock.json").read_bytes() == lock
+
+    baseline = read(report / "summary.json")
+    previous, = baseline["projects"]
+    project, = summary["projects"]
+    assert project["manifest"] == previous["manifest"] == "package-lock.json"
+    assert project["input_sha256"] == (proposal["rescan"] if changed else previous)["input_sha256"]
+    assert summary["advisories"] == baseline["advisories"] and not project["lookup_issues"]
+    assert project["versions_checked"] == len(project["packages"]) == 2 and project["instances"] == 3
+    assert project["update"] == "not_requested" and not summary["applied"]
+    if case == "different_node":
+        assert summary["node_version"] != isolated_tests.NODE_VERSION
+        assert project["inventory_reasons"] == ["node_engine_mismatch"] and brief["coverage"] == "partial"
+    else:
+        assert summary["node_version"] == baseline["node_version"] == isolated_tests.NODE_VERSION
+        assert not project["inventory_reasons"] and brief["coverage"] == "complete_for_inputs"
+
+    original = read(report / "project-0001/sbom.json")
+    row, = read(report / "findings.json")
+    refs = set(row["component_refs"])
+    assert refs == {"npm-instance:node_modules/leaf", "npm-instance:node_modules/wrapper/node_modules/leaf"}
+    before = {item["bom-ref"]: item["purl"] for item in original["components"]}
+    after = {item["bom-ref"]: item["purl"] for item in bom["components"]}
+    assert before.keys() == after.keys() and original["dependencies"] == bom["dependencies"]
+    assert {before[ref] for ref in refs} == {"pkg:npm/leaf@1.0.0"}
+    assert {after[ref] for ref in refs} == ({"pkg:npm/leaf@1.1.0"} if changed else {"pkg:npm/leaf@1.0.0"})
+    assert after["npm-instance:node_modules/wrapper"] == before["npm-instance:node_modules/wrapper"]
+    if changed:
+        assert summary["exit_code"] == 0 and not alerts and not brief["entries"]
+    else:
+        replay, = alerts
+        assert summary["exit_code"] == 1 and replay["cve"] == row["cve"] == "TEST-1"
+        assert set(replay["component_refs"]) == {item["component_ref"] for item in brief["entries"]} == refs
+
+
+def _change_npm_result(checkout, root, case):
+    from tests.test_node_checker_smoke import LEAF, PARENT
+
+    path = checkout / "package-lock.json"
+    lock = read(path)
+    packages = lock["packages"]
+    if case == "partial":
+        packages[LEAF] = read(root / path.name)["packages"][LEAF]
+    elif case == "hoisted":
+        del packages[LEAF]
+    elif case == "reordered":
+        dependencies = packages[""]["dependencies"]
+        packages[""]["dependencies"] = dict(reversed(dependencies.items()))
+        lock["packages"] = dict(reversed(packages.items()))
+    elif case == "new_parent":
+        from tests.test_node_checker_smoke import WRAPPER, _archive, _entry
+
+        cache = checkout.parent / "other-archives"
+        cache.mkdir()
+        parent = dict(name="wrapper", version="2.0.1", dependencies={"leaf": "^1.0.0"}, engines={"node": ">=24"})
+        packages[PARENT] = _entry(_archive(cache, parent, WRAPPER))
+    else:
+        raise ValueError("Unexpected synthetic change")
+    if case == "reordered":
+        write(checkout / "package.json", packages[""])
+    write(path, lock)
+
+
+@pytest.mark.parametrize("case", ["partial", "hoisted", "reordered", "new_parent"])
+def test_merge_result_preserves_paths_but_not_necessarily_the_approved_graph(prepared_npm_example, case):
+    import hashlib
+
+    root, report, candidate, _ = prepared_npm_example
+    checkout = shutil.copytree(candidate, root.parent / "merged")
+    _change_npm_result(checkout, root, case)
+    summary, bom, alerts, brief = _merged_npm_job(checkout, "c" * 40)
+    project, = summary["projects"]
+    assert project["completeness"] == "complete" and not project["lookup_issues"]
+    assert project["versions_checked"] == (3 if case == "partial" else 2)
+    assert project["instances"] == (2 if case == "hoisted" else 3)
+    proposal = read(report / "project-0001/proposal.json")
+    assert hashlib.sha256((checkout / "package-lock.json").read_bytes()).hexdigest() != proposal["after_sha256"]
+    assert project["input_sha256"] != proposal["rescan"]["input_sha256"]
+
+    direct = "npm-instance:node_modules/leaf"
+    parent = "npm-instance:node_modules/wrapper"
+    nested = parent + "/node_modules/leaf"
+    row, = read(report / "findings.json")
+    assert set(row["component_refs"]) == {direct, nested}
+    original = read(report / "project-0001/sbom.json")
+    inventory = {item["bom-ref"]: item["purl"] for item in bom["components"]}
+    edges = {item["ref"]: item["dependsOn"] for item in bom["dependencies"]}
+    assert inventory[direct] == "pkg:npm/leaf@1.1.0"
+    assert inventory[parent] == ("pkg:npm/wrapper@2.0.1" if case == "new_parent" else "pkg:npm/wrapper@2.0.0")
+    if case == "partial":
+        remaining, = alerts
+        assert summary["exit_code"] == 1 and remaining["component_refs"] == [nested]
+        assert remaining["purl"] == inventory[nested] == row["purl"]
+    else:
+        assert summary["exit_code"] == 0 and not alerts and not brief["entries"]
+    if case == "hoisted":
+        assert nested not in inventory and edges[parent] == [direct]
+    else:
+        assert original["dependencies"] == bom["dependencies"] and edges[parent] == [nested]
+        if case != "partial":
+            assert inventory[nested] == inventory[direct]
+    if case == "reordered":
+        assert read(checkout / "package.json") == read(root / "package.json")
+        assert (checkout / "package.json").read_bytes() != (root / "package.json").read_bytes()
+
+
+# A clean gate alone cannot authenticate a merged result.
+@pytest.mark.parametrize("case", [
+    "control", "old_job", "revision", "service", "node", "advisories", "lookup", "missing", "relocated",
+    "unrelated", "missing_revision", "manifest", "unapproved_brief",
+])
+def test_merged_candidate_requires_the_same_approved_change_even_on_exit_zero(
+        pinned_merge_example, prepared_npm_example, case, monkeypatch, capsys):
+    import hashlib
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+    from tests.test_repair_checks import _builtin
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    report, args = pinned_merge_example
+    _, _, candidate, _ = prepared_npm_example
+    parent = report.parent
+    original = snapshot(parent)
+    job = args["job"]
+    if case in ("old_job", "service", "node", "advisories", "missing"):
+        checkout = shutil.copytree(candidate, parent / "other-merge")
+        revision = args["merge_revision"]
+        db = parent / "advisories.json"
+        node = isolated_tests.NODE_VERSION
+        if case == "old_job":
+            revision = "d" * 40
+        elif case == "service":
+            package = read(checkout / "package.json")
+            lock = read(checkout / "package-lock.json")
+            package["name"] = lock["name"] = lock["packages"][""]["name"] = "other-app"
+            write(checkout / "package.json", package)
+            write(checkout / "package-lock.json", lock)
+        elif case == "node":
+            node = "24.0.0"  # Still satisfies the wrapper's range.
+        elif case == "advisories":
+            db = write(parent / "changed.json", [dict(read(db)[0], modified="2025-01-02T00:00:00Z")])
+        else:
+            _change_npm_result(checkout, args["root"], "hoisted")
+        other = evaluate_ci._gitlab_job(checkout, db, revision=revision, node_version=node)
+        job = shutil.copytree(other, parent / "copied-job")
+        args.update(job=job, brief_sha256=digest(other / "sca-brief.json"))
+    elif case in ("lookup", "relocated", "missing_revision", "unapproved_brief"):
+        job = shutil.copytree(job, parent / "altered-job")
+        summary = read(job / "summary.json")
+        project, = summary["projects"]
+        brief = read(job / "sca-brief.json")
+        if case == "relocated":
+            sbom = job / "project-0001/sbom.json"
+            raw = sbom.read_bytes()
+            assert b"wrapper/node_modules/leaf" in raw
+            sbom.write_bytes(raw.replace(b"wrapper/node_modules/leaf", b"elsewhere/node_modules/leaf"))
+            project["sbom_sha256"] = digest(sbom)
+        elif case == "lookup":
+            project["lookup_issues"] = ["lookup_incomplete"]
+        elif case == "missing_revision":
+            del brief["application_calls"]["workflow_revision"]
+        else:
+            brief["guidance"]["check_upstream"] = "Changed locally"
+        if case in ("lookup", "relocated"):
+            brief["summary_sha256"] = digest(write(job / "summary.json", summary))
+        # Exercise semantic checks even with a corresponding pin for each inconsistent job.
+        replacement = digest(write(job / "sca-brief.json", brief))
+        if case != "unapproved_brief":
+            args["brief_sha256"] = replacement
+        args["job"] = job
+    elif case == "revision":
+        args["merge_revision"] = "e" * 40
+    elif case == "manifest":
+        merged = shutil.copytree(candidate, parent / "different-manifest")
+        manifest = merged / "package.json"
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        args["merged"] = merged
+    elif case == "unrelated":
+        other = parent / "other"
+        other.mkdir()
+        baseline, _, _ = _builtin(other, "node", monkeypatch)
+        report = other / "out"
+        args.update(root=other / "project", approval=(args["revision"], baseline["repair_evidence"]["sha256"]))
+        capsys.readouterr()
+
+    assert read(job / "summary.json")["exit_code"] == 0
+    assert read(parent / "gate/summary.json")["exit_code"] == 1
+    before = snapshot(parent)
+    assert gitlab_sca.merged_candidate(report, **args) == ("matched" if case == "control" else "unknown")
+    assert snapshot(parent) == before and all(before[path] == raw for path, raw in original.items())
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.fixture
+def merge_cli():
+    """Run only the trusted source checkout CLI with the scanner's offline guard left in place."""
+    source = Path(__file__).resolve().parents[1]
+    env = {key: os.environ[key] for key in ("SystemRoot", "TEMP", "TMP", "TMPDIR") if key in os.environ}
+
+    def run(flags):
+        # Resolve the current worktree before any editable install. Never run from a scanned directory.
+        argv = [sys.executable, "-E", "-s", "-B", "-m", "scripts.gitlab_sca", *flags]
+        with _cli_process(argv, cwd=source, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            return process.returncode, stdout, stderr
+
+    return run
+
+
+def _check_merge_cli(run, report, args, expected):
+    from scripts import gitlab_sca
+
+    before = snapshot(report.parent)
+    assert gitlab_sca.merged_candidate(report, **args) == expected
+    raw = ('{"status": "merge_check_only", "merge_evidence": "' + expected + '"}' + os.linesep).encode("ascii")
+    assert run(_merge_flags(report, args)) == (0, raw, b"")
+    assert snapshot(report.parent) == before
+
+
+def test_merge_cli_process_preserves_pinned_evidence_and_policy(merge_cli, pinned_merge_example):
+    report, args = pinned_merge_example
+    parent = report.parent
+    original = snapshot(parent)
+    _check_merge_cli(merge_cli, report, args, "matched")
+    _check_merge_cli(merge_cli, report, dict(args, merge_revision="d" * 40), "unknown")
+    _check_merge_cli(merge_cli, report, dict(args, brief_sha256="0" * 64), "unknown")
+    flags = _merge_flags(report, args)
+    for invalid in (flags[:-2], flags + flags[-2:], flags[:-1] + ["private-provider-config"],
+                    flags[:13] + ["0" * 40] + flags[14:], flags[:8] + flags[10:]):
+        assert merge_cli(invalid) == (4, b"", ("Merge evidence check unavailable." + os.linesep).encode())
+    changed = shutil.copytree(args["job"], parent / "changed-job")
+    brief = changed / "sca-brief.json"
+    brief.write_bytes(brief.read_bytes() + b"\n")
+    _check_merge_cli(merge_cli, report, dict(args, job=changed), "unknown")
+    stale = shutil.copytree(args["root"], parent / "stale")
+    _check_merge_cli(merge_cli, report, dict(args, merged=stale, job=shutil.copytree(
+        args["job"], parent / "clean-job")), "unknown")
+    assert all(path.read_bytes() == raw for path, raw in original.items())
+    assert read(parent / "gate/summary.json")["exit_code"] == 1
+    assert read(args["job"] / "summary.json")["exit_code"] == 0
+
+
+def test_merge_cli_process_never_promotes_partial_python(merge_cli, tmp_path, monkeypatch, offline):
+    import hashlib
+    from scripts import evaluate_ci
+
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    baseline, _, _ = _retained_proposals(reference, monkeypatch, "unittest")
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, "unittest")
+    assert summary["coverage"] == "partial" and summary["verification"] == "passed"
+    merged = shutil.copytree(candidate, tmp_path / "merged")
+    job = evaluate_ci._gitlab_job(merged, tmp_path / "db.json", revision="c" * 40)
+    fresh = read(job / "summary.json")
+    assert fresh["exit_code"] == 0 and not fresh["findings"] and fresh["coverage"] == "partial"
+    args = dict(root=root, revision="a" * 40, approval=("a" * 40, baseline["repair_evidence"]["sha256"]),
+                merged=merged, merge_revision="c" * 40, job=job,
+                brief_sha256=hashlib.sha256((job / "sca-brief.json").read_bytes()).hexdigest())
+    _check_merge_cli(merge_cli, report, args, "unknown")
+
+
+def _merge_flags(report, args):
+    base, digest = args["approval"]
+    flags = _checklist_flags(report, args["root"], digest)
+    flags[0], flags[5], flags[7] = "--merged-candidate", args["revision"], base
+    return [*flags, "--merged-checkout", str(args["merged"]), "--merge-revision", args["merge_revision"],
+            "--merge-job", str(args["job"]), "--approved-brief-sha256", args["brief_sha256"]]
+
+
+def test_merge_command_emits_one_bounded_result_and_rejects_mixed_modes(pinned_merge_example, monkeypatch):
+    from scripts import gitlab_sca
+
+    report, args = pinned_merge_example
+    flags = _merge_flags(report, args)
+    end = os.linesep.encode()
+    for change, state in (({}, "matched"), ({"merge_revision": "e" * 40}, "unknown"),
+                          ({"revision": "b" * 40}, "unknown"), ({"brief_sha256": "0" * 64}, "unknown")):
+        expected = json.dumps(dict(status="merge_check_only", merge_evidence=state)).encode() + end
+        assert _checklist_bytes(_merge_flags(report, dict(args, **change))) == (0, expected, b"")
+
+    unavailable = (4, b"", b"Merge evidence check unavailable." + end)
+    for index in range(0, len(flags), 2):
+        assert _checklist_bytes(flags + flags[index:index + 2]) == unavailable
+        if index:
+            assert _checklist_bytes(flags[:index] + flags[index + 2:]) == unavailable
+    for extra in (["--draft-prerequisites", str(report)], ["--candidate-directory", str(args["merged"])],
+                  ["--review-dependencies", "private"], ["--help"], ["--merge-rev", "a" * 40]):
+        assert _checklist_bytes(flags + extra) == unavailable
+    for field, value in (("job", "../private"), ("merged", args["root"]), ("brief_sha256", "A" * 64),
+                         ("merge_revision", "0" * 40), ("revision", "private")):
+        assert _checklist_bytes(_merge_flags(report, dict(args, **{field: value}))) == unavailable
+    monkeypatch.setattr(gitlab_sca, "merged_candidate", lambda *a, **k: "sensitive-detail")
+    assert _checklist_bytes(flags) == unavailable
+
+
+def _changed_npm_advisories(parent, case):
+    record, = read(parent / "advisories.json")
+    records = [record]
+    if case == "range":
+        record["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}, {"fixed": "1.2.0"}]
+        record["database_specific"] = {"severity": "CRITICAL"}
+    elif case == "parent":
+        records.append(dict(id="TEST-PARENT", database_specific={"severity": "CRITICAL"}, affected=[
+            dict(package={"ecosystem": "npm", "name": "wrapper"}, versions=["2.0.0"]),
+        ]))
+    else:
+        assert case == "control"
+        return parent / "advisories.json"
+    return write(parent / (case + ".json"), records)
+
+
+@pytest.mark.parametrize("case", ["control", "range", "parent"])
+def test_merge_and_repair_follow_current_advisories(prepared_npm_example, case):
+    import hashlib
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+
+    root, report, candidate, approval = prepared_npm_example
+    parent = root.parent
+    db = _changed_npm_advisories(parent, case)
+    merged = shutil.copytree(candidate, parent / "merged")
+    job = evaluate_ci._gitlab_job(merged, db, revision="c" * 40, node_version=isolated_tests.NODE_VERSION)
+    original = snapshot(merged), snapshot(candidate)
+    fresh = read(job / "summary.json")
+    brief = evaluate_ci._gitlab_report(job)
+    pin = hashlib.sha256((job / "sca-brief.json").read_bytes()).hexdigest()
+    result = gitlab_sca.merged_candidate(
+        report, root=root, revision=approval[0], approval=approval, merged=merged,
+        merge_revision="c" * 40, job=job, brief_sha256=pin,
+    )
+    changed = case != "control"
+    assert result == ("unknown" if changed else "matched")
+    assert (fresh["advisories"] != read(report / "summary.json")["advisories"]) is changed
+    assert fresh["exit_code"] == brief["scan_exit_code"] == int(changed)
+    assert fresh["policy"]["triggered"] is brief["policy_triggered"] is changed
+    assert brief["coverage"] == "complete_for_inputs"
+    risks = read(job / "project-0001/open-risks.json")
+    if changed:
+        risk, = risks
+        expected = ({"npm-instance:node_modules/leaf", "npm-instance:node_modules/wrapper/node_modules/leaf"}
+                    if case == "range" else {"npm-instance:node_modules/wrapper"})
+        assert risk["status"] == "open" and set(risk["component_refs"]) == expected
+        assert {item["component_ref"] for item in brief["entries"]} == expected
+        assert brief["counts"]["critical"] == len(expected)
+        assert sca_brief.next_step(brief) == sca_brief.NEXT_STEPS["inconclusive"]
+        if case == "range":
+            assert risk["advisory"] == "TEST-1" and risk["purl"] == "pkg:npm/leaf@1.1.0"
+            assert risk["candidate_version"] == "1.2.0" and risk["next_action"]["kind"] == "verify_candidate"
+            assert all(item["candidate_version"] == "1.2.0" for item in brief["entries"])
+        else:
+            assert risk["advisory"] == "TEST-PARENT" and risk["purl"] == "pkg:npm/wrapper@2.0.0"
+            assert risk["candidate_version"] is None and risk["next_action"]["kind"] == "check_upstream"
+            assert brief["entries"][0]["action"] == "check_upstream"
+    else:
+        assert not risks and not brief["entries"]
+
+    # Reusing the old receipt cannot release an update for a changed advisory scope.
+    selected = gitlab_sca.prepare_candidate(
+        root=root, output=parent / "retry", revision=approval[0], approval=lambda: approval, profile="node:test",
+        advisories=db, releases=parent / "releases.json", cache=parent / "archives",
+    )
+    if changed:
+        assert selected is None
+    else:
+        assert selected == ("package-lock.json", (root / "package-lock.json").read_bytes(),
+                            (candidate / "package-lock.json").read_bytes())
+    assert (snapshot(merged), snapshot(candidate)) == original
+
+
+@pytest.mark.parametrize("case", ["conflict", "range", "parent"])
+@pytest.mark.parametrize("invented", [False, True])
+def test_changed_advisory_advice_cannot_replace_current_guidance(request, monkeypatch, capsys, case, invented):
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+    from tests.test_ci_explain import KEY
+
+    if case == "conflict":
+        root, _, published, policy, _ = request.getfixturevalue("critical_npm_transition")
+        job = root.parent / "conflict"
+        _critical_npm_scan(root, published, policy, job)
+    else:
+        root, _, candidate, _ = request.getfixturevalue("prepared_npm_example")
+        db = _changed_npm_advisories(root.parent, case)
+        merged = shutil.copytree(candidate, root.parent / "merged")
+        job = evaluate_ci._gitlab_job(merged, db, revision="c" * 40, node_version=isolated_tests.NODE_VERSION)
+    capsys.readouterr()
+    before = snapshot(job)
+    brief = job / "sca-brief.json"
+    assert read(brief)["scan_exit_code"] == read(job / "summary.json")["exit_code"] == 1
+    expected = sca_brief.NEXT_STEPS["resolve_conflict" if case == "conflict" else "inconclusive"]
+
+    def guidance():
+        with monkeypatch.context() as context:
+            context.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(brief.read_bytes())))
+            assert sca_brief.main(["--next-step"]) == 0
+            assert capsys.readouterr() == (expected + "\n", "")
+
+    guidance()
+    parent = case == "parent"
+    answer = dict(focus="review_direct_constraint" if parent else "check_each_instance",
+                  evidence_ids=["e1", "e2", "e3"],
+                  next_steps=["monitor_fix_hints" if parent else "verify_registry_release"])
+    if invented:
+        answer["summary"] = "The restriction is effective" if case == "conflict" else "Use 1.1.0"
+    calls = _review_transport(monkeypatch, "openai", answer)
+    args = [str(job), "1", "openai", "offline-model"]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == (3 if invented else 0)
+    logs = capsys.readouterr()
+    guidance()
+    count = 1 if parent else 2
+    packet = dict(scope="dependency_paths_only", includes_code=False, evidence=[
+        dict(id="e1", kind="dependency_paths", value=dict(
+            instances=count, direct=1, transitive=count - 1, unknown=0, max_depth=count, alternate_parents=False)),
+        dict(id="e2", kind="remediation_signals", value=dict(
+            fix_hints=int(not parent), inventory_complete=True, lookup_complete=True)),
+        dict(id="e3", kind="dependency_limits", value=dict(runtime_verified=False, fix_verified=False)),
+    ])
+    assert calls == [ci_explain._request("openai", "offline-model", packet, 500)]
+    review = read(job / "ai-review.json")
+    assert review["scan_exit_code"] == 1 and review["scan_unchanged"] is review["advisory_only"] is True
+    entry, = review["entries"]
+    if invented:
+        assert entry["status"] == "error" and "opinion" not in entry
+    else:
+        assert "Runtime exposure remains unverified" in entry["opinion"]["summary"]
+    text = json.dumps(calls) + json.dumps(review) + (job / "ai-review.html").read_text(encoding="utf-8")
+    assert all(value not in text + logs.out + logs.err for value in (
+        KEY, "payments", "vendor.invalid", "optional integration", str(root), "package-lock.json", "node_modules",
+        "TEST-1", "TEST-PARENT", "pkg:npm", "1.1.0", "1.2.0", "restriction is effective", "c" * 40,
+    ))
+    after = snapshot(job)
+    assert after.keys() - before.keys() == {job / "ai-review.json", job / "ai-review.html"}
+    assert all(after[path] == raw for path, raw in before.items())
+
+
+def test_rejected_release_needs_a_new_hint_and_independent_approval(prepared_npm_example, capsys):
+    import hashlib
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+    from tests.test_node_checker_smoke import _archive, _leaf_source
+
+    root, previous, old_candidate, old_approval = prepared_npm_example
+    parent, base = root.parent, old_approval[0]
+    cache = parent / "archives"
+    fresh = _archive(cache, {"name": "leaf", "version": "1.2.0"}, _leaf_source("1.2.0"))
+    metadata = write(parent / "expanded.json", [*read(parent / "releases.json"), fresh])
+    record, = read(parent / "advisories.json")
+    extra = dict(id="TEST-2", affected=[
+        dict(package={"ecosystem": "npm", "name": "leaf"}, versions=["1.1.0"]),
+    ])
+    rejected = write(parent / "rejected.json", [record, extra])
+    record["affected"][0]["ranges"][0]["events"][1]["fixed"] = "1.2.0"
+    current = write(parent / "current.json", [record, extra])
+
+    def prepare(output, db, approve):
+        return gitlab_sca.prepare_candidate(
+            root=root, output=output, revision=base, profile="node:test", approval=approve,
+            advisories=db, releases=metadata, cache=cache,
+        )
+
+    def compare(report, approval, merged, job):
+        return gitlab_sca.merged_candidate(
+            report, root=root, revision=base, approval=approval, merged=merged, merge_revision="c" * 40,
+            job=job, brief_sha256=hashlib.sha256((job / "sca-brief.json").read_bytes()).hexdigest(),
+        )
+
+    # The previously approved version now fails a real fresh scan on both paths.
+    old_tree = shutil.copytree(old_candidate, parent / "old-tree")
+    failed = evaluate_ci._gitlab_job(old_tree, rejected, revision="c" * 40, node_version=isolated_tests.NODE_VERSION)
+    assert evaluate_ci._gitlab_report(failed)["scan_exit_code"] == 1
+    finding, = read(failed / "findings.json")
+    assert finding["cve"] == "TEST-2" and len(finding["component_refs"]) == 2
+    assert compare(previous, old_approval, old_tree, failed) == "unknown"
+
+    # Offline metadata is not a registry search. A cached 1.2.0 cannot replace an explicit hint.
+    blocked = parent / "blocked"
+    assert prepare(blocked, rejected, lambda: pytest.fail("Rejected release requested approval")) is None
+    proposal = read(blocked / "project-0001/proposal.json")
+    assert proposal["status"] == "blocked" and proposal["reason"] == "candidate_has_findings"
+    assert "repair_evidence" not in read(blocked / "summary.json")
+    original = snapshot(blocked), snapshot(failed)
+
+    # A separate reference run establishes the expected approval for the revised advisory.
+    reference = parent / "reference"
+    assert ci.main([str(root), "--offline", "--advisories", str(current), "--npm-releases", str(metadata),
+                    "--verify-node", "--npm-archive-cache", str(cache), "-o", str(reference)]) == 0
+    capsys.readouterr()
+    summary = read(reference / "summary.json")
+    assert summary["verification"] == "passed"
+    approval = (base, summary["repair_evidence"]["sha256"])
+    assert approval != old_approval
+    assert prepare(parent / "stale", current, lambda: old_approval) is None
+    report = parent / "replacement"
+    name, before, after = prepare(report, current, lambda: approval)
+    assert read(report / "summary.json") == summary
+    packages = json.loads(after)["packages"]
+    assert [packages[path]["version"] for path in (
+        "node_modules/leaf", "node_modules/wrapper/node_modules/leaf")] == ["1.2.0", "1.2.0"]
+    merged = shutil.copytree(root, parent / "replacement-tree")
+    ci.apply_updates([(merged / name, before, after)])
+    job = evaluate_ci._gitlab_job(merged, current, revision="c" * 40, node_version=isolated_tests.NODE_VERSION)
+    assert evaluate_ci._gitlab_report(job)["scan_exit_code"] == 0 and not read(job / "findings.json")
+    assert compare(blocked, old_approval, merged, job) == "unknown"
+    assert compare(report, old_approval, merged, job) == "unknown"
+    assert compare(report, approval, merged, job) == "matched"
+    assert (snapshot(blocked), snapshot(failed)) == original
+
+
+@pytest.mark.parametrize("case", ["confirmed", "lost", "failed", "partial", "revoked", "uncertain", "changed"])
+def test_request_draft_rechecks_the_host_before_delivery(tmp_path, monkeypatch, capsys, offline, case):
+    from scripts import gitlab_sca, isolated_tests
+    from tests.test_repair_checks import _builtin
+
+    reference, _, _ = _builtin(tmp_path, "two_copies", monkeypatch)
+    root = tmp_path / "project"
+    original = snapshot(root), snapshot(tmp_path / "gate")
+    base, pin = "a" * 40, "b" * 40
+    digest = reference["repair_evidence"]["sha256"]
+    approved = (base, digest)
+    staged, lookups, requests = [], [], []
+    ledger = set()
+    if case == "failed":
+        simulate = isolated_tests._invoke
+        checks = []
+
+        def regression(command, *args, stdout):
+            checks.append(command)
+            return 1 if len(checks) == 2 else simulate(command, *args, stdout=stdout)
+
+        monkeypatch.setattr(isolated_tests, "_invoke", regression)
+
+    def stage(proposal):
+        staged.append(True)
+        name, before, after = proposal
+        candidate = tmp_path / "staged"
+        if not candidate.exists():
+            shutil.copytree(root, candidate)
+            ci.apply_updates([(candidate / name, before, after)])
+        assert (candidate / name).read_bytes() == after
+        delta = _example_delta(root, candidate, base, pin)
+        if case == "partial":
+            delta = delta._replace(complete=False)
+        return candidate, pin, delta
+
+    def lookup(identity):
+        nonlocal approved
+        lookups.append(identity)
+        if case == "revoked":
+            approved = None
+        if case == "changed":
+            (tmp_path / "staged/package-lock.json").write_bytes(b"{}")
+        if case == "uncertain":
+            return None
+        return identity in ledger
+
+    def request_once(identity):
+        requests.append(identity)
+        ledger.add(identity)
+        if case == "lost":
+            raise TimeoutError("private delivery detail")
+        return True
+
+    def attempt(number):
+        return gitlab_sca.request_draft(
+            root=root, output=tmp_path / f"report-{number}", revision=base, approval=lambda: approved,
+            profile="node:test", cache=tmp_path / "archives", advisories=tmp_path / "advisories.json",
+            releases=tmp_path / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
+        )
+
+    capsys.readouterr()
+    identity = (base, pin, digest)
+    status = attempt(1)
+    if case in ("confirmed", "lost"):
+        assert status == ("confirmed" if case == "confirmed" else "unknown")
+        assert attempt(2) == "existing"
+        assert requests == [identity] and ledger == {identity} and lookups == [identity, identity]
+        approved = None
+        assert attempt(3) == "refused" and len(lookups) == 2 and len(requests) == 1
+    else:
+        assert status == ("unknown" if case == "uncertain" else "refused")
+        assert not requests and not ledger
+        assert lookups == ([] if case in ("failed", "partial") else [identity])
+        if case == "failed":
+            assert not staged and read(tmp_path / "report-1/summary.json")["verification"] == "failed"
+    assert (snapshot(root), snapshot(tmp_path / "gate")) == original
+    assert capsys.readouterr() == ("", "")
+
+
+def test_request_draft_lost_confirmation_is_history_not_current_authority(prepared_npm_example):
+    from scripts import gitlab_sca
+
+    root, _, candidate, initial = prepared_npm_example
+    parent, pin = root.parent, "b" * 40
+    key = (initial[0], pin, initial[1])
+    approved = initial
+    events, recorded = [], set()
+
+    def stage(proposal):
+        name, before, after = proposal
+        assert (root / name).read_bytes() == before and (candidate / name).read_bytes() == after
+        return candidate, pin, _example_delta(root, candidate, initial[0], pin)
+
+    def request_once(identity):
+        events.append(("request", identity))
+        recorded.add(identity)
+        raise TimeoutError("Confirmation lost after recording the draft")
+
+    def attempt(number, mode):
+        def lookup(identity):
+            nonlocal approved
+            events.append(("lookup", identity))
+            if mode == "inconclusive":
+                return None
+            if mode == "changed":
+                approved = (initial[0], "0" * 64)
+            return identity in recorded
+
+        return gitlab_sca.request_draft(
+            root=root, output=parent / f"attempt-{number}", revision=initial[0], approval=lambda: approved,
+            profile="node:test", cache=parent / "archives", advisories=parent / "advisories.json",
+            releases=parent / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
+        )
+
+    assert attempt(1, "changed") == "refused" and not recorded
+    approved = initial
+    assert attempt(2, "normal") == "unknown" and recorded == {key}
+    assert attempt(3, "inconclusive") == "unknown"
+    # The lookup confirms a prior delivery even if the approval changes while it runs.
+    assert attempt(4, "changed") == "existing" and approved != initial
+    assert attempt(5, "normal") == "refused"
+    assert events == [("lookup", key), ("lookup", key), ("request", key), ("lookup", key), ("lookup", key)]
+
+
+def test_request_draft_uses_independent_repository_ledgers(prepared_npm_example):
+    from scripts import gitlab_sca
+
+    source, _, staged, approval = prepared_npm_example
+    parent, pin = source.parent, "b" * 40
+    identity = (approval[0], pin, approval[1])
+    authorizations = {"one": approval, "two": None}
+    requests, lookups = [], []
+
+    def host(repository):
+        directory = parent / repository
+        root = shutil.copytree(source, directory / "source")
+        candidate = shutil.copytree(staged, directory / "candidate")
+        ledger = set()
+
+        def stage(proposal):
+            name, before, after = proposal
+            assert (root / name).read_bytes() == before and (candidate / name).read_bytes() == after
+            return candidate, pin, _example_delta(root, candidate, approval[0], pin)
+
+        def lookup(key):
+            lookups.append((repository, key))
+            return key in ledger
+
+        def request_once(key):
+            requests.append((repository, key))
+            ledger.add(key)
+            return True
+
+        def attempt(number):
+            output = directory / f"report-{number}"
+            result = gitlab_sca.request_draft(
+                root=root, output=output, revision=approval[0], approval=lambda: authorizations[repository],
+                profile="node:test", cache=parent / "archives", advisories=parent / "advisories.json",
+                releases=parent / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
+            )
+            assert read(output / "summary.json")["repair_evidence"]["sha256"] == approval[1]
+            return result
+
+        return attempt
+
+    one, two = host("one"), host("two")
+    assert one(1) == "confirmed" and two(1) == "refused"
+    authorizations.update(one=None, two=approval)
+    assert two(2) == "confirmed" and one(2) == "refused"
+    authorizations["one"] = approval
+    assert one(3) == two(3) == "existing"
+    # The repository comes from the authenticated host, never from repair bytes or callback data.
+    assert requests == [("one", identity), ("two", identity)]
+    assert lookups == requests * 2
+
+
+def test_candidate_files_rechecks_bytes_after_final_discovery(tmp_path, monkeypatch, offline):
+    from scripts import discovery, gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    revision = "a" * 40
+    approval = (revision, summary["repair_evidence"]["sha256"])
+    lock = candidate / "package-lock.json"
+    original = discovery.discover
+    seen = []
+
+    def change(directory, *args, **kwargs):
+        found = original(directory, *args, **kwargs)
+        if directory == candidate:
+            seen.append(directory)
+            if len(seen) == 2:
+                info = lock.stat()
+                data = lock.read_bytes()
+                lock.write_bytes(b" " + data[1:])
+                os.utime(lock, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return found
+
+    monkeypatch.setattr(discovery, "discover", change)
+    state = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=revision, approval=approval)
+    assert len(seen) == 2 and state == "unknown"

@@ -399,6 +399,246 @@ mitigation policy or isolated verification.
 | Test a temporary restriction in isolation and set a review deadline | [Upstream assessment and expiry](#refresh-an-expired-assessment) | When the advisory changes or the control expires |
 | Investigate the failed or blocked checks | [Before and after results](#check-a-draft-against-the-merged-commit) in `verification.json` | After correcting the baseline or proposal |
 
+### Prepare one verified change in a trusted process
+
+The generated `depreach-sca` job remains read-only. Preparing a change
+requires a separate trusted host with an isolated checker and an
+independent source of approvals. To exercise the whole handoff offline
+from a development checkout with test dependencies already available, run
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k prepare_candidate
+```
+
+The tests use authored archives and simulate the checker transport.
+They perform real proposal selection, inventory comparison and rescan,
+then check a disposable copy against an independently supplied change list.
+They never install the packages, execute their code or contact GitLab.
+
+For one end-to-end example from a trusted development checkout, run
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k prepare_candidate_uses_the_completed
+```
+
+The `prepared_npm_example` fixture gets an expected receipt from a separate
+synthetic run before calling `prepare_candidate`. It simulates the checker
+and uses the returned bytes only in a disposable copy. The example verifies
+both affected installations. Its test host compares every file in these
+fixed-layout trees and calls `candidate_delta`. Only a complete match
+passes the base revision, candidate revision and approved receipt digest
+to an in-memory draft consumer. An extra source edit or an incomplete
+comparison leaves that consumer untouched. The original scan still exits 1.
+No Git operation, package execution or GitLab request takes place.
+
+The example crosses several host boundaries. The repair API returns bytes
+in memory after approval. The fixture copies the tree and applies those
+bytes with `ci.apply_updates`. The test host provides the candidate
+revision and complete comparison. The example then rechecks approval,
+validates that comparison and asks a simulated consumer to record a draft.
+A successful `candidate_delta` alone stops at the comparison. The generated job performs none of these host operations.
+
+To exercise a lost response after a simulated draft was recorded, run
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k prepare_candidate_reconciles
+```
+
+The example checks current approval and the host comparison again on each
+attempt. A revoked or mismatched approval stops the retry before it reaches
+the consumer. `candidate_delta` checks the supplied revision pair, change
+list, approved repair evidence, comparison and rescan against the local
+inputs. Changing the candidate revision requires a fresh host comparison
+even when the file bytes are identical.
+
+The test consumer models one repository and remembers one draft per
+base revision, candidate revision and approved receipt digest. A retry
+after a lost response finds the recorded draft. A newly verified revision
+has a distinct identity. This in-memory example models sequential retries
+only. A real host must authenticate the repository and revisions, keep
+snapshots immutable, supply a complete comparison, check current approval
+and delivery permissions, and reconcile uncertain responses before retrying.
+It must scope durable records to the repository and coordinate concurrent
+requests. The engine does not create drafts or guarantee deduplication.
+
+### Request a draft through a trusted host
+
+Use `scripts.gitlab_sca.request_draft` with the same trusted inputs as
+`prepare_candidate` and three host callbacks. The generated job never
+invokes this API. To exercise one invocation and a retry entirely offline,
+run the following from the development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k request_draft_rechecks
+```
+
+1. `stage(proposal)` receives the approved filename and byte pair as one
+   tuple. Prepare or reuse a disposable snapshot and return its absolute
+   path, authenticated candidate revision and complete `HostDelta`. Keep
+   the original and the staged snapshot immutable. Use the same candidate
+   revision for retries of this repair.
+2. After validation, `lookup(identity)` checks for an existing draft in
+   this repository. Return exactly `True` for present or `False` for
+   confirmed absence. An inconclusive response prevents a new request.
+3. After confirmed absence, the engine rechecks current approval and the
+   candidate comparison. The host's `request_once(identity)` must enforce
+   current permissions and atomic deduplication and return `True` only on
+   confirmation. Both callbacks use the tuple of base revision, candidate
+   revision and approved receipt digest. Scope it to the repository.
+
+The result is `refused` for failed prerequisites, `existing` for a known
+draft, `confirmed` for a confirmed request or `unknown` for an ambiguous
+lookup or request. Reconcile uncertain delivery before retrying with a
+fresh report directory and the same authenticated inputs. The example
+uses an in-memory ledger and simulated checker. Durable state, concurrent
+requests and any GitLab transport remain the host's responsibility.
+
+An `existing` result describes historical delivery only. Approval may
+change during lookup. If the record exists, no new request is issued.
+If lookup confirms absence, changed approval blocks creation. A later
+retry with revoked approval stops before lookup. Check current authority
+independently before any further operation on an existing draft.
+
+Bind each approval, staged snapshot, comparison and ledger to the same
+authenticated GitLab instance and immutable project ID. Two projects
+can share both revision IDs and the repair digest. The callback identity
+contains only those three values. Keep project identity in the trusted
+host context and keep credentials, access tokens and file bytes out of
+the key. A shared store needs a unique key over the instance, project
+and identity tuple. Atomically claim it before issuing a request, check
+current authority at delivery and reconcile an uncertain claim against
+that project's drafts before any retry. Revocation must block new
+requests without deleting the historical record.
+
+### Prepare bytes without requesting a draft
+
+A trusted host can use the following Python function. Unlike the tests,
+a real call runs project tests in the built-in isolated checker. Use only
+an approved immutable checkout and a provisioned checker image. Pass
+absolute `Path` objects for the original checkout, a **new** external
+report directory, local advisory and npm release snapshots, and an
+external cache of approved archives. The revision is the independently
+authenticated original commit ID.
+
+```python
+from scripts.gitlab_sca import prepare_candidate
+
+
+def prepare_npm(original, report, base_pin, advisories, releases, cache, get_approval):
+    return prepare_candidate(
+        root=original, output=report, revision=base_pin,
+        advisories=advisories, releases=releases, cache=cache,
+        profile="node:test", approval=get_approval,
+    )
+```
+
+1. Provide a zero-argument `get_approval` callback. After the reports are
+   complete and the eligible comparison passes, the caller can consult
+   its independent approval record for this repository and revision.
+   Return the approved `(base_pin, repair_evidence_sha256)` pair or `None`.
+   Never mirror the digest from the new report as approval. A declined,
+   missing or stale approval cannot release a proposal.
+2. Stop on `None`. Otherwise the result is one relative root filename and
+   the immutable before and after bytes. Keep them private and in memory.
+   The helper does not apply the update. A saved report alone cannot
+   recreate this result.
+3. Have the host stage the change in a separate disposable copy only if
+   the original bytes still match. Freeze the candidate, authenticate its
+   new commit ID and obtain the complete change list from the host.
+4. [Check the disposable candidate](#check-a-disposable-candidate-offline)
+   with the same report, original revision and approval pair. Discard a
+   rejected copy. Keep the original scan gate and all delivery permissions
+   separate. A match does not open a merge request.
+
+### Capture the candidate checklist
+
+Run the following command from a trusted DepReach source checkout with its
+virtual environment active. Keep the report, original checkout and disposable
+candidate in distinct, immutable absolute local directories. The host must
+authenticate the original revision and supply the approved revision and
+repair evidence digest independently. Freeze all three directories until
+the command exits. File rechecks cannot guarantee an atomic snapshot.
+
+```bash
+python -B -m scripts.gitlab_sca \
+  --draft-prerequisites "$REPORT" --checkout "$ORIGINAL" \
+  --checkout-revision "$BASE_PIN" --approved-revision "$APPROVED_PIN" \
+  --approved-evidence-sha256 "$APPROVED_DIGEST" \
+  --candidate-directory "$CANDIDATE"
+```
+
+Capture stdout and stderr separately, with shell tracing off. Exit 0 means
+one JSON object was printed on stdout, terminated by LF on Linux or CRLF
+on Windows. Require an empty stderr and reject extra output. Exit 4 means
+the checklist is unavailable. Preserve the original scan exit in both cases.
+
+Without `--candidate-directory`, the status is `checklist_only`. The five
+`checks` fields are `binding`, `scope`, `inputs`, `comparison` and `rescan`.
+With a candidate, the status is `candidate_check_only`. A `candidate_files`
+value of `matched` comes from the same validation as the five checks.
+A missing or stale candidate leaves this field `unknown` and the command
+can recover the original diagnostics separately. A file match can coexist
+with a failed npm comparison or an unknown Python rescan. It does not
+verify the complete [host comparison](#check-a-disposable-candidate-offline)
+or authorize a draft.
+
+### Check a disposable candidate offline
+
+A trusted local Python caller can compare an existing repair report with
+two immutable checkouts before considering a draft. The generated job does
+not supply this evidence. Use a separate trusted repair run that has
+already compared the original and proposed project and rescanned the
+proposal. Keep the original scan decision in effect.
+
+Supply three disjoint absolute `Path` directories for the report, original
+and candidate. Independently authenticate both checkouts in the same
+repository. Pin two distinct nonzero lowercase 40-hex commit IDs. Obtain
+`approval = (base_pin, repair_evidence_sha256)` from the trusted approval
+record. A digest copied from the report alone cannot establish approval.
+
+This offline example consumes a complete host comparison already held in
+memory. The two pins are independent of the revision IDs on that comparison.
+
+```python
+from scripts.gitlab_sca import HostDelta, candidate_delta
+
+
+def check_candidate(report, original, candidate, base_pin, candidate_pin, approval, comparison):
+    delta = HostDelta(
+        comparison.original_revision, comparison.candidate_revision,
+        comparison.complete, comparison.total_changes, comparison.changes,
+    )
+    return candidate_delta(
+        report, root=original, candidate=candidate, revision=base_pin,
+        candidate_revision=candidate_pin, approval=approval, delta=delta,
+    )
+```
+
+The host supplies the original and candidate revision IDs, a boolean
+`complete`, the full integer `total_changes` and an unfiltered tuple of
+`HostChange(kind, old_path, new_path, old_mode, new_mode, before_sha256, after_sha256)`
+values from `scripts.gitlab_sca`. Compute lowercase SHA-256 digests over
+the raw bytes on each side. Include source edits and mode changes. Leave
+`complete` false for any partial, filtered or truncated comparison. The
+helper cannot detect a host falsely asserting that a list is complete or
+a checkout that has diverged from its pinned revision.
+
+- `candidate_files` checks the proposed file and its companion declaration.
+  This can still match after an unrelated source edit.
+- `candidate_delta` returns `matched` only for one `modified` root
+  `package-lock.json` or `requirements.txt`, with the same name and Git mode
+  `"100644"` on both sides, exact approved bytes, a passed comparison and
+  a complete rescan covering every installation with no remaining findings.
+  Missing evidence, stale revisions and additional edits give `unknown`.
+- Python pins retain partial coverage even with a resolved declaration
+  graph and validated wheel hashes. The installed dependency closure
+  remains unverified, so this check returns `unknown` for those proposals.
+
+Neither result grants draft permissions. The caller owns disposal of a
+rejected candidate. The helper does not run Git, tests or a scanner, change
+the checkout, write a report or contact GitLab. [Recheck the merged commit](#check-a-draft-against-the-merged-commit)
+before relying on the result for a release.
+
 ### Check a draft against the merged commit
 
 The generated GitLab job only scans. If a separate trusted job produced
@@ -412,6 +652,112 @@ Use that job's `summary.json` to check the policy and coverage, then
 project findings and SBOMs. Project positions can change between runs.
 If only one service took the update, the other can still block release.
 Keep the risk open if the rescan is missing or incomplete.
+
+### Compare an approved npm repair with a fresh job
+
+A trusted caller can compare one root npm repair to a separate GitLab
+scan of a merge revision. Use absolute `Path` objects. Keep the two
+checkouts and the original repair report disjoint and immutable. Supply
+the complete fresh job directory, either exported separately or under
+`.depreach-ci/<numeric job ID>` in the merged checkout. The helper is
+read-only and does not change either gate.
+
+```python
+from scripts.gitlab_sca import merged_candidate
+
+
+def compare_merge(repair_report, original, base_pin, approval, merged, merge_pin, job, trusted_brief_digest):
+    return merged_candidate(
+        repair_report, root=original, revision=base_pin, approval=approval,
+        merged=merged, merge_revision=merge_pin, job=job, brief_sha256=trusted_brief_digest,
+    )
+```
+
+The host must authenticate the repository, service, job and both immutable
+revisions. Supply distinct nonzero lowercase 40-hex commit IDs. Obtain
+`approval` independently as the approved base revision and repair receipt
+SHA-256 pair. The trusted job must record the lowercase SHA-256 of the raw
+`sca-brief.json` bytes for that merge revision at job completion. Keep
+that pin outside the report. Computing a digest from an untrusted upload
+does not authenticate it. A copied job with identical bytes cannot prove
+its own origin or freshness.
+
+The fresh job needs the calls-enabled brief with
+`application_calls.workflow_revision`. The basic scan summary alone
+cannot bind a revision. Use the same offline OSV snapshot, Node version,
+OS, CPU, libc and development dependency selection as the approved run.
+A default scan without those inputs may be inconclusive.
+
+- `"matched"` means the pinned brief links to the fresh summary, the
+  original comparison and rescan passed, and the manifest and lock bytes
+  match the approved change. The full proposed SBOM, including installation
+  references, versions and dependency edges, matches the fresh inventory.
+  Coverage and lookups are complete and the job has no remaining findings.
+- `"unknown"` means the comparison could not establish that match. Missing
+  pins, stale inputs, additional projects, incomplete Python inventories,
+  other ecosystems and incompatible targets are outside this comparison.
+  Neither result verifies deployment, project execution after merge or
+  runtime safety.
+
+#### Run the read-only merge check in trusted CI
+
+To reproduce the command offline from a trusted development checkout, run
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k merge_cli_process
+```
+
+The tests prepare temporary inputs and run the actual CLI. They check
+exact output for the approved npm change, a stale checkout, changed
+report bytes, invalid pins and partial Python coverage. No CI credentials
+or provider access are needed.
+
+For a separate trusted CI step, run from a pinned DepReach source checkout
+with the trusted virtual environment active. Keep the scanned repository
+out of the working directory and Python import path. Disable shell tracing.
+The following example assumes a POSIX runner and a fresh private output
+file outside both checkouts and report directories.
+
+```bash
+set +x
+python -E -s -B -m scripts.gitlab_sca \
+  --merged-candidate "$REPAIR_REPORT" \
+  --checkout "$BASE_CHECKOUT" \
+  --checkout-revision "$BASE_SHA" \
+  --approved-revision "$APPROVED_BASE_SHA" \
+  --approved-evidence-sha256 "$APPROVED_REPAIR_DIGEST" \
+  --merged-checkout "$MERGED_CHECKOUT" \
+  --merge-revision "$MERGE_SHA" \
+  --merge-job "$MERGE_JOB" \
+  --approved-brief-sha256 "$APPROVED_BRIEF_DIGEST" > "$MERGE_CHECK_OUTPUT"
+```
+
+1. Authenticate the repair job and merge job through the trusted CI host.
+   Verify the repository, service, job identities and artifact provenance.
+   Pin each checkout to its authenticated commit. Obtain the approved
+   base SHA and repair receipt digest from the independent approval record.
+   Obtain the brief digest from the trusted merge job record. Never derive
+   approval from the downloaded artifacts or a branch name.
+2. Capture the process exit and stdout separately from both scan results.
+   Exit 0 means the command produced one JSON object. Accept only the
+   following two forms, with no duplicate keys or additional fields.
+
+   ```json
+   {"status": "merge_check_only", "merge_evidence": "matched"}
+   ```
+
+   ```json
+   {"status": "merge_check_only", "merge_evidence": "unknown"}
+   ```
+
+3. Exit 4 reports `Merge evidence check unavailable.` on stderr. Treat
+   any nonzero exit, absent or malformed output, `unknown`, or conflicting
+   host evidence as inconclusive. Keep the risk open and obtain fresh
+   authenticated inputs. Do not retry with weaker checks.
+4. Preserve both original scan decisions. A match covers one approved
+   root npm change in that job. It cannot close a campaign, approve a
+   release, authorize a merge, or prove deployment or runtime safety.
+   The default GitLab job remains read-only and does not run this step.
 
 ### Recover a missing brief offline
 

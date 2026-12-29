@@ -14,6 +14,7 @@ from scripts.sca_brief import next_step
 from tests.test_ci import advisory, docker, npm, read, repo, run, write
 from tests.test_ci_evidence_bundle import _cli, bundle, offline, project
 from tests.test_ci_explain import snapshot
+from tests.test_ci_flag import checker
 from tests.test_ci_setup import GL, preview
 from tests.test_ci_jvm_calls import _class, _ORIGIN, project as jvm
 from tests.test_ci_python_review import _args as python_review_args
@@ -689,11 +690,7 @@ def test_rehashed_risk_and_plan_still_require_independent_evidence(repo, edit):
     assert not list(out.glob("sca-brief.*"))
 
 
-@pytest.mark.parametrize("candidate,current,expired", [
-    (None, "contain", "check_upstream"),
-    ("1.3.0", "resolve_conflict", "verify_update"),
-])
-def test_review_deadline_requires_fresh_evidence(repo, monkeypatch, capsys, candidate, current, expired):
+def _review_clock(monkeypatch):
     class Clock:
         instant = datetime(2030, 1, 31, 23, 59, 59, tzinfo=timezone.utc)
 
@@ -704,6 +701,15 @@ def test_review_deadline_requires_fresh_evidence(repo, monkeypatch, capsys, cand
 
     monkeypatch.setattr(mitigations, "datetime", Clock)
     monkeypatch.setattr(sca_brief, "datetime", Clock)
+    return Clock
+
+
+@pytest.mark.parametrize("candidate,current,expired", [
+    (None, "contain", "check_upstream"),
+    ("1.3.0", "resolve_conflict", "verify_update"),
+])
+def test_review_deadline_requires_fresh_evidence(repo, monkeypatch, capsys, candidate, current, expired):
+    Clock = _review_clock(monkeypatch)
     record = advisory()
     record["database_specific"]["severity"] = "CRITICAL"
     if candidate is None:
@@ -975,6 +981,152 @@ def test_trusted_automatic_draft_status(repo, monkeypatch, docker, verification)
     if not ok:
         assert "`verification.json`" in page and read(out / "verification.json")["status"] == verification
     assert (repo / "requirements.txt").read_bytes() == original
+
+
+def _critical_copies(bundle, *, candidate=False, attested=True):
+    from tests.test_ci_node_coverage import _DIRECT
+    from tests.test_mitigations import _entry, _policy
+
+    for grammar in ("tree_sitter", "tree_sitter_typescript", "tree_sitter_javascript"):
+        pytest.importorskip(grammar)
+    (bundle.root / "main.cjs").write_text(_DIRECT, encoding="utf-8")
+    record, = read(bundle.db)
+    record["database_specific"] = {"severity": "CRITICAL"}
+    if not candidate:
+        record["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    write(bundle.db, [record])
+    purl = read(bundle.config.parent / "reviewed.json")["targets"][0]["purl"]
+    control = _entry(purl=purl, advisory=record["id"], review_by="2030-01-31")
+    policy = write(bundle.config.parent / "control.json", _policy(control) if attested else _policy())
+    return ["--fail-on", "critical", *bundle.review, "--mitigations", str(policy)]
+
+
+@pytest.mark.parametrize("bundle", ["npm"], indirect=True)
+def test_two_copies_keep_one_open_risk_across_control_and_upstream_changes(bundle, monkeypatch, tmp_path):
+    clock = _review_clock(monkeypatch)
+    original = bundle.db.read_bytes()
+    for name, instant, candidate, attested, state, fix, action in (
+        ("current", (1, 30), False, True, "active", "no_fix_available", "contain"),
+        ("due", (1, 31, 23, 59, 59), False, True, "active", "no_fix_available", "contain"),
+        ("expired", (2, 1), False, True, "expired", "unknown", "check_upstream"),
+        ("removed", (2, 1), False, False, "none", "unknown", "check_upstream"),
+        ("candidate", (2, 2), True, False, "none", "candidate", "verify_update"),
+        ("conflict", (1, 31), True, True, "active", "conflicting", "resolve_conflict"),
+    ):
+        clock.instant = datetime(2030, *instant, tzinfo=timezone.utc)
+        bundle.db.write_bytes(original)
+        options = _critical_copies(bundle, candidate=candidate, attested=attested)
+        out = tmp_path / name
+        assert _cli(monkeypatch, bundle.root, bundle.db, out, *options) == 1
+        risk, = read(out / "project-0001/open-risks.json")
+        assert (risk["status"], risk["mitigation_status"], risk["fix_status"]) == ("open", state, fix)
+        brief, page = _brief(out)
+        assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+        assert brief["counts"]["critical"] == brief["counts"][action] == 2
+        direct, nested = brief["entries"]
+        assert (direct["status"], nested["status"]) == ("reviewed_static_path", "unknown")
+        assert {direct["component_ref"], nested["component_ref"]} == set(risk["component_refs"])
+        assert all((e["fix_status"], e["action"], e["candidate_version"]) ==
+                   (fix, action, "1.3.0" if candidate else None) for e in brief["entries"])
+        assert ("temporary restriction" in page) == (fix == "no_fix_available")
+        assert "payments" not in page and "vendor.invalid" not in page
+
+
+def test_verified_control_does_not_close_later_partial_scans(repo, checker, monkeypatch):
+    from tests import test_ci_flag as flag
+    from tests.test_auto_evidence import _brief as application_brief
+
+    clock = _review_clock(monkeypatch)
+    (repo / "requirements.txt").write_bytes(flag._PINS)
+    (repo / flag._FILE).write_bytes(flag._BEFORE)
+    (repo / "app.py").write_bytes(b"import demo\ndemo.run()\n")
+    record = flag._advisory()
+    record["database_specific"]["severity"] = "CRITICAL"
+    db = write(repo.parent / "osv.json", [record])
+    policy = flag._policy(repo, flag._entry(review_by="2030-01-31"))
+    flag._rule(repo)
+    experiment, summary, control = flag._run(repo, "--verify-image", flag.IMAGE, "--apply")
+    assert checker.copies == [flag._BEFORE, flag._AFTER] and control["status"] == "applied"
+    assert summary["verification"] == "passed" and control["effect"] == "unverified"
+    flag._assert_open(experiment)
+    saved = snapshot(experiment)
+    (repo / "requirements.txt").write_bytes(flag._PINS + b"sibling==1.0\n")
+    sibling = dict(advisory(name="sibling"), id="TEST-2")
+    sibling["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    for name, state, fix, action in (
+        ("partial", "active", "no_fix_available", "contain"),
+        ("expired", "expired", "unknown", "check_upstream"),
+        ("updated", "expired", "candidate", "verify_update"),
+    ):
+        if name == "expired":
+            clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+        if name == "updated":
+            record["affected"] = advisory()["affected"]
+        write(db, [record, sibling])
+        out = repo.parent / name
+        assert _cli(monkeypatch, repo, db, out, "--mitigations", str(policy),
+                    "--require-complete", "--fail-on", "critical") == 3
+        data = application_brief(monkeypatch, repo, out)
+        assert data["coverage"] == "partial" and data["policy_triggered"] and data["scan_exit_code"] == 3
+        assert data["verification"] == "not_run" and data["counts"]["inconclusive"] == 2
+        main, other = data["entries"]
+        assert (main["fix_status"], main["action"]) == (fix, action)
+        assert other["fix_status"] == "unknown" and other["action"] == "check_upstream"
+        risks = read(out / "project-0001/open-risks.json")
+        assert len(risks) == 2 and all(r["status"] == "open" for r in risks)
+        assert next(r for r in risks if r["purl"] == flag._PURL)["mitigation_status"] == state
+        page = (out / "sca-brief.html").read_text(encoding="utf-8")
+        assert page.count('href="#control-review"') == int(name == "partial")
+        if name == "partial":
+            _check_control_advice(out, monkeypatch)
+    assert snapshot(experiment) == saved and (repo / flag._FILE).read_bytes() == flag._AFTER
+    assert checker.copies == [flag._BEFORE, flag._AFTER]
+
+
+def _check_control_advice(out, monkeypatch):
+    import requests
+
+    from scripts import ai_review, ci_explain, gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    calls = []
+
+    def post(session, url, **kwargs):
+        assert kwargs["timeout"] == (10, 10)
+        calls.append(url)
+        raise requests.Timeout("private-timeout")
+
+    def opinion(provider, body, packet, timeout):
+        assert "control-review" not in json.dumps(body) and "example-team" not in json.dumps(body)
+        calls.append(provider)
+        return ci_explain._assessment({"focus": "monitor_fix_hints", "evidence_ids": ["e1", "e2", "e3"],
+                                      "next_steps": []}, packet, KEY)
+
+    for mode in ("missing", "timeout", "opinion"):
+        report = shutil.copytree(out, out.parent / ("review-" + mode))
+        before = snapshot(report)
+        args = [str(report), "3", "openai", "offline-model"]
+        calls.clear()
+        with monkeypatch.context() as context:
+            for _, variable in ai_review.PROVIDERS.values():
+                context.delenv(variable, raising=False)
+            context.setenv("DEPREACH_AI_TRUSTED_PUSH", "1")
+            context.setattr(requests.Session, "post", post)
+            if mode == "missing":
+                with pytest.raises(ValueError):
+                    gitlab_sca._review_dependencies(args, io.BytesIO(b"\n"))
+                assert not calls and snapshot(report) == before
+                continue
+            if mode == "opinion":
+                context.setattr(ci_explain, "_ask", opinion)
+            status = gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode()))
+        assert status == (3 if mode == "timeout" else 0) and len(calls) == 1
+        advice = read(report / "ai-review.json")
+        assert advice["scan_exit_code"] == 3 and advice["scan_unchanged"] is True
+        assert advice["advisory_only"] and advice["omitted"] == {"limit": 1}
+        entry, = advice["entries"]
+        assert ("opinion" in entry) == (mode == "opinion")
+        assert all(path.read_bytes() == raw for path, raw in before.items())
 
 
 @pytest.mark.parametrize("mode,status", [

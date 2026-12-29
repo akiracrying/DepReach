@@ -42,6 +42,25 @@ def _read(path, limit):
 
 
 def _verify(path, project, summary):
+    if path.name == "pnpm-lock.yaml":
+        from scripts.pnpm_ci import supported_layout
+
+        if project.get("workspace_files"):
+            raise _Gap("workspace_resolution")
+        if not project.get("manifest_sha256"):
+            raise _Gap("selection_ambiguous")
+        if not supported_layout(path):
+            raise _Gap("workspace_resolution")
+        lock = _read(path, 2 * 1024 * 1024)
+        package = _read(path.with_name("package.json"), 1024 * 1024)
+        if (sha256(package).hexdigest() != project["manifest_sha256"]
+                or sha256(lock).hexdigest() != project["input_sha256"]):
+            raise _Gap("inputs_changed")
+        if "workspaces" in json.loads(package, object_pairs_hook=_unique):
+            raise _Gap("workspace_resolution")
+        # Only include_dev affects selection in the supported, unconditional profile.
+        selection = tuple(summary[k] for k in ("include_dev", "target_os", "target_cpu", "node_version", "libc"))
+        return package, lock, selection
     data = _read(path, 32 * 1024 * 1024)
     if path.name in discovery.NPM:
         package = _read(path.with_name("package.json"), 1024 * 1024)
@@ -187,14 +206,17 @@ def _filter_aliases(calls, configs, issues):
     return kept
 
 
-def _analyze(workspace, project, summary):
+def _analyze(workspace, project, summary, bom):
     manifest = project["manifest"]
     parts = manifest.split("/")
     if (any(p in ("", ".", "..") or ":" in p or "\\" in p for p in parts)
             or not workspace.is_absolute() or ".." in workspace.parts or str(workspace).startswith(("//", "\\\\"))):
         raise _Gap("unsafe_path")
     path = workspace.joinpath(*parts)
-    if path.name in discovery.NPM and project["provider"] == "npm":
+    pnpm = path.name == "pnpm-lock.yaml" and project["provider"] == "pnpm"
+    if pnpm and path.parent != workspace:
+        raise _Gap("workspace_resolution")
+    if pnpm or (path.name in discovery.NPM and project["provider"] == "npm"):
         from scripts.auto_node import analyze
         extensions = _JS
     elif re.fullmatch(r"requirements(?:-.+)?\.txt", path.name) and project["provider"] == "pinned_requirements":
@@ -202,14 +224,22 @@ def _analyze(workspace, project, summary):
         extensions = _PY
     else:
         raise _Gap("unsupported_manifest")
-    _verify(path, project, summary)
+    original = _verify(path, project, summary)
+    if pnpm:
+        package, lock, selection = original
+        index = auto_links.prepare_pnpm(bom, project, package=package, lock=lock, include_dev=selection[0])
+        if index == "unknown":
+            raise _Gap("selection_ambiguous")
+    else:
+        index = auto_links.prepare(bom, project)
     files, gaps, shadows, configs = _capture(path.parent, extensions)
     if not files:
         raise _Gap("no_application_sources")
     calls, issues = analyze(files)
     if _capture(path.parent, extensions) != (files, gaps, shadows, configs):
         raise _Gap("inputs_changed")
-    _verify(path, project, summary)
+    if _verify(path, project, summary) != original:
+        raise _Gap("inputs_changed")
     if configs:
         calls = _filter_aliases(calls, configs, issues)
     blocked = set(shadows)
@@ -219,7 +249,7 @@ def _analyze(workspace, project, summary):
     hashes = {name: sha256(raw).hexdigest() for name, raw in (files | configs).items()}
     fingerprint = sha256(json.dumps([hashes, shadows], sort_keys=True).encode()).hexdigest()
     sites = [dict(call, source_sha256=hashes[call["file"]]) for call in calls]
-    return sites, {"files": len(files), "snapshot_sha256": fingerprint, "gaps": sorted(set(gaps + issues))}
+    return index, sites, {"files": len(files), "snapshot_sha256": fingerprint, "gaps": sorted(set(gaps + issues))}
 
 
 class Analysis:
@@ -242,8 +272,7 @@ class Analysis:
                 raise _Gap("revision_unavailable")
             if len(self.projects) > _MAX_PROJECTS:
                 raise _Gap("project_limit")
-            calls, details = _analyze(self.workspace, project, summary)
-            self.index = auto_links.prepare(bom, project)
+            self.index, calls, details = _analyze(self.workspace, project, summary, bom)
             if self.index == "unknown":
                 details["gaps"].append("selection_ambiguous")
             self.calls = calls

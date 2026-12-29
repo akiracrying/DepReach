@@ -260,12 +260,18 @@ dependency evidence without application locations, symbols or source.
 
 - Python uses the interpreter's parser for `.py` files with pinned
   `requirements.txt` or `requirements-*.txt` inputs.
-- JavaScript and TypeScript require a supported npm `package-lock.json`
-  or `npm-shrinkwrap.json` and its `package.json`. The image needs the
-  `node` extra with Tree-sitter and the JavaScript and TypeScript grammars.
-  Missing parsers, workspaces and ambiguous Python inputs leave gaps.
-  Other inventory profiles can still have findings with unsupported
-  application evidence.
+- JavaScript and TypeScript use the `node` extra with Tree-sitter and
+  both language grammars. For npm, provide a supported `package-lock.json`
+  or `npm-shrinkwrap.json` alongside `package.json`.
+- For pnpm, use a v9 `pnpm-lock.yaml` and `package.json` at the checkout
+  root with one importer. The brief checks the selected snapshots and
+  dependency edges against the SBOM. Aliases, peer variants, optional
+  dependencies, workspace layouts and platform-specific selection are
+  outside this profile. A parent call on an unambiguous route is a lead
+  for review. It cannot establish a call to the affected child.
+- Missing parsers, ambiguous inputs and changed files leave gaps. Other
+  inventory profiles can still have findings with unsupported application
+  evidence.
 - Analysis reads source without running it. It considers up to 12 affected
   projects, 6,000 directory entries and 128 captured files per project,
   256 KiB per file and 2 MiB per project including JS/TS configurations. It attempts up to
@@ -538,7 +544,10 @@ Suppose a trusted `depreach-sca` job 42 exits 1 with the default
 A separate trusted CLI scan with a reviewed `--mitigations` policy can
 record an upstream assessment of `no_fix_available`. The brief then
 suggests `contain`. The generated GitLab job does not supply that policy.
-Neither the assessment nor a local preview clears a Critical finding.
+In a local HTML brief for this trusted scan, follow **Review a temporary
+restriction** to compare behavior with and without a proposed control,
+then set a review date and rescan. The assessment and the checklist
+leave the original release decision in place.
 Zero fix hints in a preview describe the supplied evidence only.
 
 Give the reviewer the lockfile and deployment identity, affected

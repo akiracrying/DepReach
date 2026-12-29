@@ -342,6 +342,13 @@ def test_ci_brief_consumers_keep_aliases_separate_from_reviewed_paths(tmp_path, 
     assert sca_brief.next_step(data) == sca_brief.NEXT_STEPS["contain"]
     page = (github / "sca-brief.html").read_text(encoding="utf-8")
     assert "outer.start" in page and "temporary restriction" in page
+    assert page.count('href="#control-review"') == 2 and page.count('id="control-review"') == 1
+    assert "affected feature" in page and "reversible control" in page and "keep the risk open" in page
+    assert "baseline behavior" in page and "normal use" in page and "Repeat both checks" in page
+    assert "Roll back on regression" in page and "owner to confirm" in page
+    assert "UTC review date" in page and "Rescan every affected copy" in page
+    assert "Restrict access." not in page and "example.invalid" not in page
+    assert "control-review" not in json.dumps(data)
     assert ("node_path_alias" in page) is (alias == "inner")
     assert ("inner.run" in page) is (alias != "inner")
     assert "private-team" not in page and "privateSourceValue" not in page
@@ -456,6 +463,7 @@ def test_coverage_is_bounded_escaped_and_read_only(repo, monkeypatch):
     page = auto_report.render(brief)
     assert json.dumps(brief) == before and (out / "sca-brief.json").read_bytes() == saved
     assert "Scan exit 3" in page and "Omitted instances · 1." in page and page.count("<article>") == 1
+    assert "control-review" not in page and "reversible control" not in page
     assert page.count("future&lt;script&gt;") == page.count("Review the unresolved gap") == 1
     assert page.count("Verify the JavaScript") == page.count("Check the workspace package") == 1
     assert "python_parse_error" in page and "Verify Python syntax" not in page
@@ -498,3 +506,339 @@ def test_priority_selects_a_later_finding_without_sending_source(repo, monkeypat
     for invalid in ([(1, 5)], [(1, 1)] * 2, [(True, 1)], [(1, "code")]):
         with pytest.raises(ValueError):
             dependency_explain.packets(out, 3, priority=invalid)
+
+
+def _pnpm_project(tmp_path, *, manifest=True, name="demo"):
+    import base64
+    import yaml
+
+    root = tmp_path / "pnpm-app"
+    root.mkdir()
+    if manifest:
+        write(root / "package.json", {"name": "app", "dependencies": {name: "1.0.0"}})
+    integrity = "sha512-" + base64.b64encode(b"a" * 64).decode()
+    lock = {
+        "lockfileVersion": "9.0",
+        "importers": {".": {"dependencies": {name: {"specifier": "1.0.0", "version": "1.0.0"}}}},
+        "packages": {name + "@1.0.0": {"resolution": {"integrity": integrity}}},
+        "snapshots": {name + "@1.0.0": {}},
+    }
+    (root / "pnpm-lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    (root / "app.ts").write_bytes(f"import {{run}} from '{name}'; run();\n".encode())
+    write(tmp_path / "db.json", [advisory("npm", name)])
+    return root
+
+
+def test_pnpm_scan_binds_snapshot_and_manifest_separately_from_target_flags(tmp_path):
+    root = _pnpm_project(tmp_path)
+    for cpu in ("x64", "arm64"):
+        code, out, summary = run(root, "--fail-on", "any", "--target-os", "linux", "--target-cpu", cpu,
+                                 "--node-version", "22.14.0", name=cpu)
+        assert code == 1 and summary["policy"]["triggered"] and summary["target_cpu"] == cpu
+        project, = summary["projects"]
+        folder = out / "project-0001"
+        inventory = read(folder / "inventory.json")
+        assert project["provider"] == "pnpm" and project["completeness"] == "complete"
+        for name, field in (("pnpm-lock.yaml", "input_sha256"), ("package.json", "manifest_sha256")):
+            assert project[field] == inventory[field] == sha256((root / name).read_bytes()).hexdigest()
+        assert inventory["include_dev"] is summary["include_dev"] is True
+        assert not {"target_os", "target_cpu", "node_version", "libc"}.intersection(inventory)
+        assert not inventory["installed_tree_verified"]
+        ref = "depreach:pnpm:" + sha256(b"demo@1.0.0").hexdigest()
+        assert inventory["importers"] == [{"path": ".", "dependencies": [
+            {"name": "demo", "kind": "dependencies", "ref": ref}]}]
+        row, = read(out / "findings.json")
+        assert row["component_refs"] == [ref] and "installation_paths" not in row
+        path, = row["dependency_paths"]
+        edge, = path["steps"]
+        assert edge["from"] == "depreach:root" and edge["to"] == ref and "node_modules" not in ref
+        assert row["reachability"]["status"] == "unsupported" and row["reachability"]["is_reachable"] is None
+    assert read(tmp_path / "x64/project-0001/inventory.json") == read(tmp_path / "arm64/project-0001/inventory.json")
+
+
+def test_pnpm_lock_without_bound_package_keeps_an_explicit_gap(tmp_path, monkeypatch):
+    root = _pnpm_project(tmp_path, manifest=False)
+    code, out, summary = run(root, "--fail-on", "any")
+    assert code == 1 and summary["projects"][0]["manifest_sha256"] is None
+    data = _brief(monkeypatch, root, out)
+    item, = data["entries"]
+    assert item["application"]["kind"] in ("unsupported", "unknown") and not item["application"]["sites"]
+    assert data["application_calls"]["projects"][0]["gaps"]
+    assert data["scan_exit_code"] == code and item["status"] == "unsupported"
+
+
+def test_pnpm_direct_link_requires_a_bound_importer_and_exact_snapshot(tmp_path, monkeypatch):
+    from copy import deepcopy
+    import yaml
+    from scripts import auto_links, npm_inventory
+
+    root = _pnpm_project(tmp_path)
+    _, out, summary = run(root)
+    project, = summary["projects"]
+    bom = read(out / "project-0001/sbom.json")
+    row, = read(out / "findings.json")
+    ref, = row["component_refs"]
+    calls = [{"package": "demo", "symbol": "demo.run"}]
+    package = (root / "package.json").read_bytes()
+    lock = (root / "pnpm-lock.yaml").read_bytes()
+    monkeypatch.setattr(npm_inventory, "_resolve", lambda *args: pytest.fail("No npm ancestor lookup"))
+
+    def prepare(graph=bom, metadata=project, raw=lock, manifest=package):
+        return auto_links.prepare_pnpm(graph, metadata, lock=raw, package=manifest, include_dev=True)
+
+    index = prepare()
+    assert auto_links.link(row, ref, index, calls) == ("package_call", calls)
+    assert auto_links.link(row, ref, bom, calls) == ("unknown", [])
+    wrong = deepcopy(row)
+    wrong["dependency_paths"][0]["steps"][0]["to"] = "depreach:pnpm:" + "0" * 64
+    assert auto_links.link(wrong, ref, index, calls) == ("unknown", [])
+    assert prepare(metadata=dict(project, completeness="partial")) == "unknown"
+    assert prepare(metadata=dict(project, manifest_sha256=None)) == "unknown"
+    assert prepare(graph=dict(bom, dependencies=[])) == "unknown"
+    assert prepare(raw=lock + b"\n") == prepare(manifest=package + b" ") == "unknown"
+    for case in ("workspace", "alias", "peer", "mismatch", "platform"):
+        data, manifest = yaml.safe_load(lock), json.loads(package)
+        entry = data["importers"]["."]["dependencies"]["demo"]
+        if case == "workspace":
+            data["importers"]["other"] = deepcopy(data["importers"]["."])
+        elif case == "alias":
+            entry["specifier"] = manifest["dependencies"]["demo"] = "npm:demo@1.0.0"
+        elif case == "peer":
+            entry["version"] = "1.0.0(host@2.0.0)"
+        elif case == "platform":
+            data["packages"]["demo@1.0.0"]["cpu"] = ["x64"]
+        else:
+            manifest["dependencies"]["demo"] = "^2"
+        raw, declared = yaml.safe_dump(data).encode(), json.dumps(manifest).encode()
+        metadata = dict(project, input_sha256=sha256(raw).hexdigest(), manifest_sha256=sha256(declared).hexdigest())
+        assert prepare(metadata=metadata, raw=raw, manifest=declared) == "unknown", case
+
+
+def _pnpm_nested(tmp_path, *, name="demo"):
+    import yaml
+
+    root = _pnpm_project(tmp_path, name=name)
+    manifest, file = root / "package.json", root / "pnpm-lock.yaml"
+    package = read(manifest)
+    package["dependencies"]["bridge"] = "2.0.0"
+    write(manifest, package)
+    lock = yaml.safe_load(file.read_bytes())
+    lock["importers"]["."]["dependencies"]["bridge"] = {"specifier": "2.0.0", "version": "2.0.0"}
+    for key in ("bridge@2.0.0", name + "@1.2.0"):
+        lock["packages"][key] = {"resolution": dict(lock["packages"][name + "@1.0.0"]["resolution"])}
+    lock["snapshots"].update({"bridge@2.0.0": {"dependencies": {name: "1.2.0"}}, name + "@1.2.0": {}})
+    file.write_text(yaml.safe_dump(lock), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("filename,source", [
+    ("app.ts", b"import {run} from 'demo'; run();\n"),
+    ("app.js", b"const demo = require('demo'); demo.run();\n"),
+])
+def test_pnpm_direct_call_does_not_transfer_to_nested_version(tmp_path, monkeypatch, filename, source):
+    _require_node_grammars()
+    root = _pnpm_nested(tmp_path)
+    (root / "app.ts").unlink()
+    (root / filename).write_bytes(source)
+    code, out, summary = run(root, "--fail-on", "any", "--target-os", "linux", "--target-cpu", "x64")
+    data = _brief(monkeypatch, root, out)
+    assert code == data["scan_exit_code"] == 1 and summary["policy"]["triggered"] is data["policy_triggered"] is True
+    assert data["application_calls"]["projects"][0]["gaps"] == []
+    by_package = {row["purl"]: row for row in data["entries"]}
+    direct, nested = by_package["pkg:npm/demo@1.0.0"], by_package["pkg:npm/demo@1.2.0"]
+    assert direct["application"]["kind"] == "package_call"
+    site, = direct["application"]["sites"]
+    assert site["file"] == filename and site["source_sha256"] == sha256(source).hexdigest()
+    assert nested["application"] == {"kind": "unknown", "sites": []}
+    assert direct["component_ref"] != nested["component_ref"]
+    assert all(r["status"] == "unsupported" and r["is_reachable"] is None for r in data["entries"])
+
+
+@pytest.mark.parametrize("change,gap", [
+    ("revision", "revision_unavailable"), ("package.json", "inputs_changed"), ("pnpm-lock.yaml", "inputs_changed"),
+    ("during", "inputs_changed"), ("workspace", "workspace_resolution"), ("alias", "node_path_alias"),
+])
+def test_pnpm_selection_gaps_withhold_call_hints(tmp_path, monkeypatch, change, gap):
+    from scripts import auto_node
+
+    _require_node_grammars()
+    root = _pnpm_project(tmp_path)
+    if change == "workspace":
+        (root / "pnpm-workspace.yaml").write_bytes(b"packages: ['packages/*']\n")
+    code, out, _ = run(root, "--fail-on", "any")
+    if change in ("package.json", "pnpm-lock.yaml"):
+        path = root / change
+        path.write_bytes(path.read_bytes() + b"\n")
+    if change == "alias":
+        write(root / "tsconfig.json", {"compilerOptions": {"paths": {"demo": ["./local"]}}})
+    if change == "during":
+        analyze = auto_node.analyze
+
+        def edit(files):
+            path = root / "pnpm-lock.yaml"
+            path.write_bytes(path.read_bytes() + b"\n")
+            return analyze(files)
+
+        monkeypatch.setattr(auto_node, "analyze", edit)
+    data = _brief(monkeypatch, root, out, "0" * 40 if change == "revision" else "a" * 40)
+    assert code == data["scan_exit_code"] == 1
+    assert gap in data["application_calls"]["projects"][0]["gaps"]
+    entry, = data["entries"]
+    assert entry["application"] == {"kind": "unknown", "sites": []}
+
+
+def test_pnpm_importer_respects_dev_selection_and_rejects_another_projection(tmp_path, monkeypatch):
+    import yaml
+
+    _require_node_grammars()
+    root = _pnpm_nested(tmp_path)
+    manifest, file = root / "package.json", root / "pnpm-lock.yaml"
+    package = read(manifest)
+    package["devDependencies"] = {"demo": package["dependencies"].pop("demo")}
+    write(manifest, package)
+    lock = yaml.safe_load(file.read_bytes())
+    importer = lock["importers"]["."]
+    importer["devDependencies"] = {"demo": importer["dependencies"].pop("demo")}
+    file.write_text(yaml.safe_dump(lock), encoding="utf-8")
+    for include_dev in (True, False):
+        flags = [] if include_dev else ["--omit-dev"]
+        code, out, summary = run(root, *flags, name="all" if include_dev else "prod")
+        data = _brief(monkeypatch, root, out)
+        assert code == data["scan_exit_code"] == 0 and summary["include_dev"] is include_dev
+        assert data["counts"]["package_call"] == int(include_dev)
+        assert len(data["entries"]) == 1 + int(include_dev)
+        project, = summary["projects"]
+        bom = read(out / "project-0001/sbom.json")
+        analysis = auto_evidence.Analysis(root, "a" * 40)
+        analysis.start(1, project, bom, dict(summary, include_dev=not include_dev))
+        assert analysis.projects[0]["gaps"] == ["selection_ambiguous"]
+
+
+def test_pnpm_nested_hint_needs_the_exact_graph_route(tmp_path):
+    from copy import deepcopy
+    from scripts import auto_links
+
+    root = _pnpm_nested(tmp_path)
+    _, out, summary = run(root)
+    project, = summary["projects"]
+    bom = read(out / "project-0001/sbom.json")
+    index = auto_links.prepare_pnpm(bom, project, include_dev=True, package=(root / "package.json").read_bytes(),
+                                    lock=(root / "pnpm-lock.yaml").read_bytes())
+    row, = [r for r in read(out / "findings.json") if r["installed_version"] == "1.2.0"]
+    ref, = row["component_refs"]
+    calls = [{"package": "bridge", "symbol": "bridge.run"}]
+    assert auto_links.link(row, ref, index, calls) == ("parent_call", calls)
+    changed = deepcopy(row)
+    changed["dependency_paths"][0]["steps"][1]["from"] = "depreach:root"
+    assert auto_links.link(changed, ref, index, calls) == ("unknown", [])
+    assert auto_links.link(row, ref, index, [{"package": "demo", "symbol": "demo.run"}]) == ("unknown", [])
+
+
+@pytest.mark.parametrize("threshold,code", (("any", 1), ("never", 0)))
+@pytest.mark.parametrize("alternate", [False, True])
+def test_gitlab_pnpm_parent_call_is_opt_in_and_never_a_target(tmp_path, monkeypatch, capsys, threshold, code, alternate):
+    import shutil
+    import yaml
+    from scripts import ci
+    from tests.test_ci_setup import GL, preview
+    from tests.test_gitlab_sca import _scan_args
+
+    _require_node_grammars()
+    root = _pnpm_nested(tmp_path)
+    (root / "app.ts").write_bytes(b"import {send} from 'bridge'; send();\n")
+    if alternate:
+        # Keep the same direct importer and add a second route to the nested version.
+        file = root / "pnpm-lock.yaml"
+        lock = yaml.safe_load(file.read_bytes())
+        lock["snapshots"]["demo@1.0.0"]["dependencies"] = {"demo": "1.2.0"}
+        file.write_text(yaml.safe_dump(lock), encoding="utf-8")
+    options = [*GL, "--sca", "--fail-on", threshold]
+    default, _ = preview(root, capsys, *options)
+    enabled, _ = preview(root, capsys, *options, "--application-calls")
+    plain, = default["depreach-sca"]["script"]
+    script, = enabled["depreach-sca"]["script"]
+    assert "DEPREACH_CALLS_ROOT" not in plain and 'DEPREACH_CALLS_ROOT="$CI_PROJECT_DIR"' in script
+    assert "require_reports sca-brief.json sca-brief.md sca-brief.html" in script
+    args = _scan_args(script, root)
+    assert args == _scan_args(plain, root)
+    assert ci.main([*args, "--offline", "--advisories", str(tmp_path / "db.json")]) == code
+    out = root / ".depreach-ci" / "42"
+    saved = shutil.copytree(out, tmp_path / "plain")
+    for variable in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(variable, raising=False)
+    assert sca_brief.main([str(saved)]) == 0
+    baseline = read(saved / "sca-brief.json")
+    assert "application_calls" not in baseline and not (saved / "sca-brief.html").exists()
+    data = _brief(monkeypatch, root, out)
+    assert data["scan_exit_code"] == baseline["scan_exit_code"] == code
+    assert data["policy_triggered"] is baseline["policy_triggered"] is bool(code)
+    assert data["coverage"] == baseline["coverage"] == "complete_for_inputs"
+    stripped = [{k: v for k, v in row.items() if k != "application"} for row in data["entries"]]
+    assert sorted(stripped, key=lambda e: e["purl"]) == sorted(baseline["entries"], key=lambda e: e["purl"])
+    assert data["counts"]["parent_call"] == int(not alternate) and not data["counts"]["package_call"]
+    direct, nested = sorted(data["entries"], key=lambda e: e["purl"])
+    assert direct["application"] == {"kind": "unknown", "sites": []}
+    assert nested["application"]["kind"] == ("unknown" if alternate else "parent_call")
+    assert all(r["status"] == "unsupported" and r["is_reachable"] is None and not r["runtime_proven"]
+               for r in data["entries"])
+    rows = read(out / "findings.json")
+    child, = [r for r in rows if r["installed_version"] == "1.2.0"]
+    path, = child["dependency_paths"]
+    assert path["component_ref"] == nested["component_ref"]
+    assert bool(path["steps"][-1]["alternate_parents"]) == alternate
+    assert all(r["reachability"]["paths"] == [] for r in rows)
+    page = (out / "sca-brief.html").read_text(encoding="utf-8")
+    assert ("bridge.send" in page) == (not alternate)
+    assert "A call to a parent does not establish a call to its child." in page
+
+
+def test_pnpm_scoped_calls_require_exact_snapshot_and_group(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from scripts import auto_links
+    import yaml
+
+    _require_node_grammars()
+    root = _pnpm_nested(tmp_path, name="@org/demo")
+    lock = yaml.safe_load((root / "pnpm-lock.yaml").read_bytes())
+    package = read(root / "package.json")
+    records = [advisory("npm", "@org/demo")]
+    for i, name in enumerate(("demo", "@other/demo"), start=2):
+        package["dependencies"][name] = "1.0.0"
+        lock["importers"]["."]["dependencies"][name] = {"specifier": "1.0.0", "version": "1.0.0"}
+        lock["packages"][name + "@1.0.0"] = deepcopy(lock["packages"]["@org/demo@1.0.0"])
+        lock["snapshots"][name + "@1.0.0"] = {}
+        records.append(dict(advisory("npm", name), id=f"TEST-{i}", aliases=[]))
+    write(tmp_path / "db.json", records)
+    write(root / "package.json", package)
+    (root / "pnpm-lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    (root / "app.ts").write_bytes(b"import {run} from '@org/demo'; run();\n"
+                                 b"import {check} from 'demo'; check();\n"
+                                 b"import {send} from 'bridge'; send();\n")
+    code, out, summary = run(root, "--fail-on", "any")
+    data = _brief(monkeypatch, root, out)
+    assert code == data["scan_exit_code"] == 1
+    assert data["application_calls"]["projects"][0]["gaps"] == []
+    hints = {row["purl"]: (row["application"]["kind"], [s["package"] for s in row["application"]["sites"]])
+             for row in data["entries"]}
+    assert hints == {
+        "pkg:npm/%40org/demo@1.0.0": ("package_call", ["@org/demo"]),
+        "pkg:npm/%40org/demo@1.2.0": ("parent_call", ["bridge"]),
+        "pkg:npm/%40other/demo@1.0.0": ("unknown", []),
+        "pkg:npm/demo@1.0.0": ("package_call", ["demo"]),
+    }
+    bom = read(out / "project-0001/sbom.json")
+    project, = summary["projects"]
+
+    def prepare(graph):
+        return auto_links.prepare_pnpm(graph, project, include_dev=True, package=(root / "package.json").read_bytes(),
+                                       lock=(root / "pnpm-lock.yaml").read_bytes())
+
+    direct, = [r for r in read(out / "findings.json") if r["purl"] == "pkg:npm/%40org/demo@1.0.0"]
+    ref, = direct["component_refs"]
+    calls = [{"package": "@org/demo", "symbol": "@org/demo.run"}]
+    assert auto_links.link(dict(direct, package="demo"), ref, prepare(bom), calls) == ("unknown", [])
+    for change in ({"group": "@other"}, {"name": "@org/demo"}, {"purl": "pkg:npm/%40other/demo@1.0.0"}):
+        altered = deepcopy(bom)
+        component, = [c for c in altered["components"] if c["bom-ref"] == ref]
+        component.update(change)
+        assert prepare(altered) == "unknown"

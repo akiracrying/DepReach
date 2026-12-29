@@ -121,7 +121,9 @@ The existing target review and release policy stay independent.
 Python uses same-name imports with `requirements.txt` or `requirements-*.txt`.
 Competing Python inputs in one directory prevent matching. npm uses
 `package-lock.json` or `npm-shrinkwrap.json` with `package.json` and
-JavaScript or TypeScript sources. Workspaces are excluded. The scan
+JavaScript or TypeScript sources. A [root pnpm v9 importer](GITLAB.md#inspect-application-calls-in-the-job)
+also supports call hints when its selected snapshots and edges match the
+inventory. Workspaces are excluded. The scan
 rechecks the dependency inputs and captured sources. Changed inputs,
 unsafe links or size limits leave uncertainty visible.
 

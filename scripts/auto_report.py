@@ -61,6 +61,17 @@ def _coverage(gaps):
             + " ".join(list(checks)[:3]) + "</p>")
 
 
+_CONTROL_REVIEW = """<section id="control-review"><h2>Review a temporary restriction</h2>
+<p>For each linked installation without an upstream fix, keep the risk open.</p>
+<ol>
+<li>Identify the affected feature and a reversible control that restricts access to it.</li>
+<li>In isolation, record baseline behavior for the affected case and normal use.</li>
+<li>Repeat both checks with the control in place. Roll back on regression or ineffective protection.</li>
+<li>Ask the owner to confirm the results and set a UTC review date.</li>
+<li>Rescan every affected copy on that date or sooner if the advisory changes or a release appears.</li>
+</ol></section>"""
+
+
 def render(brief):
     counts = brief["counts"]
     scan = brief["application_calls"]
@@ -84,6 +95,7 @@ li:target{outline:2px solid #08786d;outline-offset:4px;scroll-margin:1rem}
             '<p>These are syntactic matches, including code that may never run. An import name may resolve elsewhere. '
             'A call to a parent does not establish a call to its child. Missing sites cannot establish safety.</p>',
             '<small>Workflow revision · ' + escape(scan["workflow_revision"] or "unavailable") + '</small></header>']
+    review_control = False
     for item in brief["entries"]:
         application = item["application"]
         number, project = projects[item["project_index"]]
@@ -105,7 +117,15 @@ li:target{outline:2px solid #08786d;outline-offset:4px;scroll-margin:1rem}
         for site in application["sites"]:
             page.append('<p><code>' + escape(site["file"]) + f':{site["line"]} → '
                         + escape(site["symbol"]) + '</code></p>')
-        page.append('<p>' + escape(brief["guidance"][item["action"]]) + '</p></article>')
+        if (item["action"] == "contain" and item["fix_status"] == "no_fix_available"
+                and item["candidate_version"] is None):
+            page.append('<p><a href="#control-review">Review a temporary restriction</a></p>')
+            review_control = True
+        else:
+            page.append('<p>' + escape(brief["guidance"][item["action"]]) + '</p>')
+        page.append('</article>')
+    if review_control:
+        page.append(_CONTROL_REVIEW)
     page.append(f'<footer><h2>Coverage</h2><p>Omitted instances · {brief["omitted"]}. '
                 'Up to five matching sites per instance, relative to each manifest directory. '
                 'Up to three next checks per project.</p><ul>')

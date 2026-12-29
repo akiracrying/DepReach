@@ -41,7 +41,39 @@ def _read(path, limit):
     return raw
 
 
-def _verify(path, project, summary):
+def _check_python_boundary(workspace, folder):
+    """Allow independent sibling projects without inheriting a parent Python project."""
+    parts = folder.relative_to(workspace).parts
+    if len(parts) > 24:
+        raise _Gap("path_limit")
+    remaining = _MAX_ENTRIES
+    parent = workspace
+    for part in parts:
+        discovery.check_path(parent)
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                remaining -= 1
+                if remaining < 0:
+                    raise _Gap("directory_limit")
+                name = entry.name.casefold().rstrip(". ")
+                if (name in {"pyproject.toml", "uv.toml", "requirements.in", "setup.py", "setup.cfg",
+                             "pipfile", "pipfile.lock", "pip-inspect.json"} or discovery._reader(name) == "python"):
+                    raise _Gap("workspace_resolution")
+        parent = parent / part
+
+
+def _verify(path, project, summary, workspace):
+    if path.name in auto_links._PYTHON_LOCKS:
+        _check_python_boundary(workspace, path.parent)
+        if not project.get("manifest_sha256"):
+            raise _Gap("selection_ambiguous")
+        lock = _read(path, 2 * 1024 * 1024)
+        companion = "Pipfile" if path.name == "Pipfile.lock" else "pyproject.toml"
+        manifest = _read(path.with_name(companion), 1024 * 1024)
+        if (sha256(lock).hexdigest() != project["input_sha256"]
+                or sha256(manifest).hexdigest() != project["manifest_sha256"]):
+            raise _Gap("inputs_changed")
+        return lock, manifest, summary["python_version"], summary["include_dev"]
     if path.name in ("pnpm-lock.yaml", "yarn.lock"):
         from scripts.pnpm_ci import supported_layout
         from scripts.yarn_lock import input_digest as yarn_digest
@@ -217,6 +249,77 @@ def _filter_aliases(calls, configs, issues):
     return kept
 
 
+def _go_files(root):
+    """Only a standalone listing and one unambiguous entry source are supported."""
+    discovery.check_path(root)
+    with os.scandir(root) as listing:
+        for i, entry in enumerate(listing):
+            if i >= _MAX_ENTRIES:
+                raise _Gap("directory_limit")
+            name = entry.name.casefold().rstrip(". ")
+            if entry.name in ("main.go", "go-deps.json"):
+                continue
+            if (name.endswith((".go", ".mod", ".sum", ".work", ".s", ".syso", ".c", ".h"))
+                    or name in {"go-deps.json", "vendor"}):
+                raise _Gap("selection_ambiguous")
+    if not discovery._entry_present(root / "main.go"):
+        raise _Gap("unsupported_manifest")
+    return _read(root / "go-deps.json", _MAX_TOTAL), _read(root / "main.go", _MAX_SOURCE)
+
+
+class _GoEntry:
+    """Project an existing reviewed direct witness onto the exact selected application file."""
+
+    def __init__(self, path, project):
+        from scripts import go_capture
+
+        stats = project["go_calls"]
+        self.entry = stats["entry"]
+        # A separate unreviewed advisory can make the aggregate incomplete.
+        # Dispatch gaps, however, apply to the entire captured walk.
+        if (stats["reasons"] or project["completeness"] != "complete" or project["inventory_reasons"]
+                or project["go_imports"]["local_packages"] != 1):
+            raise _Gap("unsupported_manifest")
+        raw, source = _go_files(path.parent)
+        if sha256(raw).hexdigest() != project["input_sha256"]:
+            raise _Gap("inputs_changed")
+        graph, files = go_capture._packages(raw.decode("utf-8"), self.entry)
+        if (graph["local"] != {self.entry} or len(graph["packages"]) != project["go_imports"]["external_packages"]
+                or sorted(set(graph["packages"].values())) != project["packages"]
+                or {f for p, f in files if p == self.entry} != {"main.go"}):
+            raise _Gap("selection_ambiguous")
+        self.direct = {package: graph["packages"][package] for package in graph["imports"][self.entry]
+                       if package in graph["packages"]}
+        if not self.direct or b"//line " in source or b"/*line " in source:
+            raise _Gap("selection_ambiguous")
+        self.digest = sha256(source).hexdigest()
+        self.lines = source.decode("utf-8").split("\n")
+        if _go_files(path.parent) != (raw, source):
+            raise _Gap("inputs_changed")
+        snapshot = [project["input_sha256"], stats["calls_sha256"], stats["review_sha256"], self.digest]
+        self.details = dict(files=1, snapshot_sha256=sha256(json.dumps(snapshot).encode()).hexdigest(), gaps=[])
+
+    def match(self, row, ref):
+        proof = row["go_call_evidence"]
+        if proof["status"] != "reachable" or proof["reasons"] or len(proof["witnesses"]) != 1:
+            return "unknown", []
+        witness, = proof["witnesses"]
+        if witness["component_ref"] != ref or len(witness["steps"]) != 2:
+            return "unknown", []
+        caller, target = witness["steps"]
+        line = caller["call_line"]
+        package = target["package"]
+        if ref != "go-import:" + package or self.direct.get(package) != row["purl"]:
+            return "unknown", []
+        if (caller["package"] != self.entry or caller["symbol"] != "main"
+                or caller["sha256"] != self.digest or not 1 <= line <= len(self.lines) or not self.lines[line - 1].strip()):
+            if "inputs_changed" not in self.details["gaps"]:
+                self.details["gaps"].append("inputs_changed")
+            return "unknown", []
+        return "package_call", [dict(package=package, symbol=package + "." + target["symbol"],
+                                     file="main.go", line=line, source_sha256=self.digest)]
+
+
 def _analyze(workspace, project, summary, bom):
     manifest = project["manifest"]
     parts = manifest.split("/")
@@ -224,20 +327,36 @@ def _analyze(workspace, project, summary, bom):
             or not workspace.is_absolute() or ".." in workspace.parts or str(workspace).startswith(("//", "\\\\"))):
         raise _Gap("unsafe_path")
     path = workspace.joinpath(*parts)
+    if manifest == "go-deps.json" and project["provider"] == "go-list" and "go_calls" in project:
+        entry = _GoEntry(path, project)
+        return entry, [], entry.details
     pnpm = path.name == "pnpm-lock.yaml" and project["provider"] == "pnpm"
     yarn = path.name == "yarn.lock" and project["provider"] == "yarn"
+    python_lock = path.name in auto_links._PYTHON_LOCKS and project["provider"] == path.name
+    if (path.name == "Pipfile.lock" and "dependency_edges_unavailable" in project["inventory_reasons"]
+            and "pipenv_binding_unverified" not in project["inventory_reasons"]):
+        raise _Gap("unsupported_manifest")
+    if (path.name == "poetry.lock" and not project.get("manifest_sha256")
+            and "poetry_manifest_missing" not in project["inventory_reasons"]):
+        raise _Gap("unsupported_manifest")
     if (pnpm or yarn) and path.parent != workspace:
         raise _Gap("workspace_resolution")
     if pnpm or yarn or (path.name in discovery.NPM and project["provider"] == "npm"):
         from scripts.auto_node import analyze
         extensions = _JS
-    elif re.fullmatch(r"requirements(?:-.+)?\.txt", path.name) and project["provider"] == "pinned_requirements":
+    elif python_lock or (auto_links._PINS.fullmatch(path.name) and project["provider"] == "pinned_requirements"):
         from scripts.auto_python import analyze
         extensions = _PY
     else:
         raise _Gap("unsupported_manifest")
-    original = _verify(path, project, summary)
-    if pnpm or yarn:
+    original = _verify(path, project, summary, workspace)
+    if python_lock:
+        lock, manifest_bytes, python, include_dev = original
+        index = auto_links.prepare_python_lock(bom, project, lock=lock, manifest=manifest_bytes,
+                                               python=python, include_dev=include_dev)
+        if index == "unknown":
+            raise _Gap("selection_ambiguous")
+    elif pnpm or yarn:
         package, lock, selection = original
         if yarn:
             index = auto_links.prepare_yarn(bom, project, path=path, package=package, lock=lock, include_dev=selection[0])
@@ -255,7 +374,7 @@ def _analyze(workspace, project, summary, bom):
     calls, issues = analyze(files)
     if _capture(path.parent, extensions, yarn=yarn) != (files, gaps, shadows, configs):
         raise _Gap("inputs_changed")
-    if _verify(path, project, summary) != original:
+    if _verify(path, project, summary, workspace) != original:
         raise _Gap("inputs_changed")
     if configs:
         calls = _filter_aliases(calls, configs, issues)
@@ -264,7 +383,10 @@ def _analyze(workspace, project, summary, bom):
         issues.append("python_local_module")
         calls = [c for c in calls if c["package"].casefold() not in blocked]
     hashes = {name: sha256(raw).hexdigest() for name, raw in (files | configs).items()}
-    fingerprint = sha256(json.dumps([hashes, shadows], sort_keys=True).encode()).hexdigest()
+    inputs = [hashes, shadows]
+    if path.name in ("poetry.lock", "Pipfile.lock"):
+        inputs.extend([project["input_sha256"], project["manifest_sha256"], python, include_dev])
+    fingerprint = sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     sites = [dict(call, source_sha256=hashes[call["file"]]) for call in calls]
     return index, sites, {"files": len(files), "snapshot_sha256": fingerprint, "gaps": sorted(set(gaps + issues))}
 
@@ -305,7 +427,10 @@ class Analysis:
             return {"kind": kind, "sites": []}
         if self.remaining:
             self.remaining -= 1
-            kind, sites = auto_links.link(row, ref, self.index, self.calls)
+            if isinstance(self.index, _GoEntry):
+                kind, sites = self.index.match(row, ref)
+            else:
+                kind, sites = auto_links.link(row, ref, self.index, self.calls)
             return {"kind": kind, "sites": sites}
         gaps = self.projects[-1]["gaps"]
         if "match_limit" not in gaps:

@@ -2,7 +2,7 @@
 
 The uv graph describes one marker environment. Development mode takes the
 union of dependency groups. Extras are activated by incoming requirements.
-Other inventories are explicitly flat: a row does not imply a direct import,
+Poetry supports a subset of direct edges. A row does not imply a direct import,
 a root dependency, or even a complete set of transitive packages.
 """
 import json
@@ -41,14 +41,14 @@ def tool_configuration_only(path):
         return False
 
 
-def _read(path):
+def _read(path, *, limit=32 * 1024 * 1024):
     # Reject redirected parents too, including Windows junctions. Inputs
     # referenced inside manifests (URLs, source paths, includes) aren't opened.
     for entry in (*reversed(path.parents), path):
         info = entry.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError("Python inventory paths must not use symlinks or junctions")
-    if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
         raise ValueError("Expected a regular Python inventory file up to 32 MiB")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
@@ -191,8 +191,53 @@ def _unique_object(pairs):
     return result
 
 
-def _pipfile(inventory, lock):
-    inventory.issue("dependency_edges_unavailable")
+def _pipenv_edges(inventory, lock, project):
+    """Match only exact default pins in one explicit PyPI declaration."""
+    import hashlib
+    from scripts.python_pin_graph import _marker_extras
+
+    data = tomllib.loads(_decode(project))
+    meta = _mapping(lock["_meta"])
+    declared = _mapping(data["packages"])
+    packages = _mapping(lock["default"])
+    sources = [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": True}]
+    requires = {"python_version": inventory.environment["python_version"]}
+    if (set(data) - {"source", "requires", "packages", "dev-packages"} or data.get("dev-packages", {}) != {}
+            or set(lock) != {"_meta", "default", "develop"} or lock["develop"] != {}
+            or set(meta) != {"hash", "pipfile-spec", "requires", "sources"}
+            or type(meta["pipfile-spec"]) is not int or meta["pipfile-spec"] != 6
+            or data["requires"] != requires or meta["requires"] != requires
+            or data["source"] != sources or meta["sources"] != sources
+            or data["source"][0]["verify_ssl"] is not True or meta["sources"][0]["verify_ssl"] is not True
+            or not 0 < len(declared) <= 512 or len(packages) > 4096):
+        return None
+    # Only the supported spec-6 declaration fields enter this normalized digest.
+    normalized = {"_meta": {"sources": sources, "requires": requires}, "default": declared, "develop": {}}
+    raw = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()
+    if meta["hash"] != {"sha256": hashlib.sha256(raw).hexdigest()}:
+        return None
+    env = {key: inventory.environment[key] for key in ("python_version", "python_full_version")}
+    for name, row in packages.items():
+        if (_name(name) != name or set(row) - {"version", "index", "markers", "hashes"}
+                or row.get("index", "pypi") != "pypi"):
+            return None
+        if "markers" in row:
+            _marker_extras(Marker(row["markers"]), env, root=True)
+    edges = set()
+    for name, spec in declared.items():
+        row = packages[name]
+        if (row.get("index") != "pypi" or not isinstance(spec, str) or spec != row["version"]
+                or not re.fullmatch(r"==[0-9]{1,8}(?:\.[0-9]{1,8}){0,2}", spec)
+                or not inventory.active(row.get("markers"))):
+            return None
+        ref = f"python:{name}@{spec[2:]}"
+        if ref not in inventory.components or inventory.scopes[ref] != {"runtime"}:
+            return None
+        edges.add(ref)
+    return edges
+
+
+def _pipfile(inventory, lock, project):
     for group, packages in _mapping(lock).items():
         if group == "_meta" or (group != "default" and not inventory.include_dev):
             continue
@@ -208,9 +253,122 @@ def _pipfile(inventory, lock):
             scope = "runtime" if group == "default" else f"group:{_name(group)}"
             inventory.add(name, version[2:], scope, extras=_extras(row.get("extras", [])), source="index")
 
+    edges = None
+    if project is not None and not inventory.issues and isinstance(lock.get("_meta"), dict) and "hash" in lock["_meta"]:
+        try:
+            edges = _pipenv_edges(inventory, lock, project)
+        except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            pass
+        if not edges:
+            inventory.issue("pipenv_binding_unverified")
+    if edges:
+        inventory.root = {"type": "application", "name": "Pipfile", "bom-ref": "python:root"}
+        inventory.edges["python:root"] = edges
+    inventory.issue("transitive_closure_not_established" if edges else "dependency_edges_unavailable")
 
-def _poetry(inventory, lock):
-    inventory.issue("dependency_edges_unavailable")
+
+def _poetry_declaration(inventory, project):
+    """Recognize only a single legacy Poetry declaration, never an inferred root."""
+    try:
+        data = tomllib.loads(_decode(project))
+        poetry = _mapping(_mapping(data["tool"])["poetry"])
+        _name(poetry["name"])
+        dependencies = _mapping(poetry["dependencies"])
+        if ("project" in data or "dependency-groups" in data or len(dependencies) > 512
+                or len({_name(key) for key in dependencies}) != len(dependencies)):
+            raise ValueError
+        return poetry
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        inventory.issue("poetry_declaration_ambiguous")
+        return None
+
+
+def _poetry_matches(constraint, version):
+    """A small stable-release subset. Never approximate unions, extras or source tables."""
+    number = r"(?:0|[1-9][0-9]{0,7})"
+    release = rf"{number}(?:\.{number}){{0,2}}"
+    if (not isinstance(constraint, str) or len(constraint) > 128 or not isinstance(version, str)
+            or not re.fullmatch(release, version)):
+        return False
+    if constraint == "*":
+        return True
+    if re.fullmatch(rf"\^[1-9][0-9]{{0,7}}(?:\.{number}){{0,2}}", constraint):
+        floor = Version(constraint[1:])
+        return Version(version).major == floor.major and Version(version) >= floor
+    if re.fullmatch(release, constraint):
+        return Version(version) == Version(constraint)
+    if not all(re.fullmatch(rf"(?:>=|<=|==|>|<){release}", part.strip()) for part in constraint.split(",")):
+        return False
+    return Version(version) in SpecifierSet(constraint)
+
+
+def _poetry_roots(inventory, lock, poetry):
+    """Resolve main declarations only. Group labels alone do not describe parentage."""
+    from scripts.python_pin_graph import _marker_extras
+
+    if not poetry or inventory.issues:
+        return
+    dependencies = poetry["dependencies"]
+    python = inventory.environment["python_full_version"]
+    if (any(not isinstance(spec, str) for spec in dependencies.values())
+            or "source" in poetry or "extras" in poetry or "group" in poetry or "dev-dependencies" in poetry
+            or len(lock["package"]) > 4096 or set(lock) - {"package", "metadata"}):
+        inventory.issue("poetry_layout_unsupported")
+        return
+    if not _poetry_matches(dependencies.get("python"), python):
+        inventory.issue("poetry_python_unverified")
+        return
+    if "metadata" in lock:
+        # Legacy tool.poetry only. Do not extend this digest to mixed [project] declarations.
+        import hashlib
+        metadata = lock["metadata"]
+        relevant = {key: poetry.get(key) for key in ("dependencies", "dev-dependencies", "source", "extras")}
+        digest = hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
+        if (not isinstance(metadata, dict) or metadata.get("lock-version") != "2.1"
+                or metadata.get("content-hash") != digest
+                or not _poetry_matches(metadata.get("python-versions"), python)):
+            inventory.issue("poetry_lock_unverified")
+            return
+    targets = defaultdict(list)
+    env = {key: inventory.environment[key] for key in ("python_version", "python_full_version")}
+    allowed = {"name", "version", "description", "optional", "python-versions", "groups", "markers",
+               "files", "dependencies", "extras"}
+    for row in lock["package"]:
+        if (set(row) - allowed or row.get("optional", False) is not False or row.get("groups") != ["main"]
+                or not _poetry_matches(row.get("python-versions", "*"), python)):
+            inventory.issue("poetry_selection_unverified")
+            return
+        if "markers" in row:
+            if not isinstance(row["markers"], str):
+                inventory.issue("poetry_selection_unverified")
+                return
+            try:
+                _marker_extras(Marker(row["markers"]), env, root=True)
+            except (TypeError, ValueError):
+                inventory.issue("poetry_selection_unverified")
+                return
+    for ref, component in inventory.components.items():
+        targets[component["name"]].append(ref)
+    root = _name(poetry["name"])
+    edges = set()
+    for key, spec in dependencies.items():
+        if key == "python":
+            continue
+        name = _name(key)
+        if name == root or len(targets[name]) != 1:
+            inventory.issue("poetry_release_ambiguous", package=name)
+            return
+        ref, = targets[name]
+        if not _poetry_matches(spec, inventory.components[ref]["version"]):
+            inventory.issue("poetry_constraint_unverified", package=name)
+            return
+        edges.add(ref)
+    if edges:
+        inventory.root = {"type": "application", "name": root, "bom-ref": "python:root"}
+        inventory.edges["python:root"] = edges
+
+
+def _poetry(inventory, lock, project):
     for i, row in enumerate(_array(lock.get("package"))):
         name = _name(_mapping(row).get("name"))
         if row.get("source"):
@@ -231,6 +389,10 @@ def _poetry(inventory, lock):
                 scope = f"optional:{scope}"
                 inventory.issue("optional_dependencies_unverified", package=name)
             inventory.add(name, row.get("version"), scope, slot=f"#{i}", source="index")
+
+    if project is not None:
+        _poetry_roots(inventory, lock, _poetry_declaration(inventory, project))
+    inventory.issue("transitive_closure_not_established" if inventory.root else "dependency_edges_unavailable")
 
 
 def _groups(manifest):
@@ -441,6 +603,17 @@ def read_python_lock(path: Path, *, environment=None, include_dev=True):
     return read_python_capture(path, environment=environment, include_dev=include_dev)[0]
 
 
+def _companion(inventory, path, provider):
+    """Preserve the flat lock when its adjacent declaration cannot be captured safely."""
+    try:
+        return _read(path, limit=1024 * 1024)
+    except FileNotFoundError:
+        inventory.issue(provider + "_manifest_missing")
+    except (OSError, ValueError):
+        inventory.issue(provider + "_manifest_unavailable")
+    return None
+
+
 def read_python_capture(path: Path, *, environment=None, include_dev=True):
     """Keep the original inventory bytes for provenance checks. Never export them in the SBOM."""
     path = Path(path).absolute()
@@ -459,9 +632,11 @@ def read_python_capture(path: Path, *, environment=None, include_dev=True):
         if is_requirements:
             _requirements(inventory, text)
         elif path.name == "Pipfile.lock":
-            _pipfile(inventory, json.loads(text, object_pairs_hook=_unique_object))
+            project = _companion(inventory, path.with_name("Pipfile"), "pipenv")
+            _pipfile(inventory, json.loads(text, object_pairs_hook=_unique_object), project)
         elif path.name == "poetry.lock":
-            _poetry(inventory, tomllib.loads(text))
+            project = _companion(inventory, path.with_name("pyproject.toml"), "poetry")
+            _poetry(inventory, tomllib.loads(text), project)
         else:
             try:
                 project = _read(path.with_name("pyproject.toml"))

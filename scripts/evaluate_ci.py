@@ -162,7 +162,8 @@ def evaluate(output: Path) -> dict:
     return summary
 
 
-def _gitlab_job(root, advisories, *, review=(), revision="a" * 40, node_version=_TARGET["node-version"]):
+def _gitlab_job(root, advisories, *, review=(), revision="a" * 40, node_version=_TARGET["node-version"],
+                before_brief=None):
     """Replay the generated job's two Python commands in process, without a shell or runner."""
     from contextlib import redirect_stdout
     import io
@@ -186,6 +187,8 @@ def _gitlab_job(root, advisories, *, review=(), revision="a" * 40, node_version=
     target = [] if review else [arg for key, value in environment.items() for arg in ("--" + key, value)]
     with redirect_stdout(io.StringIO()):
         code = ci.main([*scan, "--offline", "--advisories", str(advisories), *target, *review])
+        if before_brief is not None:
+            before_brief()
         if (code not in (0, 1) or _read(report / "summary.json")["exit_code"] != code
                 or sca_brief.main([str(report), "--calls-root", str(root), "--calls-revision", revision])):
             raise ValueError("Incomplete GitLab job")

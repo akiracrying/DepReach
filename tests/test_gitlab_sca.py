@@ -4619,6 +4619,62 @@ def test_gitlab_priority_review_selects_the_validated_finding(tmp_path, monkeypa
     assert all(path.read_bytes() == raw for path, raw in before.items())
 
 
+@pytest.mark.parametrize("damage", [
+    "reversed", "fake", "revision", "scope", "project", "missing", "extra", "files",
+    "gaps", "kind", "sites", "line", "count", "wrong_position",
+])
+def test_priority_calls_reject_repinned_invalid_metadata_before_provider(tmp_path, monkeypatch, offline, damage):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    report = _late_critical_review(tmp_path, monkeypatch, 1)
+    path = report / "sca-brief.json"
+    if damage != "fake":
+        for name in ("sca-brief.json", "sca-brief.md"):
+            (report / name).unlink()
+        assert sca_brief.main([str(report), "--calls-root", str(tmp_path / "checkout"),
+                               "--calls-revision", "a" * 40]) == 0
+    brief = read(path)
+    first, second = brief["entries"]
+    assert (first["severity"], second["severity"]) == ("CRITICAL", "LOW")
+    calls = brief.setdefault("application_calls", {"workflow_revision": True})
+    if damage == "reversed":
+        brief["entries"].reverse()
+    elif damage == "revision":
+        calls["workflow_revision"] = True
+    elif damage == "scope":
+        calls["scope"] = "other"
+    elif damage == "project":
+        calls["projects"][0]["project_index"] = True
+    elif damage == "missing":
+        calls["projects"].pop()
+    elif damage == "extra":
+        calls["projects"].append(calls["projects"][0])
+    elif damage == "files":
+        calls["projects"][0]["files"] = False
+    elif damage == "gaps":
+        del calls["projects"][0]["gaps"]
+    elif damage == "kind":
+        first["application"]["kind"] = "invented"
+    elif damage == "sites":
+        del first["application"]["sites"]
+    elif damage == "line":
+        first["application"] = dict(kind="package_call", sites=[dict(
+            file="app.py", package="inner", symbol="inner.run", source_sha256="b" * 64, line=True)])
+        brief["counts"]["package_call"] = 1
+    elif damage == "count":
+        brief["counts"]["parent_call"] = True
+    elif damage == "wrong_position":
+        second["finding_index"] = True
+    write(path, brief)
+    _pin_review_brief(monkeypatch, report)
+    sent = _review_transport(monkeypatch, "deepseek", {})
+    args = [str(report), "1", "deepseek", "example-model", "--prioritize-brief"]
+    with pytest.raises(ValueError):
+        gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode()))
+    assert not sent and not list(report.glob("ai-review.*"))
+
+
 @pytest.mark.parametrize("damage", ["project", "finding", "ref", "advisory", "digest", "order", "duplicate",
                                     "rollup", "during_selection", "during_request"])
 def test_gitlab_priority_review_rejects_stale_or_ambiguous_evidence(tmp_path, monkeypatch, offline, damage):

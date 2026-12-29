@@ -988,10 +988,99 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         return unknown
 
 
+class _PinnedCalls:
+    """Replay only the producer's visible tie breakers. Never resolve a checkout or open a source file."""
+
+    index = None
+
+    def __init__(self, brief):
+        import re
+        from scripts.reach_explain import _check
+
+        calls = brief["application_calls"]
+        _check(type(calls) is dict and type(calls["projects"]) is list)
+        self.revision = calls["workflow_revision"]
+        _check(type(self.revision) is str and re.fullmatch("[0-9a-f]{40}", self.revision)
+               and self.revision != "0" * 40 and calls["scope"] == "syntactic_import_calls")
+        self.records = calls["projects"]
+        self.projects = []
+        self.hints = {}
+        for entry in brief["entries"]:
+            key = entry["project_index"], entry["finding_index"], entry["component_ref"]
+            _check(all(type(i) is int and i > 0 for i in key[:2]) and type(key[2]) is str and key not in self.hints)
+            self.hints[key] = entry["application"]
+
+    def start(self, number, project, bom, summary):
+        from scripts import auto_evidence
+        from scripts.reach_explain import _check, _hash, _same
+
+        record = self.records[len(self.projects)]
+        files, gaps = record["files"], record["gaps"]
+        _check(type(files) is int and 0 <= files <= auto_evidence._MAX_FILES and type(gaps) is list
+               and all(type(gap) is str and gap for gap in gaps) and len(gaps) == len(set(gaps)))
+        expected = dict(project_index=number, manifest=project["manifest"], input_sha256=project["input_sha256"],
+                        files=files, gaps=gaps)
+        if files:
+            expected["snapshot_sha256"] = _hash(record["snapshot_sha256"])
+        else:
+            _check(bool(gaps))
+        _same(record, expected)
+        self.projects.append(expected)
+        self.number, self.position, self.previous = number, 0, None
+
+    def match(self, row, ref):
+        from scripts.reach_explain import _check, _hash
+
+        if row is not self.previous:
+            self.previous = row
+            self.position += 1
+        key = self.number, self.position, ref
+        if key not in self.hints:
+            # Omitted installations get the lowest hint rank. They still compete on every scan field.
+            return {"kind": "unknown", "sites": []}
+        hint = self.hints[key]
+        _check(type(hint) is dict and set(hint) == {"kind", "sites"})
+        kind, sites = hint["kind"], hint["sites"]
+        _check(kind in ("package_call", "parent_call", "unsupported", "unknown")
+               and type(sites) is list and len(sites) <= 5
+               and bool(sites) == (kind in ("package_call", "parent_call")))
+        project = self.projects[-1]
+        _check((kind == "unsupported") == (project["gaps"] == ["unsupported_manifest"]))
+        for site in sites:
+            _check(project["files"] and type(site) is dict
+                   and set(site) == {"file", "line", "package", "symbol", "source_sha256"}
+                   and all(type(site[name]) is str and site[name] for name in ("package", "symbol", "file"))
+                   and type(site["line"]) is int and site["line"] > 0)
+            _hash(site["source_sha256"])
+        return hint
+
+
+def _validate_pinned_brief(root, reader, brief):
+    from scripts import sca_brief
+    from scripts.reach_explain import _check, _same
+
+    try:
+        calls = _PinnedCalls(brief) if "application_calls" in brief else None
+        baseline = sca_brief._brief(root, reader, calls)
+        if calls:
+            # Only aggregate hint counts survive outside the preview.
+            hidden = 0
+            for kind in ("package_call", "parent_call"):
+                total = brief["counts"][kind]
+                visible = baseline["counts"][kind]
+                _check(type(total) is int and total >= visible)
+                hidden += total - visible
+                baseline["counts"][kind] = total
+            _check(hidden <= baseline["omitted"])
+        _same(brief, baseline)
+    except (KeyError, TypeError, IndexError, AttributeError, RecursionError, OverflowError):
+        raise ValueError("Invalid pinned brief") from None
+
+
 def _brief_selection(root, fingerprint):
     """Bind the producer ranking to the original scan without opening checkout sources."""
     import os
-    from scripts import action_explain, fleet_sources, reach_explain, repair_rank, sca_brief
+    from scripts import action_explain, fleet_sources, repair_rank, sca_brief
 
     require = action_explain._require
     saved = repair_rank._Reader(sca_brief._MAX_BRIEF_BYTES)
@@ -1000,15 +1089,7 @@ def _brief_selection(root, fingerprint):
     sca_brief._validate_decision(brief)
     require(brief["summary_sha256"] == fingerprint.hex())
     reader = fleet_sources._Reader(root, fleet_sources.Budget())
-    baseline = sca_brief._brief(root, reader)
-    if "application_calls" not in brief:
-        reach_explain._same(brief, baseline)
-    else:
-        # Local hints can break ties, including at the cutoff. The trusted producer
-        # binds that order. Recheck the scan and the selected installation here.
-        require(brief["application_calls"]["workflow_revision"] is not None)
-        for key in ("summary_sha256", "scan_exit_code", "policy_triggered", "omitted", "coverage"):
-            reach_explain._same(brief[key], baseline[key])
+    _validate_pinned_brief(root, reader, brief)
     priority = []
     if brief["entries"]:
         top = brief["entries"][0]

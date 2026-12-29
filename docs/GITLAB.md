@@ -104,7 +104,7 @@ Set `DEPREACH_IMAGE` to the [new reviewed digest](#prepare-a-trusted-runner)
 and use the matching CLI. From the existing checkout choose **one**
 preview. These examples assume a High threshold and the default VDB
 source. Match your current threshold, source and options such as
-`--require-complete`, `--include-tags` and `--ai-preview` before comparing.
+`--require-complete`, `--include-tags` and any preview or protected review options before comparing.
 
 For a job in `.gitlab-ci.yml`, preview `depreach-sca` in the `test` stage.
 
@@ -585,9 +585,10 @@ Review and commit both files together.
 
 The option implies `--ai-scope dependencies`. Spelling that scope out
 is equivalent. The plain GitLab profile rejects `--ai-preview`.
-GitLab SCA rejects scope selection without the flag, reachability review,
-automatic repairs and draft delivery. There is no live model setting in
-this job.
+For GitLab, select dependency scope only with a preview or an explicit
+[protected push review](#request-optional-advice-on-a-protected-push).
+Reachability review, automatic repairs and draft delivery are unavailable
+in the generated job.
 
 After a completed scan and required brief, the isolated CLI runs
 `depreach explain` with `--scope dependencies --provider deepseek`,
@@ -613,6 +614,65 @@ preview files in that case. To opt out, regenerate the YAML without
 options. Compare the printed job with the committed job and apply the
 reviewed change. Repeating `--write` does not replace the include.
 
+## Request optional advice on a protected push
+
+Start with the [offline preview](#add-a-dependency-preview-to-the-job).
+If your organization permits sending that dependency evidence, generate
+the job with one provider and a non-secret model identifier. Replace
+`--ai-preview` with the following options. Keep your existing scan policy.
+
+```bash
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" \
+  --ai-review --ai-provider deepseek --ai-model "$DEPREACH_MODEL"
+```
+
+Choose `deepseek`, `openai` or `claude`. Inspect the generated job before
+writing it. The model identifier is visible in the pipeline configuration.
+Never put a credential in an argument or in the repository.
+
+Use trusted CI configuration and an isolated runner. Have the trusted host
+supply `DEPREACH_AI_REVIEW_PROJECT_ID` (the expected numeric project ID)
+and a masked `DEPREACH_AI_KEY` only for protected pushes to the default
+branch. Keep secrets out of merge request, fork, tag and manual pipelines.
+Disable debug and service tracing. Runtime variables alone cannot prove
+who started a pipeline. If the host cannot isolate credentials, keep
+the offline preview.
+
+The job checks the push context after the required brief succeeds. It
+can send one dependency review request with at most 12,000 input characters
+and 500 reserved output tokens. It does not send source code or ask the
+model to decide reachability. A provider may charge for the request.
+Treat `ai-review.json` and `ai-review.html` in the job directory as
+private advisory output. Missing credentials, an invalid reply or a
+timeout can leave advice unavailable. The scan exit code still governs
+the job. Remove all three review options to disable the step.
+
+## Check proposed files offline
+
+A trusted repair host can check a separate, disposable candidate after
+isolated baseline and update tests. The generated scan job does not
+perform the update. Use a single root npm project with `package-lock.json`
+or pinned Python `requirements.txt`. Supply distinct absolute directories
+for the repair report, original checkout and candidate. Obtain the
+original revision and repair evidence SHA-256 from an independent approval.
+Verify the actual checkout revision separately.
+
+```bash
+python -I -B -m scripts.gitlab_sca --draft-prerequisites "$REPORT" \
+  --checkout "$ROOT" --checkout-revision "$SHA" \
+  --approved-revision "$APPROVED_SHA" --approved-evidence-sha256 "$DIGEST" \
+  --candidate-directory "$CANDIDATE"
+```
+
+Without the last option, `checklist_only` reports binding, scope, inputs,
+comparison and rescan. With it, `candidate_check_only` also reports
+`candidate_files`. A value of `matched` covers the proposed lock or pins
+and the associated declaration where applicable. Verify branch identity,
+other files and write permissions separately. An unknown or failed check
+requires investigation. Exit 0 means the command printed a result, even
+if checks failed. Exit 4 means the checklist was unavailable. Neither
+mode writes files, creates a merge request or changes the scan gate.
+
 ## Preview a DeepSeek request locally
 
 Use an intact read-only report with inventory findings. Set
@@ -628,7 +688,7 @@ depreach explain "$DEPREACH_REPORT" --scope dependencies \
 
 This constructs request bodies locally without a key, a network call or
 a model response. Review the saved JSON before considering any external
-use. Live AI is a separate opt-in outside this job. See
+use. Live advice requires a separate opt-in. See
 [dependency evidence and exclusions](AI_REVIEW.md#review-dependency-paths).
 An explanation command succeeding does not clear a blocked release.
 

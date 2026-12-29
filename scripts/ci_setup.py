@@ -50,6 +50,15 @@ def _image(value):
 
 
 def _validate(parser, args):
+    if args.ai_review or args.ai_provider or args.ai_model:
+        from scripts.gitlab_sca import valid_review
+
+        if (args.platform != "gitlab" or not args.sca or args.ai_review != 1 or args.ai_preview
+                or len(args.ai_provider or []) != 1 or len(args.ai_model or []) != 1
+                or not valid_review(args.ai_provider[0], args.ai_model[0])):
+            parser.error("Use --ai-review with one --ai-provider (deepseek, openai or claude) and one "
+                         "--ai-model for GitLab --sca only, without --ai-preview.")
+        args.ai_provider, args.ai_model = args.ai_provider[0], args.ai_model[0]
     if args.gitlab_layout and (args.platform != "gitlab" or not args.sca or args.write):
         parser.error("--gitlab-layout requires --platform gitlab --sca without --write.")
     if args.application_calls and not (args.platform == "gitlab" and args.sca):
@@ -59,9 +68,10 @@ def _validate(parser, args):
     if args.sca:
         allowed = {"root", "platform", "source", "write", "sca", "fail_on", "require_complete"}
         if args.platform == "gitlab":
-            allowed.update(("image", "ai_preview", "ai_scope", "include_tags", "gitlab_layout", "application_calls"))
-            if args.ai_scope and (args.ai_scope != "dependencies" or not args.ai_preview):
-                parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview.")
+            allowed.update(("image", "ai_preview", "ai_scope", "include_tags", "gitlab_layout", "application_calls",
+                            "ai_review", "ai_provider", "ai_model"))
+            if args.ai_scope and (args.ai_scope != "dependencies" or not (args.ai_preview or args.ai_review)):
+                parser.error("GitLab --sca supports only --ai-scope dependencies with --ai-preview or --ai-review.")
         else:
             allowed.update(("action_sha", "allow_go"))
         if any(value != parser.get_default(key) for key, value in vars(args).items() if key not in allowed):
@@ -139,7 +149,7 @@ def _validate(parser, args):
         parser.error("--daily and --autofix are for GitHub workflows.")
     if args.ai_preview and args.platform == "gitlab" and not args.sca:
         parser.error("GitLab --ai-preview requires --sca.")
-    if args.ai_scope and (not args.ai_preview or args.draft_image or args.node_draft or args.python_draft
+    if args.ai_scope and (not (args.ai_preview or args.ai_review) or args.draft_image or args.node_draft or args.python_draft
                           or args.cargo_draft):
         parser.error("--ai-scope dependencies requires --ai-preview and a read-only scan job.")
     settings = {"node-version": args.node_version, "target-os": args.target_os,
@@ -404,6 +414,10 @@ def _sca_repairs(args, root):
 def _workflows(args, root, included):
     if args.platform == "gitlab":
         from scripts.gitlab_sca import generate
+        if args.ai_review:
+            print("Use protected CI configuration and a trusted runner. Provide protected "
+                  "DEPREACH_AI_REVIEW_PROJECT_ID and a masked DEPREACH_AI_KEY only on protected default-branch "
+                  "pushes with tracing off. Runtime variables cannot authenticate a pipeline.", file=sys.stderr)
         return {_INCLUDE if included else _GITLAB: generate(args, included, _scan_inputs(args))}
     if args.sca:
         from scripts.sca_workflow import generate
@@ -639,12 +653,18 @@ def main(argv=None):
                         help="Read the approved non-secret policy from the DEPREACH_MITIGATIONS repository variable")
     parser.add_argument("--require-complete", action="store_true",
                         help="With --watch or --sca, stop on gaps in the scan or recheck")
+    parser.add_argument("--ai-review", action="count",
+                        help="Opt into dependency advice on protected GitLab --sca pushes with a trusted host.")
+    parser.add_argument("--ai-provider", action="append", metavar="PROVIDER",
+                        help="For --ai-review, choose deepseek, openai or claude.")
+    parser.add_argument("--ai-model", action="append", metavar="MODEL",
+                        help="Non-secret model identifier for --ai-review.")
     parser.add_argument("--ai-preview", action="store_true",
                         help="Preview explanation requests offline. GitLab requires --sca and previews dependency paths only.")
     parser.add_argument("--reachability", action="store_true",
                         help="Generate an isolated read-only GitHub job for a trusted evidence artifact.")
     parser.add_argument("--ai-scope", choices=("dependencies", "reachability"),
-                        help="With --ai-preview, select dependencies or the GitHub reachability job.")
+                        help="Select dependency evidence or the GitHub reachability preview.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new-only", action="store_true", help="Compare GitHub pull requests to their base commit")
     mode.add_argument("--cargo-draft", metavar="IMAGE", help="GitHub manual Cargo draft job with crates.io lookups, "

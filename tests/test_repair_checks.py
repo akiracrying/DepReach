@@ -233,11 +233,30 @@ def _builtin(tmp_path, profile, monkeypatch, failure=None):
 
     monkeypatch.setattr(isolated_tests, "_docker", lambda _: "mock-docker")
     monkeypatch.setattr(isolated_tests, "_invoke", invoke)
-    if profile == "node":
-        _, cache, args = _fixture(tmp_path, "passing")
+    if profile in ("node", "two_copies"):
+        root, cache, args = _fixture(tmp_path, "passing")
+        if profile == "two_copies":
+            from scripts import action_autofix
+            from tests.test_ci import write
+            from tests.test_ci_explain import snapshot
+            from tests.test_node_checker_smoke import LEAF
+
+            lock = read(root / "package-lock.json")
+            packages = lock["packages"]
+            packages[""]["dependencies"]["leaf"] = "^1.0.0"
+            packages["node_modules/leaf"] = packages[LEAF]
+            write(root / "package.json", packages[""])
+            write(root / "package-lock.json", lock)
+            assert action_autofix.select(root)["profile"] == "npm"
+            original = snapshot(root)
+            gate = tmp_path / "gate"
+            assert ci.main([*args, "--fail-on", "any", "-o", str(gate)]) == 1
+            gated = snapshot(gate)
         out = tmp_path / "out"
         ci.main([*args, "--verify-node", "--npm-archive-cache", str(cache), "-o", str(out)])
         summary = read(out / "summary.json")
+        if profile == "two_copies":
+            assert snapshot(root) == original and snapshot(gate) == gated
     else:
         root = repo.__wrapped__(tmp_path)
         wheels = _setup(root)
@@ -245,6 +264,42 @@ def _builtin(tmp_path, profile, monkeypatch, failure=None):
                               "--verify-python", profile, "--wheelhouse", str(wheels))
     assert len(calls) == (1 if failure == "baseline" else 2)
     return _saved(out, summary)
+
+
+@pytest.mark.parametrize("case,checks", [
+    ("complete", ("passed", "passed")), ("remaining_copy", ("passed", "passed")),
+    ("baseline", ("failed", "not_run")), ("regression", ("passed", "failed")),
+    ("suite", ("passed", "blocked")),
+])
+def test_gitlab_repair_requires_two_checked_copies(tmp_path, monkeypatch, case, checks):
+    """Replay the prerequisites only. No draft transport or repository writes."""
+    from scripts import repair_changes
+    from tests.test_repair_changes import _records
+
+    record = _builtin(tmp_path, "two_copies", monkeypatch, case)
+    _assert_valid(record, checks)
+    summary, verification, [(project, proposal)] = record
+    assert summary["exit_code"] == (0 if checks == ("passed", "passed") else 3)
+    assert read(tmp_path / "gate/summary.json")["policy"]["triggered"] and not summary["applied"]
+    records = _records(tmp_path / "out")
+    _, findings, _, _, before, after = records
+    refs = set(findings[0]["component_refs"])
+    assert len(refs) == 2 and proposal["rescan"]["instances"] == project["instances"] == 3
+    assert {item["version"] for item in after["components"] if item["bom-ref"] in refs} == {"1.1.0"}
+    if case == "remaining_copy":
+        # A claimed successful rescan cannot hide one stale installation.
+        copy = next(i for i, item in enumerate(before["components"]) if item["bom-ref"] in refs)
+        after["components"][copy] = before["components"][copy]
+        with pytest.raises(ValueError, match="Inconsistent repair evidence"):
+            repair_changes.validate(*records)
+        return
+    facts = repair_changes.validate(*records)
+    assert facts["instances"] == 2 and facts["removed"] == 1 and facts["remaining"] == 0
+    ready = checks == ("passed", "passed") and proposal["apply_eligible"] and not facts["remaining"]
+    assert ready is (case == "complete")
+    if ready:
+        assert verification["before"]["suite_sha256"] == verification["after"]["suite_sha256"]
+        assert verification["before"]["tests"] == verification["after"]["tests"] == 2
 
 
 @pytest.mark.parametrize("profile", ["node", "unittest", "pytest"])
@@ -299,3 +354,59 @@ def test_builtin_results_cannot_outlive_their_checker_and_input_facts(tmp_path, 
         summary["go_checks"] = {}
     with pytest.raises(ValueError):
         repair_checks.validate(*record)
+
+
+@pytest.mark.parametrize("outcome", ["passing", "tests", "rescan", "second_write"])
+def test_disposable_paired_repair_discards_failed_candidate(tmp_path, monkeypatch, outcome):
+    """Use the Go manifest/checksum pair as an offline rollback oracle, never as draft authorization."""
+    from copy import copy
+    from pathlib import Path
+    import shutil
+    from tempfile import TemporaryDirectory
+    from tests import test_ci_go_fix as go
+    from tests.test_ci import write
+    from tests.test_ci_explain import snapshot
+    from tests.test_ci_go_plan import _hint
+
+    source = go.case.__wrapped__(tmp_path)
+    original = snapshot(source.root)
+    checker_state = go.checker.__wrapped__(source, monkeypatch)
+    if outcome == "tests":
+        checker_state.fail_on = 2
+    with TemporaryDirectory(dir=tmp_path) as folder:
+        candidate = copy(source)
+        candidate.root = shutil.copytree(source.root, Path(folder) / "candidate")
+        if outcome == "second_write":
+            replace = ci._replace
+
+            def fail_lock(path, before, after):
+                assert path.parent == candidate.root
+                if path.name == "go.sum":
+                    assert go._inputs(candidate.root) == (source.after[0], source.before[1])
+                    raise OSError("synthetic second write failure")
+                replace(path, before, after)
+
+            monkeypatch.setattr(ci, "_replace", fail_lock)
+        expected = {"tests": 3, "second_write": 4}.get(outcome, 0)
+        output, summary = go._scan(candidate, *go._APPLY, expected=expected)
+        assert checker_state.copies == [source.before, source.after]
+        assert snapshot(source.root) == original
+        if expected:
+            assert not go._proposal(output)["apply_eligible"] and not summary["applied"]
+            assert go._inputs(candidate.root) == source.before
+        else:
+            assert summary["verification"] == "passed" and go._proposal(output)["apply_eligible"]
+            assert summary["applied"] == ["go.mod", "go.sum"]
+            authorized = {candidate.root / p.relative_to(source.root): data for p, data in original.items()}
+            authorized.update({candidate.root / "go.mod": source.after[0], candidate.root / "go.sum": source.after[1]})
+            assert snapshot(candidate.root) == authorized
+            database = source.db
+            if outcome == "rescan":
+                database = write(Path(folder) / "updated.json", [_hint("1.2.5", identifier="TEST-NEW")])
+            rescan = Path(folder) / "rescan"
+            status = ci.main([str(candidate.root), "--offline", "--advisories", str(database),
+                              "--fail-on", "any", "-o", str(rescan)])
+            assert status == int(outcome == "rescan")
+            assert read(rescan / "summary.json")["findings"] == status
+            assert snapshot(candidate.root) == authorized
+    assert not candidate.root.exists() and snapshot(source.root) == original

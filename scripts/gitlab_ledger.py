@@ -1,10 +1,25 @@
 """Durable GitLab draft reservations for one trusted, single-host service."""
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import sqlite3
 import stat
+
+from scripts.gitlab_lookup import lookup_draft
+
+
+@dataclass(frozen=True, slots=True)
+class CreationRecord:
+    """Trusted host evidence from authenticated creation, never from list data."""
+
+    instance: str
+    project_id: int
+    identity: tuple[str, str, str]
+    source_branch: str
+    target_branch: str
+    iid: int
 
 
 _SCHEMA = """
@@ -109,7 +124,42 @@ class DraftLedger:
         try:
             key = self._key(identity)
             with self._connect(self.path) as db:
-                updated = db.execute("UPDATE drafts SET state='confirmed' " + _WHERE, key)
-                return True if updated.rowcount == 1 else None
+                updated = db.execute(
+                    "UPDATE drafts SET state='confirmed' " + _WHERE + " AND state='pending'", key)
+                if updated.rowcount == 1:
+                    return True
+                row = db.execute("SELECT state FROM drafts " + _WHERE, key).fetchone()
+                return True if row == ("confirmed",) else None
         except _ERRORS:
             return None
+
+    def reconcile(self, identity, *, instance, source_branch, target_branch,
+                  creation: CreationRecord, get_page) -> bool | None:
+        """Confirm historical delivery only for an independently bound draft.
+
+        The trusted host supplies the ledger's instance, expected branches and
+        authenticated creation record. This method does not authenticate inputs.
+        An open draft alone never authorizes confirmation or a second delivery.
+        """
+        try:
+            key = self._key(identity)
+            if type(creation) is not CreationRecord or self._key(creation.identity) != key:
+                return None
+        except ValueError:
+            return None
+        for expected, recorded in ((instance, creation.instance),
+                                   (source_branch, creation.source_branch),
+                                   (target_branch, creation.target_branch)):
+            if (type(expected) is not str or not expected.strip()
+                    or type(recorded) is not str or recorded != expected):
+                return None
+        if (type(creation.project_id) is not int or creation.project_id != self.project_id
+                or type(creation.iid) is not int or creation.iid <= 0):
+            return None
+        observed = lookup_draft(
+            get_page, project_id=self.project_id, source_branch=source_branch,
+            target_branch=target_branch, candidate_sha=identity[1],
+        )
+        if type(observed) is not int or observed != creation.iid:
+            return None
+        return self.confirm(identity)

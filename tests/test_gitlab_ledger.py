@@ -4,7 +4,7 @@ from threading import Event
 
 import pytest
 
-from scripts.gitlab_ledger import DraftLedger
+from scripts.gitlab_ledger import CreationRecord, DraftLedger
 from tests.test_gitlab_sca import _example_delta, no_network, offline, prepared_npm_example
 
 KEY = ("a" * 40, "b" * 40, "c" * 64)
@@ -158,3 +158,89 @@ def test_database_with_missing_unique_key_blocks_every_attempt(tmp_path):
         assert ledger.request_once(KEY, deliveries.append) is None
         assert ledger.confirm(KEY) is None
     assert deliveries == []
+
+
+SCOPE = dict(instance="gl", source_branch="topic", target_branch="main")
+
+
+def _creation(**overrides):
+    fields = dict(**SCOPE, project_id=1, identity=KEY, iid=1)
+    return CreationRecord(**(fields | overrides))
+
+
+def _page(**overrides):
+    row = dict(iid=1, source_project_id=1, target_project_id=1,
+               source_branch="topic", target_branch="main",
+               sha=KEY[1], state="opened", draft=True)
+    return 200, [row | overrides], ""
+
+
+def test_reconcile_requires_existing_reservation_and_storage(database):
+    ledger = DraftLedger(database, 1)
+    args = dict(**SCOPE, creation=_creation(), get_page=lambda *_: _page())
+    assert ledger.reconcile(KEY, **args) is None
+    assert ledger.lookup(KEY) is False
+    ledger.request_once(KEY, lambda _: None)
+    database.unlink()
+    assert ledger.reconcile(KEY, **args) is None
+    assert not database.exists()
+
+
+@pytest.mark.parametrize("bad", [
+    {"iid": True}, {"iid": 0}, {"iid": "1"}, {"project_id": True},
+    {"project_id": 2}, {"instance": "other"}, {"source_branch": "other"},
+    {"target_branch": "other"}, {"identity": (KEY[0], KEY[1], "d" * 64)},
+    {"identity": ("d" * 40, *KEY[1:])}, {"identity": list(KEY)},
+])
+def test_reconcile_rejects_bad_creation_before_lookup(database, bad):
+    ledger = DraftLedger(database, 1)
+    ledger.request_once(KEY, lambda _: None)
+    for record in (None, bad, _creation(**bad)):
+        assert ledger.reconcile(KEY, **SCOPE, creation=record,
+                                get_page=lambda *_: pytest.fail("unexpected read")) is None
+    assert ledger.lookup(KEY) is None
+
+
+@pytest.mark.parametrize("reply", [
+    _page(iid=2), _page(iid=True), _page(source_project_id=2), _page(sha="d" * 40),
+    (200, [], ""), (500, [], ""), (200, _page()[1], "3"), TimeoutError(),
+])
+def test_reconcile_keeps_uncertain_reservation(database, reply):
+    ledger = DraftLedger(database, 1)
+    ledger.request_once(KEY, lambda _: None)
+
+    def get_page(*_):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    assert ledger.reconcile(KEY, **SCOPE, creation=_creation(), get_page=get_page) is None
+    assert ledger.lookup(KEY) is None
+    assert ledger.request_once(KEY, lambda _: pytest.fail("second send")) is None
+
+
+def test_concurrent_reconciliation_and_replay_write_once(database, monkeypatch):
+    from contextlib import contextmanager
+
+    ledger = DraftLedger(database, 1)
+    ledger.request_once(KEY, lambda _: None)
+    changes = []
+    connect = ledger._connect
+
+    @contextmanager
+    def track(path):
+        with connect(path) as db:
+            yield db
+            changes.append(db.total_changes)
+
+    monkeypatch.setattr(ledger, "_connect", track)
+
+    def reconcile(_):
+        return ledger.reconcile(KEY, **SCOPE, creation=_creation(), get_page=lambda *_: _page())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert all(result is True for result in list(pool.map(reconcile, range(4))))
+    assert reconcile(None) is True
+    assert ledger.confirm(KEY) is True
+    assert sum(changes) == 1
+    assert DraftLedger(database, 1).lookup(KEY) is True

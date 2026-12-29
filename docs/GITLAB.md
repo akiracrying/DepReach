@@ -343,6 +343,114 @@ parent dependency. Neither proves execution of a vulnerable function.
 Missing candidates cannot establish safety. The scan verdict and
 release policy remain unchanged.
 
+### Same package name in two services
+
+The offline fixture `_mixed_service_checkout` in
+[`test_gitlab_sca.py`](../tests/test_gitlab_sca.py) scans one checkout
+with `--application-calls`. Discovery finds two inputs and three package
+instances, including an unaffected npm wrapper. Two findings cover two
+affected instances. Both have a syntactic call hint. Neither has a
+reviewed target or runtime evidence.
+
+| Project in the first job | Affected package | Local call | Guidance |
+| --- | --- | --- | --- |
+| 1 / `api/requirements.txt` | `pkg:pypi/demo@1.0.0` | `app.py:2` / `demo.run` | Verify the 1.2.0 candidate |
+| 2 / `web/package-lock.json` | `pkg:npm/demo@1.0.0` | `app.ts:1` / `demo.send` | Check upstream for a fix |
+
+The critical npm finding ranks first. The fixture uses `--fail-on any`
+and a local advisory snapshot. The job exits 1 with partial Python
+coverage. Resolve each call relative to its own manifest directory.
+
+Reproduce the scans and [priority review](#prioritize-one-finding-for-ai-review)
+with the development dependencies and Node grammars installed.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k mixed_gitlab_job
+```
+
+The test authors each input separately. The scanner never edits the
+checkout. The same advisory snapshot covers all four jobs. The mocked
+provider receives at most one dependency packet per job.
+
+| Inputs | Priority review | Scan exit |
+| --- | --- | --- |
+| Both original services | Project 2, npm | 1 |
+| Only the npm lock updated to 1.3.0 | Project 1, PyPI | 1 |
+| Missing Python manifest, original npm lock | Project 1, npm | 1 |
+| Missing Python manifest, updated npm lock | No finding or request | 0 |
+
+Project numbers belong to a single job. Match the manifest, package URL,
+advisory and component reference again after a rescan. The last job still
+contains Python source. Its `complete_for_inputs` status covers only the
+discovered npm lock. A missing manifest can leave no skipped-input record.
+Check expected service inputs before using that result to release.
+
+### Compare the scan roots of two GitLab jobs
+
+Use this read-only check after a rescan to see whether a previously
+scanned service disappeared. Keep the original policy gate on each job.
+The optional comparison reads two saved reports and never fetches a
+baseline or edits the job artifacts.
+
+Use two successful or policy-blocked whole-repository scans (exit 0 or 1)
+with `--application-calls`, the same advisory snapshot and matching scan
+settings. Supply separate, absolute, immutable job directories including
+their project artifacts. From trusted GitLab job metadata on one instance,
+obtain each numeric project ID and the distinct, nonzero 40-character
+lowercase commit SHAs. At each job's completion, record the lowercase
+SHA-256 of the original `sca-brief.json` bytes alongside that project and
+revision in a trusted store. A checksum supplied by the checkout cannot
+authenticate the report. The host must verify project identity, job order
+and freshness. The brief records the revision but lacks a GitLab project ID.
+
+From a trusted DepReach checkout, run
+
+```sh
+python -B -m scripts.sca_brief --compare-roots \
+  --previous "$OLD_JOB" "$OLD_PROJECT_ID" "$OLD_SHA" "$OLD_BRIEF_SHA256" \
+  --current "$NEW_JOB" "$NEW_PROJECT_ID" "$NEW_SHA" "$NEW_BRIEF_SHA256"
+```
+
+The check validates both briefs (up to 8 MiB each), summaries, findings
+and inventories. It compares all findings, including entries omitted
+from the brief. Exit 0 means the observations are comparable. Exit 3
+reports a gap and withholds the resolved count. The comparison never
+authorizes a release or verifies deployment.
+
+| Changes since the two-service job above | Scan exit | Comparison exit | Observation |
+| --- | --- | --- | --- |
+| Update npm alone | 1 | 0 | One finding resolved, Python still affected |
+| Update npm and lose the Python manifest | 0 | 3 | Previous project 1 missing |
+| Update npm and intentionally retire the API | 0 | 3 | Same gap, verify the retirement separately |
+| Update npm and pin Python to 1.2.0 | 0 | 0 | Two findings resolved within the scanned inputs, Python coverage still partial |
+
+For the missing manifest, stdout contains
+
+```json
+{"current_projects": 1, "missing_previous_projects": [1], "previous_projects": 2, "reasons": ["project_missing", "uncertain_findings"], "status": "coverage_gap"}
+```
+
+Look up index 1 in the previous job's `summary.json` (first project,
+`api/requirements.txt`). A move also loses the original path. Confirm
+intent outside the report before accepting a new baseline. A manifest
+with an unresolved include can instead yield
+`head_package_inventory_missing`. A stale revision, mismatched project
+IDs or unavailable evidence produces `observation_unverified`.
+For a partial Python inventory, removing a pin can hide a dependency.
+A range or a declaration in `requirements.in` cannot establish the new
+version. To count the old finding as resolved, the same service must
+report a replacement version of the same package. Changed requirements
+with unresolved lines or unsupported directives can still leave the
+result uncertain. Review the missing inputs and rescan before accepting
+the result.
+
+Optional AI output cannot replace a missing observation. Reproduce the
+[offline comparison](../tests/test_sca_brief.py) with
+
+```sh
+python -B -m pytest -p no:cacheprovider -q tests/test_sca_brief.py -k "compare_roots or mixed_brief_zero"
+```
+
 ### Go application evidence
 
 The generated job with `--application-calls` does not run Go, fetch
@@ -491,6 +599,50 @@ mitigation policy or isolated verification.
 | Verify the proposed update in isolation | Parent constraints and the proposed lock changes | After testing the candidate and again after merging |
 | Test a temporary restriction in isolation and set a review deadline | [Upstream assessment and expiry](#refresh-an-expired-assessment) | When the advisory changes or the control expires |
 | Investigate the failed or blocked checks | [Before and after results](#check-a-draft-against-the-merged-commit) in `verification.json` | After correcting the baseline or proposal |
+
+### Select one service for review
+
+A trusted host can call `scripts.sca_brief.select_service` on an immutable
+GitLab job. Supply the absolute job directory as a `Path`, authenticate
+the project, job, revision and brief digest independently, and provide a
+current tuple of one to eight permitted service directories. For example,
+
+```python
+from scripts.sca_brief import select_service
+
+selection = select_service(
+    job, revision=revision, brief_sha256=brief_sha256, allowed_services=("api", "web")
+)
+```
+
+A `review` result gives one-based `project_index`, `finding_index` within
+that project and `installation_index` within that finding's component
+references. They apply only to this job. Bind them to the authenticated
+service manifest, package and installation before using a trusted local
+checkout. Never construct commands or choose a checkout from report text.
+An `abstain` result carries a reason. A tie (`ambiguous_priority`), a
+blocked first risk (`priority_blocked`) or a revoked directory
+(`outside_scope`) stops selection. Do not silently skip to another entry.
+
+The host still chooses the service mapping, checker profile, trusted
+advisory and release snapshots, cache and current approval policy. It must
+independently approve the base revision and receipt digest for npm or
+supply a `PythonApproval` for an exact Python pin. Only a separate trusted
+host can stage the approved bytes, validate the complete change and
+authorize delivery. Selection grants no permission and starts no checks.
+
+Run this example with the development environment and simulated checker
+and draft transport.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_sca_brief.py -k selected_service_draft_keeps_the_repository_gate
+```
+
+The example changes service order and refuses stale approval. Both
+services use `demo@1.2.0`. One confirmed npm draft leaves the original
+scan at exit 1. A separate synthetic checkout with the npm update still
+exits 1 because the Python pin remains affected. The two-job comparison
+counts one resolved finding and one remaining finding.
 
 ### Prepare one verified change in a trusted process
 

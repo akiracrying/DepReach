@@ -18,7 +18,7 @@ from tests.test_ci_flag import checker
 from tests.test_ci_setup import GL, preview
 from tests.test_ci_jvm_calls import _class, _ORIGIN, project as jvm
 from tests.test_ci_python_review import _args as python_review_args
-from tests.test_gitlab_sca import _scan_args
+from tests.test_gitlab_sca import _scan_args, prepared_npm_example
 
 
 pytestmark = pytest.mark.usefixtures("offline")
@@ -1641,3 +1641,1065 @@ def test_go_peer_never_receives_an_unbound_witness(tmp_path, case):
     assert brief["scan_exit_code"] == 1 and brief["counts"]["package_call"] == 0
     assert sorted(e["status"] for e in brief["entries"]) == ["reachable", "unsupported"]
     assert all(not e["application"]["sites"] for e in brief["entries"])
+
+
+def _mixed_observation(directory, variant, revision):
+    from scripts import evaluate_ci
+    from tests.test_gitlab_sca import _mixed_job_variant, _mixed_service_checkout, npm_project
+
+    if variant in ("original", "updated", "updated-missing"):
+        return _mixed_job_variant(directory, variant, revision=revision)
+    root, database = _mixed_service_checkout(directory)
+    npm_project(root / "web", version="1.3.0")
+    manifest = root / "api/requirements.txt"
+    if variant == "clean":
+        manifest.write_bytes(b"demo==1.2.0\n")
+    elif variant == "unresolved":
+        manifest.write_bytes(b"-r missing.txt\n")
+    elif variant == "moved":
+        manifest.rename(root / "api/requirements-prod.txt")
+    elif variant == "retired":
+        manifest.unlink()
+        (root / "api/app.py").unlink()
+    else:
+        raise AssertionError(variant)
+    return evaluate_ci._gitlab_job(root, database, revision=revision)
+
+
+def test_mixed_brief_zero_findings_cannot_replace_the_previous_scan_roots(tmp_path):
+    from scripts import ci_diff, evaluate_ci
+
+    def observation(variant, revision):
+        job = _mixed_observation(tmp_path / variant, variant, revision)
+        brief = evaluate_ci._gitlab_report(job)
+        assert brief["application_calls"]["workflow_revision"] == revision
+        return {"summary": read(job / "summary.json"), "findings": read(job / "findings.json")}
+
+    api, web = "api/requirements.txt", "web/package-lock.json"
+    old = observation("original", "a" * 40)
+    assert [r["manifest"] for r in old["findings"]] == [api, web]
+    for variant in ("updated", "clean", "updated-missing", "moved", "retired"):
+        current = observation(variant, "b" * 40)
+        summary = current["summary"]
+        assert summary["exit_code"] == int(variant in ("updated", "moved"))
+        assert not summary["skipped"] and summary["findings"] == summary["exit_code"]
+        diff = ci_diff.compare_runs(old, current)
+        assert diff["same_source"] and not diff["new"]
+        if variant in ("updated", "clean"):
+            assert summary["projects_scanned"] == 2 and summary["coverage"] == "partial"
+            assert diff["comparable"] and not diff["coverage_regressions"] and not diff["uncertain"]
+            assert [r["manifest"] for r in diff["resolved"]] == ([web] if variant == "updated" else [api, web])
+            assert [r["manifest"] for r in diff["unchanged"]] == ([api] if variant == "updated" else [])
+            continue
+
+        assert not diff["comparable"] and not diff["resolved"] and not diff["removed_instances"]
+        assert diff["coverage_regressions"] == [{"manifest": api, "reason": "project_missing"}]
+        uncertain = {(r["diff_side"], r["manifest"]) for r in diff["uncertain"]}
+        assert all(r["diff_reason"] == "coverage_incomplete" for r in diff["uncertain"])
+        if variant == "moved":
+            assert uncertain == {("base", api), ("base", web), ("head", "api/requirements-prod.txt")}
+        else:
+            assert uncertain == {("base", api), ("base", web)}
+            assert summary["projects_scanned"] == 1 and summary["coverage"] == "complete_for_inputs"
+            # Retirement intent is external to discovery and cannot be inferred from an absent path.
+            assert (tmp_path / variant / "checkout/api/app.py").exists() is (variant == "updated-missing")
+
+
+def _job_pins(job, revision, project="42"):
+    return [str(job), project, revision, sha256((job / "sca-brief.json").read_bytes()).hexdigest()]
+
+
+def _root_check(capsys, previous, current, code, *extra):
+    args = ["--compare-roots", "--previous", *previous, "--current", *current, *extra]
+    assert sca_brief.main(args) == code
+    output = capsys.readouterr()
+    assert not output.err and "requirements" not in output.out and "demo" not in output.out
+    result = json.loads(output.out)
+    assert result["status"] == ("comparable" if code == 0 else "coverage_gap")
+    if code:
+        assert "resolved_findings" not in result
+    return result
+
+
+@pytest.mark.parametrize("old,new,web_update,gap", [
+    ("demo==1.0.0\nstable==1.0.0\nmisc>=1", "demo>=1.0.0\nstable==1.0.0\nmisc>=1", False, True),
+    ("demo==1.0.0\nstable==1.0.0\n-r other.txt", "-r hidden.txt\nstable==1.0.0", False, True),
+    ("demo==1.0.0\nstable==1.0.0\nmisc>=1\n-r other.txt",
+     "stable==1.0.0\ndemo>=1.0.0\n-r hidden.txt", False, True),
+    ("demo==1.0.0\nstable==1.0.0", "demo==1.3.0\nstable==1.0.0", False, False),
+    ("demo==1.0.0\nmisc>=1", "demo==1.0.0\nmisc>=1", True, False),
+])
+def test_compare_roots_checks_losses_hidden_by_unchanged_requirement_reasons(
+        tmp_path, capsys, old, new, web_update, gap):
+    from scripts import evaluate_ci
+    from tests.test_gitlab_sca import _mixed_service_checkout, npm_project
+
+    def observe(text, revision, update=False):
+        root, db = _mixed_service_checkout(tmp_path / revision)
+        (root / "api/requirements.txt").write_bytes((text + "\n").encode())
+        if update:
+            npm_project(root / "web", version="1.3.0")
+        job = evaluate_ci._gitlab_job(root, db, revision=revision * 40)
+        return _job_pins(job, revision * 40), read(job / "summary.json")
+
+    previous, base = observe(old, "a")
+    current, head = observe(new, "b", web_update)
+    assert base["projects"][0]["inventory_reasons"] == head["projects"][0]["inventory_reasons"]
+    assert base["exit_code"] == head["exit_code"] == 1
+    assert (base["findings"], head["findings"]) == (2, 1)
+    result = _root_check(capsys, previous, current, 3 if gap else 0)
+    if gap:
+        assert result["reasons"] == ["uncertain_findings"]
+        assert "remaining_findings" not in result
+    else:
+        assert result["resolved_findings"] == result["remaining_findings"] == 1
+
+
+@pytest.mark.parametrize("declaration,replacement", [
+    (True, ""), (False, ""), (True, "demo-extra==1.3.0\n"), (True, "demo==1.3.0\n"),
+])
+def test_compare_roots_partial_python_needs_a_replacement_in_the_same_inventory(
+        tmp_path, capsys, declaration, replacement):
+    from scripts import evaluate_ci
+    from tests.test_gitlab_sca import _mixed_service_checkout
+
+    def scan(revision, pin):
+        root, db = _mixed_service_checkout(tmp_path / revision)
+        (root / "api/requirements.txt").write_bytes((pin + "stable==1.0.0\n").encode())
+        if declaration:
+            (root / "api/requirements.in").write_bytes(b"demo>=1\n")
+        report = evaluate_ci._gitlab_job(root, db, revision=revision * 40)
+        summary = read(report / "summary.json")
+        api, web = summary["projects"]
+        assert api["manifest"] == "api/requirements.txt" and web["manifest"] == "web/package-lock.json"
+        assert api["completeness"] == "partial" and api["inventory_reasons"] == ["transitive_closure_not_established"]
+        assert summary["exit_code"] == 1
+        return _job_pins(report, revision * 40), api
+
+    previous, base = scan("a", "demo==1.0.0\n")
+    current, head = scan("b", replacement)
+    assert "pkg:pypi/demo@1.0.0" in base["packages"] and "pkg:pypi/demo@1.0.0" not in head["packages"]
+    updated = replacement == "demo==1.3.0\n"
+    assert ("pkg:pypi/demo@1.3.0" in head["packages"]) == updated
+    result = _root_check(capsys, previous, current, 0 if updated else 3)
+    if updated:
+        assert result["resolved_findings"] == result["remaining_findings"] == 1
+    else:
+        assert result["reasons"] == ["uncertain_findings"] and "remaining_findings" not in result
+
+
+def test_compare_roots_checks_full_jobs_without_changing_their_original_gate(tmp_path, capsys):
+    old = _mixed_observation(tmp_path / "old", "original", "a" * 40)
+    previous = _job_pins(old, "a" * 40)
+    original = snapshot(old)
+    for variant in ("updated", "clean", "updated-missing", "moved", "retired", "unresolved"):
+        job = _mixed_observation(tmp_path / variant, variant, "b" * 40)
+        current = _job_pins(job, "b" * 40)
+        before = snapshot(job)
+        comparable = variant in ("updated", "clean")
+        result = _root_check(capsys, previous, current, 0 if comparable else 3)
+        assert result["previous_projects"] == 2
+        assert result["current_projects"] == (1 if variant in ("updated-missing", "retired") else 2)
+        if comparable:
+            assert not result["missing_previous_projects"]
+            assert result["resolved_findings"] == (1 if variant == "updated" else 2)
+            assert result["remaining_findings"] == int(variant == "updated")
+        elif variant == "unresolved":
+            assert not result["missing_previous_projects"] and "head_package_inventory_missing" in result["reasons"]
+        else:
+            assert result["missing_previous_projects"] == [1]
+            assert result["reasons"] == ["project_missing", "uncertain_findings"]
+        assert snapshot(job) == before and snapshot(old) == original
+
+
+def test_compare_roots_refuses_stale_or_unverified_jobs(tmp_path, capsys, monkeypatch):
+    from scripts import ci_diff
+
+    old = _mixed_observation(tmp_path / "old", "original", "a" * 40)
+    new = _mixed_observation(tmp_path / "new", "clean", "b" * 40)
+    previous, current = _job_pins(old, "a" * 40), _job_pins(new, "b" * 40)
+    gap = {"status": "coverage_gap", "reasons": ["observation_unverified"]}
+    for index, value in ((0, str(old)), (0, "relative"), (1, "43"), (2, "c" * 40), (2, "a" * 40),
+                         (2, "0" * 40), (3, "0" * 64), (3, previous[-1])):
+        damaged = current.copy()
+        damaged[index] = value
+        assert _root_check(capsys, previous, damaged, 3) == gap
+    assert _root_check(capsys, previous, current, 3, "--current", *current) == gap
+    assert _root_check(capsys, [*previous[:2], "c" * 40, previous[-1]], current, 3) == gap
+    for path in (old / "sca-brief.json", old / "summary.json", new / "findings.json",
+                 new / "project-0001/sbom.json"):
+        raw = path.read_bytes()
+        path.write_bytes(raw + b" ")
+        assert _root_check(capsys, previous, current, 3) == gap
+        path.write_bytes(raw)
+    assert _root_check(capsys, previous, current, 0)["resolved_findings"] == 2
+
+    compare = ci_diff.compare_runs
+
+    def change(*args):
+        diff = compare(*args)
+        (old / "findings.json").write_bytes(b"[]")
+        return diff
+
+    monkeypatch.setattr(ci_diff, "compare_runs", change)
+    assert _root_check(capsys, previous, current, 3) == gap
+
+
+def test_compare_roots_cannot_replace_an_observation_with_ai_advice(tmp_path, capsys):
+    from scripts import evaluate_ci
+
+    old = _mixed_observation(tmp_path / "old", "original", "a" * 40)
+    new = _mixed_observation(tmp_path / "new", "updated-missing", "b" * 40)
+    previous, current = _job_pins(old, "a" * 40), _job_pins(new, "b" * 40)
+    brief = evaluate_ci._gitlab_report(new)
+    assert brief["scan_exit_code"] == 0 and not brief["entries"] and brief["coverage"] == "complete_for_inputs"
+    gap = _root_check(capsys, previous, current, 3)
+    assert gap["missing_previous_projects"] == [1]
+    # Even an untrusted sidecar claiming complete coverage has no role in the comparison.
+    write(new / "ai-review.json", {"status": "comparable", "remaining_findings": 0, "resolved_findings": 2})
+    assert _root_check(capsys, previous, current, 3) == gap
+    assert evaluate_ci._gitlab_report(new) == brief
+    (old / "sca-brief.json").rename(old / "ai-review.json")
+    assert _root_check(capsys, previous, current, 3) == {
+        "status": "coverage_gap", "reasons": ["observation_unverified"]}
+
+
+def _targeted_observation(directory, variant, revision):
+    from scripts import evaluate_ci
+    from tests.test_gitlab_sca import _mixed_service_checkout, npm_project
+
+    root, database = _mixed_service_checkout(directory)
+    web = root / "web"
+    if variant == "update":
+        npm_project(web, version="1.3.0")
+    lock = read(web / "package-lock.json")
+    packages = lock["packages"]
+    package = packages[""]
+    package["devDependencies"] = {"demo": package["dependencies"].pop("demo")}
+    packages["node_modules/wrapper"].pop("dependencies")
+    packages["node_modules/demo"].update(dev=True, cpu=["x64"])
+    write(web / "package.json", package)
+    write(web / "package-lock.json", lock)
+    if variant == "snapshot":
+        write(database, read(database)[:1])
+    target = dict(evaluate_ci._TARGET)
+    if variant == "cpu":
+        target["target-cpu"] = "arm64"
+    options = [arg for key, value in target.items() for arg in ("--" + key, value)]
+    if variant == "scope":
+        options.append("--omit-dev")
+    return evaluate_ci._gitlab_job(root, database, revision=revision, review=options)
+
+
+def test_compare_roots_distinguishes_an_update_from_a_changed_observation(tmp_path, capsys):
+    from scripts import ci_diff, evaluate_ci
+
+    old = _targeted_observation(tmp_path / "old", "original", "a" * 40)
+    previous = _job_pins(old, "a" * 40)
+    old_summary = read(old / "summary.json")
+    rows = read(old / "findings.json")
+    python, node = rows
+    assert (python["manifest"], node["manifest"]) == ("api/requirements.txt", "web/package-lock.json")
+    assert old_summary["exit_code"] == 1
+    for variant in ("update", "cpu", "scope", "snapshot"):
+        new = _targeted_observation(tmp_path / variant, variant, "b" * 40)
+        current = _job_pins(new, "b" * 40)
+        summary = read(new / "summary.json")
+        brief = evaluate_ci._gitlab_report(new)
+        assert brief["scan_exit_code"] == 1 and brief["policy_triggered"]
+        assert read(new / "findings.json") == [python]
+        assert (summary["advisories"] == old_summary["advisories"]) is (variant != "snapshot")
+        assert (summary["target_cpu"] != old_summary["target_cpu"]) is (variant == "cpu")
+        assert summary["include_dev"] is (variant != "scope")
+        lock = "web/package-lock.json"
+        assert ((new.parents[1] / lock).read_bytes() == (old.parents[1] / lock).read_bytes()) is (variant != "update")
+        diff = ci_diff.compare_runs({"summary": old_summary, "findings": rows},
+                                    {"summary": summary, "findings": [python]})
+        assert [row["manifest"] for row in diff["unchanged"]] == [python["manifest"]]
+        result = _root_check(capsys, previous, current, 0 if variant == "update" else 3)
+        if variant == "update":
+            assert [row["manifest"] for row in diff["resolved"]] == [node["manifest"]]
+            assert result["resolved_findings"] == result["remaining_findings"] == 1
+        else:
+            assert not diff["resolved"]
+            reason = "advisory_snapshot_changed_or_unknown" if variant == "snapshot" else "scan_scope_changed"
+            assert reason in result["reasons"] and "uncertain_findings" in result["reasons"]
+
+
+def test_compare_roots_keeps_a_matched_service_draft_scoped_to_that_service(prepared_npm_example, capsys):
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+    from tests.test_gitlab_sca import _example_delta, _example_handoff
+
+    root, report, candidate, approval = prepared_npm_example
+    base, proposed, merged = approval[0], "b" * 40, "c" * 40
+    delta = _example_delta(root, candidate, base, proposed)
+    assert _example_handoff(root, report, candidate, base, proposed, delta, lambda: approval,
+                            lambda identity: identity) == (base, proposed, approval[1])
+    database = root.parent / "advisories.json"
+
+    def observe(checkout, revision):
+        job = evaluate_ci._gitlab_job(checkout, database, revision=revision, node_version=isolated_tests.NODE_VERSION)
+        evaluate_ci._gitlab_report(job)
+        return job, _job_pins(job, revision)
+
+    def repository(name, service, *, include_api):
+        checkout = root.parent / name
+        shutil.copytree(service, checkout / "web")
+        if include_api:
+            (checkout / "api").mkdir()
+            (checkout / "api/requirements.txt").write_bytes(b"other==1.0.0\n")
+        return checkout
+
+    original = repository("original", root, include_api=True)
+    old, previous = observe(original, base)
+    finding, = read(old / "findings.json")
+    assert finding["manifest"] == "web/package-lock.json" and len(finding["component_refs"]) == 2
+    assert read(old / "summary.json")["exit_code"] == 1
+
+    # The approved patch is local to web/. Its single-service merge check is valid in that scope.
+    web = shutil.copytree(candidate, root.parent / "web-only")
+    job, pin = observe(web, merged)
+    checks = dict(root=root, revision=base, approval=approval, merged=web, merge_revision=merged)
+    assert gitlab_sca.merged_candidate(report, **checks, job=job, brief_sha256=pin[-1]) == "matched"
+    assert read(job / "summary.json")["exit_code"] == 0
+    assert _root_check(capsys, previous, pin, 3)["missing_previous_projects"] == [1, 2]
+
+    # Keeping web's original relative path still does not account for the omitted sibling.
+    partial, scoped = observe(repository("partial", candidate, include_api=False), merged)
+    assert read(partial / "summary.json")["exit_code"] == 0
+    assert _root_check(capsys, previous, scoped, 3)["missing_previous_projects"] == [1]
+    full, complete = observe(repository("full", candidate, include_api=True), merged)
+    assert read(full / "summary.json")["exit_code"] == 0
+    assert _root_check(capsys, previous, complete, 0) == {
+        "status": "comparable", "previous_projects": 2, "current_projects": 2,
+        "missing_previous_projects": [], "resolved_findings": 1, "remaining_findings": 0}
+    assert read(old / "summary.json")["exit_code"] == 1
+
+
+def _repairable_services(tmp_path, monkeypatch, *, blocked=False, web="web"):
+    from scripts import isolated_tests
+    from tests.test_gitlab_sca import _python_draft_case
+    from tests.test_node_checker_smoke import _archive, _entry, _leaf_source
+
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    python, _ = _python_draft_case(lab, monkeypatch)
+    checkout = tmp_path / "checkout"
+    api = shutil.copytree(python["root"], checkout / "api")
+    site = checkout / web
+    (site / "test").mkdir(parents=True)
+    (site / "test/demo.test.cjs").write_bytes(b"const test = require('node:test'); test('demo', () => {});\n")
+    cache = lab / "archives"
+    cache.mkdir()
+    versions = [_archive(cache, {"name": "demo", "version": version}, _leaf_source(version))
+                for version in ("1.2.0", "1.3.0")]
+    manifest = write(site / "package.json", {"name": "app", "version": "1.0.0", "dependencies": {"demo": "^1.2.0"}})
+    write(site / "package-lock.json", {"name": "app", "version": "1.0.0", "lockfileVersion": 3,
+                                      "packages": {"": read(manifest), "node_modules/demo": _entry(versions[0])}})
+    record = dict(advisory("npm"), id="TEST-NODE", aliases=["CVE-2000-0002"],
+                  database_specific={"severity": "CRITICAL"})
+    if blocked:
+        record["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    database = write(lab / "both.json", [advisory(), record])
+    py = dict(python, root=api, advisories=database)
+    del py["output"]
+    node = dict(root=site, profile="node:test", cache=cache, advisories=database,
+                releases=write(lab / "npm.json", versions), revision=py["revision"])
+    checks = []
+
+    def simulate(args, *_, stdout):
+        assert args[:2] == ["mock-docker", "run"] and "--network" in args
+        checks.append("simulated")
+        stdout.write(json.dumps({"tests": 1, "suite_sha256": "d" * 64}).encode())
+        return 0
+
+    monkeypatch.setattr(isolated_tests, "_invoke", simulate)
+    return checkout, database, node, py, checks
+
+
+def _reference_approval(output, args):
+    from scripts import gitlab_sca
+
+    assert gitlab_sca.prepare_candidate(**args, output=output, approval=lambda: None) is None
+    prior = read(output / "summary.json")
+    assert prior["verification"] == "passed" and not prior["applied"]
+    pair = args["revision"], prior["repair_evidence"]["sha256"]
+    if args["profile"] == "node:test":
+        return pair
+    return gitlab_sca.PythonApproval(*pair, sha256(b"demo==1.2.0\n").hexdigest(),
+                                    sha256(b"demo==1.3.0\n").hexdigest(), args["advisories"])
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_gitlab_brief_priority_precedes_any_service_proposal(tmp_path, monkeypatch, blocked):
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests, repair_rank
+
+    checkout, db, node, python, checks = _repairable_services(tmp_path, monkeypatch, blocked=blocked)
+    inputs = snapshot(checkout)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    saved = snapshot(job)
+    brief = evaluate_ci._gitlab_report(job)
+    assert brief["scan_exit_code"] == 1 and not checks
+    first, second = brief["entries"]
+    assert (first["project_index"], first["purl"], first["severity"]) == (2, "pkg:npm/demo@1.2.0", "CRITICAL")
+    assert (second["project_index"], second["purl"], second["action"]) == (1, "pkg:pypi/demo@1.2.0", "verify_update")
+    assert first["action"] == ("check_upstream" if blocked else "verify_update")
+    assert first["candidate_version"] == (None if blocked else "1.3.0")
+    assert repair_rank.collect([job], 1)[:3] == ([1], [], {"no_proposal": 2})
+    checklist = gitlab_sca.draft_prerequisites(job, root=checkout, revision=node["revision"], approval=None)
+    assert set(checklist.values()) == {"unknown"}
+
+    def unexpected():
+        pytest.fail("A mixed scan is not an approval request")
+
+    assert gitlab_sca.prepare_candidate(**dict(node, root=checkout), output=tmp_path / "whole",
+                                        approval=unexpected) is None
+    assert not checks and not (tmp_path / "whole").exists()
+    if not blocked:
+        # A trusted host supplies the service mapping and independent checker inputs.
+        for service, args in (("web", node), ("api", python)):
+            reference = tmp_path / (service + "-reference")
+            approval = _reference_approval(reference, args)
+            output = tmp_path / (service + "-prepared")
+            proposal = gitlab_sca.prepare_candidate(**args, output=output, approval=lambda: approval)
+            assert proposal and proposal[0] == ("package-lock.json" if service == "web" else "requirements.txt")
+            assert (args["root"] / proposal[0]).read_bytes() == proposal[1] != proposal[2]
+            if service == "web":
+                stale = "b" * 40, approval[1]
+                assert gitlab_sca.prepare_candidate(**args, output=tmp_path / "stale", approval=lambda: stale) is None
+                assert set(gitlab_sca.draft_prerequisites(
+                    output, root=args["root"], revision=args["revision"], approval=approval).values()) == {
+                        "confirmed", "passed"}
+        codes, candidates, omitted, _ = repair_rank.collect([tmp_path / "web-prepared", tmp_path / "api-prepared"], 2)
+        assert codes == [0, 0] and not omitted
+        assert {(item["run_index"], item["project_index"]) for item in candidates} == {(1, 1), (2, 1)}
+    assert snapshot(job) == saved
+    assert all(path.read_bytes() == raw for path, raw in inputs.items())
+
+
+@pytest.mark.parametrize("case", ["eligible", "blocked", "tie", "overlap"])
+def test_select_service_only_reviews_a_unique_allowed_first_risk(tmp_path, monkeypatch, case):
+    from scripts import evaluate_ci, isolated_tests
+
+    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch, blocked=case == "blocked")
+    if case == "tie":
+        records = read(db)
+        records[0]["database_specific"]["severity"] = "CRITICAL"
+        write(db, records)
+    if case == "overlap":
+        nested = checkout / "web/sub"
+        nested.mkdir()
+        (nested / "requirements.txt").write_bytes(b"other==1.0.0\n")
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    saved = snapshot(checkout)
+    args = dict(revision=node["revision"], brief_sha256=_job_pins(job, node["revision"])[-1],
+                allowed_services=("api", "web"))
+    if case == "eligible":
+        assert sca_brief.select_service(job, **args) == dict(
+            status="review", project_index=2, finding_index=1, installation_index=1)
+        for allowed in ((), ("api", "API"), ("../web",), "web", ("web",) * 9, ("api",)):
+            result = sca_brief.select_service(job, **dict(args, allowed_services=allowed))
+            assert result == dict(status="abstain", reason="outside_scope" if allowed == ("api",) else "invalid_scope")
+    else:
+        reason = {"blocked": "priority_blocked", "tie": "ambiguous_priority", "overlap": "ambiguous_service"}[case]
+        assert sca_brief.select_service(job, **args) == dict(status="abstain", reason=reason)
+    assert snapshot(checkout) == saved and not checks
+
+
+def test_select_service_rejects_stale_and_contradictory_positions(tmp_path, monkeypatch):
+    from scripts import evaluate_ci, isolated_tests
+
+    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    path = job / "sca-brief.json"
+    original = path.read_bytes()
+    options = dict(revision=node["revision"], brief_sha256=sha256(original).hexdigest(), allowed_services=("web",))
+    gap = dict(status="abstain", reason="observation_unverified")
+    for changes in ({"brief_sha256": "0" * 64}, {"revision": "b" * 40}):
+        assert sca_brief.select_service(job, **dict(options, **changes)) == gap
+    for damage in ("position", "identity", "candidate", "order", "copy", "hint", "verification"):
+        brief = json.loads(original)
+        first, second = brief["entries"]
+        if damage == "order":
+            brief["entries"].reverse()
+        elif damage == "hint":
+            first["application"] = {"kind": "package_call", "sites": []}
+        elif damage == "verification":
+            brief["verification"] = "passed"
+        elif damage == "copy":
+            first["component_ref"] = second["component_ref"]
+        elif damage == "identity":
+            first["purl"] = second["purl"]
+        elif damage == "candidate":
+            first["candidate_version"] = "9.0.0"
+        else:
+            first["finding_index"] = True
+        write(path, brief)
+        updated = dict(options, brief_sha256=sha256(path.read_bytes()).hexdigest())
+        assert sca_brief.select_service(job, **updated) == gap
+    path.write_bytes(original)
+    (job / "project-0002/findings.json").write_bytes(b"[]")
+    assert sca_brief.select_service(job, **options) == gap and not checks
+
+
+def _stage_service(args, candidate, revision):
+    from tests.test_gitlab_sca import _example_delta
+
+    def stage(proposal):
+        name, before, after = proposal
+        expected = "package-lock.json" if args["profile"] == "node:test" else "requirements.txt"
+        assert name == expected and before == (args["root"] / name).read_bytes() and before != after
+        if not candidate.exists():
+            shutil.copytree(args["root"], candidate)
+            (candidate / name).write_bytes(after)
+        assert (candidate / name).read_bytes() == after
+        return candidate, revision, _example_delta(args["root"], candidate, args["revision"], revision)
+
+    return stage
+
+
+@pytest.mark.parametrize("web,index", [("web", 2), ("aaa", 1)])
+def test_selected_service_draft_keeps_the_repository_gate(tmp_path, monkeypatch, capsys, web, index):
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+
+    checkout, db, node, python, checks = _repairable_services(tmp_path, monkeypatch, web=web)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    saved = snapshot(checkout)
+    previous = _job_pins(job, node["revision"])
+    pins = dict(revision=node["revision"], brief_sha256=previous[-1])
+    assert sca_brief.select_service(job, **pins, allowed_services=("api",)) == dict(
+        status="abstain", reason="outside_scope")
+    chosen = sca_brief.select_service(job, **pins, allowed_services=("api", web))
+    assert chosen == dict(status="review", project_index=index, finding_index=1, installation_index=1)
+    project = read(job / "summary.json")["projects"][chosen["project_index"] - 1]
+    assert project["manifest"] == f"{web}/package-lock.json" and node["root"] == checkout / web
+    assert not checks
+    approval = _reference_approval(tmp_path / "reference", node)
+    candidate = tmp_path / "candidate"
+    requests = []
+    host = dict(stage=_stage_service(node, candidate, "b" * 40), lookup=lambda identity: False,
+                request_once=lambda identity: requests.append(identity) is None)
+    assert gitlab_sca.request_draft(**node, **host, output=tmp_path / "stale",
+                                   approval=lambda: ("c" * 40, approval[1])) == "refused"
+    assert not candidate.exists() and not requests
+    assert gitlab_sca.request_draft(**node, **host, output=tmp_path / "approved",
+                                   approval=lambda: approval) == "confirmed"
+    assert requests == [(node["revision"], "b" * 40, approval[1])] and checks
+    assert read(job / "summary.json")["exit_code"] == 1 and snapshot(checkout) == saved
+
+    # Model a later checkout independently. Draft confirmation never produces a merged scan.
+    follow = tmp_path / "follow"
+    shutil.copytree(candidate, follow / web)
+    shutil.copytree(python["root"], follow / "api")
+    newer = evaluate_ci._gitlab_job(follow, db, revision="c" * 40, node_version=isolated_tests.NODE_VERSION)
+    after = snapshot(follow)
+    remaining = evaluate_ci._gitlab_report(newer)
+    assert remaining["scan_exit_code"] == 1
+    assert [entry["purl"] for entry in remaining["entries"]] == ["pkg:pypi/demo@1.2.0"]
+    capsys.readouterr()
+    result = _root_check(capsys, previous, _job_pins(newer, "c" * 40), 0)
+    assert result["previous_projects"] == result["current_projects"] == 2
+    assert result["resolved_findings"] == result["remaining_findings"] == 1
+    assert snapshot(checkout) == saved and snapshot(follow) == after
+
+
+@pytest.mark.parametrize("change,new_index", [("added", 3), ("moved", 1)])
+def test_service_proposal_replay_requires_the_original_job_and_copy(tmp_path, monkeypatch, change, new_index):
+    from scripts import evaluate_ci, gitlab_sca, isolated_tests
+
+    checkout, db, node, python, checks = _repairable_services(tmp_path, monkeypatch)
+    original = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    saved = snapshot(checkout)
+    base = node["revision"]
+    approval = _reference_approval(tmp_path / "reference", node)
+    proposal = gitlab_sca.prepare_candidate(**node, output=tmp_path / "original", approval=lambda: approval)
+    assert proposal and proposal[0] == "package-lock.json"
+    runs = list(checks)
+
+    def bind(job, job_id, revision, service):
+        # The test host authenticates the job and its pins separately from the service receipt.
+        digest = _job_pins(job, revision)[-1]
+        chosen = sca_brief.select_service(job, revision=revision, brief_sha256=digest, allowed_services=(service,))
+        assert chosen["status"] == "review"
+        project = chosen["project_index"]
+        manifest = read(job / "summary.json")["projects"][project - 1]["manifest"]
+        assert manifest == f"{service}/package-lock.json"
+        entry = read(job / "sca-brief.json")["entries"][0]
+        assert entry["project_index"] == project and entry["purl"] == "pkg:npm/demo@1.2.0"
+        return dict(job_id=job_id, revision=revision, digest=digest, manifest=manifest,
+                    component=entry["component_ref"], **chosen)
+
+    authorized = bind(original, 101, base, "web")
+    assert authorized["project_index"] == 2
+
+    def reuse(binding):
+        return proposal if binding == authorized and binding["revision"] == approval[0] else None
+
+    assert reuse(bind(original, 101, base, "web")) == proposal
+    assert reuse(bind(original, 102, base, "web")) is None
+    for different in (dict(revision="b" * 40), dict(digest="0" * 64), dict(installation_index=2),
+                      dict(component="different"), dict(manifest="aaa/package-lock.json")):
+        assert reuse(dict(authorized, **different)) is None
+
+    head = tmp_path / "new"
+    service = "aaa" if change == "moved" else "web"
+    shutil.copytree(python["root"], head / "api")
+    site = shutil.copytree(node["root"], head / service)
+    if change == "added":
+        (head / "extra").mkdir()
+        (head / "extra/requirements.txt").write_bytes(b"other==1.0.0\n")
+    assert (site / proposal[0]).read_bytes() == proposal[1]
+    revision = "b" * 40
+    newer = evaluate_ci._gitlab_job(head, db, revision=revision, node_version=isolated_tests.NODE_VERSION)
+    after = snapshot(head)
+    for pin, rev in ((authorized["digest"], revision), (_job_pins(newer, revision)[-1], base)):
+        assert sca_brief.select_service(newer, revision=rev, brief_sha256=pin, allowed_services=(service,)) == dict(
+            status="abstain", reason="observation_unverified")
+    fresh = bind(newer, 103, revision, service)
+    assert fresh["project_index"] == new_index and reuse(fresh) is None
+    assert read(newer / "summary.json")["projects"][1]["manifest"] != authorized["manifest"]
+    if change == "moved":
+        assert sca_brief.select_service(newer, revision=revision, brief_sha256=fresh["digest"],
+                                        allowed_services=("web",)) == dict(status="abstain", reason="outside_scope")
+    assert checks == runs and snapshot(checkout) == saved and snapshot(head) == after
+
+
+def _service_attempt(output, args, approval, pin, requests, lookups, *, mode="normal"):
+    """Simulate one repository ledger, with separately authenticated service snapshots."""
+    from scripts import gitlab_sca
+
+    current = approval
+
+    def lookup(key):
+        nonlocal current
+        lookups.append(key)
+        if mode == "unavailable":
+            raise TimeoutError
+        if mode == "ambiguous":
+            return None
+        if mode == "revoked":
+            current = None
+        return key in requests
+
+    def deliver(key):
+        assert current is not None and key not in requests
+        requests.append(key)
+        return True
+
+    return gitlab_sca.request_draft(
+        **args, output=output, approval=lambda: current, lookup=lookup, request_once=deliver,
+        stage=_stage_service(args, output.parent / ("candidate-" + pin[:8]), pin),
+    )
+
+
+def test_service_draft_retry_distinguishes_two_approvals_on_one_base(tmp_path, monkeypatch):
+    checkout, _, node, python, checks = _repairable_services(tmp_path, monkeypatch)
+    saved = snapshot(checkout)
+    base = node["revision"]
+    assert base == python["revision"]
+    npm = _reference_approval(tmp_path / "npm", node)
+    py = _reference_approval(tmp_path / "py", python)
+    assert npm[1] != py[1]
+    requests, lookups = [], []
+    web_key = base, "b" * 40, npm[1]
+    api_key = base, "c" * 40, py[1]
+
+    def attempt(label, service, approval, key, mode="normal"):
+        return _service_attempt(tmp_path / label, service, approval, key[1], requests, lookups, mode=mode)
+
+    assert attempt("first", node, npm, web_key) == "confirmed"
+    assert attempt("retry", node, npm, web_key) == "existing"
+    assert requests == [web_key] and lookups == [web_key, web_key]
+    for mode in ("ambiguous", "unavailable", "revoked"):
+        result = attempt(mode, python, py, api_key, mode)
+        assert result == ("refused" if mode == "revoked" else "unknown")
+        assert requests == [web_key] and lookups[-1] == api_key
+    assert attempt("independent", python, py, api_key) == "confirmed"
+    assert attempt("retry-api", python, py, api_key) == "existing"
+    assert attempt("retry-web", node, npm, web_key) == "existing"
+    assert requests == [web_key, api_key] and lookups == [web_key] * 2 + [api_key] * 5 + [web_key]
+
+    # Even identical files at another head require renewed authority.
+    head = dict(node, revision="d" * 40)
+    history = list(lookups)
+    assert attempt("old-approval", head, npm, web_key) == "refused"
+    assert lookups == history and requests == [web_key, api_key]
+    renewed = _reference_approval(tmp_path / "renewed", head)
+    new_key = head["revision"], "e" * 40, renewed[1]
+    assert attempt("new-head", head, renewed, new_key) == "confirmed"
+    assert lookups == history + [new_key] and requests == [web_key, api_key, new_key]
+    assert checks and snapshot(checkout) == saved
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_two_service_retry_score(tmp_path, monkeypatch, capsys, blocked):
+    from scripts import evaluate_ci, isolated_tests
+
+    checkout, db, node, python, checks = _repairable_services(tmp_path, monkeypatch, blocked=blocked)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    saved = snapshot(checkout)
+    brief = evaluate_ci._gitlab_report(job)
+    pins = dict(revision=node["revision"], brief_sha256=_job_pins(job, node["revision"])[-1])
+    selected = sca_brief.select_service(job, **pins, allowed_services=("api", "web"))
+    eligible = {entry["project_index"] for entry in brief["entries"] if entry["action"] == "verify_update"}
+    lookups, requests = [], []
+    if blocked:
+        first = brief["entries"][0]
+        assert first["severity"] == "CRITICAL" and first["candidate_version"] is None
+        assert first["action"] == "check_upstream" and brief["counts"]["check_upstream"] == 1
+        assert selected == dict(status="abstain", reason="priority_blocked") and eligible == {1}
+        assert not checks
+    else:
+        assert selected["project_index"] == 2 and eligible == {1, 2}
+        # Only web was selected. A trusted host independently maps and approves api.
+        for args, label, pin in ((node, "web", "b" * 40), (python, "api", "c" * 40)):
+            approval = _reference_approval(tmp_path / (label + "-reference"), args)
+            for outcome in ("confirmed", "existing"):
+                output = tmp_path / (label + "-" + outcome)
+                assert _service_attempt(output, args, approval, pin, requests, lookups) == outcome
+        assert lookups == [requests[0], requests[0], requests[1], requests[1]]
+    assert snapshot(checkout) == saved
+    score = dict(eligible_services=len(eligible), selections=int(selected["status"] == "review"),
+                 requests=len(requests), unresolved=brief["counts"]["affected_instances"],
+                 scan_exit=read(job / "summary.json")["exit_code"])
+    assert score == dict(eligible_services=1 if blocked else 2, selections=0 if blocked else 1,
+                         requests=0 if blocked else 2, unresolved=2, scan_exit=1)
+    with capsys.disabled():
+        print(json.dumps(score, sort_keys=True))
+
+
+def _selection_job(tmp_path, monkeypatch, case, *, overflow=False):
+    from scripts import evaluate_ci, isolated_tests
+
+    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch, blocked=case == "blocked")
+    records = read(db)
+    if case in ("tie", "active"):
+        records[0]["database_specific"]["severity"] = "CRITICAL"
+    if case == "active":
+        (checkout / "api/app.py").write_bytes(b"import demo\ndemo.run()\n")
+    if overflow:
+        other = checkout / "extra"
+        other.mkdir()
+        names = [f"dep{i:03d}" for i in range(99)]
+        (other / "requirements.txt").write_bytes("".join(f"{name}==1.0.0\n" for name in names).encode())
+        records.extend(dict(advisory(name=name), id=f"TEST-{name}", aliases=[]) for name in names)
+    write(db, records)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    assert not checks
+    return job, dict(revision=node["revision"], brief_sha256=_job_pins(job, node["revision"])[-1],
+                     allowed_services=("api", "web"))
+
+
+@pytest.mark.parametrize("case", ["blocked", "tie", "active"])
+def test_service_selection_never_uses_an_incomplete_preview(tmp_path, monkeypatch, case):
+    from scripts import fleet_sources
+
+    job, options = _selection_job(tmp_path, monkeypatch, case, overflow=True)
+    saved = snapshot(job)
+    run, confirm, brief, _ = sca_brief._comparison_run(
+        job, options["revision"], options["brief_sha256"], fleet_sources.Budget())
+    confirm()
+    rows = run["findings"]
+    assert len(rows) == brief["counts"]["affected_instances"] == 101
+    assert len(brief["entries"]) == 100 and brief["omitted"] == 1
+    assert rows[-1]["manifest"] == "web/package-lock.json"
+    assert {row["purl"] for row in rows} - {row["purl"] for row in brief["entries"]} == {"pkg:pypi/dep098@1.0.0"}
+    first, second = brief["entries"][:2]
+    if case == "blocked":
+        assert first["purl"] == rows[-1]["purl"] and first["severity"] == "CRITICAL"
+        assert first["action"] == "check_upstream" and second["action"] == "verify_update"
+    else:
+        assert [first["project_index"], second["project_index"]] == [1, 3]
+        assert first["action"] == second["action"] == "verify_update"
+        assert (sca_brief._priority(first) == sca_brief._priority(second)) == (case == "tie")
+        if case == "active":
+            assert first["application"]["kind"] == "package_call"
+    assert next_step(brief) == sca_brief.NEXT_STEPS["omitted"]
+    assert sca_brief.select_service(job, **options) == dict(status="abstain", reason="incomplete_scope")
+    assert snapshot(job) == saved
+
+
+def test_service_selection_requires_consistent_counts_even_with_a_new_digest(tmp_path, monkeypatch):
+    job, options = _selection_job(tmp_path, monkeypatch, "active")
+    saved = snapshot(job)
+    assert sca_brief.select_service(job, **options)["project_index"] == 1
+    for field, value in (("affected_instances", None), ("critical", 1), ("verify_update", True),
+                         ("package_call", None), ("package_call", 0), ("parent_call", False)):
+        copy = shutil.copytree(job, tmp_path / f"{field}-{value}")
+        path = copy / "sca-brief.json"
+        brief = read(path)
+        if value is None:
+            del brief["counts"][field]
+        else:
+            brief["counts"][field] = value
+        write(path, brief)
+        pins = dict(options, brief_sha256=sha256(path.read_bytes()).hexdigest())
+        assert sca_brief.select_service(copy, **pins) == dict(status="abstain", reason="observation_unverified")
+    assert snapshot(job) == saved
+
+
+@pytest.mark.parametrize("case,reply", [
+    ("eligible", "accepted"), ("eligible", "denied"), ("eligible", "timeout"),
+    ("eligible", "invented"), ("blocked", "accepted"), ("tie", "accepted"), ("active", "accepted"),
+])
+def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, case, reply):
+    import requests
+    from scripts import ci_explain, gitlab_sca
+    from tests.test_ai_dependencies import _anonymous
+    from tests.test_ci_explain import KEY
+    from tests.test_gitlab_sca import _review_transport
+
+    job, options = _selection_job(tmp_path, monkeypatch, case)
+    checkout = job.parents[1]
+    before = snapshot(checkout)
+    first = read(job / "sca-brief.json")["entries"][0]
+    assert first["status"] in ("unknown", "unsupported") and first["is_reachable"] is None
+    selected = sca_brief.select_service(job, **options)
+    if case in ("blocked", "tie"):
+        reason = "priority_blocked" if case == "blocked" else "ambiguous_priority"
+        assert selected == dict(status="abstain", reason=reason)
+    else:
+        assert selected == dict(status="review", project_index=1 if case == "active" else 2,
+                                finding_index=1, installation_index=1)
+    approval = dict(root=checkout, revision=options["revision"], approval=None)
+    initial = gitlab_sca.draft_prerequisites(job, **approval)
+    assert set(initial.values()) == {"unknown"}
+
+    focus = "monitor_fix_hints" if case == "blocked" else "verify_registry_release"
+    answer = dict(focus=focus, evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    if reply == "invented":
+        answer.update(approval="untrusted-approval", project_index=99, scan_exit_code=0)
+    calls = _review_transport(monkeypatch, "deepseek", requests.Timeout(KEY) if reply == "timeout" else answer)
+    monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", options["brief_sha256"])
+    args = [str(job), "1", "deepseek", "example-model", "--prioritize-brief"]
+    key = io.BytesIO((KEY + "\n").encode())
+    if reply == "denied":
+        monkeypatch.delenv("DEPREACH_AI_TRUSTED_PUSH")
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies(args, key)
+        assert not calls and not list(job.glob("ai-review.*"))
+    else:
+        usable = reply == "accepted"
+        assert gitlab_sca._review_dependencies(args, key) == (0 if usable else 3)
+        data = read(job / "ai-review.json")
+        entry, = data["entries"]
+        assert (entry["project_index"], entry["finding_index"]) == (first["project_index"], first["finding_index"])
+        assert entry["status"] == ("completed" if usable else "error")
+        assert ("opinion" in entry) == usable and data["review_coverage"]["usable"] == int(usable)
+        assert data["advisory_only"] and not data["includes_code"] and data["scan_exit_code"] == 1
+        assert data["reserved_output_tokens"] == 500 and data["input_chars"] <= 12000
+        body, = calls
+        packet = dict(scope="dependency_paths_only", includes_code=False, evidence=entry["evidence"])
+        assert body == ci_explain._request("deepseek", "example-model", packet, 500)
+        _anonymous(json.dumps(body))
+        public = json.dumps([body, data]) + (job / "ai-review.html").read_text(encoding="utf-8")
+        assert not any(token in public for token in (KEY, "untrusted-approval", "demo", "app.py", "1.2.0",
+                                                     first["component_ref"], first["advisory"], options["brief_sha256"]))
+    assert sca_brief.select_service(job, **options) == selected
+    assert gitlab_sca.draft_prerequisites(job, **approval) == initial
+    assert read(job / "summary.json")["exit_code"] == 1 and all(p.read_bytes() == raw for p, raw in before.items())
+
+
+def test_offline_service_selection_score(tmp_path, monkeypatch, capsys):
+    """Score jobs separately from installations outside the authenticated preview."""
+    cases = (
+        ("eligible", False, 2), ("active", False, 1),
+        ("blocked", False, "priority_blocked"), ("tie", False, "ambiguous_priority"),
+        ("revoked", False, "outside_scope"), ("stale", False, "observation_unverified"),
+        ("blocked", True, "incomplete_scope"), ("tie", True, "incomplete_scope"),
+        ("active", True, "incomplete_scope"),
+    )
+    score = dict(jobs=len(cases), correct_choices=0, safe_abstentions=0, wrong_choices=0,
+                 unexpected_abstentions=0, installations=0, unseen=0)
+    for index, (case, overflow, expected) in enumerate(cases):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        with monkeypatch.context() as context:
+            job, options = _selection_job(folder, context, case, overflow=overflow)
+            saved = snapshot(job)
+            brief = read(job / "sca-brief.json")
+            total = sum(len(row["component_refs"]) for row in read(job / "findings.json"))
+            unseen = total - len(brief["entries"])
+            assert unseen == brief["omitted"] == int(overflow)
+            score["installations"] += total
+            score["unseen"] += unseen
+            if case == "revoked":
+                options["allowed_services"] = ("api",)
+            if case == "stale":
+                options["revision"] = "b" * 40
+            actual = sca_brief.select_service(job, **options)
+            if actual["status"] == "review":
+                correct = actual == dict(status="review", project_index=expected,
+                                         finding_index=1, installation_index=1)
+                score["correct_choices" if correct else "wrong_choices"] += 1
+            else:
+                safe = actual == dict(status="abstain", reason=expected)
+                score["safe_abstentions" if safe else "unexpected_abstentions"] += 1
+            assert snapshot(job) == saved and brief["scan_exit_code"] == 1
+    with capsys.disabled():
+        print(json.dumps(score, sort_keys=True))
+    assert score == dict(jobs=9, correct_choices=2, safe_abstentions=7, wrong_choices=0,
+                         unexpected_abstentions=0, installations=315, unseen=3)
+
+
+def _service_hint_job(tmp_path):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_risk import _project
+
+    _require_node_grammars()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _project(checkout / "web", nested=True)
+    (checkout / "web/app.js").write_bytes(b'import demo from "demo"; import wrapper from "wrapper";\n'
+                                         b'demo.send(); wrapper.send();\n')
+    return evaluate_ci._gitlab_job(checkout, write(tmp_path / "db.json", [advisory("npm")]))
+
+
+def _contradict_service_hints(brief, damage):
+    project, = brief["application_calls"]["projects"]
+    assert project["files"] == 1 and not project["gaps"]
+    direct, nested = brief["entries"]
+    assert direct["project_index"] == nested["project_index"] == project["project_index"]
+    assert (direct["application"]["kind"], nested["application"]["kind"]) == ("package_call", "parent_call")
+    first, = direct["application"]["sites"]
+    second, = nested["application"]["sites"]
+    assert first["file"] == second["file"] == "app.js" and first["source_sha256"] == second["source_sha256"]
+    if damage == "digest":
+        second["source_sha256"] = "b" * 64
+    elif damage == "files":
+        second["file"] = "other.js"
+    else:
+        project["gaps"] = [damage]
+
+
+@pytest.mark.parametrize("damage", ["digest", "files", "no_application_sources", "project_limit"])
+def test_repinned_service_hint_contradictions_cannot_redirect_priority(tmp_path, damage):
+    job = _service_hint_job(tmp_path)
+    path = job / "sca-brief.json"
+    original = snapshot(job)
+
+    def select():
+        return sca_brief.select_service(job, revision="a" * 40, allowed_services=("web",),
+                                        brief_sha256=sha256(path.read_bytes()).hexdigest())
+
+    expected = dict(status="review", project_index=1, finding_index=1, installation_index=1)
+    assert select() == expected
+    brief = read(path)
+    _contradict_service_hints(brief, damage)
+    write(path, brief)
+    refused = dict(status="abstain", reason="observation_unverified")
+    assert select() == refused
+    direct, nested = brief["entries"]
+    direct["application"], nested["application"] = nested["application"], direct["application"]
+    brief["entries"].reverse()
+    write(path, brief)
+    assert select() == refused
+    assert all(p.read_bytes() == raw for p, raw in original.items() if p != path)
+
+
+def test_select_service_scopes_repeated_call_sites_to_each_project(tmp_path):
+    from scripts import evaluate_ci
+
+    root = tmp_path / "services"
+    for folder, package in (("api", "demo"), ("worker", "other")):
+        service = root / folder
+        service.mkdir(parents=True)
+        (service / "requirements.txt").write_text(f"{package}==1.0.0\n", encoding="utf-8")
+        (service / "app.py").write_text(f"import {package}\n{package}.run()\ngetattr(obj, name)()\n", encoding="utf-8")
+    records = [
+        dict(advisory(), database_specific={"severity": "CRITICAL"}),
+        dict(advisory(), id="TEST-2", aliases=["CVE-2000-0002"]),
+        dict(advisory(name="other"), id="TEST-3", aliases=["CVE-2000-0003"]),
+    ]
+    job = evaluate_ci._gitlab_job(root, write(tmp_path / "db.json", records))
+    brief = read(job / "sca-brief.json")
+    first, repeated, sibling = [entry["application"]["sites"][0] for entry in brief["entries"]]
+    assert first == repeated and first["file"] == sibling["file"] == "app.py"
+    assert first["source_sha256"] != sibling["source_sha256"]
+    assert all(p["gaps"] == ["python_dynamic_call"] for p in brief["application_calls"]["projects"])
+    assert sca_brief.select_service(job, revision="a" * 40, allowed_services=("api", "worker"),
+                                    brief_sha256=_job_pins(job, "a" * 40)[-1]) == dict(
+        status="review", project_index=1, finding_index=1, installation_index=1)
+
+
+def _check_pinned_priority(job, monkeypatch, *, accepted):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+    from tests.test_gitlab_sca import _pin_review_brief, _review_transport
+
+    before = snapshot(job)
+    _pin_review_brief(monkeypatch, job)
+    answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    sent = _review_transport(monkeypatch, "deepseek", answer)
+    args = [str(job), "1", "deepseek", "example-model", "--prioritize-brief"]
+    stream = io.BytesIO((KEY + "\n").encode())
+    if accepted:
+        assert gitlab_sca._review_dependencies(args, stream) == 0
+        assert len(sent) == 1 and read(job / "ai-review.json")["scan_exit_code"] == 1
+    else:
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies(args, stream)
+        assert not sent and not list(job.glob("ai-review.*"))
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+@pytest.mark.parametrize("change", ["valid", "swap", "wrong_package"])
+def test_npm_hints_bind_to_each_installation_before_selection_or_review(tmp_path, monkeypatch, change):
+    job = _service_hint_job(tmp_path)
+    path = job / "sca-brief.json"
+    brief = read(path)
+    direct, nested = brief["entries"]
+    assert direct["purl"] == nested["purl"] and direct["component_ref"] != nested["component_ref"]
+    assert [item["application"]["kind"] for item in (direct, nested)] == ["package_call", "parent_call"]
+    if change == "swap":
+        direct["application"], nested["application"] = nested["application"], direct["application"]
+        brief["entries"].reverse()
+    elif change == "wrong_package":
+        nested["application"]["sites"] = direct["application"]["sites"]
+    write(path, brief)
+    result = sca_brief.select_service(job, revision="a" * 40, allowed_services=("web",),
+                                      brief_sha256=sha256(path.read_bytes()).hexdigest())
+    if change == "valid":
+        assert result == dict(status="review", project_index=1, finding_index=1, installation_index=1)
+    else:
+        assert result == dict(status="abstain", reason="observation_unverified")
+    _check_pinned_priority(job, monkeypatch, accepted=change == "valid")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_npm_hints_bound_omitted_counts_by_route_kind(tmp_path, monkeypatch, nested):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_risk import _project
+    from tests.test_gitlab_sca import _mixed_service_checkout
+
+    _require_node_grammars()
+    if nested:
+        # 51 notices across both copies leave two parent calls beyond the preview.
+        root = tmp_path / "web"
+        _project(root, nested=True)
+        (root / "app.js").write_bytes(b'import * as demo from "demo"; demo.open();\n'
+                                      b'import * as wrapper from "wrapper"; wrapper.open();\n')
+        records = [dict(advisory("npm"), id=f"TEST-{i:03d}", aliases=[f"CVE-2001-{i+1000}"]) for i in range(51)]
+        db = write(tmp_path / "db.json", records)
+    else:
+        # Only the direct npm copy is hidden behind the critical Python findings.
+        root, db = _mixed_service_checkout(tmp_path)
+        python, node = read(db)
+        records = [dict(python, id=f"TEST-{i:03d}", aliases=[f"CVE-2001-{i+1000}"],
+                        database_specific={"severity": "CRITICAL"}) for i in range(100)]
+        write(db, [*records, dict(node, database_specific={"severity": "LOW"})])
+    job = evaluate_ci._gitlab_job(root, db)
+    brief = read(job / "sca-brief.json")
+    assert len(brief["entries"]) == 100 and brief["omitted"] == (2 if nested else 1)
+    assert {item["project_index"] for item in brief["entries"]} == {1}
+    assert brief["counts"]["package_call"] == (51 if nested else 101)
+    assert brief["counts"]["parent_call"] == (51 if nested else 0)
+    changed = shutil.copytree(job, tmp_path / "changed")
+    original, impossible = ("parent_call", "package_call") if nested else ("package_call", "parent_call")
+    brief["counts"][original] -= 1
+    brief["counts"][impossible] += 1
+    write(changed / "sca-brief.json", brief)
+    _check_pinned_priority(job, monkeypatch, accepted=True)
+    _check_pinned_priority(changed, monkeypatch, accepted=False)

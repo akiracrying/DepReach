@@ -1012,6 +1012,7 @@ class _PinnedCalls:
         _check(type(self.revision) is str and re.fullmatch("[0-9a-f]{40}", self.revision)
                and self.revision != "0" * 40 and calls["scope"] == "syntactic_import_calls")
         self.records = calls["projects"]
+        self.omitted_with_sources = 0
         self.projects = []
         self.hints = {}
         for entry in brief["entries"]:
@@ -1020,7 +1021,7 @@ class _PinnedCalls:
             self.hints[key] = entry["application"]
 
     def start(self, number, project, bom, summary):
-        from scripts import auto_evidence
+        from scripts import auto_evidence, sca_brief
         from scripts.reach_explain import _check, _hash, _same
 
         record = self.records[len(self.projects)]
@@ -1035,6 +1036,7 @@ class _PinnedCalls:
             _check(bool(gaps))
         _same(record, expected)
         self.projects.append(expected)
+        self.can_supply_sites = sca_brief._capture_can_supply_sites(files, gaps, project["provider"])
         self.number, self.position, self.previous = number, 0, None
 
     def match(self, row, ref):
@@ -1046,6 +1048,8 @@ class _PinnedCalls:
         key = self.number, self.position, ref
         if key not in self.hints:
             # Omitted installations get the lowest hint rank. They still compete on every scan field.
+            if self.can_supply_sites:
+                self.omitted_with_sources += 1
             return {"kind": "unknown", "sites": []}
         hint = self.hints[key]
         _check(type(hint) is dict and set(hint) == {"kind", "sites"})
@@ -1072,6 +1076,8 @@ def _validate_pinned_brief(root, reader, brief):
         calls = _PinnedCalls(brief) if "application_calls" in brief else None
         baseline = sca_brief._brief(root, reader, calls)
         if calls:
+            summary, _ = reader(root / "summary.json")
+            sca_brief._validate_call_sites(brief, summary)
             # Only aggregate hint counts survive outside the preview.
             hidden = 0
             for kind in ("package_call", "parent_call"):
@@ -1080,7 +1086,7 @@ def _validate_pinned_brief(root, reader, brief):
                 _check(type(total) is int and total >= visible)
                 hidden += total - visible
                 baseline["counts"][kind] = total
-            _check(hidden <= baseline["omitted"])
+            _check(hidden <= calls.omitted_with_sources <= baseline["omitted"])
         _same(brief, baseline)
     except (KeyError, TypeError, IndexError, AttributeError, RecursionError, OverflowError):
         raise ValueError("Invalid pinned brief") from None

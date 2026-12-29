@@ -162,19 +162,27 @@ def evaluate(output: Path) -> dict:
     return summary
 
 
+def _gitlab_script(*, priority=None):
+    from scripts import gitlab_sca
+
+    args = argparse.Namespace(sca=True, application_calls=True, python_version=None, require_complete=False,
+                              ai_review=priority is not None, ai_preview=False, include_tags=False, fail_on="any",
+                              ai_prioritize_brief=priority, ai_provider="deepseek", ai_model="example-model",
+                              image="registry.invalid/scanner@sha256:" + "a" * 64)
+    script, = gitlab_sca.generate(args, False, {})["depreach-sca"]["script"]
+    return script
+
+
 def _gitlab_job(root, advisories, *, review=(), revision="a" * 40, node_version=_TARGET["node-version"],
-                before_brief=None):
+                before_brief=None, script=None, brief_output=None):
     """Replay the generated job's two Python commands in process, without a shell or runner."""
     from contextlib import redirect_stdout
     import io
     import shlex
-    from scripts import gitlab_sca, sca_brief
+    from scripts import sca_brief
 
-    args = argparse.Namespace(sca=True, application_calls=True, python_version=None, require_complete=False,
-                              ai_review=False, ai_preview=False, include_tags=False, fail_on="any",
-                              image="registry.invalid/scanner@sha256:" + "a" * 64)
-    job = gitlab_sca.generate(args, False, {})["depreach-sca"]
-    script, = job["script"]
+    if script is None:
+        script = _gitlab_script()
     command = script.split("-m depreach ci ", 1)[1].split(" >/dev/null", 1)[0]
     scan = shlex.split(command.replace("\\\n", " "))
     if (scan != ["$CI_PROJECT_DIR", "--output", "$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID", "--fail-on", "any"]
@@ -189,9 +197,10 @@ def _gitlab_job(root, advisories, *, review=(), revision="a" * 40, node_version=
         code = ci.main([*scan, "--offline", "--advisories", str(advisories), *target, *review])
         if before_brief is not None:
             before_brief()
-        if (code not in (0, 1) or _read(report / "summary.json")["exit_code"] != code
-                or sca_brief.main([str(report), "--calls-root", str(root), "--calls-revision", revision])):
-            raise ValueError("Incomplete GitLab job")
+        with redirect_stdout(brief_output or io.StringIO()):
+            if (code not in (0, 1) or _read(report / "summary.json")["exit_code"] != code
+                    or sca_brief.main([str(report), "--calls-root", str(root), "--calls-revision", revision])):
+                raise ValueError("Incomplete GitLab job")
     return report
 
 

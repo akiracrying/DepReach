@@ -141,3 +141,20 @@ def test_gitlab_handoff_recovers_after_lost_response(database, prepared_npm_exam
     assert DraftLedger(database, 1).confirm(deliveries[0]) is True
     assert attempt(3) == "existing"
     assert len(deliveries) == 1
+
+
+def test_database_with_missing_unique_key_blocks_every_attempt(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "incomplete.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE drafts (project_id, base_sha, candidate_sha, receipt_sha256, state)")
+        db.execute("PRAGMA user_version = 1")
+    deliveries = []
+    for _ in range(2):
+        ledger = DraftLedger(path, 1)
+        assert ledger.lookup(KEY) is None
+        assert ledger.request_once(KEY, deliveries.append) is None
+        assert ledger.confirm(KEY) is None
+    assert deliveries == []

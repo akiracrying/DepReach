@@ -227,3 +227,103 @@ def test_two_copies_cannot_claim_different_catalog_identities_for_the_same_symbo
     target["source_sha256"] = instance["source_sha256"] = _HASH
     _rewrite(out, summary, rows)
     _reject(out)
+
+
+def test_fix_command_emits_only_bounded_numeric_positions(tmp_path, monkeypatch, capsys):
+    from scripts import osv
+
+    report, evidence, database = tmp_path / "private-report", tmp_path / "private-dir", tmp_path / "private-db"
+    report.mkdir()
+    evidence.mkdir()
+    database.write_bytes(b"[]")
+    args = ["--approved-fixes", str(report), "--advisories", str(database),
+            "--reachability-dir", str(evidence), "--evidence-sha256", _HASH]
+    positions = [(i, 1, 2) for i in range(1, 34)]
+
+    def select(folder, *, snapshot, directory, manifest_sha256):
+        assert (folder, snapshot, directory, manifest_sha256) == (report, database, evidence, _HASH)
+        return tuple(positions)
+
+    monkeypatch.setattr(osv, "approved_fix_targets", select)
+    for case in (args, args[2:] + args[:2]):
+        assert reach_explain.main(case) == 0
+        out, err = capsys.readouterr()
+        assert err == "" and json.loads(out) == {"status": "partial", "positions": [list(p) for p in positions[:32]]}
+    positions.clear()
+    assert reach_explain.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "empty", "positions": []}
+    for bad in (True, 0, 2 ** 31, "private-url"):
+        positions[:] = [(1, 2, bad)]
+        assert reach_explain.main(args) == 4
+        assert capsys.readouterr() == ("", "")
+
+
+def test_fix_command_rejects_missing_or_ambiguous_inputs_privately(tmp_path, monkeypatch, capsys):
+    from scripts import osv
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Do not select with incomplete inputs")
+
+    monkeypatch.setattr(osv, "approved_fix_targets", unexpected)
+    report, evidence, database = tmp_path / "private-report", tmp_path / "private-dir", tmp_path / "private-db"
+    report.mkdir()
+    evidence.mkdir()
+    database.write_bytes(b"[]")
+    args = ["--approved-fixes", str(report), "--advisories", str(database),
+            "--reachability-dir", str(evidence), "--evidence-sha256", _HASH]
+    for i in range(0, len(args), 2):
+        for case in (args[:i] + args[i + 2:], args + args[i:i + 2]):
+            assert reach_explain.main(case) == 4
+            assert capsys.readouterr() == ("", "")
+    for case in ([], args + ["--help"], args + ["private"], args[:-1] + [_HASH.upper()],
+                 ["--approved", *args[1:]], [args[0], "relative", *args[2:]],
+                 [args[0], "//private/share/file", *args[2:]], [args[0], str(evidence), *args[2:]]):
+        assert reach_explain.main(case) == 4
+        assert capsys.readouterr() == ("", "")
+
+
+def test_offline_fix_command_from_trusted_job(bundle, tmp_path, monkeypatch, capsys):
+    import sys
+    from tests.test_auto_reachability import _prepare_approved
+
+    sealed, digest, options = _prepare_approved(bundle, tmp_path, monkeypatch, capsys, "single")
+    report = _scan(bundle, monkeypatch, *options, name="verified")
+    record, = read(bundle.db)
+    record["references"][0]["type"] = "WEB"
+    snapshot_file = write(tmp_path / "other.json", [record])
+    empty = tmp_path / "empty"
+    assert _cli(monkeypatch, bundle.root, snapshot_file, empty, *options) == 0
+    unsupported = tmp_path / "unsupported"
+    other = tmp_path / "different-project"
+    other.mkdir()
+    (other / "go.mod").write_bytes(b"module example.invalid/app\nrequire example.invalid/demo v1.0.0\n")
+    assert _cli(monkeypatch, other, bundle.db, unsupported) == 0
+    assert "evidence_provenance" not in read(unsupported / "summary.json")
+
+    # The job has access to reports, approved evidence and local OSV data, not the checkout.
+    bundle.root.rename(tmp_path / "unavailable")
+    job = tmp_path / "job"
+    job.mkdir()
+    monkeypatch.chdir(job)
+    original = snapshot(tmp_path)
+    capsys.readouterr()
+
+    def invoke(folder, database, pin, code):
+        monkeypatch.setattr(sys, "argv", ["scripts.reach_explain", "--approved-fixes", str(folder),
+                                          "--advisories", str(database), "--reachability-dir", str(sealed),
+                                          "--evidence-sha256", pin])
+        assert reach_explain.main() == code
+        out, err = capsys.readouterr()
+        assert err == ""
+        if code == 4:
+            assert out == ""
+        else:
+            return json.loads(out)
+
+    positions = [[1, 1, 1], [1, 2, 1]] if bundle.ecosystem == "npm" else [[1, 1, 1]]
+    assert invoke(report, bundle.db, digest, 0) == {"status": "partial", "positions": positions}
+    assert invoke(empty, snapshot_file, digest, 0) == {"status": "empty", "positions": []}
+    invoke(report, snapshot_file, digest, 4)
+    invoke(report, bundle.db, _HASH, 4)
+    invoke(unsupported, bundle.db, digest, 4)
+    assert snapshot(tmp_path) == original

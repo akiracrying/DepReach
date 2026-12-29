@@ -145,6 +145,45 @@ def test_invalid_recovery_is_silent_and_does_not_consume_advice_stdin(repo, monk
     assert stream.buffer.tell() == 0 and snapshot(out) == original
 
 
+@pytest.mark.parametrize("kind", ["file", "dangling", "late"])
+def test_basic_brief_refuses_stale_html_without_leaving_a_pair(repo, monkeypatch, capsys, kind):
+    for name in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+    code, out, _ = run(repo, "--fail-on", "high")
+    fresh = shutil.copytree(out, repo.parent / "retry")
+    html = out / "sca-brief.html"
+    original = snapshot(out)
+    if kind == "dangling":
+        try:
+            html.symlink_to("missing-private-page")
+        except OSError:
+            pytest.skip("Creating symlinks requires platform support")
+    elif kind == "late":
+        render = sca_brief._markdown
+
+        def concurrent_page(brief):
+            html.write_bytes(b"private previous result")
+            return render(brief)
+
+        monkeypatch.setattr(sca_brief, "_markdown", concurrent_page)
+    else:
+        html.write_bytes(b"private previous result")
+    capsys.readouterr()
+    assert sca_brief.main([str(out)]) == 4
+    assert not (out / "sca-brief.json").exists() and not (out / "sca-brief.md").exists()
+    assert all(path.read_bytes() == raw for path, raw in original.items())
+    if kind == "dangling":
+        assert html.is_symlink() and html.readlink() == Path("missing-private-page")
+    else:
+        assert html.read_bytes() == b"private previous result"
+    if kind == "late":
+        monkeypatch.setattr(sca_brief, "_markdown", render)
+    assert sca_brief.main([str(fresh)]) == 0
+    assert read(fresh / "sca-brief.json")["scan_exit_code"] == code
+    assert (fresh / "sca-brief.md").is_file() and not (fresh / "sca-brief.html").exists()
+    assert capsys.readouterr() == ("", "")
+
+
 @pytest.mark.parametrize("suffix", ["json", "md", "html"])
 def test_recovery_collision_preserves_all_files_and_allows_clean_retry(repo, monkeypatch, capsys, suffix):
     for name in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):

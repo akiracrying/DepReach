@@ -3,7 +3,7 @@
 The caller supplies the trusted catalog and the in-memory capture of this run.
 No module, registry path or reference in a record is opened here.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -45,6 +45,7 @@ class _Target:
 class ReviewedCatalog:
     sha256: str
     targets: tuple[_Target, ...]
+    references: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _relative(value):
@@ -119,7 +120,7 @@ def load_reviewed(path: Path) -> ReviewedCatalog:
                 or symbols.setdefault((module, target.start_byte), identity) != identity):
             raise ValueError("Duplicate or conflicting reviewed npm target")
         targets[target] = None
-    return ReviewedCatalog(hashlib.sha256(raw).hexdigest(), tuple(targets))
+    return ReviewedCatalog(hashlib.sha256(raw).hexdigest(), tuple(targets), tuple(review["references"]))
 
 
 class _Gap(ValueError):
@@ -241,6 +242,13 @@ def _candidates(finding, inventory, report, targets, reasons):
             continue
         candidate = {key: last.get(key) for key in _Target.__annotations__ if key != "advisory"}
         if not any(all(getattr(t, k) == v for k, v in candidate.items()) for t in targets):
+            # Report a stale digest only for the selected installation and exact coordinates.
+            location = last.get("instance")
+            if (isinstance(location, str) and location in index and instance_ref(location) in refs
+                    and any(t.relative_file == candidate["relative_file"]
+                            and t.qualified_name == candidate["qualified_name"]
+                            and t.start_byte == candidate["start_byte"] for t in targets)):
+                reasons.add("module_capture_mismatch")
             continue
         try:
             evidence = _chain(path, report, index)
@@ -266,6 +274,77 @@ def _candidates(finding, inventory, report, targets, reasons):
     return witnesses
 
 
+def _advisory_ids(finding):
+    aliases = finding.get("aliases", [])
+    if not isinstance(aliases, list) or len(aliases) > 128:
+        return set()
+    ids = [finding.get("cve"), *aliases]
+    return set(ids) if all(_text(label, 192, _ID) for label in ids) else set()
+
+
+def _matching(finding, catalog):
+    ids = _advisory_ids(finding)
+    return [t for t in catalog.targets if t.purl == finding["purl"] and t.advisory in ids]
+
+
+def select_fix_target(finding, catalog, bindings, component_ref):
+    """npm references cover a whole catalog. Never guess which of two targets a link describes."""
+    from scripts.osv import matched_fix
+
+    binding = matched_fix(finding, bindings)
+    if binding is None:
+        return None
+    ids, url = binding
+    targets = _matching(finding, catalog)
+    if len(targets) != 1 or catalog.references != (url,):
+        return None
+    target, = targets
+    if target.advisory not in ids or finding["installed_version"] != _package(target.purl)[1]:
+        return None
+    from dataclasses import asdict
+    from scripts.shadow_candidates import _witness_target
+
+    review = finding.get("reviewed_static_evidence")
+    if (not review or review["status"] != "reviewed_static_path" or review["catalog_sha256"] != catalog.sha256
+            or component_ref not in finding["component_refs"]):
+        return None
+    expected = asdict(target)
+    if any(w["component_ref"] == component_ref == w["steps"][-1]["target"]["instance_ref"]
+           and _witness_target(w, True) == expected for w in review["witnesses"]):
+        return catalog.targets.index(target) + 1
+    return None
+
+
+def selection_reason(finding, catalog):
+    """Explain one binding gap locally. Reference URLs are provenance only."""
+    review = finding["reviewed_static_evidence"]
+    if review["catalog_sha256"] != catalog.sha256:
+        return "reviewed_catalog_mismatch"
+    ids = _advisory_ids(finding)
+    if not ids:
+        return "advisory_identity_invalid"
+    targets = _matching(finding, catalog)
+    if not targets:
+        package = finding["purl"].rpartition("@")[0]
+        if any(t.advisory in ids and t.purl.rpartition("@")[0] == package for t in catalog.targets):
+            return "reviewed_version_unmatched"
+        return "reviewed_advisory_absent"
+    if len({t.advisory for t in targets}) != 1:
+        return "ambiguous_reviewed_advisory"
+    if len(catalog.references) != 1:
+        return "ambiguous_reviewed_reference"
+    supplied = finding.get("references", [])
+    if not isinstance(supplied, list) or len(supplied) > 128 or not all(_text(url, 1024) for url in supplied):
+        return "ambiguous_reviewed_reference"
+    if supplied and catalog.references[0] not in supplied:
+        return "reviewed_reference_unmatched"
+    for reason in ("finding_version_mismatch", "verified_capture_unavailable", "module_capture_mismatch",
+                   "instance_identity_unverified", "invalid_function_identity"):
+        if reason in review["reasons"]:
+            return reason
+    return None
+
+
 def reviewed_paths(finding, inventory, entrypoint_report, catalog):
     """Match only the supplied bulletin's versioned targets, without changing the finding."""
     result = {"status": "unsupported", "witnesses": [], "reasons": [], "conditions_evaluated": False,
@@ -276,12 +355,10 @@ def reviewed_paths(finding, inventory, entrypoint_report, catalog):
         return {**result, "reasons": ["reviewed_catalog_or_package_unsupported"]}
     if finding.get("installed_version", package[1]) != package[1]:
         return {**result, "status": "unknown", "reasons": ["finding_version_mismatch"]}
-    aliases = finding.get("aliases", [])
-    if (not isinstance(aliases, list) or len(aliases) > 128
-            or not all(_text(identifier, 192, _ID) for identifier in [finding.get("cve"), *aliases])):
+    ids = _advisory_ids(finding)
+    if not ids:
         return {**result, "status": "unknown", "reasons": ["advisory_identity_invalid"]}
-    ids = {finding["cve"], *aliases}
-    targets = [t for t in catalog.targets if t.purl == finding["purl"] and t.advisory in ids]
+    targets = _matching(finding, catalog)
     if not targets:
         return {**result, "reasons": ["no_reviewed_target_for_advisory_version"]}
     reasons = set()

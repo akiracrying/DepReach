@@ -837,7 +837,7 @@ def approved_fix_targets(report, *, snapshot, directory, manifest_sha256):
         for path in (report, snapshot, directory):
             _check(".." not in path.parts and not str(path).startswith(("//", "\\\\")))
         receipt, _ = review_provenance._read(directory.absolute(), {}, manifest_sha256)
-        summary, rows, _, _ = reach_explain._packets(report.absolute(), 1, return_records=True)
+        summary, rows, _, boms = reach_explain._packets(report.absolute(), 1, return_records=True)
         reach_explain._same(summary["evidence_provenance"], review_provenance._summary(receipt, manifest_sha256))
         target = review_provenance._target(receipt["ecosystem"], receipt["target"])
         reach_explain._same(target, {key: summary[key] for key in target})
@@ -849,13 +849,45 @@ def approved_fix_targets(report, *, snapshot, directory, manifest_sha256):
         adapter = node_reviewed if npm else python_reviewed
         path = directory.absolute() / "reviewed.json"
         catalog = adapter.load_reviewed(path) if npm else adapter.load_catalog(path)
-        _check(catalog.sha256 == receipt["catalog_sha256"] == project["static_evidence"]["catalog_sha256"])
+        _check_fix_inventory(report, summary, project, boms[project["manifest"]], receipt, catalog)
         provider = Advisories(snapshot=snapshot, offline=True)
         reach_explain._same(provider.info, summary["advisories"])
         return _select_approved(rows, provider.index, adapter, catalog)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
         raise ValueError("invalid_fix_evidence") from None
+
+
+def _check_fix_inventory(report, summary, project, bom, receipt, catalog):
+    """Compare the saved installation set with the canonical inputs used by the sealing job."""
+    from scripts import review_provenance as provenance
+    from scripts.reach_explain import _check, _same
+    from scripts.review_catalog import read_catalog
+
+    def digest(value):
+        return provenance._digest(provenance._encode(value))
+
+    review = project["static_evidence"]
+    _check(summary["include_dev"] is True and project["artifacts"] == "project-0001")
+    _check(project["input_sha256"] == receipt["inventory_sha256"])
+    _check(catalog.sha256 == receipt["catalog_sha256"] == review["catalog_sha256"])
+    _same(receipt["targets"], len(catalog.targets))
+    _same(receipt["coverage"], "test_evidence" in project)
+    _same(project["entrypoint_discovery"], {"mode": "automatic", "count": len(review["entries"])})
+    _check(digest(review["entries"]) == receipt["entry_sha256"])
+    instances = sorted((item["bom-ref"], item["purl"]) for item in bom["components"])
+    _same(project["instances"], len(instances))
+    _same(receipt["instances"], len(instances))
+    _check(digest(instances) == receipt["instances_sha256"])
+    inventory, _ = read_catalog(report / "project-0001" / "inventory.json", max_bytes=16 << 20)
+    _check(inventory["include_dev"] is True and inventory["provider"] == project["provider"]
+           and inventory["input_sha256"] == receipt["inventory_sha256"])
+    if receipt["ecosystem"] == "npm":
+        _same(inventory["selection"], dict(receipt["target"], omit_dev=False, omit_optional=False))
+        environment = receipt["target"]
+    else:
+        environment = inventory["environment"]
+    _check(digest(environment) == receipt["environment_sha256"])
 
 
 def _select_approved(rows, index, adapter, catalog):

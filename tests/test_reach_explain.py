@@ -359,3 +359,67 @@ def test_fix_command_rejects_mismatched_target_and_typed_receipt(bundle, tmp_pat
     path.write_bytes(original)
     assert reach_explain.main(args) == 0
     assert json.loads(capsys.readouterr().out)["positions"]
+
+
+def test_fix_command_binds_inventory_and_entries_to_sealed_inputs(bundle, tmp_path, monkeypatch, capsys):
+    from tests.test_auto_reachability import _prepare_approved
+
+    sealed, digest, options = _prepare_approved(bundle, tmp_path, monkeypatch, capsys, "single")
+    report = _scan(bundle, monkeypatch, *options, name="verified")
+    args = ["--approved-fixes", str(report), "--advisories", str(bundle.db),
+            "--reachability-dir", str(sealed), "--evidence-sha256", digest]
+    capsys.readouterr()
+    assert reach_explain.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["positions"]
+    original = snapshot(report)
+    inventory_path = report / "project-0001/inventory.json"
+    for case in ("inventory", "entries", "count", "discovery", "include_dev", "environment"):
+        summary, rows = read(report / "summary.json"), read(report / "findings.json")
+        project, = summary["projects"]
+        review = project["static_evidence"]
+        inventory = read(inventory_path)
+        if case == "inventory":
+            inventory["input_sha256"] = project["input_sha256"] = _HASH
+            if bundle.ecosystem == "pypi":
+                review["inventory_sha256"] = _HASH
+            rows[0]["reviewed_static_evidence"]["inventory_sha256"] = _HASH
+        elif case == "entries":
+            review["entries"].append("other.cjs" if bundle.ecosystem == "npm" else "other.main")
+            project["entrypoint_discovery"]["count"] += 1
+        elif case == "count":
+            project["instances"] += 1
+        elif case == "discovery":
+            project["entrypoint_discovery"]["count"] = True
+        elif case == "include_dev":
+            summary["include_dev"] = inventory["include_dev"] = False
+        elif bundle.ecosystem == "npm":
+            inventory["selection"]["omit_optional"] = 0
+        else:
+            inventory["environment"]["python_full_version"] = "3.8.9"
+        write(inventory_path, inventory)
+        _rewrite(report, summary, rows)
+        if case in ("entries", "inventory"):
+            # These edits are consistent within the saved run. Only independent approval can reject them.
+            assert reach_explain.packets(report, 1)[1]
+        before = snapshot(report)
+        assert reach_explain.main(args) == 4, case
+        assert capsys.readouterr() == ("", "") and snapshot(report) == before
+        for path, data in original.items():
+            path.write_bytes(data)
+    # A different authenticated set of instances cannot support these BOM pairs even at the same count.
+    from scripts import review_provenance
+
+    conflicting = shutil.copytree(sealed, tmp_path / "conflicting")
+    receipt = read(conflicting / "provenance.json")
+    receipt["instances_sha256"] = _HASH
+    raw = review_provenance._encode(receipt)
+    (conflicting / "provenance.json").write_bytes(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    summary = read(report / "summary.json")
+    summary["evidence_provenance"]["manifest_sha256"] = pin
+    write(report / "summary.json", summary)
+    assert reach_explain.main([*args[:-3], str(conflicting), "--evidence-sha256", pin]) == 4
+    assert capsys.readouterr() == ("", "")
+    (report / "summary.json").write_bytes(original[report / "summary.json"])
+    assert reach_explain.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["positions"]

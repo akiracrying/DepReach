@@ -25,6 +25,8 @@ _ACTIONS = {
                      "Compare isolated tests before and after the update, then rescan all affected copies "
                      "before closing the risk.",
     "resolve_conflict": "Reconcile conflicting release or mitigation records with the upstream advisory.",
+    "review_affected_target": "The suggested release has findings in this scan. Review its advisories, "
+                              "check an alternative release in isolation and rescan every affected copy.",
     "check_upstream": "Check the upstream advisory for a fixed version. Missing version data does not rule out a fix.",
 }
 _PATHS = {"reachable", "reviewed_static_path"}
@@ -68,7 +70,10 @@ def _validate_risks(summary, rows, plan, risks):
         reach_explain._same(saved, risk)
 
 
-def _action(fix, candidate):
+def _action(fix, candidate, *, affected_target=False):
+    if affected_target:
+        require(candidate is None and fix in ("unknown", "fix_available", "no_fix_available"))
+        return "review_affected_target"
     if fix == "no_fix_available":
         return "contain"
     if fix == "conflicting":
@@ -116,7 +121,8 @@ def _entries(root, reader, summary, rows, analysis):
             purl, advisory = row["purl"], row["cve"]
             risk = index[purl, _identifier(advisory)]
             fix = risk["fix_status"]
-            action = _action(fix, risk["candidate_version"])
+            affected_target = risk["next_action"]["kind"] == "review_affected_target"
+            action = _action(fix, risk["candidate_version"], affected_target=affected_target)
             review = row[language + "_call_evidence"] if language else row.get("reviewed_static_evidence")
             witnessed = {path["component_ref"] for path in review["witnesses"]} if review else set()
             negative_target = selected = None
@@ -141,6 +147,8 @@ def _entries(root, reader, summary, rows, analysis):
                         "purl": purl, "advisory": advisory, "severity": level,
                         "status": state, "is_reachable": value, "runtime_proven": False,
                         "fix_status": fix, "candidate_version": risk["candidate_version"], "action": action}
+                if affected_target:
+                    item["plan_status"] = risk["plan_status"]
                 if negative_target:
                     item["dotnet_review_target"] = negative_target
                 elif selected is not None:
@@ -217,6 +225,8 @@ def _validate_decision(brief):
             and brief["coverage"] in ("complete_for_inputs", "partial", "unknown")
             and brief["verification"] in ("not_run", "passed", "failed", "blocked"))
     rows, counts, omitted = brief["entries"], brief["counts"], brief["omitted"]
+    # Earlier v1 reports did not distinguish rejected updates from missing hints.
+    counts = {"review_affected_target": 0, **counts}
     total = counts["affected_instances"]
     require(type(total) is int and total >= 0 and type(omitted) is int
             and type(rows) is list and len(rows) == min(total, _LIMIT) and len(rows) + omitted == total)
@@ -254,7 +264,9 @@ def _validate_decision(brief):
         require(fix in ("unknown", "conflicting", "no_fix_available", "candidate", "fix_available")
                 and (candidate is None or (type(candidate) is str and candidate))
                 and (fix != "candidate" or candidate) and (not candidate or fix not in ("unknown", "no_fix_available")))
-        action = _action(fix, candidate)
+        if "plan_status" in row:
+            require(row["plan_status"] == "candidate_has_findings")
+        action = _action(fix, candidate, affected_target="plan_status" in row)
         require(row["action"] == action)
         visible[action] += 1
         visible["inconclusive"] += status in ("unknown", "unsupported")
@@ -274,6 +286,7 @@ NEXT_STEPS = {
     "resolve_conflict": "Reconcile conflicting fix evidence with the upstream advisory",
     "contain": "Test a temporary restriction in isolation and set a review deadline",
     "inconclusive": "Review the missing path evidence",
+    "review_affected_target": "Review findings on the suggested release before testing an alternative",
     "check_upstream": "Check upstream for a fixed version",
     "passed": "Review the tested change and rescan all affected copies after merging",
     "verify_update": "Verify the proposed update in isolation",
@@ -310,6 +323,8 @@ def next_step(brief):
         return NEXT_STEPS["resolve_conflict"]
     if counts["contain"]:
         return NEXT_STEPS["contain"]
+    if counts.get("review_affected_target"):
+        return NEXT_STEPS["review_affected_target"]
     if counts["inconclusive"] or any(_unscoped_negative(row) for row in brief["entries"]):
         return NEXT_STEPS["inconclusive"]
     if counts["check_upstream"]:

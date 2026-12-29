@@ -269,6 +269,14 @@ dependency evidence without application locations, symbols or source.
   dependencies, workspace layouts and platform-specific selection are
   outside this profile. A parent call on an unambiguous route is a lead
   for review. It cannot establish a call to the affected child.
+- For Yarn Classic, provide a v1 `yarn.lock` with its root `package.json`.
+  The job compares the manifest, lock, root declarations and resolution
+  graph with the scan. Grouped descriptors can name one resolution.
+  A direct call to one version cannot establish a call to a different
+  version under a parent. Shared paths and changed inputs can leave the
+  hint `unknown`. Workspaces, aliases, peer contexts, custom resolution
+  settings and Berry call hints are outside this profile. The job
+  reads the files without running Yarn.
 - Missing parsers, ambiguous inputs and changed files leave gaps. Other
   inventory profiles can still have findings with unsupported application
   evidence.
@@ -758,6 +766,15 @@ python -E -s -B -m scripts.gitlab_sca \
    root npm change in that job. It cannot close a campaign, approve a
    release, authorize a merge, or prove deployment or runtime safety.
    The default GitLab job remains read-only and does not run this step.
+
+### Review a release with its own findings
+
+When the proposed release has a finding in this scan, the brief reports
+`review_affected_target` for the affected installation and withholds the
+candidate version. Check which advisories cover that release, test a
+different version in isolation and rescan all affected copies. A missing
+version alone cannot establish that the proposed release was rejected.
+Optional AI guidance leaves the original gate in effect.
 
 ### Recover a missing brief offline
 

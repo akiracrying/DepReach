@@ -3053,6 +3053,8 @@ def _review_transport(monkeypatch, provider, answer):
         assert url == ai_review.PROVIDERS[provider][0] and kwargs["timeout"] == (10, 10)
         assert not session.trust_env and not kwargs["allow_redirects"] and KEY in str(kwargs["headers"])
         calls.append(kwargs["json"])
+        if isinstance(answer, requests.RequestException):
+            raise answer
         text = json.dumps(answer)
         if provider == "openai":
             data = {"status": "completed", "output": [
@@ -4051,3 +4053,57 @@ def test_candidate_files_rechecks_bytes_after_final_discovery(tmp_path, monkeypa
     monkeypatch.setattr(discovery, "discover", change)
     state = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=revision, approval=approval)
     assert len(seen) == 2 and state == "unknown"
+
+
+@pytest.mark.parametrize("reply", ["review", "unsafe", "timeout"])
+def test_gitlab_advice_preserves_rejected_target_and_block(tmp_path, monkeypatch, capsys, offline, reply):
+    import requests
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+    from tests.test_sca_brief import _stdin, _target_scan
+
+    root, job = _target_scan(tmp_path, "same")
+    assert sca_brief.main([str(job), "--calls-root", str(root), "--calls-revision", "a" * 40]) == 0
+    before = snapshot(job)
+    capsys.readouterr()
+    answer = dict(focus="review_direct_constraint", evidence_ids=["e1", "e2", "e3"],
+                  next_steps=["verify_registry_release"])
+    if reply == "unsafe":
+        answer["summary"] = "Version 1.1.0 is safe"
+    elif reply == "timeout":
+        answer = requests.Timeout("Private provider failure")
+    calls = _review_transport(monkeypatch, "openai", answer)
+    args = [str(job), "1", "openai", "offline-model"]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == (0 if reply == "review" else 3)
+    logs = capsys.readouterr()
+    # Only the first finding is reviewed. Its raw OSV hint does not certify the other installed version.
+    packet = dict(scope="dependency_paths_only", includes_code=False, evidence=[
+        dict(id="e1", kind="dependency_paths", value=dict(
+            instances=1, direct=1, transitive=0, unknown=0, max_depth=1, alternate_parents=False)),
+        dict(id="e2", kind="remediation_signals", value=dict(
+            fix_hints=1, inventory_complete=True, lookup_complete=True)),
+        dict(id="e3", kind="dependency_limits", value=dict(runtime_verified=False, fix_verified=False)),
+    ])
+    assert calls == [ci_explain._request("openai", "offline-model", packet, 500)]
+    review = read(job / "ai-review.json")
+    assert review["review_coverage"]["finding_installations"] == 2
+    assert review["review_coverage"]["usable_installations"] == int(reply == "review")
+    entry, = review["entries"]
+    if reply == "review":
+        assert "Suggested releases still need verification" in entry["opinion"]["summary"]
+    else:
+        assert entry["status"] == "error" and "opinion" not in entry
+    text = json.dumps(calls) + json.dumps(review) + (job / "ai-review.html").read_text(encoding="utf-8")
+    assert all(value not in text + logs.out + logs.err for value in (
+        KEY, "1.1.0", "Private provider failure", "review_affected_target", "candidate_has_findings",
+        "app.js", "require('leaf')", "TEST-1", "CVE-2000-0001", "node_modules", "pkg:npm", "a" * 40,
+    ))
+    brief = read(job / "sca-brief.json")
+    source, = [e for e in brief["entries"] if e["purl"] == "pkg:npm/leaf@1.0.0"]
+    assert source["action"] == "review_affected_target" and source["candidate_version"] is None
+    assert brief["policy_triggered"] and brief["scan_exit_code"] == review["scan_exit_code"] == 1
+    assert _stdin(monkeypatch, capsys, (job / "sca-brief.json").read_bytes()) == (
+        0, sca_brief.NEXT_STEPS["review_affected_target"] + "\n")
+    after = snapshot(job)
+    assert after.keys() - before.keys() == {job / "ai-review.json", job / "ai-review.html"}
+    assert all(after[path] == raw for path, raw in before.items())

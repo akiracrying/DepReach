@@ -842,3 +842,307 @@ def test_pnpm_scoped_calls_require_exact_snapshot_and_group(tmp_path, monkeypatc
         component, = [c for c in altered["components"] if c["bom-ref"] == ref]
         component.update(change)
         assert prepare(altered) == "unknown"
+
+
+@pytest.mark.parametrize("case,kind", [
+    ("direct", "package_call"), ("unique", "parent_call"), ("shared", "unknown"), ("wrong_site", "unknown"),
+])
+@pytest.mark.parametrize("claim", [None, "The vulnerable call is reachable", "There is no vulnerable call path"])
+def test_pnpm_agent_and_mock_review_preserve_parent_ambiguity(tmp_path, monkeypatch, capsys, case, kind, claim):
+    import io
+    import yaml
+    from scripts import ci_explain, gitlab_sca
+    from tests.test_ci_explain import KEY, snapshot
+    from tests.test_gitlab_sca import _review_transport
+    from tests.test_sca_brief import _stdin
+
+    _require_node_grammars()
+    root = _pnpm_nested(tmp_path)
+    direct = case == "direct"
+    record = advisory("npm", "demo", "1.1.0" if direct else "1.3.0")
+    record["affected"][0]["ranges"][0]["events"][0]["introduced"] = "1.0.0" if direct else "1.2.0"
+    write(tmp_path / "db.json", [record])
+    if case == "shared":
+        file = root / "pnpm-lock.yaml"
+        data = yaml.safe_load(file.read_bytes())
+        data["snapshots"]["demo@1.0.0"]["dependencies"] = {"demo": "1.2.0"}
+        file.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if case in ("unique", "shared"):
+        (root / "app.ts").write_bytes(b"import {send} from 'bridge'; send();\n")
+    # In wrong_site the source calls the direct demo version, not the nested version or its parent.
+    code, out, _ = run(root, "--fail-on", "any")
+    brief = _brief(monkeypatch, root, out)
+    before = snapshot(out)
+    item, = brief["entries"]
+    row, = read(out / "findings.json")
+    path, = row["dependency_paths"]
+    assert item["component_ref"] == path["component_ref"]
+    assert bool(path["steps"][-1]["alternate_parents"]) is (case == "shared")
+    assert item["application"]["kind"] == kind
+    assert [s["symbol"] for s in item["application"]["sites"]] == (
+        ["demo.run"] if direct else ["bridge.send"] if case == "unique" else [])
+    assert not row["reachability"]["paths"] and item["status"] == "unsupported"
+    assert item["is_reachable"] is None and not item["runtime_proven"]
+    assert brief["policy_triggered"] and code == brief["scan_exit_code"] == 1
+
+    answer = dict(focus="review_direct_constraint" if direct else "review_parent_dependency",
+                  evidence_ids=["e1", "e2", "e3"], next_steps=["verify_registry_release"])
+    if claim:
+        answer["summary"] = claim
+    calls = _review_transport(monkeypatch, "openai", answer)
+    args = [str(out), "1", "openai", "offline-model"]
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == (3 if claim else 0)
+    packet = dict(scope="dependency_paths_only", includes_code=False, evidence=[
+        dict(id="e1", kind="dependency_paths", value=dict(
+            instances=1, direct=int(direct), transitive=int(not direct), unknown=0,
+            max_depth=1 if direct else 2, alternate_parents=case == "shared")),
+        dict(id="e2", kind="remediation_signals", value=dict(
+            fix_hints=1, inventory_complete=True, lookup_complete=True)),
+        dict(id="e3", kind="dependency_limits", value=dict(runtime_verified=False, fix_verified=False)),
+    ])
+    assert calls == [ci_explain._request("openai", "offline-model", packet, 500)]
+    review = read(out / "ai-review.json")
+    entry, = review["entries"]
+    assert review["scan_exit_code"] == 1 and review["scan_unchanged"]
+    if claim:
+        assert entry["status"] == "error" and "opinion" not in entry
+        assert claim not in json.dumps(review) and claim not in (out / "ai-review.html").read_text(encoding="utf-8")
+    else:
+        assert "Runtime exposure remains unverified" in entry["opinion"]["summary"]
+    assert _stdin(monkeypatch, capsys, (out / "sca-brief.json").read_bytes()) == (
+        0, sca_brief.NEXT_STEPS["inconclusive"] + "\n")
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def test_yarn_classic_distinguishes_direct_and_nested_resolutions_of_one_purl(tmp_path):
+    import copy
+    from scripts import evaluate_ci, yarn_lock
+
+    _require_node_grammars()
+    root, database = _yarn_app(tmp_path)
+    lock = root / "yarn.lock"
+    raw = lock.read_bytes().replace(b'demo "^2"', b'demo "1.0.0"')
+    lock.write_bytes(raw.replace(b"demo@^2:", b"demo@1.0.0:").replace(b"2.0.0", b"1.0.0"))
+    job = evaluate_ci._gitlab_job(root, database)
+    summary = read(job / "summary.json")
+    project, = summary["projects"]
+    assert project["instances"] == 3 and project["packages"] == ["pkg:npm/bridge@3.0.0", "pkg:npm/demo@1.0.0"]
+    direct = yarn_lock.reference("demo", "1.0.0", ["demo@^1", "demo@~1.0.0"])
+    nested = yarn_lock.reference("demo", "1.0.0", ["demo@1.0.0"])
+    parent = yarn_lock.reference("bridge", "3.0.0", ["bridge@^3"])
+    row, = read(job / "findings.json")
+    assert row["component_refs"] == sorted([direct, nested])
+    assert {p["component_ref"]: [s["to"] for s in p["steps"]] for p in row["dependency_paths"]} == {
+        direct: [direct], nested: [parent, nested]}
+    brief = evaluate_ci._gitlab_report(job)
+    assert brief["scan_exit_code"] == 1 and len(brief["entries"]) == 2
+    assert {e["component_ref"]: (e["application"]["kind"], [s["symbol"] for s in e["application"]["sites"]])
+            for e in brief["entries"]} == {direct: ("package_call", ["demo.run"]),
+                                          nested: ("parent_call", ["bridge.send"])}
+    bom = read(job / "project-0001/sbom.json")
+    for damage in ("ref", "count", "package"):
+        altered = copy.deepcopy(bom)
+        changed = dict(project)
+        if damage == "ref":
+            next(c for c in altered["components"] if c["bom-ref"] == nested)["bom-ref"] = direct
+        elif damage == "count":
+            changed["instances"] = 2
+        else:
+            changed["packages"] = project["packages"] + ["pkg:npm/demo@1.0.0"]
+        analysis = auto_evidence.Analysis(root, "a" * 40)
+        analysis.start(1, changed, altered, summary)
+        assert not analysis.calls and analysis.projects[0]["gaps"] == ["selection_ambiguous"]
+
+
+def _yarn_app(tmp_path, *, berry=False):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    write(root / "package.json", {"name": "app", "dependencies": {"demo": "^1", "bridge": "^3"}})
+    classic = """# yarn lockfile v1
+demo@^1, "demo@~1.0.0":
+  version "1.0.0"
+  resolved "https://registry.yarnpkg.com/demo/-/demo-1.0.0.tgz"
+
+bridge@^3:
+  version "3.0.0"
+  resolved "https://registry.yarnpkg.com/bridge/-/bridge-3.0.0.tgz"
+  dependencies:
+    demo "^2"
+
+demo@^2:
+  version "2.0.0"
+  resolved "https://registry.yarnpkg.com/demo/-/demo-2.0.0.tgz"
+"""
+    modern = """__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    demo: "npm:^1"
+    bridge: "npm:^3"
+  linkType: soft
+
+"demo@npm:^1, demo@npm:~1.0.0":
+  version: 1.0.0
+  resolution: "demo@npm:1.0.0"
+
+"bridge@npm:^3":
+  version: 3.0.0
+  resolution: "bridge@npm:3.0.0"
+  dependencies:
+    demo: "npm:^2"
+
+"demo@npm:^2":
+  version: 2.0.0
+  resolution: "demo@npm:2.0.0"
+"""
+    (root / "yarn.lock").write_bytes((modern if berry else classic).encode())
+    (root / "app.ts").write_bytes(b"import {run} from 'demo'; run();\nimport {send} from 'bridge'; send();\n")
+    database = write(tmp_path / "db.json", [advisory("npm", "demo", "2.1.0")])
+    return root, database
+
+
+@pytest.mark.parametrize("berry", [False, True])
+def test_yarn_resolution_identity_survives_the_gitlab_brief(tmp_path, berry):
+    from scripts import evaluate_ci, yarn_lock
+
+    _require_node_grammars()
+    root, database = _yarn_app(tmp_path, berry=berry)
+    inventory = yarn_lock.read_yarn_lock(root / "yarn.lock")
+    meta = inventory.pop("depreach")
+    job = evaluate_ci._gitlab_job(root, database)
+    project, = read(job / "summary.json")["projects"]
+    assert project["provider"] == "yarn" and project["instances"] == 3 and project["findings"] == 2
+    assert project["completeness"] == "complete" and not meta["installed_tree_verified"]
+    assert inventory == read(job / "project-0001/sbom.json")
+    lock = sha256((root / "yarn.lock").read_bytes()).hexdigest()
+    manifest = sha256((root / "package.json").read_bytes()).hexdigest()
+    assert manifest == project["manifest_sha256"] == meta["manifest_sha256"]
+    assert project["input_sha256"] == meta["input_sha256"] == yarn_lock.input_digest(lock, manifest)
+    prefix = "npm:" if berry else ""
+    direct = yarn_lock.reference("demo", "1.0.0", [f"demo@{prefix}^1", f"demo@{prefix}~1.0.0"])
+    nested = yarn_lock.reference("demo", "2.0.0", [f"demo@{prefix}^2"])
+    parent = yarn_lock.reference("bridge", "3.0.0", [f"bridge@{prefix}^3"])
+    paths = {r["component_refs"][0]: [s["to"] for s in r["dependency_paths"][0]["steps"]]
+             for r in read(job / "findings.json")}
+    assert paths == {direct: [direct], nested: [parent, nested]}
+    brief = evaluate_ci._gitlab_report(job)
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+    assert {e["component_ref"] for e in brief["entries"]} == {direct, nested}
+    assert all(e["status"] == "unsupported" and e["is_reachable"] is None and not e["runtime_proven"]
+               for e in brief["entries"])
+    if berry:
+        assert brief["application_calls"]["projects"][0]["gaps"] == ["unsupported_manifest"]
+        assert all(e["application"] == {"kind": "unsupported", "sites": []} for e in brief["entries"])
+    else:
+        assert not brief["application_calls"]["projects"][0]["gaps"]
+        hints = {e["component_ref"]: e["application"] for e in brief["entries"]}
+        assert hints[direct]["kind"] == "package_call" and hints[nested]["kind"] == "parent_call"
+        assert [s["symbol"] for s in hints[direct]["sites"]] == ["demo.run"]
+        assert [s["symbol"] for s in hints[nested]["sites"]] == ["bridge.send"]
+
+
+@pytest.mark.parametrize("change", ["peer", "alias", "missing", "workspace", "mixed", "override"])
+def test_yarn_ambiguous_selection_never_supplies_a_hint(tmp_path, monkeypatch, change):
+    root, _ = _yarn_app(tmp_path)
+    manifest, file = root / "package.json", root / "yarn.lock"
+    package = read(manifest)
+    if change == "peer":
+        package["peerDependencies"] = {"host": "^1"}
+    elif change == "alias":
+        package["dependencies"]["renamed"] = "npm:demo@^1"
+        file.write_bytes(file.read_bytes().replace(b"demo@^1,", b'"renamed@npm:demo@^1", demo@^1,'))
+    elif change == "missing":
+        file.write_bytes(file.read_bytes().replace(b'demo "^2"', b'demo "^4"'))
+    elif change == "workspace":
+        package["workspaces"] = ["apps/*"]
+    elif change == "mixed":
+        (root / ".yarnrc").write_bytes(b"")
+    else:
+        package["resolutions"] = {"demo": "2.0.0"}
+    write(manifest, package)
+    code, out, summary = run(root, "--fail-on", "any")
+    brief = _brief(monkeypatch, root, out)
+    assert brief["scan_exit_code"] == code == 1 and summary["policy"]["triggered"] is True
+    assert brief["application_calls"]["projects"][0]["gaps"] in (["selection_ambiguous"], ["workspace_resolution"])
+    assert brief["entries"] and all(e["application"] == {"kind": "unknown", "sites": []} for e in brief["entries"])
+
+
+@pytest.mark.parametrize("case", ["grouped", "shared", "scopes", "yarn.lock", "package.json", "dev", "berry"])
+def test_gitlab_yarn_call_reports_keep_selection_and_scanner_bytes(tmp_path, monkeypatch, case):
+    from pathlib import Path
+    from scripts import evaluate_ci
+    from tests.test_ci_explain import snapshot
+
+    _require_node_grammars()
+    root, database = _yarn_app(tmp_path, berry=case == "berry")
+    lock, manifest = root / "yarn.lock", root / "package.json"
+    package = read(manifest)
+    if case == "shared":
+        lock.write_bytes(lock.read_bytes().replace(b'\n\nbridge@', b'\n  dependencies:\n    demo "^2"\n\nbridge@'))
+    elif case == "dev":
+        package["devDependencies"] = {"demo": package["dependencies"].pop("demo")}
+        write(manifest, package)
+    elif case == "scopes":
+        package["dependencies"].update({"@one/demo": "^1", "@two/demo": "^1"})
+        write(manifest, package)
+        records = read(database)
+        for number, name in enumerate(("@one/demo", "@two/demo"), 2):
+            records.append(dict(advisory("npm", name), id=f"TEST-{number}", aliases=[]))
+            lock.write_bytes(lock.read_bytes() + (
+                f'\n"{name}@^1":\n  version "1.0.0"\n'
+                f'  resolved "https://registry.npmjs.org/{name}/-/demo-1.0.0.tgz"\n').encode())
+        write(database, records)
+        (root / "app.ts").write_bytes(b"import {run} from '@one/demo'; run();\n")
+
+    generate = sca_brief.main
+    original = {}
+
+    def after_scan(args):
+        original.update(snapshot(Path(args[0])))
+        if case in ("yarn.lock", "package.json"):
+            file = root / case
+            file.write_bytes(file.read_bytes() + b"\n")
+        return generate(args)
+
+    with monkeypatch.context() as context:
+        context.setattr(sca_brief, "main", after_scan)
+        job = evaluate_ci._gitlab_job(root, database)
+    brief = evaluate_ci._gitlab_report(job)
+    assert original and all(path.read_bytes() == raw for path, raw in original.items())
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+    assert all(e["status"] == "unsupported" and e["is_reachable"] is None for e in brief["entries"])
+    kinds = {e["purl"]: e["application"]["kind"] for e in brief["entries"]}
+    direct, nested = "pkg:npm/demo@1.0.0", "pkg:npm/demo@2.0.0"
+    if case in ("grouped", "dev", "shared"):
+        assert kinds == {direct: "package_call", nested: "unknown" if case == "shared" else "parent_call"}
+    elif case == "scopes":
+        assert kinds == {direct: "unknown", nested: "unknown", "pkg:npm/%40one/demo@1.0.0": "package_call",
+                         "pkg:npm/%40two/demo@1.0.0": "unknown"}
+    else:
+        expected = "unsupported" if case == "berry" else "unknown"
+        assert kinds == {direct: expected, nested: expected}
+        assert brief["application_calls"]["projects"][0]["gaps"] == [
+            "unsupported_manifest" if case == "berry" else "inputs_changed"]
+    page = (job / "sca-brief.html").read_text(encoding="utf-8")
+    markdown = (job / "sca-brief.md").read_text(encoding="utf-8")
+    assert page.count("Target review \u00b7 unsupported") == len(kinds)
+    assert ("bridge.send" in page) == ("parent_call" in kinds.values())
+    assert ("@one/demo.run" in page) == (case == "scopes")
+    assert f"Unknown or unsupported call checks \u00b7 **{len(kinds)}**" in markdown
+    assert brief["counts"]["package_call"] == list(kinds.values()).count("package_call")
+    assert brief["counts"]["parent_call"] == list(kinds.values()).count("parent_call")
+    if case in ("dev", "scopes"):
+        summary = read(job / "summary.json")
+        bom = read(job / "project-0001/sbom.json")
+        if case == "dev":
+            summary["include_dev"] = False
+        else:
+            component, = [c for c in bom["components"] if c.get("group") == "@one"]
+            component["group"] = "@two"
+        analysis = auto_evidence.Analysis(root, "a" * 40)
+        analysis.start(1, summary["projects"][0], bom, summary)
+        assert analysis.projects[0]["gaps"] == ["selection_ambiguous"]
+        assert not analysis.calls

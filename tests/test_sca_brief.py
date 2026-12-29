@@ -794,7 +794,7 @@ def test_late_critical_path_survives_the_full_queue_limit(project, tmp_path):
     assert len(entries) == 100 and data["omitted"] == 5 and "Omitted entries · 5" in page
     assert data["counts"] == {"affected_instances": 105, "critical": 103, "critical_with_path": 1,
                               "inconclusive": 104, "contain": 3, "resolve_conflict": 1,
-                              "verify_update": 101, "check_upstream": 0}
+                              "verify_update": 101, "check_upstream": 0, "review_affected_target": 0}
     assert entries[0]["purl"] == "pkg:pypi/inner@1.0.0"
     assert entries[0]["status"] == "reviewed_static_path" and not entries[0]["runtime_proven"]
     assert [row["action"] for row in entries[:4]] == ["verify_update", "contain", "contain", "resolve_conflict"]
@@ -1262,3 +1262,97 @@ def test_gradle_scope_stays_local_to_the_brief(tmp_path, monkeypatch, offline, m
             "sample/Codec", "no_path_found", "never execute this build", "pkg:maven/",
         ))
     assert snapshot(out) == before
+
+
+def _target_scan(tmp_path, case):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    package = {"name": "app", "dependencies": {"leaf": "^1.0.0", "parent": "2.0.0"}}
+    write(root / "package.json", package)
+    write(root / "package-lock.json", {"lockfileVersion": 3, "packages": {
+        "": package, "node_modules/leaf": {"version": "1.0.0"},
+        "node_modules/parent": {"version": "2.0.0", "dependencies": {"leaf": "^1.1.0"}},
+        "node_modules/parent/node_modules/leaf": {"version": "1.1.0"},
+    }})
+    (root / "app.js").write_bytes(b"require('leaf').run();\n")
+    record = advisory("npm", "leaf", "1.1.0")
+    records = [record]
+    if case == "same":
+        record["affected"][0]["versions"] = ["1.1.0"]
+    elif case == "different":
+        records.append(dict(id="TEST-2", affected=[
+            dict(package={"ecosystem": "npm", "name": "leaf"}, versions=["1.1.0"]),
+        ]))
+    elif case == "missing":
+        record["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    else:
+        assert case == "alternative"
+        record["affected"][0]["ranges"][0]["events"][1]["fixed"] = "1.2.0"
+    write(tmp_path / "db.json", records)
+    code, out, summary = run(root, "--fail-on", "any")
+    assert code == summary["exit_code"] == 1 and summary["policy"]["triggered"] is True
+    return root, out
+
+
+@pytest.mark.parametrize("case", ["same", "different", "missing"])
+def test_target_finding_is_distinct_from_missing_version_evidence(tmp_path, case, monkeypatch, capsys):
+    root, out = _target_scan(tmp_path, case)
+    before = snapshot(out), snapshot(root)
+    assert sca_brief.main([str(out), "--calls-root", str(root), "--calls-revision", "a" * 40]) == 0
+    plan = read(out / "project-0001/plan.json")
+    source, target = sorted(read(out / "project-0001/open-risks.json"), key=lambda r: r["purl"])
+    assert source["purl"] == "pkg:npm/leaf@1.0.0" and target["purl"] == "pkg:npm/leaf@1.1.0"
+    assert (source["advisory"] != target["advisory"]) is (case == "different")
+    rejected = case != "missing"
+    action, = [a for a in plan["actions"] if a["purl"] == source["purl"]]
+    assert action["status"] == source["plan_status"] == (
+        "candidate_has_findings" if rejected else "no_version_evidence")
+    assert action["candidate_version"] is source["candidate_version"] is None
+    assert source["next_action"]["kind"] == ("review_affected_target" if rejected else "check_upstream")
+    assert target["next_action"]["kind"] == "check_upstream"
+    brief = read(out / "sca-brief.json")
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"] is True
+    assert brief["counts"]["verify_update"] == 0 and len(brief["entries"]) == 2
+    assert all(r["candidate_version"] is None and r["fix_status"] == "unknown" for r in brief["entries"])
+    first, second = sorted(brief["entries"], key=lambda r: r["purl"])
+    assert first["action"] == source["next_action"]["kind"] and second["action"] == "check_upstream"
+    assert first.get("plan_status") == ("candidate_has_findings" if rejected else None)
+    assert "plan_status" not in second and brief["counts"]["review_affected_target"] == int(rejected)
+    guidance = brief["guidance"]["review_affected_target"]
+    for extension in ("md", "html"):
+        page = (out / ("sca-brief." + extension)).read_text(encoding="utf-8")
+        assert page.count(guidance) == int(rejected)
+        assert brief["guidance"]["verify_update"] not in page
+    step = sca_brief.NEXT_STEPS["review_affected_target" if rejected else "inconclusive"]
+    assert next_step(brief) == step
+    assert _stdin(monkeypatch, capsys, (out / "sca-brief.json").read_bytes()) == (0, step + "\n")
+    assert snapshot(root) == before[1] and all(path.read_bytes() == raw for path, raw in before[0].items())
+
+
+def test_affected_target_requires_consistent_v1_evidence(tmp_path):
+    _, out = _target_scan(tmp_path, "same")
+    brief, _ = _brief(out)
+    first, second = sorted(brief["entries"], key=lambda r: r["purl"])
+    unmarked = {k: v for k, v in first.items() if k != "plan_status"}
+    counts = {k: v for k, v in brief["counts"].items() if k != "review_affected_target"}
+    for broken in (dict(brief, entries=[first]), dict(brief, counts=counts),
+                   dict(brief, entries=[unmarked, second]),
+                   dict(brief, entries=[dict(first, plan_status="review_candidate"), second]),
+                   dict(brief, entries=[dict(first, fix_status="candidate", candidate_version="1.1.0"), second]),
+                   dict(brief, counts=dict(counts, review_affected_target=True))):
+        assert next_step(broken) == sca_brief._UNAVAILABLE
+    legacy = dict(brief, entries=[dict(unmarked, action="check_upstream"), second],
+                  counts=dict(counts, check_upstream=2))
+    assert next_step(legacy) == sca_brief.NEXT_STEPS["inconclusive"]
+    assert "review_affected_target" not in legacy["counts"]
+
+
+def test_alternative_target_requires_separate_verification(tmp_path):
+    root, out = _target_scan(tmp_path, "alternative")
+    assert sca_brief.main([str(out), "--calls-root", str(root), "--calls-revision", "a" * 40]) == 0
+    brief = read(out / "sca-brief.json")
+    assert brief["counts"]["review_affected_target"] == 0 and brief["counts"]["verify_update"] == 2
+    assert all(r["candidate_version"] == "1.2.0" and r["action"] == "verify_update"
+               and "plan_status" not in r for r in brief["entries"])
+    assert next_step(brief) == sca_brief.NEXT_STEPS["inconclusive"]
+    assert brief["scan_exit_code"] == 1 and brief["verification"] == "not_run"

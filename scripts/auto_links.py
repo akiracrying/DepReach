@@ -25,7 +25,7 @@ class _Index:
     graph: object
     locations: set
     root_name: str | None
-    pnpm_roots: dict | None = None
+    importer_roots: dict | None = None
 
 
 def prepare(bom, project):
@@ -130,15 +130,75 @@ def prepare_pnpm(bom, project, *, package, lock, include_dev):
         return "unknown"
 
 
-def _pnpm_name(index, ref, path):
+def prepare_yarn(bom, project, *, path, package, lock, include_dev):
+    """Replay the bounded Classic inventory. A lock resolution is not an installed copy."""
+    from hashlib import sha256
+    import json
+    from scripts import yarn_lock
+    from scripts.ci_data import _unique
+    from scripts.reach_explain import _same
+
+    try:
+        if (project["manifest"] != "yarn.lock" or project["provider"] != "yarn"
+                or type(include_dev) is not bool or "workspace_files" in project):
+            return "unknown"
+        selected = yarn_lock.read_yarn_lock(path, include_dev=include_dev)
+        meta = selected.pop("depreach")
+        if meta["lockfile_version"] != "1":
+            return "unsupported"
+        if (meta["completeness"] != "complete" or project["completeness"] != "complete"
+                or project["inventory_reasons"] or meta["lockfile_sha256"] != sha256(lock).hexdigest()
+                or meta["manifest_sha256"] != sha256(package).hexdigest()
+                or meta["manifest_sha256"] != project["manifest_sha256"]
+                or meta["input_sha256"] != project["input_sha256"]):
+            return "unknown"
+        _same(bom, selected)
+        components = {item["bom-ref"]: item for item in selected["components"]}
+        # Each descriptor group keeps its own ref. The summary lists unique PURLs.
+        if (len(components) != len(selected["components"])
+                or type(project["instances"]) is not int or len(components) != project["instances"]
+                or project["packages"] != sorted({c["purl"] for c in components.values()})):
+            return "unknown"
+        manifest = json.loads(package.decode("utf-8-sig"), object_pairs_hook=_unique)
+        if ("workspaces" in manifest or "resolutions" in manifest or "peerDependencies" in manifest
+                or ("packageManager" in manifest and not manifest["packageManager"].startswith("yarn@1."))):
+            return "unknown"
+        # Classic registry aliases can resolve to the right PURL under a different import name.
+        _, entries = yarn_lock._parse(lock)
+        for group, row in entries.items():
+            if "peerDependencies" in row or any("@npm:" in descriptor for descriptor in group):
+                return "unknown"
+        importer, = meta["importers"]
+        if importer["path"] != ".":
+            return "unknown"
+        roots = {}
+        for edge in importer["dependencies"]:
+            ref, name = edge["ref"], edge["name"]
+            if ref in roots or name != _package_name(components[ref]):
+                return "unknown"
+            if name != manifest.get("name") and name not in BUILTINS:
+                roots[ref] = name
+        return _Index(project["manifest"], components, dependency_explain._graph(project, selected),
+                      set(), manifest.get("name"), roots)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, OSError):
+        return "unknown"
+
+
+def _package_name(component):
+    if component.get("group"):
+        return component["group"] + "/" + component["name"]
+    return component["name"]
+
+
+def _importer_name(index, ref, path):
     from scripts.reach_explain import _same
 
     _same(path, index.graph.path(ref))
-    if (index.pnpm_roots is None or path["status"] != "resolved" or not path["steps"]
+    if (index.importer_roots is None or path["status"] != "resolved" or not path["steps"]
             or any(step["alternate_parents"] or step["omitted_parent_count"] for step in path["steps"])):
         return None
     # Only the direct importer edge can supply a name, even for a nested finding.
-    return index.pnpm_roots.get(path["steps"][0]["to"])
+    return index.importer_roots.get(path["steps"][0]["to"])
 
 
 def _npm_name(index, row, ref, path):
@@ -178,10 +238,10 @@ def link(row, ref, bom, calls):
         manifest = row["manifest"]
         filename = manifest.rsplit("/", 1)[-1]
         npm = filename in discovery.NPM
-        pnpm = filename == "pnpm-lock.yaml"
-        if pnpm and not isinstance(bom, _Index):
+        importer = filename in ("pnpm-lock.yaml", "yarn.lock")
+        if importer and not isinstance(bom, _Index):
             return "unknown", []
-        if not npm and not pnpm and not _PINS.fullmatch(filename):
+        if not npm and not importer and not _PINS.fullmatch(filename):
             return "unsupported", []
         index = bom
         if isinstance(bom, dict):
@@ -196,9 +256,7 @@ def link(row, ref, bom, calls):
         if not isinstance(index, _Index) or manifest != index.manifest or not calls:
             return "unknown", []
         component = index.components[ref]
-        package = component["name"]
-        if pnpm and component.get("group"):
-            package = component["group"] + "/" + package
+        package = _package_name(component) if importer else component["name"]
         if (row["purl"], row["package"], row["installed_version"]) != (
                 component["purl"], package, component["version"]):
             return "unknown", []
@@ -207,8 +265,8 @@ def link(row, ref, bom, calls):
         if refs[i] != ref:
             return "unknown", []
         path = row["installation_paths" if npm else "dependency_paths"][i]
-        if pnpm:
-            name = _pnpm_name(index, ref, path)
+        if importer:
+            name = _importer_name(index, ref, path)
         else:
             name = _npm_name(index, row, ref, path) if npm else _python_name(index, ref, path)
         if name:

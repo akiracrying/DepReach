@@ -42,19 +42,22 @@ def _read(path, limit):
 
 
 def _verify(path, project, summary):
-    if path.name == "pnpm-lock.yaml":
+    if path.name in ("pnpm-lock.yaml", "yarn.lock"):
         from scripts.pnpm_ci import supported_layout
+        from scripts.yarn_lock import input_digest as yarn_digest
 
         if project.get("workspace_files"):
             raise _Gap("workspace_resolution")
         if not project.get("manifest_sha256"):
             raise _Gap("selection_ambiguous")
-        if not supported_layout(path):
+        yarn = path.name == "yarn.lock"
+        if not yarn and not supported_layout(path):
             raise _Gap("workspace_resolution")
         lock = _read(path, 2 * 1024 * 1024)
         package = _read(path.with_name("package.json"), 1024 * 1024)
-        if (sha256(package).hexdigest() != project["manifest_sha256"]
-                or sha256(lock).hexdigest() != project["input_sha256"]):
+        manifest_digest, lock_digest = sha256(package).hexdigest(), sha256(lock).hexdigest()
+        expected = yarn_digest(lock_digest, manifest_digest) if yarn else lock_digest
+        if manifest_digest != project["manifest_sha256"] or expected != project["input_sha256"]:
             raise _Gap("inputs_changed")
         if "workspaces" in json.loads(package, object_pairs_hook=_unique):
             raise _Gap("workspace_resolution")
@@ -83,7 +86,7 @@ def _verify(path, project, summary):
         raise _Gap("inputs_changed")
 
 
-def _capture(root, extensions):
+def _capture(root, extensions, *, yarn=False):
     pending = [root]
     visited = size = 0
     files = {}
@@ -100,6 +103,14 @@ def _capture(root, extensions):
                 if visited > _MAX_ENTRIES:
                     raise _Gap("directory_limit")
                 entries.append(entry)
+        if yarn:
+            for entry in entries:
+                name = entry.name.casefold().rstrip(". ")
+                if (name.startswith((".yarn", ".pnp.")) or name in {
+                        ".npmrc", "yarn.config.cjs", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                        "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb"}
+                        or (name in {"yarn.lock", "package.json"} and (folder != root or name != entry.name))):
+                    raise _Gap("workspace_resolution")
         if folder == root and extensions == _PY and sum(discovery._reader(e.name) == "python" for e in entries) > 1:
             raise _Gap("ambiguous_python_inputs")
         if folder != root and any(
@@ -214,9 +225,10 @@ def _analyze(workspace, project, summary, bom):
         raise _Gap("unsafe_path")
     path = workspace.joinpath(*parts)
     pnpm = path.name == "pnpm-lock.yaml" and project["provider"] == "pnpm"
-    if pnpm and path.parent != workspace:
+    yarn = path.name == "yarn.lock" and project["provider"] == "yarn"
+    if (pnpm or yarn) and path.parent != workspace:
         raise _Gap("workspace_resolution")
-    if pnpm or (path.name in discovery.NPM and project["provider"] == "npm"):
+    if pnpm or yarn or (path.name in discovery.NPM and project["provider"] == "npm"):
         from scripts.auto_node import analyze
         extensions = _JS
     elif re.fullmatch(r"requirements(?:-.+)?\.txt", path.name) and project["provider"] == "pinned_requirements":
@@ -225,18 +237,23 @@ def _analyze(workspace, project, summary, bom):
     else:
         raise _Gap("unsupported_manifest")
     original = _verify(path, project, summary)
-    if pnpm:
+    if pnpm or yarn:
         package, lock, selection = original
-        index = auto_links.prepare_pnpm(bom, project, package=package, lock=lock, include_dev=selection[0])
+        if yarn:
+            index = auto_links.prepare_yarn(bom, project, path=path, package=package, lock=lock, include_dev=selection[0])
+            if index == "unsupported":
+                raise _Gap("unsupported_manifest")
+        else:
+            index = auto_links.prepare_pnpm(bom, project, package=package, lock=lock, include_dev=selection[0])
         if index == "unknown":
             raise _Gap("selection_ambiguous")
     else:
         index = auto_links.prepare(bom, project)
-    files, gaps, shadows, configs = _capture(path.parent, extensions)
+    files, gaps, shadows, configs = _capture(path.parent, extensions, yarn=yarn)
     if not files:
         raise _Gap("no_application_sources")
     calls, issues = analyze(files)
-    if _capture(path.parent, extensions) != (files, gaps, shadows, configs):
+    if _capture(path.parent, extensions, yarn=yarn) != (files, gaps, shadows, configs):
         raise _Gap("inputs_changed")
     if _verify(path, project, summary) != original:
         raise _Gap("inputs_changed")

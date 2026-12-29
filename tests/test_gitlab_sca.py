@@ -5265,3 +5265,62 @@ def test_mixed_gitlab_job_priority_uses_only_this_scan(tmp_path, monkeypatch, of
     public = json.dumps([body, data]) + (job / "ai-review.html").read_text(encoding="utf-8")
     assert not any(token in public for token in (KEY, purl, advisory_id, row["manifest"], top["component_ref"],
                                                 "demo", "app.ts", "app.py", "1.2.0", digest.getvalue().strip()))
+
+
+def _mixed_priority_calls(directory, *, bounded=False):
+    from scripts import evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+
+    _require_node_grammars()
+    root, db = _mixed_service_checkout(directory)
+    npm_project(root / "web", nested=True)
+    (root / "web/app.ts").write_bytes(b'import demo from "demo"; import wrapper from "wrapper";\n'
+                                      b'demo.send(); wrapper.send();\n')
+    if bounded:
+        python, node = read(db)
+        others = [dict(advisory("npm"), id=f"TEST-{i:03d}", aliases=[f"CVE-2000-{i+1000}"],
+                       database_specific={"severity": "LOW"}) for i in range(50)]
+        write(db, [python, node, *others])
+    return evaluate_ci._gitlab_job(root, db)
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_priority_rejects_impossible_source_capture_without_fallback(tmp_path, monkeypatch, offline, bounded):
+    from scripts import gitlab_sca
+    from tests.test_ci_explain import KEY
+
+    report = _mixed_priority_calls(tmp_path, bounded=bounded)
+    path = report / "sca-brief.json"
+    original = snapshot(report)
+    args = [str(report), "1", "deepseek", "example-model"]
+    answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
+    for damage in ("digest", "files", "project_limit", "no_application_sources"):
+        brief = json.loads(original[path])
+        assert brief["omitted"] == (3 if bounded else 0)
+        direct, nested = brief["entries"][:2]
+        project = brief["application_calls"]["projects"][1]
+        assert direct["project_index"] == nested["project_index"] == project["project_index"] == 2
+        first, = direct["application"]["sites"]
+        second, = nested["application"]["sites"]
+        assert first["file"] == second["file"] and project["files"] == 1
+        if damage == "digest":
+            second["source_sha256"] = "b" * 64
+        elif damage == "files":
+            second["file"] = "other.ts"
+        else:
+            project["gaps"] = [damage]
+        write(path, brief)
+        _pin_review_brief(monkeypatch, report)
+        sent = _review_transport(monkeypatch, "deepseek", answer)
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies([*args, "--prioritize-brief"], io.BytesIO((KEY + "\n").encode()))
+        assert not sent and not list(report.glob("ai-review.*"))
+
+    # Only an explicitly separate invocation in report order ignores the brief.
+    sent = _review_transport(monkeypatch, "deepseek", answer)
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == 0
+    data = read(report / "ai-review.json")
+    entry, = data["entries"]
+    assert len(sent) == 1 and entry["project_index"] == entry["finding_index"] == 1
+    assert data["scan_exit_code"] == 1
+    assert all(p.read_bytes() == raw for p, raw in original.items() if p != path)

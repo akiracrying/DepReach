@@ -1072,6 +1072,8 @@ def _validate_pinned_brief(root, reader, brief):
         calls = _PinnedCalls(brief) if "application_calls" in brief else None
         baseline = sca_brief._brief(root, reader, calls)
         if calls:
+            summary, _ = reader(root / "summary.json")
+            sca_brief._validate_call_sites(brief, summary)
             # Only aggregate hint counts survive outside the preview.
             hidden = 0
             for kind in ("package_call", "parent_call"):

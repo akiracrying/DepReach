@@ -37,7 +37,7 @@ def test_main_runs_one_matrix_and_only_the_verified_commit_can_receive_a_tag():
     assert "--release-archive" in npm["run"] and "npm install --offline --ignore-scripts" in npm["run"]
     assert 'cmp npm.yml "$RUNNER_TEMP/sca.yml"' in npm["run"]
     steps = JOBS["github-release"]["steps"]
-    assert "NPM_SHA256" in steps[-2]["env"]
+    assert "NPM_SHA256" in steps[-3]["env"]
     assert 'npm/depreach-${RELEASE_TAG#v}.tgz' in steps[-1]["run"]
 
 
@@ -128,3 +128,33 @@ def test_verify_before_upload_rejects_mismatched_download(dist, monkeypatch, cha
             exec(gate, {})
     else:
         exec(gate, {})
+
+
+def test_release_page_links_use_the_verified_tag(tmp_path, monkeypatch):
+    steps = JOBS["github-release"]["steps"]
+    render, publish = steps[-2:]
+    assert render["env"]["RELEASE_TAG"] == publish["env"]["RELEASE_TAG"] == "${{ needs.build.outputs.tag }}"
+    assert "--notes-file github-notes.md" in publish["run"]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    monkeypatch.setenv("RELEASE_TAG", "v1.2.3")
+    examples = (
+        "[external](https://example.org/) [local](#details)\n"
+        "![image](../GUIDE.md) and ](../GUIDE.md) outside a link\n"
+        "``[nested](../GUIDE.md#section)`` and <!-- [hidden](../GUIDE.md) -->\n"
+        "~~~md\n[code](../GUIDE.md)\n~~~\n"
+        "`[inline](../GUIDE.md)`\n```md\n[code](../GUIDE.md)\n```\n"
+    )
+    original = (
+        "[save](../GITLAB.md#persist-delivery-across-retries) "
+        "[guide](../service-maintenance.md) [home](../../README.md)\n" + examples
+    )
+    Path("notes.md").write_bytes(original.encode())
+    script = render["run"].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    exec(compile(script, "release.yml:links", "exec"), {})
+    base = "https://github.com/example/project/blob/v1.2.3/"
+    assert Path("github-notes.md").read_text(encoding="utf-8") == (
+        f"[save]({base}docs/GITLAB.md#persist-delivery-across-retries) "
+        f"[guide]({base}docs/service-maintenance.md) [home]({base}README.md)\n" + examples
+    )
+    assert Path("notes.md").read_bytes() == original.encode()

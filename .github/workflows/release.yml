@@ -259,6 +259,33 @@ jobs:
           else:
               raise SystemExit("PyPI release verification failed")
           PY
+      - name: Link release notes to the tagged documentation
+        env:
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          python -I - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{os.environ['RELEASE_TAG']}/"
+          # Release pages have no docs/releases/ directory. Preserve code examples.
+          links = re.compile(
+              r"<!--.*?-->|~~~.*?~~~|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+              r"|(?<![!\\])(?P<label>\[[^\[\]]*\]\(\s*)"
+              r"\.\./(?P<file>\.\./README\.md|[\w.-]+\.md)(?P<anchor>#[\w.-]+)?(?=\s*\))",
+              re.S,
+          )
+
+          def resolve(match):
+              if not match["label"]:
+                  return match[0]
+              name = match["file"]
+              path = "README.md" if name == "../README.md" else "docs/" + name
+              return match["label"] + base + path + (match["anchor"] or "")
+
+          source = Path("notes.md").read_text(encoding="utf-8")
+          Path("github-notes.md").write_text(links.sub(resolve, source), encoding="utf-8")
+          PY
       - name: Create GitHub release for the verified tag
         env:
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
@@ -266,4 +293,4 @@ jobs:
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$RELEASE_TAG" dist/* "npm/depreach-${RELEASE_TAG#v}.tgz" manifest.json --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$RELEASE_TAG" --notes-file notes.md --generate-notes
+            --verify-tag --title "$RELEASE_TAG" --notes-file github-notes.md --generate-notes

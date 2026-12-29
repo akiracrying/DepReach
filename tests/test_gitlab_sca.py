@@ -54,6 +54,7 @@ def test_sca_dispatch_preview_and_write(tmp_path, capsys, monkeypatch, offline):
     workflow = yaml.safe_load(output.out)
     assert set(workflow) == {"depreach-sca"}
     job = workflow["depreach-sca"]
+    assert not any(token in output.out for token in ("scripts.gitlab_sca", "--approved-", "--draft-prerequisites"))
     plain, _ = preview(tmp_path, capsys, *GL)
     reference = plain["depreach-review"]
     assert job["stage"] == "test"
@@ -1281,3 +1282,926 @@ def test_sca_include_is_independent_of_parent_defaults(tmp_path, capsys, offline
     original = snapshot(tmp_path)
     repeated, _ = preview(tmp_path, capsys, *options)
     assert repeated == expected and snapshot(tmp_path) == original
+
+
+def test_draft_prerequisites_require_independent_revision_and_receipt(tmp_path, monkeypatch, offline):
+    from scripts.gitlab_sca import draft_prerequisites
+    from tests.test_repair_checks import _builtin
+
+    summary, _, _ = _builtin(tmp_path, "two_copies", monkeypatch)
+    report = tmp_path / "out"
+    root = tmp_path / "project"
+    revision = "ab" * 20
+    digest = summary["repair_evidence"]["sha256"]
+    original = snapshot(tmp_path)
+    result = draft_prerequisites(report, root=root, revision=revision, approval=(revision, digest))
+    assert result == {"binding": "confirmed", "scope": "confirmed", "inputs": "confirmed",
+                      "comparison": "passed", "rescan": "passed"}
+    for approval in (None, (revision, "a" * 64), ("cd" * 20, digest), (revision, digest.upper())):
+        assert draft_prerequisites(report, root=root, revision=revision, approval=approval) == dict.fromkeys(
+            result, "unknown")
+    assert snapshot(tmp_path) == original
+
+
+@pytest.mark.parametrize("profile", ["unittest", "two_copies"])
+@pytest.mark.parametrize("case", ["checked", "manifest", "proposal", "revision", "conflict", "missing_copy",
+                                  "baseline", "regression", "suite", "skipped"])
+def test_gitlab_handoff_checks_preserve_evidence(tmp_path, monkeypatch, offline, profile, case, capsys):
+    from scripts import gitlab_sca, repair_rank
+    from tests.test_repair_checks import _builtin, _custom
+    from tests.test_ci import repo
+    from tests import test_ci_npm as node
+
+    report = tmp_path / "out"
+    npm = profile == "two_copies"
+    root = tmp_path / ("project" if npm else "source")
+    if case == "skipped":
+        if npm:
+            root = node.repo.__wrapped__(tmp_path, monkeypatch)
+            report, summary = node.scan(root)
+        else:
+            summary, _, _ = _custom(repo.__wrapped__(tmp_path))
+    else:
+        summary, _, _ = _builtin(tmp_path, profile, monkeypatch, case)
+    revision = "a" * 40
+    directory = report / "project-0001"
+    if case == "manifest":
+        path = root / ("package.json" if npm else "requirements.txt")
+        path.write_bytes(path.read_bytes() + b" ")
+    elif case == "proposal":
+        path = directory / "proposal.json"
+        path.write_bytes(path.read_bytes() + b" ")
+    elif case == "conflict":
+        shutil.copytree(directory, report / "project-0002")
+    elif case == "missing_copy":
+        path = directory / "proposed-sbom.json"
+        bom = read(path)
+        affected = read(directory / "findings.json")[0]["component_refs"]
+        if npm:
+            assert len(affected) == 2
+            bom["components"].remove(next(c for c in bom["components"] if c["bom-ref"] == affected[1]))
+        else:
+            assert len(bom["components"]) == 1
+            bom["components"].pop()
+        write(path, bom)
+        # Recompute the receipt to exercise inventory reconciliation independently of byte checks.
+        repair_rank.record(report, summary)
+        write(report / "summary.json", summary)
+    approval = (revision, summary["repair_evidence"]["sha256"])
+    original = snapshot(tmp_path)
+    actual = gitlab_sca.draft_prerequisites(report, root=root, revision="b" * 40 if case == "revision" else revision,
+                                            approval=approval)
+    # The independent command cannot replace the original scan gate, even when it exits zero.
+    job = tmp_path / "trusted-job"
+    job.mkdir()
+    monkeypatch.chdir(job)
+    flags = _checklist_flags(report, root, approval[1])
+    if case == "revision":
+        flags[5] = "b" * 40
+    capsys.readouterr()
+    assert gitlab_sca.main(flags) == 0
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out) == {"status": "checklist_only", "checks": actual}
+    if case == "checked":
+        assert gitlab_sca.main([*flags[:-1], "c" * 64]) == 0
+        assert set(json.loads(capsys.readouterr().out)["checks"].values()) == {"unknown"}
+        assert gitlab_sca.main(flags[:-2]) == 4
+        assert capsys.readouterr() == ("", "Draft prerequisite checklist unavailable.\n")
+    assert snapshot(tmp_path) == original
+    assert read(report / "summary.json")["policy"] == summary["policy"]
+    if case in ("manifest", "proposal", "revision", "conflict", "missing_copy"):
+        assert set(actual.values()) == {"unknown"}
+    else:
+        assert actual["binding"] == actual["scope"] == actual["inputs"] == "confirmed"
+        assert actual["comparison"] == {"checked": "passed", "regression": "failed"}.get(case, "unknown")
+        # A pinned Python file cannot prove that the entire transitive graph was observed.
+        assert actual["rescan"] == ("passed" if npm else "unknown")
+    assert (actual["comparison"] == actual["rescan"] == "passed") == (npm and case == "checked")
+
+
+def _checklist_flags(report, root, digest):
+    return ["--draft-prerequisites", str(report), "--checkout", str(root), "--checkout-revision", "a" * 40,
+            "--approved-revision", "a" * 40, "--approved-evidence-sha256", digest]
+
+
+def test_local_draft_command_requires_every_independent_input(tmp_path, monkeypatch, capsys, offline):
+    from scripts import gitlab_sca
+
+    report, root = tmp_path / "private-report", tmp_path / "private-checkout"
+    report.mkdir()
+    root.mkdir()
+    args = _checklist_flags(report, root, "b" * 64)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No inferred approval or revision")
+
+    monkeypatch.setattr(gitlab_sca, "draft_prerequisites", unexpected)
+    invalid = [[], args + ["private"], args + ["--help"], args[:-1] + ["B" * 64],
+               ["--draft", *args[1:]], [args[0], "relative", *args[2:]],
+               [args[0], str(root), *args[2:]], [*args[:3], "//private/share", *args[4:]],
+               [*args[:5], "0" * 40, *args[6:]], [*args[:7], "private", *args[8:]]]
+    for i in range(0, len(args), 2):
+        invalid.extend((args[:i] + args[i + 2:], args + args[i:i + 2]))
+    for case in invalid:
+        assert gitlab_sca.main(case) == 4
+        assert capsys.readouterr() == ("", "Draft prerequisite checklist unavailable.\n")
+    assert gitlab_sca.main(["--help"]) == 0
+    assert "never authorizes" in capsys.readouterr().out
+
+
+def test_local_draft_command_exports_only_known_checks(tmp_path, monkeypatch, capsys, offline):
+    from scripts import gitlab_sca
+
+    report, root = tmp_path / "report", tmp_path / "source"
+    report.mkdir()
+    root.mkdir()
+    flags = _checklist_flags(report, root, "b" * 64)
+    result = dict.fromkeys(("binding", "scope", "inputs", "comparison", "rescan"), "unknown")
+    monkeypatch.setattr(gitlab_sca, "draft_prerequisites", lambda *a, **k: result)
+    assert gitlab_sca.main(flags) == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "checklist_only", "checks": result}
+    for key in ("inputs", "extra"):
+        with monkeypatch.context() as patch:
+            patch.setitem(result, key, "private-value")
+            assert gitlab_sca.main(flags) == 4
+            assert capsys.readouterr() == ("", "Draft prerequisite checklist unavailable.\n")
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "openai", "claude"])
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("code", [0, 1, 3])
+def test_separate_dependency_advice_preserves_gitlab_gate(tmp_path, monkeypatch, capsys, offline,
+                                                         provider, failed, code):
+    from tests.test_ai_dependencies import _advisory, _answer, _anonymous, _packet, _project
+    from tests.test_ci_explain import KEY, mock_provider
+
+    for _, variable in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(variable, raising=False)
+    root = tmp_path / "private-checkout"
+    _project(root / "private-service")
+    database = write(tmp_path / "osv.json", [_advisory("transitive")])
+    flags = {0: [], 1: ["--fail-on", "high"], 3: ["--require-complete"]}[code]
+    workflow, yaml_output = preview(root, capsys, *SCA, "--application-calls", *flags)
+    script, = workflow["depreach-sca"]["script"]
+    assert "merge_request_event" in yaml_output.out and "depreach explain" not in script
+    assert all(variable not in yaml_output.out for _, variable in ai_review.PROVIDERS.values())
+    scan = _scan_args(script, root)
+    gate = ci.main([*scan, "--offline", "--advisories", str(database)])
+    report = Path(scan[2])
+    assert gate == read(report / "summary.json")["exit_code"] == code
+    assert sca_brief.main([str(report), "--calls-root", str(root), "--calls-revision", "a" * 40]) == 0
+    assert (report / "sca-brief.html").is_file()
+    original = snapshot(root)
+
+    # Only the protected host receives the synthetic key and the advisory response.
+    job = tmp_path / "trusted-job"
+    job.mkdir()
+    monkeypatch.chdir(job)
+    output = job / "advice.json"
+    sentinel = "private-model-response"
+    response = OSError(sentinel + KEY) if failed else _answer("transitive")
+    calls = mock_provider(monkeypatch, provider, response)
+    command = ["depreach", "explain", str(report), "--scope", "dependencies", "--provider", provider,
+               "--model", "offline-model", "--limit", "1", "--max-total-tokens", "500", "--output", str(output)]
+    monkeypatch.setattr(sys, "argv", command)
+    capsys.readouterr()
+    assert depreach.main() == 0
+    out, err = capsys.readouterr()
+    expected = "partial" if failed else "completed"
+    assert out == f"DepReach explanation {expected} | 1 entry\n" and not err
+    body, = calls
+    _packet(body, "transitive", provider)
+    data = read(output)
+    _anonymous(json.dumps(data))
+    assert data["status"] == expected and data["advisory_only"] and not data["includes_code"]
+    assert data["reserved_output_tokens"] == 500 and data["scan_exit_code"] == gate and data["scan_unchanged"]
+    entry, = data["entries"]
+    if failed:
+        assert entry["reason"] == "provider_unavailable" and "opinion" not in entry
+    else:
+        assert entry["opinion"]["next_steps"] == [response["focus"], *response["next_steps"]]
+    assert sentinel not in json.dumps(data) and snapshot(root) == original
+    assert all(KEY.encode() not in raw and sentinel.encode() not in raw for raw in original.values())
+    assert read(report / "summary.json")["exit_code"] == gate
+
+
+def test_invalid_gitlab_scan_never_sends_dependency_packets(tmp_path, monkeypatch, capsys, offline):
+    from tests.test_ai_dependencies import _answer, _project
+    from tests.test_ci_explain import mock_provider
+
+    root = tmp_path / "private-project"
+    _project(root)
+    workflow, _ = preview(root, capsys, *SCA)
+    args = _scan_args(workflow["depreach-sca"]["script"][0], root)
+    database = tmp_path / "private-db"
+    database.write_bytes(b"invalid")
+    assert ci.main([*args, "--offline", "--advisories", str(database)]) == 4
+    before = snapshot(tmp_path)
+    for provider in ("deepseek", "openai", "claude"):
+        calls = mock_provider(monkeypatch, provider, _answer("transitive"))
+        capsys.readouterr()
+        monkeypatch.setattr(sys, "argv", ["depreach", "explain", args[2], "--scope", "dependencies",
+                                          "--model", "offline-model", "--provider", provider, "--limit", "1",
+                                          "--output", str(tmp_path / "advice.json")])
+        assert depreach.main() == 4
+        assert capsys.readouterr() == ("", "DepReach could not read the CI evidence or write a new explanation file\n")
+        assert not calls and snapshot(tmp_path) == before
+
+
+_REVIEW = ["--ai-review", "--ai-provider", "deepseek", "--ai-model", "example-model"]
+
+
+@pytest.mark.parametrize("options", [
+    [*GH, *_REVIEW], [*GH, "--sca", *_REVIEW], [*GL, *_REVIEW],
+    [*SCA, "--ai-review"], [*SCA, *_REVIEW[1:]], [*SCA, *_REVIEW[:3]],
+    [*SCA, *_REVIEW, "--ai-preview"], [*SCA, *_REVIEW, "--ai-scope", "reachability"],
+    [*SCA, *_REVIEW, "--ai-review"], [*SCA, *_REVIEW, "--ai-provider", "claude"],
+    [*SCA, *_REVIEW, "--ai-model", "another"], [*SCA, *_REVIEW[:-1], "sk-private"],
+    [*SCA, *_REVIEW[:-1], "glpat-private"], [*SCA, *_REVIEW[:-1], "x\nprivate"],
+    [*SCA, *_REVIEW[:-1], "$(private)"], [*SCA, *_REVIEW[:-1], "x" * 101],
+    [*SCA, "--ai-provider", "private", "--ai-model", "model", "--ai-review"],
+])
+def test_review_configuration_is_explicit_and_gitlab_only(tmp_path, capsys, offline, options):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *options, "--write"])
+    assert exc.value.code == 2 and not list(tmp_path.iterdir())
+    assert "private" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "openai", "claude"])
+def test_review_configuration_requires_protected_runner_settings(tmp_path, capsys, offline, provider):
+    workflow, output = preview(tmp_path, capsys, *SCA, "--ai-review", "--ai-scope", "dependencies",
+                               "--ai-provider", provider, "--ai-model", "example-v1.2")
+    assert set(workflow) == {"depreach-sca"}
+    assert "protected" in output.err and "DEPREACH_AI_REVIEW_PROJECT_ID" in output.err
+    assert "DEPREACH_AI_KEY" in output.err
+
+
+def _review_context():
+    return dict(CI_PROJECT_ID="432", DEPREACH_AI_REVIEW_PROJECT_ID="432", CI_PIPELINE_SOURCE="push",
+                CI_COMMIT_REF_PROTECTED="true", CI_COMMIT_BRANCH="main", CI_COMMIT_REF_NAME="main",
+                CI_DEFAULT_BRANCH="main")
+
+
+_REVIEW_DENIED = [
+    {"CI_PIPELINE_SOURCE": source} for source in ("merge_request_event", "web", "schedule", "api", "trigger")
+] + [
+    {"CI_COMMIT_REF_PROTECTED": "false"}, {"CI_COMMIT_BRANCH": "topic"}, {"CI_COMMIT_TAG": "v1"},
+    {"CI_MERGE_REQUEST_SOURCE_PROJECT_ID": "789"}, {"CI_MERGE_REQUEST_IID": "1"}, {"CI_DEBUG_TRACE": "true"},
+    {"CI_DEBUG_SERVICES": "true"}, {"CI_COMMIT_REF_NAME": "other"}, {"DEPREACH_AI_REVIEW_PROJECT_ID": "789"},
+    {"CI_PROJECT_ID": "", "DEPREACH_AI_REVIEW_PROJECT_ID": ""}, {"CI_DEFAULT_BRANCH": "", "CI_COMMIT_BRANCH": ""},
+]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires POSIX runner shells")
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+def test_review_predicate_rejects_untrusted_pipelines_and_tracing(shell):
+    from scripts.gitlab_sca import _REVIEW_GUARD
+
+    def allowed(env, *options):
+        return subprocess.run([shell, *options, "-c", _REVIEW_GUARD + "review_allowed"], env=env,
+                              capture_output=True, timeout=5).returncode == 0
+
+    trusted = _review_context()
+    assert allowed(trusted)
+    assert not allowed(trusted, "-x") and not allowed(trusted, "-v")
+    for change in _REVIEW_DENIED:
+        assert not allowed({**trusted, **change})
+    for key in trusted:
+        assert not allowed({k: v for k, v in trusted.items() if k != key})
+
+
+@pytest.mark.parametrize("provider", ["openai", "deepseek", "claude"])
+def test_opt_in_advice_uses_isolated_bounded_dependencies_only(tmp_path, monkeypatch, capsys, offline, provider):
+    from scripts import gitlab_sca
+    from tests.test_ai_dependencies import _answer, _packet, _saved
+    from tests.test_ci_explain import KEY
+
+    workflow, _ = preview(tmp_path, capsys, *SCA, "--application-calls", "--ai-review",
+                          "--ai-provider", provider, "--ai-model", "example-model")
+    script, = workflow["depreach-sca"]["script"]
+    assert script.count("--review-dependencies") == 1
+    assert script.index("require_reports sca-brief.json") < script.index("if review_allowed;")
+    assert "/usr/bin/timeout -k 2s 25s" in script and "-I -B -m scripts.gitlab_sca" in script
+    assert '${DEPREACH_AI_KEY-}' in script and KEY not in script
+    assert script.endswith('exit "$status"\n')
+    report = _saved(tmp_path)
+    for _, name in ai_review.PROVIDERS.values():
+        monkeypatch.delenv(name, raising=False)
+    calls = []
+
+    def ask(selected, body, packet, timeout):
+        assert selected == provider and timeout == 10
+        assert {k: os.environ[k] for _, k in ai_review.PROVIDERS.values() if k in os.environ} == {
+            ai_review.PROVIDERS[provider][1]: KEY}
+        _packet(body, "transitive", provider)
+        assert len(json.dumps(body)) <= 12000
+        assert body.get("max_output_tokens", body.get("max_tokens")) == 500
+        calls.append(body)
+        return ci_explain._assessment(_answer("transitive"), packet, KEY)
+
+    monkeypatch.setattr(ci_explain, "_ask", ask)
+    args = [str(report), "1", provider, "example-model"]
+    before = snapshot(report)
+    for trusted, key in (("", KEY), ("1", ""), ("1", KEY + "\nsecond"), ("1", "glpat-private")):
+        monkeypatch.setenv("DEPREACH_AI_TRUSTED_PUSH", trusted)
+        with pytest.raises(ValueError):
+            gitlab_sca._review_dependencies(args, io.BytesIO((key + "\n").encode()))
+        assert not calls and snapshot(report) == before
+    monkeypatch.setenv("DEPREACH_AI_TRUSTED_PUSH", "1")
+    assert gitlab_sca._review_dependencies(args, io.BytesIO((KEY + "\n").encode())) == 0
+    assert len(calls) == 1 and ai_review.PROVIDERS[provider][1] not in os.environ
+    files = snapshot(report)
+    assert set(files) - set(before) == {report / "ai-review.json", report / "ai-review.html"}
+    assert all(files[path] == raw for path, raw in before.items())
+    assert all(KEY.encode() not in raw for raw in files.values())
+    assert read(report / "ai-review.json")["scan_exit_code"] == 1
+
+
+_REVIEW_PROBE = r"""
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+
+home = Path(__file__).parent
+sys.path.insert(0, (home / "trusted").read_text(encoding="utf-8"))
+assert sys.flags.isolated and sys.dont_write_bytecode
+assert sys.argv[1:6] == ["-I", "-B", "-m", "scripts.gitlab_sca", "--review-dependencies"]
+assert "credential-sentinel" not in repr(sys.argv)
+assert "unrelated-sentinel" not in repr(os.environ)
+assert not {"DEPREACH_AI_KEY", "CI_PROJECT_DIR", "DEPREACH_CALLS_ROOT", "PYTHONPATH"}.intersection(os.environ)
+(home / "review-started").touch()
+
+def deny(event, args):
+    if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"):
+        (home / "forbidden").touch()
+        raise RuntimeError("offline")
+
+sys.addaudithook(deny)
+import requests
+from scripts import ai_review
+provider = sys.argv[-2]
+case = (home / "mode").read_text(encoding="utf-8")
+key = "credential-sentinel"
+answer = {"focus": "review_parent_dependency", "next_steps": ["monitor_fix_hints"], "evidence_ids": ["e1","e2","e3"]}
+if case == "invalid":
+    answer["next_steps"] = ["model-sentinel $(touch injected)"]
+
+class Reply:
+    status_code = 200
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        pass
+    def iter_content(self, size):
+        text = json.dumps(answer)
+        if provider == "openai":
+            data = {"status": "completed", "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+        elif provider == "deepseek":
+            data = {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+        else:
+            data = {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
+        yield json.dumps(dict(data, ignored=key)).encode()
+
+def mock(session, url, **kwargs):
+    endpoint, variable = ai_review.PROVIDERS[provider]
+    assert url == endpoint and kwargs["timeout"] == (10, 10)
+    assert not session.trust_env and not kwargs["allow_redirects"] and key in str(kwargs["headers"])
+    assert {v for _, v in ai_review.PROVIDERS.values() if v in os.environ} == {variable}
+    assert os.environ[variable] == key
+    with (home / "body").open("x", encoding="utf-8") as file:
+        json.dump(kwargs["json"], file)
+    print("model-sentinel " + key, file=sys.stderr)
+    if case == "timeout":
+        raise requests.Timeout("model-sentinel " + key)
+    return Reply()
+
+requests.Session.post = mock
+sys.argv = sys.argv[4:]
+runpy.run_module("scripts.gitlab_sca", run_name="__main__")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Run the generated POSIX review job on Linux")
+@pytest.mark.parametrize("provider,case,code", [
+    ("deepseek", "ok", 1), ("openai", "ok", 0), ("claude", "ok", 3),
+    ("deepseek", "timeout", 3), ("claude", "invalid", 1), ("openai", "missing", 0),
+    ("openai", "debug", 1), ("openai", "trace", 1), ("openai", "mr", 1), ("openai", "manual", 3),
+    ("deepseek", "unprotected", 0), ("deepseek", "tag", 1), ("deepseek", "wrong-project", 1),
+])
+def test_generated_isolated_advice(tmp_path, capsys, provider, case, code):
+    from tests.test_ai_dependencies import _advisory, _packet, _project
+
+    root = tmp_path / "source"
+    _project(root / "private-service")
+    (root / "scripts.py").write_bytes(b"raise SystemExit(99)\n")
+    database = write(tmp_path / "db.json", [_advisory("transitive")])
+    flags = {0: [], 1: ["--fail-on", "high"], 3: ["--require-complete"]}[code]
+    workflow, _ = preview(root, capsys, *SCA, *flags, "--application-calls", "--ai-review",
+                          "--ai-provider", provider, "--ai-model", "offline-model")
+    script, = workflow["depreach-sca"]["script"]
+    # Prepare the genuine report offline, replay its status, then run the generated review step.
+    scan = _scan_args(script, root)
+    assert ci.main([*scan, "--offline", "--advisories", str(database)]) == code
+    report = Path(scan[2])
+    assert sca_brief.main([str(report), "--calls-root", str(root), "--calls-revision", "a" * 40]) == 0
+    before = snapshot(root)
+    (tmp_path / "mode").write_text(case, encoding="utf-8")
+    (tmp_path / "trusted").write_text(str(Path(__file__).resolve().parents[1]), encoding="utf-8")
+    probe = tmp_path / "probe.py"
+    probe.write_text(_REVIEW_PROBE, encoding="utf-8")
+    wrapper = tmp_path / "runner"
+    wrapper.write_text(f"""set -eu
+test -z "${{DEPREACH_AI_KEY+x}}${{CI_JOB_TOKEN+x}}${{OPENAI_API_KEY+x}}${{PYTHONPATH+x}}"
+case "$4" in
+  depreach) exit {code} ;;
+  scripts.sca_brief) exit 0 ;;
+  scripts.gitlab_sca) exec {shlex.quote(str(sys.executable))} -I -B {shlex.quote(str(probe))} "$@" ;;
+  *) exit 92 ;;
+esac
+""", encoding="utf-8")
+    script = script.replace("/opt/depreach/bin/python", "/bin/sh " + shlex.quote(str(wrapper)))
+    script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote(str(tmp_path / "work.XXXXXXXX")))
+    env = dict(_review_context(), CI_PROJECT_DIR=str(root), CI_JOB_ID="42", CI_JOB_TOKEN="unrelated-sentinel",
+               OPENAI_API_KEY="unrelated-sentinel", PYTHONPATH=str(root), DEPREACH_AI_KEY="credential-sentinel")
+    if case == "missing":
+        env.pop("DEPREACH_AI_KEY")
+    env.update({"debug": {"CI_DEBUG_TRACE": "true"}, "mr": {"CI_PIPELINE_SOURCE": "merge_request_event"},
+                "manual": {"CI_PIPELINE_SOURCE": "web"}, "tag": {"CI_COMMIT_TAG": "v1"},
+                "unprotected": {"CI_COMMIT_REF_PROTECTED": "false"},
+                "wrong-project": {"CI_PROJECT_ID": "789"}}.get(case, {}))
+    result = subprocess.run(["/bin/sh", "-exc" if case == "trace" else "-ec", script], env=env, cwd=root,
+                            capture_output=True, timeout=60)
+    assert result.returncode == code and not (tmp_path / "forbidden").exists()
+    assert not list(tmp_path.rglob("injected"))
+    logs = result.stdout + result.stderr
+    assert f"DepReach scan exit {code}.".encode() in logs
+    after = snapshot(root)
+    assert all(after[path] == raw for path, raw in before.items())
+    for secret in (b"model-sentinel", b"credential-sentinel", b"unrelated-sentinel"):
+        assert secret not in logs and secret not in script.encode() and all(secret not in raw for raw in after.values())
+    if case in ("ok", "timeout", "invalid"):
+        _packet(read(tmp_path / "body"), "transitive", provider)
+        assert set(after) - set(before) == {report / "ai-review.json", report / "ai-review.html"}
+        data = read(report / "ai-review.json")
+        entry, = data["entries"]
+        assert data["scan_exit_code"] == code and data["advisory_only"] and not data["includes_code"]
+        assert ("opinion" in entry) == (case == "ok")
+        assert entry["status"] == ("completed" if case == "ok" else "error")
+    else:
+        assert not (tmp_path / "body").exists() and after == before
+        assert (tmp_path / "review-started").exists() == (case == "missing")
+
+
+def _applied_candidate(tmp_path, monkeypatch, profile="two_copies", failure=None):
+    """Apply only the bytes offered to the real comparison, in a disposable copy."""
+    from tests.test_repair_checks import _builtin
+
+    captured = []
+    original = ci._record_verification
+
+    def record(report, output, root, proposals):
+        original(report, output, root, proposals)
+        captured.extend(proposals)
+
+    with monkeypatch.context() as context:
+        context.setattr(ci, "_record_verification", record)
+        summary, _, [(_, proposal)] = _builtin(tmp_path, profile, context, failure)
+    (path, before, after), = captured
+    candidate = shutil.copytree(path.parent, tmp_path / "candidate")
+    ci.apply_updates([(candidate / path.name, before, after)])
+    assert path.read_bytes() == before and (candidate / path.name).read_bytes() == after
+    return path.parent, tmp_path / "out", candidate, summary, proposal
+
+
+@pytest.mark.parametrize("profile", ["unittest", "two_copies", "nested"])
+@pytest.mark.parametrize("late_side", ["original", "candidate"])
+def test_candidate_rejects_late_declarations_on_either_side(tmp_path, monkeypatch, offline, profile, late_side):
+    from scripts import discovery, gitlab_sca, repair_rank
+
+    npm = profile != "unittest"
+    root, report, candidate, summary, _ = _applied_candidate(
+        tmp_path, monkeypatch, "two_copies" if npm else profile, None if npm else "regression")
+    args = dict(root=root, candidate=candidate, revision="a" * 40,
+                approval=("a" * 40, summary["repair_evidence"]["sha256"]))
+    assert gitlab_sca.candidate_files(report, **args) == "matched"
+    tree = root if late_side == "original" else candidate
+    if profile == "nested":
+        tree = tree / "test"
+    path = tree / ("requirements.txt" if npm else "requirements.in")
+    discover = discovery.discover
+    confirm = repair_rank._Reader.confirm
+
+    def add_declaration():
+        info = tree.stat()
+        path.write_bytes(b"demo==1.0\n")
+        os.utime(tree, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    def during_walk(directory, *a, **kwargs):
+        if directory == candidate:
+            walks.append(directory)
+            if len(walks) == 2 and late_side == "original":
+                add_declaration()
+        return discover(directory, *a, **kwargs)
+
+    def after_walks(reader):
+        confirm(reader)
+        if len(walks) == 2 and late_side == "candidate":
+            add_declaration()
+
+    monkeypatch.setattr(discovery, "discover", during_walk)
+    monkeypatch.setattr(repair_rank._Reader, "confirm", after_walks)
+    walks = []
+    assert gitlab_sca.candidate_files(report, **args) == "unknown"
+    assert path.is_file()
+
+
+def test_candidate_files_rechecks_bytes_after_final_discovery(tmp_path, monkeypatch, offline):
+    from scripts import discovery, gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    revision = "a" * 40
+    approval = (revision, summary["repair_evidence"]["sha256"])
+    lock = candidate / "package-lock.json"
+    original = discovery.discover
+    seen = []
+
+    def change(directory, *args, **kwargs):
+        found = original(directory, *args, **kwargs)
+        if directory == candidate:
+            seen.append(directory)
+            if len(seen) == 2:
+                info = lock.stat()
+                data = lock.read_bytes()
+                lock.write_bytes(b" " + data[1:])
+                os.utime(lock, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return found
+
+    monkeypatch.setattr(discovery, "discover", change)
+    state = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=revision, approval=approval)
+    assert len(seen) == 2 and state == "unknown"
+
+
+def test_gitlab_checklist_only_binds_original_inputs_and_proposal(tmp_path, monkeypatch, offline):
+    import hashlib
+    from scripts import gitlab_sca, npm_inventory
+
+    root, report, candidate, summary, proposal = _applied_candidate(tmp_path, monkeypatch)
+    rev = "a" * 40
+    approval = (rev, summary["repair_evidence"]["sha256"])
+    options = dict(omit_dev=not summary["include_dev"], omit_optional=False,
+                   target_os=summary["target_os"], target_cpu=summary["target_cpu"])
+    lock, manifest = candidate / "package-lock.json", candidate / "package.json"
+    original_lock = lock.read_bytes()
+    before = snapshot(root), snapshot(report)
+    row, = read(report / "findings.json")
+    assert len(row["component_refs"]) == 2
+    assert {read(lock)["packages"][ref.removeprefix("npm-instance:")]["version"]
+            for ref in row["component_refs"]} == {"1.1.0"}
+    for change in (None, "lock", "manifest", "missing"):
+        lock.write_bytes((root / lock.name).read_bytes() if change == "lock" else original_lock)
+        manifest.write_bytes((root / manifest.name).read_bytes() + (b" " if change == "manifest" else b""))
+        if change == "missing":
+            lock.unlink()
+        checks = gitlab_sca.draft_prerequisites(report, root=root, revision=rev, approval=approval)
+        assert checks["comparison"] == checks["rescan"] == "passed"
+        # The original checklist never reads this copy. A matching lock alone is insufficient.
+        lock_matches = lock.is_file() and hashlib.sha256(lock.read_bytes()).hexdigest() == proposal["after_sha256"]
+        pair_matches = lock_matches and npm_inventory.input_digest(
+            manifest.read_bytes(), lock.read_bytes(), options) == proposal["rescan"]["input_sha256"]
+        assert lock_matches == (change in (None, "manifest"))
+        assert pair_matches == (change is None)
+        assert gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=rev,
+                                         approval=approval) == ("matched" if pair_matches else "unknown")
+    assert (snapshot(root), snapshot(report)) == before
+
+
+def test_candidate_files_require_disjoint_trees_and_bound_npm_inputs(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    rev = "a" * 40
+    digest = summary["repair_evidence"]["sha256"]
+    args = dict(root=root, candidate=candidate, revision=rev, approval=(rev, digest))
+
+    def check(expected="unknown", **changes):
+        before = snapshot(tmp_path)
+        assert gitlab_sca.candidate_files(report, **{**args, **changes}) == expected
+        assert snapshot(tmp_path) == before
+
+    check("matched")
+    for tree in (None, root, report, tmp_path, root / "test", report / "project-0001", Path("candidate")):
+        check(candidate=tree)
+    check(root=candidate)
+    check(revision="b" * 40)
+    for approval in (None, (rev, "c" * 64), (rev, digest.upper())):
+        check(approval=approval)
+    for path in (candidate / "package-lock.json", candidate / "package.json", root / "package.json",
+                 root / "package-lock.json", report / "project-0001" / "proposal.json"):
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        check()
+        path.unlink()
+        check()
+        path.write_bytes(original)
+    (candidate / "notes.md").write_bytes(b"Outside the declaration check.\n")
+    check("matched")
+    (candidate / "requirements.txt").write_bytes(b"another==1.0\n")
+    check()
+
+
+def test_candidate_files_reject_redirected_descriptor(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    path = candidate / "package.json"
+    path.unlink()
+    try:
+        path.symlink_to(root / "package.json")
+    except OSError:
+        try:
+            os.link(root / "package.json", path)
+        except OSError:
+            pytest.skip("This filesystem cannot create links")
+    rev = "a" * 40
+    assert gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=rev,
+                                     approval=(rev, summary["repair_evidence"]["sha256"])) == "unknown"
+
+
+@pytest.mark.parametrize("failure", (None, "regression"))
+def test_candidate_files_match_python_pins_independently_of_the_original_gate(tmp_path, monkeypatch, offline, failure):
+    from scripts import gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, "unittest", failure)
+    revision = "a" * 40
+    args = dict(root=root, revision=revision, approval=(revision, summary["repair_evidence"]["sha256"]))
+    before = snapshot(tmp_path)
+    checks = gitlab_sca.draft_prerequisites(report, **args)
+    files = gitlab_sca.candidate_files(report, candidate=candidate, **args)
+    assert files == "matched" and checks["comparison"] == ("failed" if failure else "passed")
+    assert checks["rescan"] == "unknown" and summary["coverage"] == "partial"
+    assert summary["exit_code"] == (3 if failure else 0)
+    # A caller needs both observations. Neither is permission to open a merge request.
+    assert not (files == "matched" and checks["comparison"] == checks["rescan"] == "passed")
+    assert snapshot(tmp_path) == before
+    for tree in (candidate, root):
+        extra = tree / "requirements.in"
+        extra.write_bytes(b"demo>=1\n")
+        assert gitlab_sca.candidate_files(report, candidate=candidate, **args) == "unknown"
+        extra.unlink()
+    (candidate / "requirements.txt").write_bytes(b"demo==1.3.0\n")
+    assert gitlab_sca.candidate_files(report, candidate=candidate, **args) == "unknown"
+
+
+def test_candidate_files_compare_declared_roots_and_reread_pins(tmp_path, monkeypatch, offline):
+    from scripts import build_calls, gitlab_sca
+    from tests import test_ci_pin_update as pins
+
+    root = pins.repo.__wrapped__(tmp_path, monkeypatch)
+    pins._source(root)
+    summary, project, folder, _ = pins._scan(root, "--fail-on", "any")
+    assert project["manifest_sha256"] == pins._sha(pins._ROOTS)
+    assert summary["coverage"] == "partial" and summary["policy"]["triggered"] and summary["exit_code"] == 1
+    candidate = shutil.copytree(root, tmp_path / "candidate")
+    pin = candidate / "requirements.txt"
+    ci.apply_updates([(pin, pins._PINS, pins._UPDATED)])
+    report = folder.parent
+    revision = "b" * 40
+    approval = (revision, summary["repair_evidence"]["sha256"])
+    saved = snapshot(report), snapshot(root)
+
+    def check():
+        return gitlab_sca.candidate_files(report, root=root, candidate=candidate,
+                                          revision=revision, approval=approval)
+
+    assert check() == "matched"
+    for tree in (candidate, root):
+        manifest = tree / "requirements.in"
+        manifest.write_bytes(pins._ROOTS + b"\n")
+        assert check() == "unknown"
+        manifest.unlink()
+        assert check() == "unknown"
+        manifest.write_bytes(pins._ROOTS)
+    assert check() == "matched"
+    original = build_calls.Inputs.confirm
+    seen = []
+
+    def change(inputs):
+        seen.append(pin)
+        info = pin.stat()
+        pin.write_bytes(pins._UPDATED.replace(b"1.3.0", b"1.4.0"))
+        os.utime(pin, ns=(info.st_atime_ns, info.st_mtime_ns))
+        original(inputs)
+
+    monkeypatch.setattr(build_calls.Inputs, "confirm", change)
+    assert check() == "unknown" and seen == [pin]
+    assert (snapshot(report), snapshot(root)) == saved
+
+
+def _candidate_command(capsys, args, candidate, *, unavailable=False):
+    from scripts import gitlab_sca
+
+    capsys.readouterr()
+    code = gitlab_sca.main([*args, "--candidate-directory", str(candidate)])
+    text, error = capsys.readouterr()
+    if unavailable:
+        assert code == 4 and (text, error) == ("", "Draft prerequisite checklist unavailable.\n")
+        return
+    assert code == 0 and not error
+    data = json.loads(text)
+    assert set(data) == {"status", "checks", "candidate_files"} and data["status"] == "candidate_check_only"
+    assert data["candidate_files"] in ("matched", "unknown")
+    return data
+
+
+def test_opt_in_candidate_command_preserves_default_and_needs_approval(tmp_path, monkeypatch, capsys, offline):
+    from scripts import gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    capsys.readouterr()
+    assert gitlab_sca.main(flags) == 0
+    original = capsys.readouterr()
+    result = _candidate_command(capsys, flags, candidate)
+    assert result["candidate_files"] == "matched"
+    assert original == (json.dumps({"status": "checklist_only", "checks": result["checks"]}) + "\n", "")
+    for invalid in (flags[:-2], flags[2:], flags + ["--candidate-directory", str(candidate)]):
+        _candidate_command(capsys, invalid, candidate, unavailable=True)
+    for path in ("", "relative", "//private/share", str(tmp_path / ".." / candidate.name)):
+        _candidate_command(capsys, flags, path, unavailable=True)
+    for invalid in (flags[:-1] + ["b" * 64], flags[:5] + ["c" * 40] + flags[6:]):
+        unknown = _candidate_command(capsys, invalid, candidate)
+        assert unknown["candidate_files"] == "unknown" and set(unknown["checks"].values()) == {"unknown"}
+    monkeypatch.setattr(gitlab_sca, "_draft_checks",
+                        lambda *a, **k: dict(result["checks"], candidate_files="private-message"))
+    _candidate_command(capsys, flags, candidate, unavailable=True)
+
+
+@pytest.mark.parametrize("profile", ["two_copies", "unittest"])
+@pytest.mark.parametrize("failure", [None, "regression"])
+def test_candidate_command_keeps_comparison_when_candidate_is_unavailable(
+        tmp_path, monkeypatch, capsys, offline, profile, failure):
+    from scripts import evidence_bundle
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, profile, failure)
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    clean = _candidate_command(capsys, flags, candidate)
+    assert clean["candidate_files"] == "matched"
+    assert clean["checks"]["comparison"] == ("failed" if failure else "passed")
+    assert clean["checks"]["rescan"] == ("passed" if profile == "two_copies" else "unknown")
+    unknown = dict(clean, candidate_files="unknown")
+    before = snapshot(root), snapshot(report)
+    for overlap in (root, report, tmp_path, root / "private-child", report / "project-0001"):
+        _candidate_command(capsys, flags, overlap, unavailable=True)
+    assert _candidate_command(capsys, flags, tmp_path / "private-missing") == unknown
+    original = evidence_bundle._checked
+
+    def inaccessible(path, *args, **kwargs):
+        if path == candidate:
+            raise PermissionError("private-path-and-token")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(evidence_bundle, "_checked", inaccessible)
+        assert _candidate_command(capsys, flags, candidate) == unknown
+    lock = candidate / ("package-lock.json" if profile == "two_copies" else "requirements.txt")
+    lock.write_bytes(lock.read_bytes() + b"private-credential")
+    assert _candidate_command(capsys, flags, candidate) == unknown
+    assert (snapshot(root), snapshot(report)) == before
+
+
+def test_candidate_command_rejects_another_valid_pair_and_redirect(tmp_path, monkeypatch, capsys, offline):
+    first, second = tmp_path / "private-first", tmp_path / "private-second"
+    first.mkdir()
+    second.mkdir()
+    root, report, candidate, summary, _ = _applied_candidate(first, monkeypatch)
+    other_root, other_report, other, other_summary, _ = _applied_candidate(second, monkeypatch, "node")
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    other_flags = _checklist_flags(other_report, other_root, other_summary["repair_evidence"]["sha256"])
+    clean = _candidate_command(capsys, flags, candidate)
+    assert _candidate_command(capsys, other_flags, other)["candidate_files"] == clean["candidate_files"] == "matched"
+    unknown = dict(clean, candidate_files="unknown")
+    assert _candidate_command(capsys, flags, other) == unknown
+    redirected = tmp_path / "private-redirect"
+    try:
+        redirected.symlink_to(candidate, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("This filesystem cannot create directory links")
+        import _winapi
+
+        try:
+            _winapi.CreateJunction(str(candidate), str(redirected))
+        except OSError:
+            pytest.skip("This filesystem cannot create junctions")
+    assert redirected.resolve() == candidate.resolve()
+    assert _candidate_command(capsys, flags, redirected) == unknown
+
+
+@pytest.mark.parametrize("failure", [pytest.param(None, id="clean"), "regression"])
+def test_disposable_npm_candidate_handoff_preserves_the_original_gate(tmp_path, monkeypatch, capsys, offline, failure):
+    """The trusted test caller handles rollback. The checklist has no write or delivery role."""
+    root, report, candidate, summary, proposal = _applied_candidate(tmp_path, monkeypatch, failure=failure)
+    gate = tmp_path / "gate"
+    scan = read(gate / "summary.json")
+    assert scan["exit_code"] == 1 and scan["policy"]["triggered"] and scan["findings"] == 1
+    assert summary["exit_code"] == (3 if failure else 0) and not summary["applied"]
+    saved = snapshot(root), snapshot(report), snapshot(gate)
+    lock = candidate / "package-lock.json"
+    original, proposed = (root / lock.name).read_bytes(), lock.read_bytes()
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    before = snapshot(candidate)
+    result = _candidate_command(capsys, flags, candidate)
+    assert snapshot(candidate) == before
+    assert result == {"status": "candidate_check_only", "candidate_files": "matched", "checks": {
+        "binding": "confirmed", "scope": "confirmed", "inputs": "confirmed",
+        "comparison": "failed" if failure else "passed", "rescan": "passed",
+    }}
+    if result["checks"]["comparison"] != "passed":
+        ci.apply_updates([(lock, proposed, original)])
+        assert all((candidate / path.relative_to(root)).read_bytes() == data for path, data in saved[0].items())
+        assert _candidate_command(capsys, flags, candidate) == dict(result, candidate_files="unknown")
+    else:
+        (candidate / "test" / "basic.test.cjs").write_bytes(b"// Unrelated candidate edit\n")
+        assert _candidate_command(capsys, flags, candidate) == result
+        # Identical versions and JSON values cannot substitute for approved bytes.
+        lock.write_bytes(proposed + b"\n")
+        assert read(lock) == json.loads(proposed)
+        assert _candidate_command(capsys, flags, candidate) == dict(result, candidate_files="unknown")
+        lock.write_bytes(proposed)
+        stale = shutil.copytree(report, tmp_path / "stale")
+        artifact = stale / "project-0001" / "proposal.json"
+        artifact.write_bytes(artifact.read_bytes() + b"\n")
+        assert read(artifact) == proposal
+        stale_flags = _checklist_flags(stale, root, summary["repair_evidence"]["sha256"])
+        rejected = _candidate_command(capsys, stale_flags, candidate)
+        assert rejected["candidate_files"] == "unknown" and set(rejected["checks"].values()) == {"unknown"}
+    assert (snapshot(root), snapshot(report), snapshot(gate)) == saved
+
+
+def _checklist_bytes(flags):
+    from contextlib import redirect_stderr, redirect_stdout
+    from scripts import gitlab_sca
+
+    with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as out,
+          io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as err,
+          redirect_stdout(out), redirect_stderr(err)):
+        code = gitlab_sca.main(flags)
+        return code, out.buffer.getvalue(), err.buffer.getvalue()
+
+
+@pytest.mark.parametrize("profile,stale,rescan,files", [
+    ("two_copies", False, "passed", "matched"),
+    ("two_copies", True, "passed", "unknown"),
+    ("unittest", False, "unknown", "matched"),
+])
+def test_candidate_cli_bytes_and_original_policy(tmp_path, monkeypatch, offline, profile, stale, rescan, files):
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch, profile)
+    npm = profile == "two_copies"
+    gate = tmp_path / "gate" if npm else report
+    original = read(gate / "summary.json")
+    assert original["exit_code"] == int(npm) and original["policy"]["triggered"] is npm
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    if stale:
+        # Invalidate only the disposable copy after the comparison and approval.
+        (candidate / "package-lock.json").write_bytes((root / "package-lock.json").read_bytes())
+    before = snapshot(root), snapshot(report), snapshot(gate), snapshot(candidate)
+    result = _checklist_bytes([*flags, "--candidate-directory", str(candidate)])
+    expected = ('{"status": "candidate_check_only", "checks": {"binding": "confirmed", '
+                '"scope": "confirmed", "inputs": "confirmed", "comparison": "passed", '
+                f'"rescan": "{rescan}"}}, "candidate_files": "{files}"}}')
+    assert result == (0, (expected + os.linesep).encode("ascii"), b"")
+    assert (snapshot(root), snapshot(report), snapshot(gate), snapshot(candidate)) == before
+
+
+@pytest.mark.parametrize("initially_stale", [False, True])
+def test_candidate_cli_never_combines_observations(tmp_path, monkeypatch, offline, initially_stale):
+    from scripts import gitlab_sca
+
+    root, report, candidate, summary, _ = _applied_candidate(tmp_path, monkeypatch)
+    flags = _checklist_flags(report, root, summary["repair_evidence"]["sha256"])
+    lock = candidate / "package-lock.json"
+    updated = lock.read_bytes()
+    if initially_stale:
+        lock.write_bytes((root / lock.name).read_bytes())
+    original = gitlab_sca._draft_checks
+    observations = []
+
+    def changing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        observations.append(kwargs.get("candidate"))
+        # A later read could match a file that was stale during the first observation.
+        if len(observations) == 1:
+            lock.write_bytes(updated if initially_stale else (root / lock.name).read_bytes())
+        return result
+
+    monkeypatch.setattr(gitlab_sca, "_draft_checks", changing)
+    code, out, err = _checklist_bytes([*flags, "--candidate-directory", str(candidate)])
+    assert code == 0 and not err
+    document = json.loads(out)
+    assert document["checks"]["comparison"] == document["checks"]["rescan"] == "passed"
+    assert document["candidate_files"] == ("unknown" if initially_stale else "matched")
+    assert observations == ([candidate, None] if initially_stale else [candidate])

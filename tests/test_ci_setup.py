@@ -205,6 +205,14 @@ def test_gitlab_layout_misuse_stops_before_path_checks(tmp_path, monkeypatch, op
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("flags", [[], GL, GH, [*GH, "--sca"], [*GH, "--autopilot"]])
+def test_application_calls_requires_gitlab_sca_before_path_checks(tmp_path, monkeypatch, flags):
+    monkeypatch.setattr(ci_setup, "check_path", lambda *a, **k: pytest.fail("Checked project path"))
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), *flags, "--application-calls", "--write"])
+    assert exc.value.code == 2 and not list(tmp_path.iterdir())
+
+
 def test_gitlab_custom_pipeline_is_not_parsed_or_modified(tmp_path, capsys):
     original = tmp_path / ".gitlab-ci.yml"
     original.write_bytes(b"private-sentinel\xff")

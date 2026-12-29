@@ -23,6 +23,150 @@ from tests.test_gitlab_sca import _scan_args
 pytestmark = pytest.mark.usefixtures("offline")
 
 
+def test_explicit_calls_require_a_safe_checkout_and_full_revision(repo, monkeypatch, capsys):
+    for key in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(key, raising=False)
+    (repo / "app.py").write_bytes(b"import demo\ndemo.send()\n")
+    code, out, _ = run(repo, "--fail-on", "high")
+    before = snapshot(out)
+    checkout = ["--calls-root", str(repo)]
+    revision = ["--calls-revision", "a" * 40]
+    capsys.readouterr()
+    for args in (checkout, revision, [*checkout, "--calls-revision", "0" * 40],
+                 ["--calls-root", ".", *revision], [*checkout, "--calls-revision", "A" * 40],
+                 ["--calls-root", str(repo / ".." / repo.name), *revision],
+                 ["--calls-root", str(repo / "app.py"), *revision]):
+        assert sca_brief.main([str(out), *args]) == 4
+        assert snapshot(out) == before
+    assert sca_brief.main([str(out), *checkout, *revision]) == 0
+    assert capsys.readouterr() == ("", "")
+    brief = read(out / "sca-brief.json")
+    assert brief["scan_exit_code"] == code == 1
+    assert brief["entries"][0]["application"]["kind"] == "package_call"
+    assert (out / "sca-brief.html").is_file()
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+@pytest.mark.parametrize("case", ["calls", "changed", "missing_source", "missing_sbom", "npm"])
+def test_local_recovery_matches_ci_without_changing_the_gate(repo, monkeypatch, capsys, case):
+    for name in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+    root = shutil.copytree(repo, repo.parent / "exact checkout")
+    (root / "app.py").write_bytes(b"import demo\ndemo.run('private')\n")
+    (root / "go.mod").write_bytes(b"module example.org/service\nrequire example.org/lib v1.0.0\n")
+    records = [advisory(), advisory("Go", "example.org/lib")]
+    if case == "npm":
+        pytest.importorskip("tree_sitter")
+        pytest.importorskip("tree_sitter_typescript")
+        pytest.importorskip("tree_sitter_javascript")
+        npm(root / "web")
+        (root / "web/entry.js").write_bytes(b"import {send} from 'parent'; send()")
+        records.append(advisory("npm", "leaf"))
+    for number, item in enumerate(records):
+        item.update(id=f"TEST-{number}", aliases=[])
+    write(repo.parent / "db.json", records)
+    code, saved, _ = run(root, "--fail-on", "high")
+    assert code == 1
+    if case == "changed":
+        (root / "requirements.txt").write_bytes(b"demo==2.0\n")
+    if case == "missing_source":
+        (root / "app.py").unlink()
+    if case == "missing_sbom":
+        (saved / "project-0001/sbom.json").unlink()
+
+    local = shutil.copytree(saved, repo.parent / "local recovery")
+    job = shutil.copytree(saved, repo.parent / "CI reports")
+    original = snapshot(saved)
+    revision = "d" * 40
+    expected = 4 if case == "missing_sbom" else 0
+    capsys.readouterr()
+    with monkeypatch.context() as env:
+        env.setenv("DEPREACH_CALLS_ROOT", str(root))
+        env.setenv("DEPREACH_CALLS_REVISION", revision)
+        assert sca_brief.main([str(job)]) == expected
+    assert sca_brief.main(["--calls-revision", revision, "--calls-root", str(root), str(local)]) == expected
+    assert capsys.readouterr() == ("", "")
+    assert snapshot(saved) == original
+    assert {local / p.relative_to(job): raw for p, raw in snapshot(job).items()} == snapshot(local)
+    assert all((local / p.relative_to(saved)).read_bytes() == raw for p, raw in original.items())
+    if expected == 4:
+        assert not list(local.glob("sca-brief.*"))
+        return
+
+    data = read(local / "sca-brief.json")
+    assert data["scan_exit_code"] == 1 and data["policy_triggered"]
+    assert next_step(data) == next_step(read(job / "sca-brief.json")) != sca_brief._UNAVAILABLE
+    assert (local / "sca-brief.html").is_file()
+    projects = {p["project_index"]: p for p in data["application_calls"]["projects"]}
+    apps = {projects[e["project_index"]]["manifest"]: e["application"] for e in data["entries"]}
+    assert apps["go.mod"] == {"kind": "unsupported", "sites": []}
+    py = apps["requirements.txt"]
+    if case in ("changed", "missing_source"):
+        expected_gap = "inputs_changed" if case == "changed" else "no_application_sources"
+        assert any(p["gaps"] == [expected_gap] for p in projects.values())
+        assert py == {"kind": "unknown", "sites": []}
+    else:
+        assert py["kind"] == "package_call" and py["sites"][0]["symbol"] == "demo.run"
+    if case == "npm":
+        assert apps["web/package-lock.json"]["kind"] == "parent_call"
+    assert sca_brief.main([str(saved)]) == 0
+    basic = read(saved / "sca-brief.json")
+    assert "application_calls" not in basic and not (saved / "sca-brief.html").exists()
+    assert basic["scan_exit_code"] == code
+
+
+def test_invalid_recovery_is_silent_and_does_not_consume_advice_stdin(repo, monkeypatch, capsys):
+    for name in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+    _, out, _ = run(repo, name="private-report")
+    original = snapshot(out)
+    stream = io.TextIOWrapper(io.BytesIO(b"private-input"))
+    monkeypatch.setattr(sys, "stdin", stream)
+    capsys.readouterr()
+    checkout = ["--calls-root", str(repo)]
+    revision = ["--calls-revision", "c" * 40]
+    valid = [str(out), *checkout, *revision]
+    for args in (valid + checkout, valid + revision, valid + ["--help"], valid + ["--private" * 1000],
+                 [str(out), *checkout, "--calls-rev", revision[1]],
+                 [out.name, *checkout, *revision], [str(out), "--calls-root", str(out), *revision],
+                 [str(out), "--calls-root", str(repo.parent / "missing"), *revision],
+                 [str(out), *checkout, "--calls-revision", "a" * 40 + "\n"],
+                 [str(out), *checkout, "--calls-revision", "private-revision"]):
+        assert sca_brief.main(args) == 4
+        assert capsys.readouterr() == ("", "")
+    for name, value in (("DEPREACH_CALLS_ROOT", str(repo)), ("DEPREACH_CALLS_REVISION", "d" * 40)):
+        with monkeypatch.context() as env:
+            env.setenv(name, value)
+            assert sca_brief.main(valid) == 4
+            assert capsys.readouterr() == ("", "")
+    for args in (["--next-step", *valid], [*valid, "--next-step"], ["--next-step", *checkout, *revision]):
+        assert sca_brief.main(args) == 4
+        assert capsys.readouterr() == (sca_brief._UNAVAILABLE + "\n", "")
+    assert stream.buffer.tell() == 0 and snapshot(out) == original
+
+
+@pytest.mark.parametrize("suffix", ["json", "md", "html"])
+def test_recovery_collision_preserves_all_files_and_allows_clean_retry(repo, monkeypatch, capsys, suffix):
+    for name in ("DEPREACH_CALLS_ROOT", "DEPREACH_CALLS_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+    _, out, _ = run(repo, "--fail-on", "high")
+    fresh = shutil.copytree(out, repo.parent / "clean retry")
+    (out / f"sca-brief.{suffix}").write_bytes(b"private earlier evidence")
+    previous = snapshot(out)
+    stream = io.TextIOWrapper(io.BytesIO(b"private-input"))
+    monkeypatch.setattr(sys, "stdin", stream)
+    args = ["--calls-root", str(repo), "--calls-revision", "b" * 40]
+    capsys.readouterr()
+    assert sca_brief.main([str(out), *args]) == 4
+    assert snapshot(out) == previous
+    assert sca_brief.main([str(fresh), *args]) == 0
+    complete = snapshot(fresh)
+    assert read(fresh / "sca-brief.json")["scan_exit_code"] == 1
+    assert sca_brief.main([str(fresh), *args]) == 4
+    assert complete == snapshot(fresh) and previous == snapshot(out)
+    assert capsys.readouterr() == ("", "") and stream.buffer.tell() == 0
+
+
 def test_offline_decision_rejects_missing_or_inconsistent_brief(repo):
     _, out, _ = run(repo)
     data, _ = _brief(out)
@@ -211,6 +355,8 @@ def test_advisory_only_inventory(repo, threshold, code):
 def test_critical_reviewed_call_preserves_gate_and_distinguishes_evidence(
         bundle, monkeypatch, tmp_path, status, action, candidate):
     if bundle.ecosystem == "npm":
+        pytest.importorskip("tree_sitter")
+        pytest.importorskip("tree_sitter_typescript")
         pytest.importorskip("tree_sitter_javascript")
         # Only the direct copy is called. No other installation may borrow its witness.
         from tests.test_ci_node_coverage import _DIRECT
@@ -268,6 +414,8 @@ def test_critical_reviewed_call_preserves_gate_and_distinguishes_evidence(
 
 
 def test_only_nested_installation_has_a_path_regardless_of_policy(tmp_path, monkeypatch):
+    pytest.importorskip("tree_sitter")
+    pytest.importorskip("tree_sitter_typescript")
     pytest.importorskip("tree_sitter_javascript")
     from scripts.npm_paths import instance_ref
     from tests.test_ci_node_coverage import _checkout, _NESTED
@@ -623,13 +771,22 @@ def test_missing_inventory_still_has_actionable_gap(tmp_path):
 
 
 @pytest.mark.parametrize("linked", [True, False])
-def test_jvm_positive_and_negative_evidence(jvm, tmp_path, linked):
+@pytest.mark.parametrize("calls", [True, False])
+def test_jvm_positive_and_negative_evidence(jvm, tmp_path, linked, calls, monkeypatch):
     _, classes, _, _, _, scan = jvm
     if not linked:
         classes["entry"] = _class(_ORIGIN)
     scan(0)
+    if calls:
+        monkeypatch.setenv("DEPREACH_CALLS_ROOT", str(tmp_path / "inventory"))
+        monkeypatch.setenv("DEPREACH_CALLS_REVISION", "a" * 40)
     data, _ = _brief(tmp_path / "result")
     entry, = data["entries"]
+    if calls:
+        assert entry["application"] == {"kind": "unsupported", "sites": []}
+        page = (tmp_path / "result/sca-brief.html").read_text(encoding="utf-8")
+        assert "unsupported_manifest" in page and "Inspect the installation path" in page
+        assert "Target review · " + entry["status"] in page
     assert entry["status"] == ("reachable" if linked else "no_path_found")
     assert entry["is_reachable"] is linked and entry["runtime_proven"] is False
 

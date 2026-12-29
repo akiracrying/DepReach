@@ -24,10 +24,13 @@ fi
 work="$(mktemp -d /tmp/depreach.XXXXXXXX)"
 cd "$work"
 """
-_PYTHON = """\
+_ENV = """\
 env -i HOME="$work" XDG_CACHE_HOME="$work/cache" VDB_HOME="$work/vdb" VDB_CACHE="$work/vdb-cache" \\
   PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \\
-  /opt/depreach/bin/python -I -B -m """
+"""
+_INTERPRETER = "  /opt/depreach/bin/python -I -B -m "
+_PYTHON = _ENV + _INTERPRETER
+_CALLS_ENV = '  DEPREACH_CALLS_ROOT="$CI_PROJECT_DIR" DEPREACH_CALLS_REVISION="${CI_COMMIT_SHA-}" \\\n'
 
 
 _PREVIEW = f"""\
@@ -60,10 +63,12 @@ esac
 """
 
 
-def _script(scan, sca, preview):
+def _script(scan, sca, preview, application_calls):
     if not sca:
         return _SETUP + scan + "\n"
 
+    brief_python = _ENV + _CALLS_ENV + _INTERPRETER if application_calls else _PYTHON
+    html = " sca-brief.html" if application_calls else ""
     # A policy block or incomplete scan still has evidence. Keep command
     # output away from the runner log and emit only fixed diagnostics and codes.
     return _SETUP + f"""\
@@ -87,11 +92,11 @@ case "$status" in
      exit "$status" ;;
 esac
 require_reports summary.json findings.json results.sarif index.html summary.md
-if ! {_PYTHON}scripts.sca_brief "$report" >/dev/null 2>&1; then
+if ! {brief_python}scripts.sca_brief "$report" >/dev/null 2>&1; then
   echo "DepReach could not generate the local agent brief. Check this job's scan reports for missing data." >&2
   exit 4
 fi
-require_reports sca-brief.json sca-brief.md
+require_reports sca-brief.json sca-brief.md{html}
 {_advice()}{_PREVIEW if preview else ""}echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
 exit "$status"
 """
@@ -119,6 +124,6 @@ def generate(args, included, inputs):
         "image": {"name": args.image, "entrypoint": [""]},
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
         "rules": rules,
-        "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview)],
+        "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview, args.application_calls)],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}

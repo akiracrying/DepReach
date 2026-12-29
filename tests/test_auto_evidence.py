@@ -23,8 +23,34 @@ def _brief(monkeypatch, root, out, revision="a" * 40):
     return read(out / "sca-brief.json")
 
 
-def test_automatic_mixed_checkout_keeps_parent_and_package_separate(repo, monkeypatch):
+def _require_node_grammars():
+    # The parser loads both grammars even for a single JavaScript source.
+    pytest.importorskip("tree_sitter")
     pytest.importorskip("tree_sitter_javascript")
+    pytest.importorskip("tree_sitter_typescript")
+
+
+@pytest.mark.parametrize("missing", ["tree_sitter_javascript", "tree_sitter_typescript"])
+def test_missing_node_grammar_keeps_python_evidence(repo, monkeypatch, missing):
+    import sys
+    from scripts import javascript_syntax
+
+    npm(repo / "web")
+    (repo / "app.py").write_bytes(b"import demo\ndemo.run()\n")
+    (repo / "web/app.js").write_bytes(b"require('parent').send()")
+    code, out, _ = run(repo, "--fail-on", "high")
+    monkeypatch.setitem(sys.modules, missing, None)
+    monkeypatch.setattr(javascript_syntax, "_language", javascript_syntax._language.__wrapped__)
+    data = _brief(monkeypatch, repo, out)
+    assert data["scan_exit_code"] == code == 1
+    assert data["application_calls"]["projects"][1]["gaps"] == ["node_parser_unavailable"]
+    py, js = data["entries"]
+    assert py["application"]["kind"] == "package_call"
+    assert js["application"] == {"kind": "unknown", "sites": []}
+
+
+def test_automatic_mixed_checkout_keeps_parent_and_package_separate(repo, monkeypatch):
+    _require_node_grammars()
     npm(repo / "web")
     data = b"import demo as local\nlocal.example('private-string')\n"
     (repo / "private&name.py").write_bytes(data)
@@ -92,7 +118,352 @@ def test_gaps_preserve_inventory_and_call_uncertainty(repo, monkeypatch, case):
         monkeypatch.setattr(auto_python, "analyze", edit)
     brief = _brief(monkeypatch, repo, out, "bad" if case == "revision" else "0" * 39 + "1")
     assert brief["application_calls"]["projects"][0]["gaps"] == [expected]
+    page = (out / "sca-brief.html").read_text(encoding="utf-8")
+    check = {
+        "inputs_changed": "Rescan a fresh checkout",
+        "unsafe_file": "Check for redirected paths",
+        "file_limit": "Inspect oversized inputs",
+        "ambiguous_python_inputs": "Identify the requirements file",
+        "revision_unavailable": "Verify the checkout and its full commit SHA",
+    }[expected]
+    assert expected in page and check in page and "Next checks" in page
     assert brief["entries"][0]["application"] == {"kind": "unknown", "sites": []}
+
+
+def test_project_links_follow_each_copy_after_prioritization(repo, monkeypatch):
+    worker = repo / "worker"
+    worker.mkdir()
+    (worker / "requirements.txt").write_bytes((repo / "requirements.txt").read_bytes())
+    (worker / "entry.py").write_bytes(b"import demo as alias\nalias.send()\n")
+    code, out, _ = run(repo, "--fail-on", "high")
+    brief = _brief(monkeypatch, repo, out)
+    assert brief["scan_exit_code"] == code == 1
+    first, second = brief["entries"]
+    assert first["purl"] == second["purl"]
+    assert [first["project_index"], second["project_index"]] == [2, 1]
+    assert first["application"]["sites"][0]["symbol"] == "demo.send"
+    assert second["application"] == {"kind": "unknown", "sites": []}
+
+    page = (out / "sca-brief.html").read_text(encoding="utf-8")
+    _, called, missing = page.split("<article>")
+    assert 'href="#2"' in called and "worker/requirements.txt" in called
+    assert 'href="#1"' in missing.split("</article>")[0]
+    assert '<li id="2"><code>worker/requirements.txt</code> · 1 file · No additional gaps' in page
+    assert '<li id="1"><code>requirements.txt</code> · 0 files · no_application_sources' in page
+
+
+@pytest.mark.parametrize("config", ["tsconfig.json", "jsconfig.json"])
+def test_local_path_alias_does_not_count_as_package_use(tmp_path, monkeypatch, config):
+    _require_node_grammars()
+    from tests.test_auto_links import _npm
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "entry.js").write_bytes(
+        b"import {run} from 'leaf'; import {send} from 'parent'; run(); send();")
+    (root / "local.js").write_bytes(b"export function run() { throw 'private'; }")
+    write(root / config, {"compilerOptions": {"paths": {"leaf": ["./local.js"]}}})
+    _npm(tmp_path)
+    out = tmp_path / "out"
+    data = _brief(monkeypatch, root, out)
+    assert data["counts"]["package_call"] == 0
+    assert data["counts"]["parent_call"] == 1
+    parent, direct = data["entries"]
+    assert direct["application"] == {"kind": "unknown", "sites": []}
+    assert parent["application"]["sites"][0]["symbol"] == "parent.send"
+    project, = data["application_calls"]["projects"]
+    assert project["gaps"] == ["custom_resolution_unchecked", "node_path_alias"]
+    page = (out / "sca-brief.html").read_text(encoding="utf-8")
+    assert "leaf.run" not in page and "parent.send" in page and "private" not in page
+    assert "Check which module the matching paths rule selects" in page
+
+
+@pytest.mark.parametrize("key,blocked", [
+    ("@team/leaf/*", True), ("@team/*/codec.js", True), ("@team/leaf/codec.js", True),
+    ("@team/leaf", False), ("@team/leaf/codec.ts", False), ("other/*", False),
+])
+def test_subpath_aliases_only_hide_matching_import_spellings(tmp_path, monkeypatch, key, blocked):
+    _require_node_grammars()
+    from tests.test_auto_links import _npm
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "app.js").write_bytes(
+        b"import {run} from '@team/leaf/codec.js'; import {send} from '@team/leaf'; run(); send();")
+    (root / "local.js").write_bytes(b"export function run() {}")
+    write(root / "tsconfig.json", {"compilerOptions": {"paths": {key: ["./local.js"]}}})
+    _npm(tmp_path, name="@team/leaf")
+    data = _brief(monkeypatch, root, tmp_path / "out")
+    symbols = {site["symbol"] for item in data["entries"] for site in item["application"]["sites"]}
+    assert ("@team/leaf/codec.js.run" in symbols) is (not blocked)
+    assert ("@team/leaf.send" in symbols) is (key != "@team/leaf")
+
+
+@pytest.mark.parametrize("raw", [
+    b'{', b'{"compilerOptions":{},"compilerOptions":{}}', b'{"extends":"../../private.json"}',
+    b'{"compilerOptions":{"paths":{"leaf":"./local"}}}', b'{"compilerOptions":{"paths":{"**":["x"]}}}',
+])
+def test_opaque_config_abstains_only_in_its_directory(tmp_path, monkeypatch, raw):
+    _require_node_grammars()
+    from tests.test_auto_links import _npm
+
+    root = tmp_path / "source"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    (root / "app.js").write_bytes(b"require('parent').send()")
+    (sub / "app.js").write_bytes(b"require('leaf').run()")
+    (sub / "jsconfig.json").write_bytes(raw)
+    nested = sub / "service"
+    nested.mkdir()
+    write(nested / "package.json", {})
+    write(nested / "tsconfig.json", {})
+    (nested / "app.js").write_bytes(b"require('leaf').ignored()")
+    _npm(tmp_path)
+    original = auto_evidence._read
+
+    def checked(path, limit):
+        assert path.resolve().is_relative_to(root) and nested not in path.parents
+        return original(path, limit)
+
+    monkeypatch.setattr(auto_evidence, "_read", checked)
+    data = _brief(monkeypatch, root, tmp_path / "out")
+    project, = data["application_calls"]["projects"]
+    assert project["gaps"] == ["custom_resolution_unchecked", "nested_project_skipped", "node_config_unresolved"]
+    assert data["counts"]["package_call"] == 0 and data["counts"]["parent_call"] == 1
+    assert "private.json" not in json.dumps(data)
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("changed", "inputs_changed"), ("file", "file_limit"), ("files", "source_limit"),
+    ("bytes", "source_limit"), ("walk", "directory_limit"), ("rules", "node_config_unresolved"),
+])
+def test_config_capture_is_bounded_and_rechecked(tmp_path, monkeypatch, case, expected):
+    _require_node_grammars()
+    from scripts import auto_node
+    from tests.test_auto_links import _npm
+
+    root = tmp_path / "source"
+    root.mkdir()
+    source = root / "app.js"
+    source.write_bytes(b"require('leaf').run()")
+    config = write(root / "tsconfig.json", {"compilerOptions": {"paths": {"other": ["./local.js"]}}})
+    _npm(tmp_path)
+    if case == "changed":
+        analyze = auto_node.analyze
+
+        def edit(files):
+            result = analyze(files)
+            config.write_bytes(config.read_bytes().replace(b"other", b"third"))
+            return result
+
+        monkeypatch.setattr(auto_node, "analyze", edit)
+    elif case == "file":
+        config.write_bytes(b" " * (auto_evidence._MAX_SOURCE + 1))
+    elif case == "rules":
+        monkeypatch.setattr(auto_evidence, "_MAX_ALIASES", 0)
+    elif case == "walk":
+        monkeypatch.setattr(auto_evidence, "_MAX_ENTRIES", 3)
+    elif case == "files":
+        monkeypatch.setattr(auto_evidence, "_MAX_FILES", 1)
+    else:
+        monkeypatch.setattr(auto_evidence, "_MAX_TOTAL", source.stat().st_size + config.stat().st_size - 1)
+    data = _brief(monkeypatch, root, tmp_path / "out")
+    assert expected in data["application_calls"]["projects"][0]["gaps"]
+    assert all(item["application"] == {"kind": "unknown", "sites": []} for item in data["entries"])
+
+
+@pytest.mark.parametrize("alias", ["inner", "unrelated"])
+def test_ci_brief_consumers_keep_aliases_separate_from_reviewed_paths(tmp_path, monkeypatch, capsys, alias):
+    _require_node_grammars()
+    import shutil
+    import subprocess
+
+    from scripts.npm_paths import instance_ref
+    from tests.test_action import BRIEF
+    from tests.test_ci_evidence_bundle import _cli
+    from tests.test_ci_node_coverage import _checkout, _DIRECT, _NESTED
+    from tests.test_ci_setup import GL, preview
+    from tests.test_node_reviewed import INNER, OTHER
+
+    case = _checkout(tmp_path)
+    (case.root / "main.cjs").write_text(_NESTED, encoding="utf-8")
+    sub = case.root / "other"
+    sub.mkdir()
+    (sub / "app.cjs").write_text(_DIRECT, encoding="utf-8")
+    (sub / "local.js").write_bytes(b"export function run() {}")
+    write(sub / "jsconfig.json", {"compilerOptions": {"paths": {alias: ["./local.js"]}}})
+    record, = read(case.db)
+    record["database_specific"] = {"severity": "CRITICAL"}
+    record["affected"][0]["ranges"][0]["events"] = [{"introduced": "0"}]
+    write(case.db, [record])
+    control = {"purl": "pkg:npm/inner@1.2.3", "advisory": record["id"], "upstream": "no_fix_available",
+               "owner": "private-team", "review_by": "2099-01-01", "measures": ["Restrict access."],
+               "reference": "https://example.invalid/assessment"}
+    policy = write(tmp_path / "policy.json", {"schema_version": 1, "mitigations": [control]})
+    gitlab = tmp_path / "gitlab"
+    assert _cli(monkeypatch, case.root, case.db, gitlab, "--fail-on", "critical", "--mitigations", str(policy),
+                "--npm-reviewed-targets", str(case.review), "--npm-archive-cache", str(case.cache),
+                "--npm-entry-file", "main.cjs") == 1
+    github = shutil.copytree(gitlab, tmp_path / "report")
+    capsys.readouterr()
+    workflow, _ = preview(case.root, capsys, *GL, "--sca", "--application-calls")
+    script, = workflow["depreach-sca"]["script"]
+    assert 'DEPREACH_CALLS_ROOT="$CI_PROJECT_DIR" DEPREACH_CALLS_REVISION="${CI_COMMIT_SHA-}"' in script
+    assert '-I -B -m scripts.sca_brief "$report"' in script
+    data = _brief(monkeypatch, case.root, gitlab)
+
+    # Exercise the composite step without an external runner or subprocess.
+    def invoke(command, cwd, env, **kwargs):
+        assert command[1:] == ["-I", "-B", "-m", "scripts.sca_brief", github]
+        with monkeypatch.context() as context:
+            context.setattr(os, "environ", dict(env))
+            assert sca_brief.main([str(github)]) == 0
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setenv("SCAN_OPTIONS", json.dumps({"work": str(tmp_path), "env": {}}))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(case.root))
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    with monkeypatch.context() as step:
+        step.setattr(subprocess, "run", invoke)
+        exec(compile(BRIEF["run"], "action.yml", "exec"), {})
+    for name in ("sca-brief.json", "sca-brief.html", "sca-brief.md"):
+        assert (github / name).read_bytes() == (gitlab / name).read_bytes()
+    assert data["scan_exit_code"] == 1 and data["policy_triggered"]
+    by_ref = {e["component_ref"]: e for e in data["entries"]}
+    nested, direct = by_ref[instance_ref(INNER)], by_ref[instance_ref(OTHER)]
+    assert nested["status"] == "reviewed_static_path" and nested["application"]["kind"] == "parent_call"
+    assert direct["status"] == "unknown"
+    assert direct["application"]["kind"] == ("unknown" if alias == "inner" else "package_call")
+    assert all(e["is_reachable"] is None and not e["runtime_proven"] for e in by_ref.values())
+    assert data["counts"]["critical_with_path"] == 1 and data["counts"]["inconclusive"] == 1
+    assert all(e["fix_status"] == "no_fix_available" and e["action"] == "contain" for e in by_ref.values())
+    assert sca_brief.next_step(data) == sca_brief.NEXT_STEPS["contain"]
+    page = (github / "sca-brief.html").read_text(encoding="utf-8")
+    assert "outer.start" in page and "temporary restriction" in page
+    assert ("node_path_alias" in page) is (alias == "inner")
+    assert ("inner.run" in page) is (alias != "inner")
+    assert "private-team" not in page and "privateSourceValue" not in page
+
+    monkeypatch.setenv("DEPREACH_AI_MODE", "preview")
+    monkeypatch.setenv("DEPREACH_AI_SCOPE", "auto")
+    monkeypatch.setenv("DEPREACH_AI_PROVIDER", "openai")
+    monkeypatch.setenv("DEPREACH_REVIEW_PRIORITY", "[[1, 1]]")
+    assert action_explain.main([str(github)]) == 0
+    request = read(github / "ai-review.json")
+    assert request["dry_run"] and request["entries"] and request["scan_exit_code"] == 1
+    summary = (tmp_path / "summary").read_text(encoding="utf-8")
+    assert "temporary restriction" in summary
+    for private in ("main.cjs", "other/app.cjs", "local.js", "outer.start", "inner.run",
+                    "private-team", "privateSourceValue", "jsconfig.json"):
+        assert private not in summary + json.dumps(request)
+
+
+def test_sibling_aliases_and_capture_hashes_stay_with_their_manifest(tmp_path, monkeypatch):
+    _require_node_grammars()
+    import shutil
+
+    root = tmp_path / "checkout"
+    for service, key in (("orders", "parent"), ("payments", "absent")):
+        folder = root / service
+        npm(folder)
+        (folder / "main.ts").write_bytes(b"import {send} from 'parent'; send()")
+        (folder / "local.ts").write_bytes(b"export function send() {}")
+        write(folder / "tsconfig.json", {"compilerOptions": {"paths": {key: ["./local.ts"]}}})
+    write(tmp_path / "db.json", [advisory("npm", "leaf")])
+    code, saved, _ = run(root, "--fail-on", "high")
+    assert code == 1
+
+    def capture(name):
+        out = shutil.copytree(saved, tmp_path / name)
+        data = _brief(monkeypatch, root, out)
+        projects = {p["project_index"]: p for p in data["application_calls"]["projects"]}
+        assert data["scan_exit_code"] == code and len(projects) == len(data["entries"]) == 2
+        assert len({p["input_sha256"] for p in projects.values()}) == 1
+        assert len({(e["component_ref"], e["purl"]) for e in data["entries"]}) == 1
+        return {projects[e["project_index"]]["manifest"]: (projects[e["project_index"]], e["application"])
+                for e in data["entries"]}
+
+    first = capture("first")
+    orders, payments = "orders/package-lock.json", "payments/package-lock.json"
+    blocked, missing = first[orders]
+    clear, parent = first[payments]
+    assert blocked["snapshot_sha256"] != clear["snapshot_sha256"]
+    assert "node_path_alias" in blocked["gaps"] and "node_path_alias" not in clear["gaps"]
+    assert missing == {"kind": "unknown", "sites": []}
+    assert parent["kind"] == "parent_call" and parent["sites"][0]["symbol"] == "parent.send"
+
+    # Change only configuration bytes. Neither size nor timestamp identifies the new scope.
+    path = root / "payments/tsconfig.json"
+    stat = path.stat()
+    path.write_bytes(path.read_bytes().replace(b"absent", b"parent"))
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    second = capture("second")
+    assert second[orders] == first[orders]
+    assert second[payments][0]["snapshot_sha256"] == blocked["snapshot_sha256"]
+    assert second[payments][1] == missing
+
+
+def test_aliased_calls_keep_root_and_nested_installations_separate(tmp_path, monkeypatch):
+    _require_node_grammars()
+    from scripts.npm_paths import instance_ref
+    from tests.test_auto_links import _npm
+
+    root = tmp_path / "source"
+    root.mkdir()
+    write(root / "tsconfig.json", {})
+    (root / "entry.js").write_bytes(
+        b"import {run as direct} from 'leaf';\nimport {send as forward} from 'parent';\n"
+        b"direct();\nforward('private-input');\n")
+    _npm(tmp_path)
+    out = tmp_path / "out"
+    packets = dependency_explain.packets(out, 3)
+    brief = _brief(monkeypatch, root, out)
+    direct, nested = brief["entries"]
+    assert direct["component_ref"] == instance_ref("node_modules/leaf")
+    assert nested["component_ref"] == instance_ref("node_modules/parent/node_modules/leaf")
+    assert direct["application"]["kind"] == "package_call"
+    assert nested["application"]["kind"] == "parent_call"
+    assert direct["application"]["sites"][0]["symbol"] == "leaf.run"
+    assert nested["application"]["sites"][0]["symbol"] == "parent.send"
+    page = (out / "sca-brief.html").read_text(encoding="utf-8")
+    _, first, second = page.split("<article>")
+    assert "leaf.run" in first and "parent.send" not in first
+    assert "parent.send" in second and "entry.js:4" in second and "leaf.run" not in second
+    assert page.count('href="#1"') == 2 and page.count('id="1"') == 1
+    assert "custom_resolution_unchecked" in page and page.count("Review path aliases") == 1
+    assert "private-input" not in page
+    assert dependency_explain.packets(out, 3) == packets
+    assert "parent.send" not in json.dumps(packets)
+
+
+def test_coverage_is_bounded_escaped_and_read_only(repo, monkeypatch):
+    from scripts import auto_report
+
+    npm(repo)
+    monkeypatch.setattr(sca_brief, "_LIMIT", 1)
+    code, out, _ = run(repo, "--require-complete")
+    brief = _brief(monkeypatch, repo, out)
+    assert brief["scan_exit_code"] == code == 3 and brief["omitted"] == 1
+    saved = (out / "sca-brief.json").read_bytes()
+    project, other = brief["application_calls"]["projects"]
+    project["manifest"] = "x" * 480 + '"><a href="https://invalid">'
+    project["gaps"] = ['future<script>', "node_parser_unavailable", "workspace_resolution",
+                       "python_parse_error"] * 100
+    other["gaps"] = []
+    before = json.dumps(brief)
+    page = auto_report.render(brief)
+    assert json.dumps(brief) == before and (out / "sca-brief.json").read_bytes() == saved
+    assert "Scan exit 3" in page and "Omitted instances · 1." in page and page.count("<article>") == 1
+    assert page.count("future&lt;script&gt;") == page.count("Review the unresolved gap") == 1
+    assert page.count("Verify the JavaScript") == page.count("Check the workspace package") == 1
+    assert "python_parse_error" in page and "Verify Python syntax" not in page
+    assert "No additional gaps reported" in page and "Up to three next checks" in page
+    assert 'href="https:' not in page and "<script" not in page and "default-src 'none'" in page
+    assert page.count('<a href="') == 3 and page.count('<li id="') == 2
+    index = brief["entries"][0]["project_index"]
+    assert f'href="#{index}"' in page and f'id="{index}"' in page
 
 
 def test_nested_local_module_still_shadows_package(repo, monkeypatch):

@@ -1,6 +1,7 @@
 """Write a local, advisory-only action queue for a fresh full CI scan."""
 from datetime import datetime, timezone
 from heapq import nsmallest
+import argparse
 import json
 import os
 import re
@@ -320,20 +321,56 @@ def next_step_main(args):
     return 4 if suggestion == _UNAVAILABLE else 0
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse diagnostics may include paths, revisions or unexpected input.
+        raise ValueError("Invalid brief arguments")
+
+
+def _local_analysis(args):
+    from scripts import auto_evidence, evidence_bundle
+
+    require("DEPREACH_CALLS_ROOT" not in os.environ and "DEPREACH_CALLS_REVISION" not in os.environ)
+    parser = _Parser(prog="scripts.sca_brief", add_help=False, allow_abbrev=False)
+    parser.add_argument("report")
+    parser.add_argument("--calls-root", required=True, action="append")
+    parser.add_argument("--calls-revision", required=True, action="append")
+    options = parser.parse_args(args)
+    workspace, = options.calls_root
+    revision, = options.calls_revision
+    for value in (options.report, workspace):
+        require(not value.startswith(("//", "\\\\")) and Path(value).is_absolute() and Path(value).name)
+    root = evidence_bundle._checked(evidence_bundle._absolute(options.report), (), directory=True)
+    checkout = evidence_bundle._checked(evidence_bundle._absolute(workspace), (), directory=True)
+    require(not checkout.is_relative_to(root))
+    analysis = auto_evidence.Analysis(checkout, revision)
+    require(analysis.revision is not None)
+    return root, analysis
+
+
 def main(argv=None):
     try:
         args = sys.argv[1:] if argv is None else argv
         if "--next-step" in args:
             return next_step_main(args[1:] if args[0] == "--next-step" else args)
-        arg, = args
-        root = Path(arg)
-        require(root.is_absolute() and ".." not in root.parts and not str(root).startswith(("//", "\\\\")))
+        if len(args) == 1 and args[0] in ("-h", "--help"):
+            print("usage: python -I -m scripts.sca_brief REPORT [--calls-root CHECKOUT --calls-revision SHA]\n"
+                  "Use absolute directories and a nonzero 40-digit lowercase hex revision.\n"
+                  "For an existing brief use --next-step < sca-brief.json.")
+            return 0
+        if len(args) == 1:
+            root = Path(args[0])
+            require(root.is_absolute() and ".." not in root.parts and not str(root).startswith(("//", "\\\\")))
+            analysis = None
+            if workspace := os.environ.get("DEPREACH_CALLS_ROOT"):
+                from scripts import auto_evidence
+                analysis = auto_evidence.Analysis(workspace, os.environ.get("DEPREACH_CALLS_REVISION", ""))
+        else:
+            root, analysis = _local_analysis(args)
         reader = fleet_sources._Reader(root, fleet_sources.Budget())
-        analysis = None
         paths = [root / "sca-brief.json", root / "sca-brief.md"]
-        if workspace := os.environ.get("DEPREACH_CALLS_ROOT"):
-            from scripts import auto_evidence, auto_report
-            analysis = auto_evidence.Analysis(workspace, os.environ.get("DEPREACH_CALLS_REVISION", ""))
+        if analysis:
+            from scripts import auto_report
             paths.append(root / "sca-brief.html")
         brief = _brief(root, reader, analysis)
         with ci_explain._outputs(*paths) as streams:

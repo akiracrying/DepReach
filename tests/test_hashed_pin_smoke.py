@@ -137,6 +137,19 @@ def test_hashed_draft_without_docker(tmp_path, monkeypatch):
     assert case.pin.read_bytes() == case.before
 
 
+def _hashed_proof_inputs(case, summary):
+    from shutil import copytree
+    from scripts.gitlab_sca import HashedPinApproval
+
+    # Use known fixture bytes, not hashes copied out of the scan or the proposed file.
+    selection = [_sha((case.wheels / f"demo-{version}-py3-none-any.whl").read_bytes()) for version in ("1.0", "1.1")]
+    approval = HashedPinApproval("a" * 40, summary["repair_evidence"]["sha256"], _sha(case.before), _sha(case.after),
+                                 *selection, case.root.parent / "advisories.json", case.releases, case.wheels)
+    candidate = copytree(case.root, case.root.parent / "candidate")
+    (candidate / case.pin.name).write_bytes(case.after)
+    return dict(root=case.root, candidate=candidate, revision=approval.revision, approval=approval)
+
+
 @pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
                     reason="requires the explicitly provisioned Linux Docker Python checker")
 def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
@@ -152,4 +165,9 @@ def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
     for side in ("before", "after"):
         outcome = checks[side]
         assert outcome["status"] == "passed" and outcome["tests"] == 1 and outcome["suite_sha256"] == _SUITE
+    assert _state(case.root) == original
+    from scripts.gitlab_sca import verify_hashed_pin
+
+    proof = _hashed_proof_inputs(case, summary)
+    assert verify_hashed_pin(tmp_path / "verified", **proof)
     assert _state(case.root) == original

@@ -233,7 +233,100 @@ class PythonApproval(NamedTuple):
     advisories: Path
 
 
+class HashedPinApproval(NamedTuple):
+    """Independent host pins for a read-only comparison. Never a draft authorization."""
+    revision: str
+    receipt_sha256: str
+    before_sha256: str
+    after_sha256: str
+    before_wheel_sha256: str
+    after_wheel_sha256: str
+    advisories: Path
+    releases: Path
+    wheelhouse: Path
+
+
+def verify_hashed_pin(report, *, root, candidate, revision, approval):
+    """Verify one canonical LF-terminated pin update in two immutable exports.
+
+    Supply a trusted checker receipt, both file hashes and both wheel hashes
+    independently of the exports. Keep the local snapshots and wheelhouse
+    immutable throughout. True covers only this isolated selection. Project
+    coverage stays partial and no proposal bytes or delivery identity are returned.
+    """
+    if type(approval) is not HashedPinApproval or candidate is None:
+        return False
+    result = _draft_checks(report, root=root, candidate=candidate, revision=revision, approval=approval,
+                           hashed_proof=True)
+    return result.get("hashed_pin") == "verified"
+
+
+def _canonical_hashed_pin(raw, wheel_sha256):
+    from scripts.hashed_pins import parse_hashed
+    from scripts.reach_explain import _check, _hash
+
+    _hash(wheel_sha256)
+    pins = parse_hashed(raw)
+    _check(pins and len(pins) == 1)
+    (name, pin), = pins.items()
+    _check(raw == f"{name}=={pin.version} --hash=sha256:{wheel_sha256}\n".encode("ascii"))
+    return name, pin.version
+
+
+def _check_hashed_wheels(reader, report, root, candidate, inputs, summary, proposal, approval, pins, verification):
+    """Replay the release selection and hash the actual wheel files, without importing them."""
+    from packaging.version import Version
+    from scripts import checked_wheels, ci_data, discovery, evidence_bundle
+    from scripts.reach_explain import _check, _same
+
+    project, = summary["projects"]
+    _check(summary["python_version"] == "3.11" and summary["include_dev"] is True
+           and all(summary[key] is None for key in ("target_os", "target_cpu", "node_version", "libc"))
+           and summary["python_checks"]["profile"] == "unittest" and not project["lookup_issues"]
+           and proposal["strategy"] == "hashed_python_pins" and proposal["updated_sha256"] == approval.after_sha256)
+    _check(pins[0][0] == pins[1][0] and Version(pins[0][1]) < Version(pins[1][1])
+           and approval.before_wheel_sha256 != approval.after_wheel_sha256)
+    external = [root, candidate, report]
+    for path, directory in ((approval.advisories, False), (approval.releases, False), (approval.wheelhouse, True)):
+        _check(type(path) is type(Path()) and path.is_absolute() and path.name)
+        external.append(evidence_bundle._checked(evidence_bundle._absolute(path), external,
+                                                 directory=directory))
+    _, metadata, cache = external[-3:]
+    _, digest = inputs.capture(metadata)
+    releases = ci_data.Releases(snapshot=metadata)
+    _same(releases.info, summary["releases"]["pypi"])
+    _check(releases.info["sha256"] == digest)
+    folder = report / "project-0001"
+    size = 0
+    for (name, version), tree, prefix, expected in zip(
+            pins, (root, candidate), ("", "proposed-"), (approval.before_wheel_sha256, approval.after_wheel_sha256)):
+        bom, inventory, *_ = discovery.load_inventory(tree / "requirements.txt", include_dev=True,
+                                                     python_version="3.11", pin_lookup=releases.lookup)
+        _same(inventory["pin_graph"], project["pin_graph"])
+        _same(reader(folder / (prefix + "sbom.json"))[0], bom)
+        if tree == root:
+            _same(reader(folder / "inventory.json")[0], inventory)
+        component, = bom["components"]
+        _check(component["purl"] == f"pkg:pypi/{name}@{version}")
+        try:
+            wheel = checked_wheels._select(name, version, releases.lookup, False)
+            raw, actual = inputs.capture(cache / wheel.filename, limit=checked_wheels._MAX_WHEEL)
+            checked_wheels._size(wheel, len(raw), checked_wheels._MAX_WHEEL)
+        except checked_wheels._Blocked:
+            raise ValueError("Unverified wheel") from None
+        _check(actual == expected == wheel.sha256)
+        size += len(raw)
+        if tree == candidate:
+            action, = proposal["actions"]
+            _check(action["wheel_filename"] == wheel.filename and action["changes_sha256"] is True)
+    _same(verification["wheel_preparation"]["staged_bytes"], size)
+
+
 def _python_scope(summary):
+    return _python_root(summary) and "hash_mode" not in summary["projects"][0]
+
+
+def _python_root(summary):
     """A resolved root and one locked distribution are necessary but not sufficient."""
     if len(summary.get("projects", ())) != 1:
         return False
@@ -243,10 +336,10 @@ def _python_scope(summary):
             and project.get("pin_graph", {}).get("status") == "resolved"
             and project.get("inventory_reasons") == ["transitive_closure_not_established"]
             and summary.get("coverage") == project.get("completeness") == "partial"
-            and "python_checks" in summary and "migration" not in summary and "hash_mode" not in project)
+            and "python_checks" in summary and "migration" not in summary)
 
 
-def _python_rescan(reader, report, root, inputs, summary, proposal, approval, before, after):
+def _python_rescan(reader, report, root, inputs, summary, proposal, approval, before, after, *, candidate=None):
     """Rescan the entire isolated one-wheel selection. The project inventory stays partial."""
     import hashlib
     import re
@@ -256,7 +349,12 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
 
     project, = summary["projects"]
     rescan = proposal["rescan"]
-    _check(_python_scope(summary) and summary["exit_code"] == 0 and summary["verification"] == "passed"
+    hashed = type(approval) is HashedPinApproval
+    if hashed:
+        _check(_python_root(summary) and project["hash_mode"] == "declared")
+    else:
+        _check(_python_scope(summary))
+    _check(summary["exit_code"] == 0 and summary["verification"] == "passed"
            and not summary["applied"] and "delivery" not in summary and "project_directory" not in summary
            and rescan["status"] == "passed" and not rescan["remaining"] and rescan["removed"]
            and rescan["completeness"] == "partial" and proposal["apply_eligible"] is True)
@@ -269,13 +367,18 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
     line, = declaration.decode("ascii").splitlines()
     requirement = Requirement(line)
     _check(not requirement.extras and not requirement.url and not requirement.marker)
-    purls = []
+    purls, pins = [], []
     for raw, approved, record in ((before, approval.before_sha256, project), (after, approval.after_sha256, rescan)):
         _check(type(approved) is str and hashlib.sha256(raw).hexdigest() == approved == record["input_sha256"])
         _check(len(raw) <= 512)
-        match = re.fullmatch(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?", raw)
-        _check(match)
-        name, version = (value.decode("ascii") for value in match.groups())
+        if hashed:
+            wheel_hash = approval.before_wheel_sha256 if record is project else approval.after_wheel_sha256
+            name, version = _canonical_hashed_pin(raw, wheel_hash)
+            pins.append((name, version))
+        else:
+            match = re.fullmatch(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?", raw)
+            _check(match)
+            name, version = (value.decode("ascii") for value in match.groups())
         _check(name == requirement.name and version in requirement.specifier)
         purls.append(f"pkg:pypi/{name}@{version}")
     action, = proposal["actions"]
@@ -287,6 +390,8 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
                                       exclude=(), python_profile=summary["python_checks"]["profile"])
     _check(verified is not None)
     _same(verified, summary["verified_inputs"])
+    if hashed:
+        _check_hashed_wheels(reader, report, root, candidate, inputs, summary, proposal, approval, pins, verification)
     # The checker requires the installed set to equal the pins on each side.
     # Replay every selected advisory lookup independently of the proposal.
     path = approval.advisories
@@ -297,6 +402,8 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
     _same(provider.info, summary["advisories"])
     _check(provider.info["sha256"] == digest and not provider.info["withdrawn"])
     findings = provider.checked(purls[0])
+    if hashed:
+        _check(all(item["purl"] == purls[0] for item in rescan["removed"]))
     _same(sorted(row["cve"] for row in findings), sorted(item["advisory"] for item in rescan["removed"]))
     _check(not provider.checked(purls[1]))
 
@@ -865,7 +972,7 @@ def _checkout_layout(tree):
 
 
 def _draft_checks(report, *, root, revision, approval, candidate=None, host=None, retained=None, merge=None,
-                  python_observation=None):
+                  python_observation=None, hashed_proof=False):
     from collections import Counter
     import hashlib
     import re
@@ -874,7 +981,10 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
 
     unknown = dict.fromkeys(("binding", "scope", "inputs", "comparison", "rescan"), "unknown")
     try:
-        python_approval = type(approval) is PythonApproval
+        if hashed_proof:
+            _check(type(approval) is HashedPinApproval and candidate is not None
+                   and retained is None and host is None and merge is None and python_observation is None)
+        python_approval = hashed_proof or type(approval) is PythonApproval
         _check(python_approval or (type(approval) is tuple and len(approval) == 2))
         original, digest = approval[:2]
         _check(type(original) is str and type(revision) is str and revision == original
@@ -952,7 +1062,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
             if python_approval:
                 if candidate is not None:
                     evidence_bundle._external(approval.advisories, (candidate,))
-                _python_rescan(reader, report, root, inputs, summary, proposal, approval, raw, updated)
+                _python_rescan(reader, report, root, inputs, summary, proposal, approval, raw, updated,
+                               candidate=candidate)
                 result["rescan"] = "passed"
             verify_exports = python_approval or (npm and host is not None)
             if verify_exports:
@@ -997,6 +1108,9 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                     _check(not repair_rank._exists(tree / "requirements.txt"))
                 elif project["manifest_sha256"] is None:
                     _check(not repair_rank._exists(tree / "requirements.in"))
+            if hashed_proof:
+                _check(result["comparison"] == result["rescan"] == "passed")
+                return {"hashed_pin": "verified"}
             if retained is not None:
                 result["selected"] = name
             else:

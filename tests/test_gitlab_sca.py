@@ -6173,3 +6173,171 @@ def test_priority_verification_reasons_must_agree_with_the_scan(tmp_path, monkey
                 assert choice["status"] == "review" and choice["project_index"] == 1
                 assert gitlab_sca._review_dependencies(args, stream) == 0 and len(sent) == 1
             assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+@pytest.fixture
+def hashed_pin_proof(tmp_path, monkeypatch, offline, request):
+    from scripts import isolated_tests
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs, _SUITE
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+
+    case = _case(tmp_path, continued=getattr(request, "param", False))
+    staged = []
+
+    def invoke(args, *_, stdout):
+        assert args[:2] == ["synthetic-docker", "run"] and args[-1] == "unittest"
+        staged.append(args[-1])
+        stdout.write(json.dumps({"tests": 1, "suite_sha256": _SUITE}).encode())
+        return 0
+
+    # Real offline wheel staging and inventory. Only the test process is simulated.
+    monkeypatch.setattr(isolated_tests, "_docker", lambda _: "synthetic-docker")
+    monkeypatch.setattr(isolated_tests, "_invoke", invoke)
+    report = tmp_path / "report"
+    summary, checks = _refused_draft(_draft_inputs(case.root, case.wheels), report)
+    assert checks["status"] == "passed" and staged == ["unittest", "unittest"]
+    yield report, _hashed_proof_inputs(case, summary)
+    assert staged == ["unittest", "unittest"]
+
+
+@pytest.mark.parametrize("hashed_pin_proof", [True], indirect=True, ids=["continued"])
+def test_hashed_pin_proof_rejects_noncanonical_file_even_with_matching_receipt(hashed_pin_proof):
+    from scripts.gitlab_sca import verify_hashed_pin
+
+    report, args = hashed_pin_proof
+    assert not verify_hashed_pin(report, **args)
+
+
+def test_hashed_pin_proof_is_read_only_and_cannot_authorize_delivery(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+
+    report, args = hashed_pin_proof
+    trusted = args["approval"]
+    original = snapshot(report.parent)
+    assert gate.verify_hashed_pin(report, **args) is True
+    assert read(report / "summary.json")["coverage"] == "partial"
+    assert gate.candidate_files(report, **args) == "unknown"
+    delta = _host_delta("requirements.txt", trusted.before_sha256, trusted.after_sha256)
+    plain = gate.PythonApproval(*trusted[:4], trusted.advisories)
+    for approval in (trusted, plain, trusted[:2]):
+        assert gate.candidate_delta(report, **dict(args, approval=approval), candidate_revision="b" * 40,
+                                    delta=delta) == "unknown"
+    for approval in (plain, tuple(trusted), trusted[:2], None):
+        assert not gate.verify_hashed_pin(report, **dict(args, approval=approval))
+    assert snapshot(report.parent) == original
+
+
+@pytest.mark.parametrize("field", [
+    "before_sha256", "after_sha256", "before_wheel_sha256", "after_wheel_sha256",
+    "receipt_sha256", "revision", "wheelhouse", "advisories", "releases", "swapped",
+])
+def test_hashed_pin_proof_needs_independent_approvals(hashed_pin_proof, field):
+    from scripts.gitlab_sca import verify_hashed_pin
+
+    report, args = hashed_pin_proof
+    approved = args["approval"]
+    if field == "swapped":
+        args["approval"] = approved._replace(before_wheel_sha256=approved.after_wheel_sha256,
+                                            after_wheel_sha256=approved.before_wheel_sha256)
+    else:
+        stale = "e" * len(getattr(approved, field)) if isinstance(getattr(approved, field), str) else None
+        args["approval"] = approved._replace(**{field: stale})
+    assert not verify_hashed_pin(report, **args)
+
+
+@pytest.mark.parametrize("damage", [
+    "before_wheel", "after_wheel", "missing_wheel", "missing_report", "stale_lock", "new_distribution",
+    "declaration", "extra_file", "shadow", "releases", "osv", "new_finding", "missing_finding",
+    "changed_suite", "environment", "swapped_manifests", "missing_preparation", "wheel_drift",
+])
+def test_hashed_pin_proof_rechecks_both_exports_and_artifacts(hashed_pin_proof, damage, monkeypatch):
+    from scripts import ci_data, gitlab_sca, repair_rank
+
+    report, args = hashed_pin_proof
+    approval, candidate = args["approval"], args["candidate"]
+    pin = candidate / "requirements.txt"
+    if damage in ("before_wheel", "after_wheel", "missing_wheel"):
+        version = "1.0" if damage == "before_wheel" else "1.1"
+        path = approval.wheelhouse / f"demo-{version}-py3-none-any.whl"
+        if damage == "missing_wheel":
+            path.unlink()
+        else:
+            raw = path.read_bytes()
+            path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    elif damage == "missing_report":
+        (report / "verification.json").unlink()
+    elif damage == "stale_lock":
+        pin.write_bytes(pin.read_bytes().replace(approval.after_wheel_sha256.encode(),
+                                                 approval.before_wheel_sha256.encode()))
+    elif damage == "new_distribution":
+        pin.write_bytes(pin.read_bytes().replace(b"demo==", b"other=="))
+    elif damage == "declaration":
+        (candidate / "requirements.in").write_bytes(b"demo<1.1\n")
+    elif damage == "extra_file":
+        (candidate / "other.py").touch()
+    elif damage == "shadow":
+        (candidate / "demo").mkdir()
+        (candidate / "demo/__init__.py").write_bytes(b"raise AssertionError\n")
+    elif damage in ("osv", "releases"):
+        path = approval.advisories if damage == "osv" else approval.releases
+        path.write_bytes(path.read_bytes() + b"\n")
+    elif damage == "wheel_drift":
+        checked = ci_data.Advisories.checked
+        changed = []
+
+        def replace_after_read(provider, purl):
+            if purl.endswith("@1.1"):
+                wheel = approval.wheelhouse / "demo-1.0-py3-none-any.whl"
+                data = wheel.read_bytes()
+                wheel.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+                changed.append(purl)
+            return checked(provider, purl)
+
+        monkeypatch.setattr(ci_data.Advisories, "checked", replace_after_read)
+    elif damage in ("new_finding", "missing_finding"):
+        checked = ci_data.Advisories.checked
+        seen = []
+
+        def observe(provider, purl):
+            seen.append(purl)
+            if damage == "missing_finding":
+                return []
+            return [{"cve": "OTHER"}] if purl.endswith("@1.1") else checked(provider, purl)
+
+        monkeypatch.setattr(ci_data.Advisories, "checked", observe)
+    else:
+        # Even a new receipt cannot make these internally inconsistent checks valid.
+        summary = read(report / "summary.json")
+        evidence = read(report / "verification.json")
+        if damage == "changed_suite":
+            evidence["after"]["suite_sha256"] = "b" * 64
+        elif damage == "environment":
+            evidence["image"] = "sha256:" + "d" * 64
+        elif damage == "swapped_manifests":
+            prep = evidence["wheel_preparation"]
+            prep["before"], prep["after"] = prep["after"], prep["before"]
+        else:
+            del evidence["wheel_preparation"]
+        write(report / "verification.json", evidence)
+        repair_rank.record(report, summary)
+        write(report / "summary.json", summary)
+        args["approval"] = approval._replace(receipt_sha256=summary["repair_evidence"]["sha256"])
+    assert not gitlab_sca.verify_hashed_pin(report, **args)
+    if damage == "wheel_drift":
+        assert changed == ["pkg:pypi/demo@1.1"]
+    if damage in ("new_finding", "missing_finding"):
+        assert seen == (["pkg:pypi/demo@1.0"] if damage == "missing_finding" else
+                        ["pkg:pypi/demo@1.0", "pkg:pypi/demo@1.1"])
+
+
+@pytest.mark.parametrize("line", [
+    "Demo==1.0 --hash=sha256:{h}\n", "demo==1.0  --hash=sha256:{h}\n", "demo==1.0 --hash=sha256:{h}\r\n",
+    "demo==1.0 --hash=sha256:{h}", "demo==1.0 --hash=sha256:{h}\n\n", "demo==1.0 --hash=sha256:{h} # x\n",
+    "demo==1.0 --hash=sha256:{h} --hash=sha256:{h}\n", "demo==1.0 --hash=sha256:{h}\nother==2\n",
+    "demo==1.0 --hash=sha256:{h} --no-deps\n", "demo==1.0 --hash=sha256:{h}\n-r other.txt\n",
+])
+def test_hashed_pin_proof_requires_canonical_bytes(line):
+    from scripts.gitlab_sca import _canonical_hashed_pin
+
+    with pytest.raises(ValueError):
+        _canonical_hashed_pin(line.format(h="a" * 64).encode(), "a" * 64)

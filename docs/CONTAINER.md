@@ -73,6 +73,52 @@ and use `registry.example/team/depreach@sha256:<64 hex digits>`. Never
 substitute the local ID for the registry digest. This example does not
 publish an image.
 
+## Compare a future GitLab release with a local inspection
+
+Use a trusted Linux amd64 release host and a clean image store. Obtain
+the approved fully qualified `APPROVED_PIN` (registry and repository
+followed by `@sha256:` and 64 lowercase hex digits), `RELEASE_VERSION`
+and `RELEASE_SHA` independently from the release owner. Keep these
+values separate from image metadata and application-controlled files.
+
+After the trusted host pulls that exact pin, have it capture the complete
+output of `docker image inspect "$APPROVED_PIN"` in a private file.
+Use the same daemon and approve the snapshot's chain of custody before
+relying on it. Inspection data can include environment settings. Keep
+the file outside the repository and logs.
+
+Set `INSPECT_JSON` to that file's path. Run this local comparison from
+the trusted DepReach checkout with its Python dependencies installed.
+
+```bash
+set -eu
+DEPREACH_IMAGE="$(python -B -m scripts.verify_release_image \
+  --pin "$APPROVED_PIN" --version "$RELEASE_VERSION" \
+  --revision "$RELEASE_SHA" < "$INSPECT_JSON")"
+test "$DEPREACH_IMAGE" = "$APPROVED_PIN"
+```
+
+On success stdout contains only the matching pin, ready for the
+[GitLab preview](GITLAB.md#use-the-published-image-reference). A rejected
+comparison returns 4 with a fixed error on stderr and empty stdout.
+Stop on failure and obtain fresh evidence. Never retry with a tag or
+the local ID.
+
+The [offline checker](../scripts/verify_release_image.py) accepts up to
+1 MiB of UTF-8 JSON with one image in the inspection array. It requires
+a distinct local configuration ID and exactly one `RepoDigests` entry
+matching the approved pin. Include an explicit registry host with a
+dot or port, or use `localhost`. Single-digit digest placeholders and
+version `0.0.0` are rejected. The checker compares Linux amd64 and the
+source, version and revision labels above. Any descriptor digest and
+platform must agree with the approval and image record. A shared
+image store can collect multiple digest aliases. Repeat the trusted pull
+in a clean store if the result is ambiguous. Do not edit the evidence.
+
+This comparison neither contacts Docker nor checks a registry. Supplied
+JSON can be forged. A match cannot establish publication, authenticate
+the publisher, prove a pull occurred or replace the runtime smoke test.
+
 ## Scan a checkout
 
 Set `project` to an absolute path. Keep both writable directories outside

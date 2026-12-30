@@ -185,8 +185,12 @@ def _validate(parser, args):
     else:
         if args.action_sha is not None or args.new_only or args.draft_image is not None or args.python_draft or args.node_draft:
             parser.error("Action SHAs, base comparison and draft profiles require GitHub.")
-        if not _image(args.image):
-            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>.")
+        if not args.image or len(args.image) != 1:
+            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits> exactly once.")
+        args.image = args.image[0]
+        if not _image(args.image) or len(set(args.image.partition("@sha256:")[2])) == 1:
+            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>. "
+                         "Use a published manifest digest. Single-digit placeholders are invalid.")
 
 
 def _scan_inputs(args, *, gates=True):
@@ -637,7 +641,8 @@ def main(argv=None):
                         "Defaults to the exact commit bundled in an official build.")
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
-    parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
+    parser.add_argument("--image", action="append", metavar="IMAGE",
+                        help="Supply one GitLab scanner image pinned by its published registry manifest digest.")
     parser.add_argument("--include-tags", action="store_true",
                         help="Also scan tag pipelines with --platform gitlab --sca. Keeps the existing job rules.")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"),

@@ -30,6 +30,34 @@ advisory database. Choosing `--source osv` sends package details to OSV.
 Review [provider access](CI.md#data-providers) before scanning private
 dependencies. Neither mode installs the project's packages.
 
+### Use the published image reference
+
+After publication, get the full repository path and manifest digest from
+the approved release record or the registry's digest view for that
+release. Check the repository, Linux amd64 platform, version and source
+commit against the [reviewed build](CONTAINER.md#check-a-release-build-locally).
+If a release includes several platforms, use the exact manifest or index
+digest approved for your runner. A local `docker image inspect` ID
+identifies the image configuration. It cannot supply the registry pin.
+
+Copy the approved `registry/path@sha256:...` reference unchanged into
+`DEPREACH_IMAGE`. If the record gives the repository and digest separately,
+the following example assumes `APPROVED_DIGEST` already includes the
+`sha256:` prefix. Substitute your approved repository path.
+
+```bash
+DEPREACH_IMAGE="registry.example:5000/group/subgroup/security/depreach-cli@${APPROVED_DIGEST:?Missing manifest digest}"
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE"
+```
+
+Pass `--image` exactly once. Expand variables in your trusted setup shell.
+Use a literal reference without credentials, tags, query strings or
+fragments. Configure private registry access separately on the runner.
+The CLI rejects unresolved templates and digests made of one repeated
+hex digit. It checks syntax offline and cannot confirm publication or
+approval. Compare the preview's `image.name` with the full approved
+reference before writing.
+
 ## Start a new pipeline
 
 In the application root, preview the YAML, review it and then create the file.

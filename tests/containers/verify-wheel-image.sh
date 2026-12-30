@@ -2,15 +2,16 @@
 # Run from a trusted checkout. The caller authenticates the wheel and all three pins.
 set -euo pipefail
 export LC_ALL=C
-if [[ $# != 4 && ( $# != 6 || ${5-} != --receipt || -z ${6-} ) ]]; then
-  echo 'Usage: verify-wheel-image.sh WHEEL SHA256 VERSION REVISION [--receipt PATH]' >&2
+mode=${5-}
+destination=${6-}
+if [[ $# != 4 && ( $# != 6 || ( $mode != --receipt && $mode != --export ) || -z $destination ) ]]; then
+  echo 'Usage: verify-wheel-image.sh WHEEL SHA256 VERSION REVISION [--receipt PATH | --export DIRECTORY]' >&2
   exit 2
 fi
 input=$1
 wheel_sha=$2
 version=$3
 revision=$4
-receipt=${6-}
 readonly PYTHON_IMAGE=docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 
 test "$(uname -s)" = Linux
@@ -27,7 +28,7 @@ cp Dockerfile.release Dockerfile.release.dockerignore "$context/"
 cp scripts/offline_install.py scripts/release_check.py "$context/scripts/"
 
 # Only the exact verified bytes enter /dist. Never import or rebuild the supplied wheel.
-python -I -S -B - "$input" "$wheel_sha" "$version" "$revision" "$work/dist" "$receipt" <<'PY'
+python -I -S -B - "$input" "$wheel_sha" "$version" "$revision" "$work/dist" "$destination" "$mode" <<'PY'
 import hashlib
 import os
 from pathlib import Path
@@ -37,16 +38,16 @@ sys.path.insert(0, str(Path.cwd() / "scripts"))
 import offline_install
 import release_check
 
-source, digest, version, revision, output, receipt = sys.argv[1:]
-if receipt:
-    target = Path(receipt)
+source, digest, version, revision, output, destination, mode = sys.argv[1:]
+if destination:
+    target = Path(destination)
     try:
         offline_install._safe_path(target)
         offline_install._ordinary(target.parent, directory=True)
-        if os.path.lexists(target) or receipt.endswith(("/", "/.")):
+        if os.path.lexists(target) or destination.endswith(("/", "/.")):
             raise ValueError
     except Exception:
-        sys.exit("Invalid local smoke receipt destination")
+        sys.exit("Invalid local export destination" if mode == "--export" else "Invalid local smoke receipt destination")
 
 wheel = Path(source)
 try:
@@ -109,8 +110,19 @@ if case.get("name") != "test_linux_cli_smoke" or any(case.find(k) is not None fo
     sys.exit("The release image smoke test did not pass")
 PY
 
-if [[ -n "$receipt" ]]; then
-  python -I -S -B - "$receipt" "$version" "$revision" "$wheel_sha" "$manifest_sha" "$image" <<'PY'
+archive=
+if [[ "$mode" == --export ]]; then
+  # Stage next to the destination for exclusive hard links on the same filesystem.
+  umask 077
+  staging="$(mktemp -d -- "${destination%/*}/.depreach-image.XXXXXXXX")"
+  archive="$staging/image.tar"
+  trap 'rm -f -- "$archive"; rmdir -- "$staging"' EXIT
+  docker image save "$image" > "$archive"
+fi
+
+if [[ -n "$destination" ]]; then
+  python -I -S -B - "$destination" "$version" "$revision" "$wheel_sha" "$manifest_sha" "$image" "$archive" <<'PY'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -128,16 +140,34 @@ record = {
 }
 try:
     offline_install._ordinary(target.parent, directory=True)
-    # Publish a complete private file only if the destination is still free.
+    archive = Path(sys.argv[7]) if sys.argv[7] else None
+    if archive:
+        before = offline_install._ordinary(archive)
+        if not before.st_size:
+            raise ValueError
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        # Reserve the new directory exclusively, then check the actual transfer file.
+        target.mkdir(mode=0o700)
+        os.link(archive, target / "image.tar")
+        archive.unlink()
+        after = offline_install._ordinary(target / "image.tar")
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns):
+            raise ValueError
+        record = {"schema": "depreach.local-image-export.v1", "smoke": record,
+                  "archive": {"size": before.st_size, "sha256": digest}}
+        target = target / "receipt.json"
     pending = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
     try:
         with pending:
             pending.write((json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+        # Link the complete receipt last. An archive alone never signals success.
         os.link(pending.name, target)
     finally:
         os.unlink(pending.name)
 except Exception:
-    sys.exit("Cannot create local smoke receipt")
+    sys.exit("Cannot create local image export" if sys.argv[7] else "Cannot create local smoke receipt")
 PY
 fi
 printf 'Verified image %s (manifest %s)\n' "$image" "$manifest_sha"

@@ -136,6 +136,39 @@ The generated kit digest describes this run. It cannot replace independent
 approval of a pre-provisioned kit. Neither invocation tags or uploads an
 image. The local receipt is unsigned and grants no registry approval.
 
+### Export the smoke-tested image to a separate publisher
+
+When the build worker is disposable, use `--export` instead of `--receipt`.
+Choose a new absolute `EXPORT_DIR` under a private, trusted parent outside
+the checkout. Keep control of that parent until transfer completes. Use
+a local filesystem with hard links and space for the complete image.
+
+```bash
+set -euo pipefail
+bash tests/containers/verify-wheel-image.sh \
+  "$RELEASE_WHEEL" "$WHEEL_SHA256" "$RELEASE_VERSION" "$RELEASE_SHA" \
+  --export "$EXPORT_DIR"
+```
+
+After the smoke passes, the helper runs `docker image save` with that exact
+local configuration ID. It accepts no caller-supplied image reference.
+It stages the archive privately, refuses an existing destination and
+creates two files in a new private directory.
+
+| File | Contents |
+| --- | --- |
+| `image.tar` | Exact bytes from the local save |
+| `receipt.json` | UTF-8 JSON with `schema` equal to `depreach.local-image-export.v1`, the complete local smoke record under `smoke`, and `archive.size` in bytes and `archive.sha256` in lowercase hex |
+
+Require a successful command and both files. The helper creates the
+receipt last. Discard incomplete transfers and retry with a new directory.
+Transfer the pair through a trusted channel. Before using the archive,
+the publisher must authenticate the receipt, check the exact size and
+SHA-256, and confirm the smoke record against the approved release.
+The archive digest identifies these transport bytes. It grants no
+permission to publish and cannot serve as a registry manifest digest.
+The export step performs no registry operations or network transfers.
+
 ### How the release build verifies its wheel
 
 The read-only `build` job in the [release workflow](../.github/workflows/release.yml)

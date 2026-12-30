@@ -596,6 +596,9 @@ def _local_smoke_record(version, revision, wheel, image):
 
 
 @pytest.mark.parametrize("case", [
+    "export", "export_existing", "export_race", "export_empty_race", "export_interrupted", "export_empty",
+    "export_skipped",
+    "export_failed", "export_bad_wheel", "export_relative", "export_extra", "export_reference",
     "receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed", "invalid_image",
     "valid", "digest", "uppercase", "short", "wrong_stamp", "zero_sha", "wrong_head", "version", "zero_version",
     "wrong_name", "missing", "extra", "linked", "bad_record", "changed_download", "skipped",
@@ -609,7 +612,7 @@ def test_prebuilt_wheel_image_caller(tmp_path, case):
     wheel = folder / artifacts.WHEEL
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     args = [wheel.as_posix(), digest, artifacts.TAG[1:], artifacts.SHA]
-    if case == "digest":
+    if case in ("digest", "export_bad_wheel"):
         args[1] = "d" * 64
     elif case == "uppercase":
         args[1] = digest.upper()
@@ -639,6 +642,17 @@ def test_prebuilt_wheel_image_caller(tmp_path, case):
         path = {"empty_receipt": "", "relative": "missing/relative.json"}.get(case, receipt.as_posix())
         args.extend(["--receipt", path])
 
+    transfer = tmp_path / "private export"
+    if case.startswith("export"):
+        if case == "export_existing":
+            transfer.mkdir()
+            (transfer / "receipt.json").write_bytes(b"keep")
+        args.extend(["--export", "relative" if case == "export_relative" else transfer.as_posix()])
+        if case == "export_extra":
+            args.extend(["--receipt", receipt.as_posix()])
+        elif case == "export_reference":
+            args.append("registry.example/other:latest")
+
     # Real preflight and receipt validation. No daemon, package install or wheel import.
     stub = r"""
 RUNNER_TEMP="$(cd "$TEMP_ROOT" && pwd)"
@@ -653,7 +667,17 @@ git() {
 }
 docker() {
   echo "$1" >> "$RUNNER_TEMP/events"
-  if [[ $1 == build ]]; then
+  if [[ $1 == image ]]; then
+    test "$#" = 3 && test "$2" = save && test "$3" = "$IMAGE_ID" || return 82
+    test ! -e "$TRANSFER"
+    if [[ $CASE == export_race || $CASE == export_empty_race ]]; then
+      mkdir "$TRANSFER"
+      if [[ $CASE == export_race ]]; then printf keep > "$TRANSFER/image.tar"; fi
+    fi
+    if [[ $CASE == export_empty ]]; then return 0; fi
+    printf 'synthetic\000archive\377\n'
+    if [[ $CASE == export_interrupted ]]; then return 130; fi
+  elif [[ $1 == build ]]; then
     echo "$IMAGE_ID" > "$work/image.id"
   elif [[ " $* " == *" --network=none "* ]]; then
     mkdir "$work/kit/portable"
@@ -677,10 +701,10 @@ python() {
     test "$DEPREACH_CLI_VERSION" = 1.2.3
     echo smoke >> "$RUNNER_TEMP/events"
     test ! -e "$RECEIPT_PATH"
-    if [[ $CASE == failed ]]; then return 1; fi
+    if [[ $CASE == failed || $CASE == export_failed ]]; then return 1; fi
     if [[ $CASE == occupied_during_smoke ]]; then printf keep > "$RECEIPT_PATH"; fi
     child=""
-    if [[ $CASE == skipped ]]; then child='<skipped/>'; fi
+    if [[ $CASE == skipped || $CASE == export_skipped ]]; then child='<skipped/>'; fi
     echo "<testsuite><testcase name='test_linux_cli_smoke'>$child</testcase></testsuite>" > "$work/smoke.xml"
   else
     return 81
@@ -691,13 +715,38 @@ python() {
     env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
     env.update(PATH="/usr/bin:/bin", INTERPRETER=Path(sys.executable).as_posix(), TEMP_ROOT=tmp_path.as_posix(),
                HEAD_PIN=head, EXPECTED_DIGEST=digest, CASE=case, RECEIPT_PATH=receipt.as_posix(),
+               TRANSFER=transfer.as_posix(),
                EXPECTED_KIT=hashlib.sha256(b"{}\n").hexdigest(), DEPREACH_CLI_KIT_MANIFEST_SHA256="ab" * 32,
                PYTEST_ADDOPTS="--collect-only",
                IMAGE_ID="invalid" if case == "invalid_image" else "sha256:" + "ab" * 32)
     # Stream the helper to avoid the Windows command-line length limit.
     result = subprocess.run([*_image_bash(), "-s", "--", *args], input=(stub + script).encode(),
                             env=env, cwd=ROOT, capture_output=True, timeout=30)
-    assert (result.returncode == 0) is (case in ("valid", "receipt")), result.stderr
+    success = case in ("valid", "receipt", "export")
+    assert (result.returncode == 0) is success, result.stderr
+    assert (b"Verified image " in result.stdout) is success
+    assert not list(tmp_path.glob(".depreach-image.*"))
+    if case == "export":
+        archive, evidence = transfer / "image.tar", transfer / "receipt.json"
+        assert set(transfer.iterdir()) == {archive, evidence}
+        raw = b"synthetic\x00archive\xff\n"
+        assert archive.read_bytes() == raw
+        expected = {
+            "schema": "depreach.local-image-export.v1",
+            "smoke": _local_smoke_record(artifacts.TAG[1:], head, digest, env["IMAGE_ID"]),
+            "archive": {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()},
+        }
+        assert evidence.read_bytes() == (json.dumps(expected, sort_keys=True) + "\n").encode()
+        assert archive.stat().st_nlink == evidence.stat().st_nlink == 1
+        if os.name == "posix":
+            assert all(p.stat().st_mode & 0o077 == 0 for p in (transfer, archive, evidence))
+    elif case == "export_empty_race":
+        assert transfer.is_dir() and not list(transfer.iterdir())
+    elif case in ("export_existing", "export_race"):
+        existing = transfer / ("image.tar" if case == "export_race" else "receipt.json")
+        assert list(transfer.iterdir()) == [existing] and existing.read_bytes() == b"keep"
+    else:
+        assert not transfer.exists()
     if case == "receipt":
         expected = _local_smoke_record(artifacts.TAG[1:], head, digest, env["IMAGE_ID"])
         assert receipt.read_bytes() == (json.dumps(expected, sort_keys=True) + "\n").encode()
@@ -710,7 +759,9 @@ python() {
         assert not receipt.exists()
     log = tmp_path / "events"
     events = log.read_text().splitlines() if log.exists() else []
-    if case in ("valid", "receipt", "skipped", "failed", "occupied_during_smoke"):
+    if case in ("export", "export_race", "export_empty_race", "export_interrupted", "export_empty"):
+        assert events == ["run", "run", "build", "smoke", "image"]
+    elif case in ("valid", "receipt", "skipped", "failed", "occupied_during_smoke", "export_skipped", "export_failed"):
         assert events == ["run", "run", "build", "smoke"]
     elif case == "invalid_image":
         assert events == ["run", "run", "build"]
@@ -718,8 +769,10 @@ python() {
         assert events == ["run"]
     else:
         assert events == []
-        if case in ("missing", "extra", "empty_receipt"):
+        if case in ("missing", "extra", "empty_receipt", "export_extra", "export_reference"):
             assert b"Usage: verify-wheel-image.sh" in result.stderr
+        elif case in ("export_existing", "export_relative"):
+            assert b"Invalid local export destination" in result.stderr
         elif case in ("existing", "relative"):
             assert b"Invalid local smoke receipt destination" in result.stderr
         elif case != "wrong_head":

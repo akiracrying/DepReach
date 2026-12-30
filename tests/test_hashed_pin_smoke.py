@@ -195,7 +195,7 @@ def _check_hashed_request(tmp_path):
     from scripts.gitlab_sca import (
         hashed_pin_delta, hashed_pin_merge, observe_hashed_pin_merge, prepare_candidate, verify_hashed_pin,
     )
-    from tests.test_gitlab_sca import _example_delta
+    from tests.test_gitlab_sca import _check_explained_hashed_draft, _example_delta
     from tests.test_python_checker_smoke import _draft_report
 
     case = _case(tmp_path)
@@ -222,6 +222,7 @@ def _check_hashed_request(tmp_path):
     delta = _example_delta(case.root, proof["candidate"], proof["revision"], pin)
     assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta) == "matched"
     assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta._replace(complete=False)) == "unknown"
+    _check_explained_hashed_draft(report, proof)
     args, trusted = _hashed_merge_inputs(proof)
     digest = observe_hashed_pin_merge(report, **args, trusted=trusted)
     assert digest

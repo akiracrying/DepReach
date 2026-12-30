@@ -6556,3 +6556,192 @@ def test_hashed_pin_proof_checks_independent_baseline_and_refuses_request(tmp_pa
 
     _check_hashed_request(tmp_path)
     assert simulated_hashed_checks == ["unittest"] * 4
+
+
+def _hashed_draft_host(report, proof):
+    from types import SimpleNamespace
+    from scripts import gitlab_create, gitlab_sca
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+
+    approval = proof["approval"]
+    base, pin = approval.revision, "b" * 40
+    identity = (base, pin, approval.receipt_sha256)
+    instance = "gitlab.example.invalid"
+    delivery = gitlab_create.DraftApproval(instance, PID, SRC, TGT, identity)
+    database = report.parent / "hashed-drafts.sqlite"
+    DraftLedger.initialize(database)
+    host = SimpleNamespace(approval=approval, state=gitlab_create.CurrentRefs(delivery, True, pin, base),
+                           identity=identity, pages=[], requests=[], ledger=DraftLedger(database, PID))
+
+    def get_page(path, params):
+        host.pages.append((path, params))
+        return 200, [], ""
+
+    def create(server, path, fields):
+        assert host.ledger.lookup(identity) is None
+        host.requests.append((server, path, fields))
+        return 201, _row(sha=pin)
+
+    def observe():
+        return CreationRecord(instance, PID, identity, SRC, TGT, 7), _row(sha=pin)
+
+    delta = _example_delta(proof["root"], proof["candidate"], base, pin)
+    host.params = dict(proof, candidate_revision=pin, delta=delta, delivery=delivery, instance=instance,
+                       approval=lambda: host.approval, current=lambda: host.state,
+                       get_page=get_page, create=create, observe=observe)
+
+    def attempt(**changes):
+        args = dict(host.params, ledger=DraftLedger(database, PID))
+        return gitlab_sca.request_hashed_pin_draft(report, **dict(args, **changes))
+
+    host.attempt = attempt
+    return host
+
+
+def _check_explained_hashed_draft(report, proof):
+    from scripts.gitlab_create import _DESCRIPTION
+    from tests.test_gitlab_lookup import PID, SRC, TGT
+
+    original = snapshot(report), snapshot(proof["root"]), snapshot(proof["candidate"])
+    host = _hashed_draft_host(report, proof)
+    assert host.attempt() == "confirmed"
+    assert host.ledger.lookup(host.identity) is True
+    assert host.attempt() == "existing"
+    path = f"/projects/{PID}/merge_requests"
+    assert host.pages == [(path, dict(scope="all", state="all", source_branch=SRC, page=1, per_page=100))]
+    expected = dict(source_branch=SRC, target_branch=TGT, title="Draft: Update dependencies with DepReach",
+                    description=_DESCRIPTION)
+    assert host.requests == [("gitlab.example.invalid", path, expected)]
+    assert original == (snapshot(report), snapshot(proof["root"]), snapshot(proof["candidate"]))
+
+
+def test_hashed_pin_draft_requires_distinct_live_authority(hashed_pin_proof):
+    from dataclasses import replace
+
+    host = _hashed_draft_host(*hashed_pin_proof)
+    delivery, state = host.state.approval, host.state
+    wrong = replace(delivery, identity=(*host.identity[:2], "c" * 64))
+    for value in (None, True, host.approval, wrong, replace(delivery, project_id=True),
+                  replace(delivery, source_branch="refs/heads/test"), replace(delivery, target_branch="main.."),
+                  replace(delivery, instance="other.invalid")):
+        assert host.attempt(delivery=value) == "refused"
+    for value in (None, True, host.approval, replace(state, authorized=1), replace(state, authorized=False),
+                  replace(state, approval=wrong), replace(state, source_sha="c" * 40),
+                  replace(state, target_sha="c" * 40)):
+        host.state = value
+        assert host.attempt() == "refused"
+    host.state = state
+    assert host.attempt(approval=host.approval) == "refused"
+    assert host.attempt(delta=host.params["delta"]._replace(complete=False)) == "refused"
+    assert host.attempt(approval=lambda: host.approval._replace(receipt_sha256="c" * 64)) == "refused"
+    assert host.ledger.lookup(host.identity) is False and not host.pages and not host.requests
+
+
+@pytest.mark.parametrize("damage", ["permission", "approval", "candidate", "root", "wheel", "checks"])
+def test_hashed_pin_draft_rechecks_after_lookup(hashed_pin_proof, damage):
+    from dataclasses import replace
+
+    report, proof = hashed_pin_proof
+    host = _hashed_draft_host(report, proof)
+
+    def lookup(*args):
+        if damage == "permission":
+            host.state = replace(host.state, authorized=False)
+        elif damage == "approval":
+            host.approval = host.approval._replace(before_wheel_sha256="c" * 64)
+        elif damage in ("candidate", "root"):
+            (proof[damage] / "tests/test_version.py").write_bytes(b"# changed")
+        elif damage == "wheel":
+            (host.approval.wheelhouse / "demo-1.1-py3-none-any.whl").write_bytes(b"stale")
+        else:
+            checks = read(report / "verification.json")
+            checks["after"]["status"] = "failed"
+            write(report / "verification.json", checks)
+        return host.params["get_page"](*args)
+
+    assert host.attempt(get_page=lookup) == "refused"
+    assert len(host.pages) == 1 and not host.requests and host.ledger.lookup(host.identity) is False
+
+
+def test_hashed_pin_draft_rechecks_assessment_expiry(tmp_path, simulated_hashed_checks, monkeypatch):
+    from datetime import timedelta
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs
+    from tests.test_mitigations import _entry, _policy
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+    from tests.test_sca_brief import _review_clock
+
+    clock = _review_clock(monkeypatch)
+    case = _case(tmp_path)
+    inputs = _draft_inputs(case.root, case.wheels)
+    review = _entry(advisory="TEST-1", upstream="fix_available", review_by="2030-01-31")
+    inputs["mitigations"] = write(tmp_path / "policy.json", _policy(review))
+    report = tmp_path / "report"
+    summary, _ = _refused_draft(inputs, report)
+    host = _hashed_draft_host(report, _hashed_proof_inputs(case, summary))
+
+    def lookup(*args):
+        clock.instant += timedelta(seconds=1)
+        return host.params["get_page"](*args)
+
+    assert host.attempt(get_page=lookup) == "refused"
+    assert len(host.pages) == 1 and not host.requests and host.ledger.lookup(host.identity) is False
+    assert host.attempt() == "refused" and len(host.pages) == 1
+
+
+@pytest.mark.parametrize("mode", ["timeout", "unconfirmed", "late_revocation"])
+def test_hashed_pin_draft_unknown_reservation_never_resends(hashed_pin_proof, mode):
+    from dataclasses import replace
+
+    host = _hashed_draft_host(*hashed_pin_proof)
+
+    def create(*args):
+        reply = host.params["create"](*args)
+        if mode == "timeout":
+            raise TimeoutError
+        return reply
+
+    def current():
+        if mode == "late_revocation" and host.ledger.lookup(host.identity) is None:
+            return replace(host.state, authorized=False)
+        return host.state
+
+    assert host.attempt(current=current, create=create, observe=lambda: None) == "unknown"
+    assert host.ledger.lookup(host.identity) is None
+    assert host.attempt() == "unknown"
+    assert len(host.pages) == 1 and len(host.requests) == int(mode != "late_revocation")
+
+
+def test_hashed_pin_draft_scoped_lookup_cannot_authorize_creation(hashed_pin_proof):
+    from tests.test_gitlab_lookup import _row
+
+    host = _hashed_draft_host(*hashed_pin_proof)
+    assert host.attempt(get_page=lambda *_: None) == "unknown"
+    assert host.attempt(get_page=lambda *_: (200, [_row(sha="d" * 40)], "")) == "unknown"
+    assert host.attempt(get_page=lambda *_: (200, [_row(sha=host.identity[1])], "")) == "existing"
+    assert not host.requests and host.ledger.lookup(host.identity) is False
+
+
+def test_hashed_pin_draft_refuses_failed_comparison_before_lookup(tmp_path, simulated_hashed_checks, monkeypatch):
+    from scripts import isolated_tests
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+
+    case = _case(tmp_path)
+    inputs = _draft_inputs(case.root, case.wheels)
+    baseline, _ = _refused_draft(inputs, tmp_path / "baseline")
+    proof = _hashed_proof_inputs(case, baseline)
+    invoke = isolated_tests._invoke
+
+    def regression(*args, **kwargs):
+        invoke(*args, **kwargs)
+        return int(len(simulated_hashed_checks) == 4)
+
+    monkeypatch.setattr(isolated_tests, "_invoke", regression)
+    report = tmp_path / "report"
+    summary, checks = _refused_draft(inputs, report)
+    assert checks["before"]["status"] == "passed" and checks["after"]["status"] == "failed"
+    assert "repair_evidence" not in summary
+    host = _hashed_draft_host(report, proof)
+    assert host.attempt() == "refused"
+    assert not host.pages and not host.requests and host.ledger.lookup(host.identity) is False

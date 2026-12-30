@@ -934,6 +934,78 @@ def request_draft(*, root, output, revision, advisories, releases, cache, profil
         return "unknown"
 
 
+def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_revision, delta, approval,
+                             delivery, instance, ledger, current, get_page, create, observe):
+    """Opt in to one explained draft for an independently authenticated, already staged change.
+
+    The host owns both immutable exports, the complete comparison, protected ledger,
+    live approvals and all transport. No staging, execution or credentials here.
+    """
+    import re
+    from scripts import evidence_bundle, gitlab_create, gitlab_lookup
+    from scripts.gitlab_ledger import DraftLedger
+
+    if (type(delivery) is not gitlab_create.DraftApproval or type(ledger) is not DraftLedger
+            or type(instance) is not str or not all(map(callable, (approval, current, get_page, create, observe)))
+            or any(type(path) is not type(Path()) or not path.is_absolute() for path in (root, candidate, report))):
+        return "refused"
+    try:
+        # Validate the delivery scope before exposing even a read-only lookup to the host.
+        host = re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::([1-9][0-9]{0,4}))?", instance)
+        source, target = delivery.source_branch, delivery.target_branch
+        if (not host or int(host[1] or "0") > 65535 or type(delivery.instance) is not str
+                or delivery.instance != instance or delivery.project_id != ledger.project_id
+                or not gitlab_lookup._valid_inputs(delivery.project_id, source, target, candidate_revision)
+                or not gitlab_create._branch(source) or not gitlab_create._branch(target)):
+            return "refused"
+        approved = approval()
+        if type(approved) is not HashedPinApproval:
+            return "refused"
+        identity = (revision, candidate_revision, approved.receipt_sha256)
+        if ledger._key(identity) != ledger._key(delivery.identity):
+            return "refused"
+        database = evidence_bundle._absolute(ledger.path)
+        excluded = (root, candidate, report, approved.advisories, approved.releases, approved.wheelhouse)
+        evidence_bundle._external(database, excluded)
+
+        def recheck(proof):
+            state = current()
+            if (gitlab_create._current(state, delivery) and type(proof) is HashedPinApproval
+                    and proof == approved and hashed_pin_delta(
+                        report, root=root, candidate=candidate, revision=revision,
+                        candidate_revision=candidate_revision, approval=proof, delta=delta) == "matched"):
+                return state
+            return None
+
+        if recheck(approved) is None:
+            return "refused"
+    except Exception:
+        return "refused"
+
+    try:
+        ledger = DraftLedger(evidence_bundle._checked(database, excluded), delivery.project_id)
+        exists = gitlab_lookup.lookup_for_request(
+            identity, approved_identity=delivery.identity, ledger=ledger, get_page=get_page,
+            project_id=delivery.project_id, source_branch=source, target_branch=target)
+    except Exception:
+        return "unknown"
+    if exists is not False:
+        return "existing" if exists is True else "unknown"
+    try:
+        if recheck(approval()) is None:
+            return "refused"
+    except Exception:
+        return "refused"
+    try:
+        # Recheck inside the durable reservation too. Failure now needs reconciliation.
+        sent = gitlab_create.request_once(
+            identity, ledger=ledger, instance=instance, approved=delivery, current=lambda: recheck(approval()),
+            create=create, observe=observe, include_description=True)
+        return "confirmed" if sent is True else "unknown"
+    except Exception:
+        return "unknown"
+
+
 def _check_assessment(report, summary, reader):
     """Reuse the brief's decision and expiry checks before a trusted handoff."""
     from scripts import sca_brief

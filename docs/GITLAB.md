@@ -1287,6 +1287,68 @@ a complete and an incomplete host comparison and a
 [post-merge observation](#observe-one-hash-bound-python-pin-after-merge)
 after real wheel verification.
 
+### Request a draft for an already staged hash-bound pin
+
+Only a trusted host can opt into this separate Python call. The generated job
+remains read-only and `request_draft` continues to refuse hashed pins.
+There is no staging callback, Git operation or credential discovery here.
+
+1. Authenticate the GitLab instance, project, branch pair, distinct commits,
+   original and candidate exports, and complete `HostDelta` independently.
+   Keep the exports, report and dependency sources immutable and separate.
+   Reuse the same staged commit and branch pair across retries.
+2. Supply `read_pin_approval()` returning the current `HashedPinApproval`
+   from a separately verified baseline. This approval covers only the
+   [single hash-bound selection](#compare-a-single-hash-bound-python-pin-offline).
+   Coverage remains `partial`. Review transitive copies separately.
+3. Obtain explicit delivery permission for this draft. Supply an independent
+   [DraftApproval](#check-a-draft-creation-response-offline) for the exact
+   instance, numeric project, source and target branches, and
+   `(base_sha, staged_sha, receipt_sha256)`. The host's `current()` must
+   return fresh `CurrentRefs` with that approval, literal `True` permission
+   and matching source and target revisions. Enforce these conditions at
+   the write boundary too.
+4. Bind the protected [ledger](#persist-delivery-across-retries) to one
+   trusted instance outside all input trees. Provide the scoped, read-only
+   `get_page` and the [creation callbacks](#check-a-draft-creation-response-offline).
+   Disable transport retries. The adapter includes fixed review instructions
+   and requires independent confirmation through `observe()`.
+
+```python
+from scripts.gitlab_sca import request_hashed_pin_draft
+
+
+def request_staged_pin(report, original, staged, base_sha, staged_sha, full_delta,
+                       read_pin_approval, delivery, ledger_instance, ledger,
+                       current, get_page, create, observe):
+    return request_hashed_pin_draft(
+        report, root=original, candidate=staged, revision=base_sha,
+        candidate_revision=staged_sha, delta=full_delta, approval=read_pin_approval,
+        delivery=delivery, instance=ledger_instance, ledger=ledger, current=current,
+        get_page=get_page, create=create, observe=observe,
+    )
+```
+
+The gate repeats the full approval, export, assessment expiry, checker
+evidence and host comparison checks before lookup and again after verified
+absence. It checks them inside the durable reservation before sending and
+after the attempt. It never runs project code.
+
+- `refused` means the request failed a prerequisite before reservation.
+- `existing` suppresses another request on a matching lookup or confirmed
+  ledger history. A listing alone cannot confirm a pending reservation.
+- `confirmed` requires confirmed delivery for this identity.
+- `unknown` requires reconciliation. Preserve the ledger and identity.
+  A timeout, lost response or revocation inside the reservation can leave
+  it pending. Never send a second request to resolve uncertainty.
+
+Run the portable synthetic walkthrough and refusal cases offline.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py \
+  -k 'hashed_pin_draft or independent_baseline_and_refuses_request'
+```
+
 ### Prepare bytes without requesting a draft
 
 A trusted host can use the following Python function. Unlike the tests,

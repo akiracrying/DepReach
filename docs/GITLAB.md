@@ -98,6 +98,50 @@ An include cannot make a rejected pipeline run. Setup checks file paths
 and prints a fragment without reading the parent configuration. Inspect
 the merged configuration in your trusted GitLab environment.
 
+The generated `depreach-sca` explicitly sets `allow_failure: false`.
+Keep this setting in the combined job and check for rule overrides.
+`allow_failure: true` or an `allow_failure:exit_codes` exception for
+exit 1 can let a policy block pass. Keep `needs` mandatory, leave the
+release job at `when: on_success` and ensure the scan runs for each
+release ref. A missing or skipped scan provides no evidence of a pass.
+`when: always` belongs on the scan artifacts only.
+
+### Replay the release gate offline
+
+From a DepReach source checkout with its test environment installed, run
+the two echo-only release examples against the generated job.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_gitlab_sca.py -k release_gate_sentinel
+```
+
+The test runs the generated shell with a local isolated interpreter,
+a synthetic Composer project and local advisories. It invokes the real
+scan and brief commands. The dependent command can only print the
+message shown in the corresponding example. No keys, registry access
+or publication are needed.
+
+| Input | Scan job exit | Dependent echo |
+| --- | --- | --- |
+| No matching advisories on the default branch or an included tag | 0 | Runs |
+| Critical transitive dependency on the default branch, AI disabled | 1 | Blocked |
+| Same finding with a simulated provider timeout or completed advice | 1 | Blocked |
+| Same finding on an included tag, protected review skipped | 1 | Blocked |
+| Scanner returns success without producing reports | 4 | Blocked |
+
+The advisory lists no fixed version. The brief keeps fix availability
+as `unknown` until separately assessed. The test compares the retained
+report bytes before and after advice. Advice cannot clear a policy block.
+
+The local harness checks the example YAML and chains the commands on
+success. It rejects missing or skipped scans, optional dependencies and
+failure exceptions in these examples. Run on Ubuntu for the Linux shell
+check. Windows with Git Bash can also run the replay. Use GitLab to
+validate merged rules and job selection, then a real runner with the
+pinned image to verify permissions, artifact upload on failure and
+whether the dependent echo runs. Keep publication disabled during that
+check.
+
 ## Preview a pinned image update
 
 Set `DEPREACH_IMAGE` to the [new reviewed digest](#prepare-a-trusted-runner)
@@ -185,9 +229,8 @@ For an existing SCA job, add the flag to the matching
 The parent pipeline's `workflow: rules` must allow tag pipelines. The
 generator cannot override project CI settings, enable runners or
 authorize a release. Keep a required `needs` entry for `depreach-sca`
-on the release job, without `optional: true` or `allow_failure` on
-the scan. Use `artifacts: false` on the dependency when the release
-only needs the gate result.
+on the release job. Use `artifacts: false` when the release only needs
+the gate result.
 
 **Tag-only scans** require a manual override. Replace the entire
 `rules` key inside the reviewed job with this fragment. This removes

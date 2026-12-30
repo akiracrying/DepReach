@@ -35,7 +35,7 @@ def no_network(monkeypatch):
 
 @pytest.fixture
 def offline(monkeypatch, no_network):
-    # Only the authored Linux shell tests need to start a process.
+    # Only the authored shell tests need to start a process.
     if sys.platform == "win32":
         info = sys.getwindowsversion()
         version = f"{info.major}.{info.minor}.{info.build}"
@@ -62,6 +62,7 @@ def test_sca_dispatch_preview_and_write(tmp_path, capsys, monkeypatch, offline):
     assert job["image"] == {"name": IMAGE, "entrypoint": [""]}
     assert job["inherit"] == {"default": False, "variables": False}
     assert job["dependencies"] == []
+    assert job["allow_failure"] is False and "allow_failure" not in reference
     assert job["rules"] == reference["rules"]
     assert job["variables"] == reference["variables"]
     assert job["artifacts"] == reference["artifacts"]
@@ -1181,7 +1182,7 @@ def test_tag_gate_uses_required_scan_in_custom_pipeline(tmp_path, capsys, offlin
     job = tagged[need["job"]]
     assert job["stage"] == ".pre" and job["dependencies"] == []
     assert job["inherit"] == {"default": False, "variables": False}
-    assert "allow_failure" not in job and "when" not in job
+    assert job["allow_failure"] is False and "when" not in job
     assert release["rules"] == [{"if": "$CI_COMMIT_TAG"}]
     assert job["rules"].pop() == release["rules"][0] and tagged == original
     script, = job["script"]
@@ -1632,11 +1633,9 @@ import sys
 home = Path(__file__).parent
 sys.path.insert(0, (home / "trusted").read_text(encoding="utf-8"))
 assert sys.flags.isolated and sys.dont_write_bytecode
-assert sys.argv[1:6] == ["-I", "-B", "-m", "scripts.gitlab_sca", "--review-dependencies"]
 assert "credential-sentinel" not in repr(sys.argv)
 assert "unrelated-sentinel" not in repr(os.environ)
 assert not {"DEPREACH_AI_KEY", "CI_PROJECT_DIR", "DEPREACH_CALLS_ROOT", "PYTHONPATH"}.intersection(os.environ)
-(home / "review-started").touch()
 
 def deny(event, args):
     if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"):
@@ -1644,6 +1643,22 @@ def deny(event, args):
         raise RuntimeError("offline")
 
 sys.addaudithook(deny)
+if sys.argv[4] in ("depreach", "scripts.sca_brief"):
+    import shutil
+    assert sys.argv[1:4] == ["-I", "-B", "-m"]
+    sys.argv = sys.argv[4:]
+    if sys.argv[0] == "depreach":
+        assert sys.argv[1] == "ci"
+        if (home / "mode").read_text(encoding="utf-8") == "missing":
+            raise SystemExit(0)  # A skipped scanner cannot supply a passing result.
+        sys.argv.extend(["--offline", "--advisories", str(home / "db.json")])
+    elif sys.argv[1] == "--next-step":
+        shutil.copytree(home / "source/.depreach-ci/42", home / "before")
+    runpy.run_module(sys.argv[0], run_name="__main__")
+    raise AssertionError("CLI did not exit")
+
+assert sys.argv[1:6] == ["-I", "-B", "-m", "scripts.gitlab_sca", "--review-dependencies"]
+(home / "review-started").touch()
 import requests
 from scripts import ai_review
 provider = sys.argv[8]
@@ -1765,6 +1780,133 @@ esac
     else:
         assert not (tmp_path / "body").exists() and after == before
         assert (tmp_path / "review-started").exists() == (case == "missing")
+
+
+def _release_sentinel(workflow, release):
+    """Recognize only the two documented examples. This is not a GitLab rules evaluator."""
+    scan = workflow.get("depreach-sca", {})
+    if scan.get("allow_failure") is not False or "when" in scan or "when" in release:
+        return None
+    if release.get("needs") != [{"job": "depreach-sca", "artifacts": False}]:
+        return None
+    if any(set(rule) != {"if"} for rule in scan["rules"]):
+        return None
+    for condition, command in (("$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", 'echo "Release gate passed"'),
+                               ("$CI_COMMIT_TAG", 'echo "Tag gate passed"')):
+        rule = {"if": condition}
+        if rule in scan["rules"] and release["rules"] == [rule] and release["script"] == [command]:
+            return command
+    return None
+
+
+def _branch_parent():
+    guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
+    section = guide.split("## Add to an existing pipeline", 1)[1]
+    return yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
+
+
+def test_release_gate_sentinel_requires_blocking_scan(tmp_path, capsys, offline):
+    workflow, _ = preview(tmp_path, capsys, *SCA)
+    scan = workflow["depreach-sca"]
+    release = _branch_parent()["release"]
+    assert _release_sentinel(workflow, release)
+    assert _release_sentinel({}, release) is None
+    assert _release_sentinel(workflow, _tag_examples()[-1]["release"]) is None
+    for override in ({"allow_failure": True}, {"allow_failure": {"exit_codes": [1]}},
+                     {"rules": [dict(release["rules"][0], when="never")]},
+                     {"rules": [dict(release["rules"][0], allow_failure=True)]}):
+        assert _release_sentinel({"depreach-sca": {**scan, **override}}, release) is None
+    assert _release_sentinel(workflow, dict(release, when="always")) is None
+    release["needs"][0]["optional"] = True
+    assert _release_sentinel(workflow, release) is None
+
+
+@pytest.mark.parametrize("tag,case", [
+    (False, "clean"), (False, "missing"), (False, "disabled"), (False, "timeout"), (False, "ok"),
+    (True, "clean"), (True, "ok"),
+])
+def test_release_gate_sentinel(tmp_path, capsys, tag, case):
+    from tests.test_ai_dependencies import _advisory, _project
+
+    shell = ["/bin/sh"]
+    env = dict(_review_context(), CI_JOB_ID="42", DEPREACH_AI_KEY="credential-sentinel")
+    if sys.platform == "win32":
+        bash = Path("C:/Program Files/Git/bin/bash.exe")
+        if not bash.is_file():
+            pytest.skip("Install Git Bash or run the generated job on Ubuntu")
+        shell = [str(bash), "--noprofile", "--norc"]
+        env.update(SystemRoot=os.environ["SystemRoot"], PATH="C:/Program Files/Git/usr/bin")
+    elif sys.platform != "linux":
+        pytest.skip("Run the generated job on Ubuntu")
+
+    root = tmp_path / "source"
+    _project(root / "private-service")
+    record = _advisory("transitive")
+    record["database_specific"]["severity"] = "CRITICAL"
+    write(tmp_path / "db.json", [] if case == "clean" else [record])
+    parent = _branch_parent()
+    flags = []
+    if tag:
+        parent.update(_tag_examples()[-1])
+        flags.append("--include-tags")
+        env.pop("CI_COMMIT_BRANCH")
+        env.update(CI_COMMIT_TAG="v1", CI_COMMIT_REF_NAME="v1")
+    if case in ("ok", "timeout"):
+        flags.extend(["--ai-review", "--ai-provider", "deepseek", "--ai-model", "offline-model"])
+    (root / ".gitlab-ci.yml").write_text(yaml.safe_dump(parent), encoding="utf-8")
+    workflow, _ = preview(root, capsys, *SCA, *flags)
+    sentinel = _release_sentinel(workflow, parent["release"])
+    assert sentinel
+    job = workflow["depreach-sca"]
+    assert job["artifacts"]["when"] == "always" and job["artifacts"]["paths"] == [".depreach-ci/$CI_JOB_ID/"]
+    script, = job["script"]
+    (tmp_path / "mode").write_text(case, encoding="utf-8")
+    (tmp_path / "trusted").write_text(str(Path(__file__).resolve().parents[1]), encoding="utf-8")
+    probe = tmp_path / "probe.py"
+    probe.write_text(_REVIEW_PROBE, encoding="utf-8")
+    interpreter = shlex.join([Path(sys.executable).as_posix(), "-I", "-B", probe.as_posix()])
+    script = script.replace("/opt/depreach/bin/python", interpreter)
+    script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote((tmp_path / "work.XXXXXXXX").as_posix()))
+    # Keep the generated exit and set -e behavior in a separate shell. Only an allowlisted echo can follow.
+    run = subprocess.run([*shell, "-c", 'export CI_PROJECT_DIR="$PWD"; sh -ec "$1" && sh -ec "$2"',
+                          "gate", script, sentinel], env=env, cwd=root, capture_output=True, timeout=90)
+    code = {"clean": 0, "missing": 4}.get(case, 1)
+    assert run.returncode == code, (run.stdout, run.stderr)
+    assert (sentinel.split('"')[1].encode() in run.stdout.splitlines()) == (code == 0)
+    assert b"sentinel" not in run.stdout + run.stderr and not (tmp_path / "forbidden").exists()
+    if case == "missing":
+        assert b"missing a required artifact" in run.stderr
+        return
+
+    report = root / ".depreach-ci" / "42"
+    assert f"DepReach scan exit {code}.".encode() in run.stdout
+    assert read(report / "summary.json")["exit_code"] == code
+    brief = read(report / "sca-brief.json")
+    assert brief["scan_exit_code"] == code and brief["policy_triggered"] == bool(code)
+    if code:
+        row, = read(report / "findings.json")
+        assert row["severity"] == "CRITICAL" and row["osv_fix_versions"] == []
+        entry, = brief["entries"]
+        assert entry["fix_status"] == "unknown" and entry["candidate_version"] is None
+    else:
+        assert read(report / "findings.json") == []
+    before = tmp_path / "before"
+    original = {report / path.relative_to(before): raw for path, raw in snapshot(before).items()}
+    for name in ("summary.json", "findings.json", "results.sarif", "index.html", "summary.md",
+                 "sca-brief.json", "sca-brief.md"):
+        assert original[report / name]
+    after = snapshot(report)
+    if tag or case not in ("ok", "timeout"):
+        assert not (tmp_path / "review-started").exists() and after == original
+    else:
+        assert (tmp_path / "body").is_file()
+        assert set(after) - set(original) == {report / "ai-review.json", report / "ai-review.html"}
+        assert all(after[path] == raw for path, raw in original.items())
+        review = read(report / "ai-review.json")
+        assert review["advisory_only"] is True and review["scan_exit_code"] == code
+        opinion, = review["entries"]
+        assert opinion["status"] == ("completed" if case == "ok" else "error")
+        assert ("opinion" in opinion) == (case == "ok")
 
 
 def _retained_proposals(tmp_path, monkeypatch, profile="two_copies", failure=None):

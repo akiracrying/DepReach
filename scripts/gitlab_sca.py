@@ -183,6 +183,7 @@ def generate(args, included, inputs):
         "image": {"name": args.image, "entrypoint": [""]},
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
         "rules": rules,
+        **({"allow_failure": False} if args.sca else {}),
         "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview, args.application_calls, review, prioritize=prioritize)],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}

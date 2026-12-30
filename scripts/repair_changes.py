@@ -33,6 +33,31 @@ def _same(actual, expected):
     _require(json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(expected, sort_keys=True))
 
 
+def _npm_routes(findings, before):
+    from scripts.npm_explain_paths import _place
+    from scripts.npm_inventory import _resolve
+
+    # Both SBOMs can agree on the same impossible edge. Replay nearest-ancestor
+    # lookup for every parent of a route step, including unlisted alternatives.
+    # An npm alias is selected by its declared name, not the package's PURL.
+    locations = {c["bom-ref"]: _place(c["bom-ref"]) for c in before["components"]}
+    locations[instance_ref("")] = ""
+    installed = set(locations.values())
+    names = {}
+    for row in findings:
+        for path in row["installation_paths"]:
+            _require(path["status"] == "resolved")
+            for step in path["steps"]:
+                name = step["declared_name"]
+                _require(names.setdefault(step["to"], name) == name)
+    for edge in before["dependencies"]:
+        parent = locations[edge["ref"]]
+        for ref in edge["dependsOn"]:
+            target = locations[ref]
+            if target in names:
+                _require(_resolve(parent, names[target], installed) == target)
+
+
 def _plan(findings, plan, project, copies, before):
     graph = dependency_explain._graph(project, before)
     _require(type(plan["actions"]) is list and type(findings) is list and findings)
@@ -42,6 +67,8 @@ def _plan(findings, plan, project, copies, before):
                  and row["package"] == package_key(package)[1] and row["installed_version"] == package.version
                  and row["component_refs"] == sorted(copies[row["purl"]]))
         dependency_explain._paths(row, graph, project["provider"] == "npm")
+    if project["provider"] == "npm":
+        _npm_routes(findings, before)
     rebuilt = build_plan(findings)
     if project["provider"] == "pinned_requirements":
         rebuilt["requirements_sha256"] = project["input_sha256"]

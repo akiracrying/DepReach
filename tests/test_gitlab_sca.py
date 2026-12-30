@@ -1305,6 +1305,27 @@ def test_draft_prerequisites_require_independent_revision_and_receipt(tmp_path, 
     assert snapshot(tmp_path) == original
 
 
+def test_draft_prerequisites_reject_unresolved_nested_copy(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca, npm_paths
+    from tests.test_repair_checks import _builtin
+    from tests.test_repair_changes import _records, _reject
+
+    # Bound the real traversal while producing and verifying the same trusted report.
+    monkeypatch.setattr(npm_paths, "MAX_PATH_DEPTH", 1)
+    summary, _, _ = _builtin(tmp_path, "two_copies", monkeypatch)
+    report = tmp_path / "out"
+    records = _records(report)
+    direct, nested = records[1][0]["installation_paths"]
+    assert direct["status"] == "resolved" and nested["status"] == "unknown"
+    assert nested["reasons"] == ["path_depth_limit"]
+    assert summary["verification"] == records[2]["rescan"]["status"] == "passed"
+    revision = "ab" * 20
+    checks = gitlab_sca.draft_prerequisites(
+        report, root=tmp_path / "project", revision=revision, approval=(revision, summary["repair_evidence"]["sha256"]))
+    assert set(checks.values()) == {"unknown"}
+    _reject(records)
+
+
 @pytest.mark.parametrize("profile", ["unittest", "two_copies"])
 @pytest.mark.parametrize("case", ["checked", "manifest", "proposal", "revision", "conflict", "missing_copy",
                                   "baseline", "regression", "suite", "skipped"])

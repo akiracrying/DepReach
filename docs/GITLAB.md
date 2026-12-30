@@ -1554,6 +1554,13 @@ requires investigation. Exit 0 means the command printed a result, even
 if checks failed. Exit 4 means the checklist was unavailable. Neither
 mode writes files, creates a merge request or changes the scan gate.
 
+For npm, one version can occupy several lockfile locations. Each affected
+copy needs a resolved installation path. The repair check uses the declared
+dependency name (including aliases) to verify which installation each
+parent selects. A missing copy, swapped parents or a path left unknown
+by a traversal limit leaves all checks `unknown`, even when
+the saved comparison and rescan report success.
+
 ## Preview a DeepSeek request locally
 
 Use an intact read-only report with inventory findings. Set

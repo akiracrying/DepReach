@@ -6341,3 +6341,62 @@ def test_hashed_pin_proof_requires_canonical_bytes(line):
 
     with pytest.raises(ValueError):
         _canonical_hashed_pin(line.format(h="a" * 64).encode(), "a" * 64)
+
+
+def test_hashed_pin_delta_requires_independent_complete_host_evidence(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+
+    report, args = hashed_pin_proof
+    base, pin = args["revision"], "b" * 40
+    delta = _example_delta(args["root"], args["candidate"], base, pin)
+    change, = delta.changes
+    original = snapshot(report.parent)
+
+    def compare(observation, *, candidate_revision=pin, **overrides):
+        return gate.hashed_pin_delta(report, **dict(args, **overrides),
+                                     candidate_revision=candidate_revision, delta=observation)
+
+    assert gate.verify_hashed_pin(report, **args)
+    assert compare(delta) == "matched"
+    assert compare(delta, revision="c" * 40) == "unknown"
+    assert compare(delta, candidate_revision="c" * 40) == "unknown"
+    assert compare(delta, candidate_revision=None) == "unknown"
+    assert compare(delta._replace(candidate_revision=base), candidate_revision=base) == "unknown"
+    unrelated = change._replace(old_path="app.py", new_path="app.py")
+    for bad in (None, tuple(delta), delta._replace(complete=False), delta._replace(total_changes=2),
+                delta._replace(changes=()), delta._replace(original_revision="c" * 40),
+                delta._replace(candidate_revision="c" * 40), delta._replace(changes=(unrelated,)),
+                delta._replace(total_changes=2, changes=(change, unrelated))):
+        assert compare(bad) == "unknown"
+    for altered in (change._replace(old_mode="120000"), change._replace(new_mode="100755"),
+                    change._replace(before_sha256=change.after_sha256, after_sha256=change.before_sha256),
+                    change._replace(after_sha256=args["approval"].after_wheel_sha256)):
+        assert compare(delta._replace(changes=(altered,))) == "unknown"
+    trusted = args["approval"]
+    for other in (trusted[:2], gate.PythonApproval(*trusted[:4], trusted.advisories),
+                  trusted._replace(before_wheel_sha256=trusted.after_wheel_sha256)):
+        assert compare(delta, approval=other) == "unknown"
+    assert gate.candidate_delta(report, **args, candidate_revision=pin, delta=delta) == "unknown"
+    assert gate.verify_hashed_pin(report, **args) and compare(delta) == "matched"
+    assert snapshot(report.parent) == original
+
+
+@pytest.mark.parametrize("side", ["root", "candidate"])
+def test_hashed_pin_delta_rechecks_exports_after_host_match(hashed_pin_proof, monkeypatch, side):
+    from scripts import gitlab_sca as gate
+
+    report, args = hashed_pin_proof
+    pin = "b" * 40
+    delta = _example_delta(args["root"], args["candidate"], args["revision"], pin)
+    validate = gate._validate_host_delta
+    changed = []
+
+    def drift(observed, **facts):
+        validate(observed, **facts)
+        path = args[side] / "tests/test_version.py"
+        path.write_bytes(path.read_bytes() + b"# changed after host comparison\n")
+        changed.append(side)
+
+    monkeypatch.setattr(gate, "_validate_host_delta", drift)
+    assert gate.hashed_pin_delta(report, **args, candidate_revision=pin, delta=delta) == "unknown"
+    assert changed == [side]

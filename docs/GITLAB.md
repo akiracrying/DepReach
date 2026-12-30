@@ -1232,6 +1232,59 @@ The following cases must stop before approval or delivery.
 The portable `-k draft_without_docker` tests check that an unavailable
 checker blocks both plain and hash-bound pins without executing a wheel.
 
+### Compare a single hash-bound Python pin offline
+
+Use the [read-only helpers](../scripts/gitlab_sca.py) for one root
+`requirements.txt` line in the exact form
+`name==version --hash=sha256:<64 lowercase hex digits>` followed by one LF.
+The same `requirements.in` declaration must allow both versions. The proof
+covers one distribution, Python 3.11 and the same isolated `unittest` cases.
+Project coverage remains `partial`.
+
+Obtain a `HashedPinApproval` from the trusted host. Supply the authenticated
+base revision, the approved repair receipt SHA-256, independent SHA-256
+values for both raw pin files and both wheel files, and absolute paths to
+the external OSV snapshot, release snapshot and wheelhouse. Keep them,
+the report and both checkout exports immutable and disjoint. Never derive
+approval from the candidate or its report.
+
+```python
+from scripts.gitlab_sca import hashed_pin_delta, verify_hashed_pin
+
+
+def compare_hashed(report, original, proposed, base_sha, candidate_sha, approval, host_delta):
+    evidence = dict(root=original, candidate=proposed, revision=base_sha, approval=approval)
+    local_ok = verify_hashed_pin(report, **evidence)
+    host_status = hashed_pin_delta(
+        report, **evidence, candidate_revision=candidate_sha, delta=host_delta
+    )
+    return local_ok, host_status
+```
+
+- **Local proof.** `True` means the approved files and wheel bytes, checker
+  evidence, inventories and repeated OSV lookups agree. It cannot establish
+  which commit the host observed.
+- **Host comparison.** Supply two distinct, independently authenticated
+  nonzero lowercase 40-hex commit IDs from the same repository and a complete,
+  unfiltered [HostDelta](#check-a-disposable-candidate-offline) for that pair.
+  `matched` requires the full local proof and exactly one `modified` root
+  `requirements.txt` with mode `100644` on both sides. The change hashes
+  cover raw file bytes in order. Missing or partial evidence, stale revisions,
+  a mode change or another edit returns `unknown`, even if local proof passes.
+- **Authorization.** Both checks are read-only. Neither result authorizes
+  staging, delivery or merge. `request_draft` continues to refuse hashed
+  pins. The existing `PythonApproval` remains limited to plain pins.
+
+Run the portable synthetic checks without a provider or package execution.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py \
+  -k 'hashed_pin_proof or hashed_pin_delta'
+```
+
+The [Linux smoke test](#isolated-python-draft-check-on-linux) also checks
+a complete and an incomplete host comparison after real wheel verification.
+
 ### Prepare bytes without requesting a draft
 
 A trusted host can use the following Python function. Unlike the tests,

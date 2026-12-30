@@ -166,8 +166,14 @@ def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
         outcome = checks[side]
         assert outcome["status"] == "passed" and outcome["tests"] == 1 and outcome["suite_sha256"] == _SUITE
     assert _state(case.root) == original
-    from scripts.gitlab_sca import verify_hashed_pin
+    from scripts.gitlab_sca import hashed_pin_delta, verify_hashed_pin
+    from tests.test_gitlab_sca import _example_delta
 
     proof = _hashed_proof_inputs(case, summary)
-    assert verify_hashed_pin(tmp_path / "verified", **proof)
+    report = tmp_path / "verified"
+    assert verify_hashed_pin(report, **proof)
+    pin = "b" * 40
+    delta = _example_delta(case.root, proof["candidate"], proof["revision"], pin)
+    assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta) == "matched"
+    assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta._replace(complete=False)) == "unknown"
     assert _state(case.root) == original

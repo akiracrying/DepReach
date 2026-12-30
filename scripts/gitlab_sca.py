@@ -492,6 +492,21 @@ def candidate_delta(report, *, root, candidate, revision, candidate_revision, ap
     return checks.get("candidate_delta", "unknown")
 
 
+def hashed_pin_delta(report, *, root, candidate, revision, candidate_revision, approval, delta):
+    """Match the read-only hashed-pin proof to one complete, trusted host comparison.
+
+    Authenticate both immutable exports and supply their distinct revisions
+    independently of HostDelta. A match is evidence only, never permission to
+    stage, deliver or merge a draft. Missing evidence cannot fall back to the
+    local proof.
+    """
+    if candidate is None or type(approval) is not HashedPinApproval or type(delta) is not HostDelta:
+        return "unknown"
+    checks = _draft_checks(report, root=root, candidate=candidate, revision=revision, approval=approval,
+                           hashed_proof=True, host=(candidate_revision, delta))
+    return checks.get("hashed_pin_delta", "unknown")
+
+
 class PythonMergeInputs(NamedTuple):
     """Independent host pins and local sources for one immutable GitLab merge job."""
 
@@ -983,7 +998,7 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
     try:
         if hashed_proof:
             _check(type(approval) is HashedPinApproval and candidate is not None
-                   and retained is None and host is None and merge is None and python_observation is None)
+                   and retained is None and merge is None and python_observation is None)
         python_approval = hashed_proof or type(approval) is PythonApproval
         _check(python_approval or (type(approval) is tuple and len(approval) == 2))
         original, digest = approval[:2]
@@ -1110,6 +1125,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                     _check(not repair_rank._exists(tree / "requirements.in"))
             if hashed_proof:
                 _check(result["comparison"] == result["rescan"] == "passed")
+                if host is not None:
+                    return {"hashed_pin_delta": "matched"}
                 return {"hashed_pin": "verified"}
             if retained is not None:
                 result["selected"] = name

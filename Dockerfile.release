@@ -2,10 +2,10 @@
 FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS base
 ARG DEPREACH_VERSION
 ARG DEPREACH_REVISION
+ARG DEPREACH_MANIFEST_SHA256
 
 FROM base AS build
 ARG DEPREACH_WHEEL_SHA256
-ARG DEPREACH_MANIFEST_SHA256
 WORKDIR /checks
 COPY scripts/offline_install.py scripts/release_check.py ./
 RUN --network=none --mount=type=bind,target=/inputs python -I -S -B - /inputs/portable <<'PY'
@@ -68,6 +68,7 @@ if package.version != os.environ["DEPREACH_VERSION"] or not all(
 PY
 
 FROM base AS runtime
+LABEL io.github.akiracrying.depreach.kit-manifest-sha256="$DEPREACH_MANIFEST_SHA256"
 LABEL org.opencontainers.image.source="https://github.com/akiracrying/DepReach" \
       org.opencontainers.image.version="$DEPREACH_VERSION" \
       org.opencontainers.image.revision="$DEPREACH_REVISION"

@@ -235,6 +235,16 @@ def _gitlab_image_smoke(sandbox, image, output, pin):
             assert b"DepReach scan failed (exit 4)" in retry.stderr and _snapshot(checkout) == saved
 
 
+_KIT_LABEL = "io.github.akiracrying.depreach.kit-manifest-sha256"
+
+
+def _require_kit(record, digest):
+    labels = record.get("Config", {}).get("Labels")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(labels, dict) or labels.get(_KIT_LABEL) != digest):
+        raise ValueError("Release image does not match the offline kit manifest.")
+
+
 def _inspect_smoke_image(pin, version, revision, manifest, smoke_id):
     from scripts import verify_release_image as verifier
 
@@ -263,6 +273,12 @@ def _inspect_smoke_image(pin, version, revision, manifest, smoke_id):
         metadata, = json.loads(inspect(local))
     if local is not None and metadata["Id"] != local:
         pytest.fail("Inspected image does not match the requested local ID.")
+    wheel = os.getenv("DEPREACH_CLI_WHEEL_SHA256")
+    kit = os.getenv("DEPREACH_CLI_KIT_MANIFEST_SHA256")
+    if wheel is not None or kit is not None:
+        if not wheel or not re.fullmatch(r"[0-9a-f]{64}", wheel):
+            raise ValueError("Release kit smoke requires the matching wheel digest.")
+        _require_kit(metadata, kit)
     return metadata
 
 
@@ -295,7 +311,7 @@ def test_linux_cli_smoke(fixture):
     try:
         _run_linux_cli_smoke(fixture, manifest, smoke_id)
     except pytest.skip.Exception:
-        if os.getenv("DEPREACH_CLI_WHEEL_SHA256") is not None:
+        if any(os.getenv("DEPREACH_CLI_" + key) is not None for key in ("WHEEL_SHA256", "KIT_MANIFEST_SHA256")):
             pytest.fail("The requested wheel smoke test did not complete.")
         if manifest is not None or smoke_id is not None:
             pytest.fail("The requested post-pull smoke test did not complete.")
@@ -356,10 +372,14 @@ def test_release_image_uses_only_validators_and_offline_bundle():
     dev = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert re.findall("^FROM .*", text, re.M) == re.findall("^FROM .*", dev, re.M)
     assert re.findall("^ARG (.*)", text, re.M) == [
-        "DEPREACH_VERSION", "DEPREACH_REVISION", "DEPREACH_WHEEL_SHA256", "DEPREACH_MANIFEST_SHA256",
+        "DEPREACH_VERSION", "DEPREACH_REVISION", "DEPREACH_MANIFEST_SHA256", "DEPREACH_WHEEL_SHA256",
     ]
     build, runtime = text.split("FROM base AS runtime\n")
-    assert runtime.replace("RUN --network=none ", "RUN ") == dev.split("FROM base AS runtime\n")[1]
+    assert "ARG DEPREACH_MANIFEST_SHA256\n" in build.split("FROM base AS build\n")[0]
+    label = f'LABEL {_KIT_LABEL}="$DEPREACH_MANIFEST_SHA256"\n'
+    assert runtime.startswith(label) and _KIT_LABEL not in dev
+    expected = dev.split("FROM base AS runtime\n")[1]
+    assert runtime.removeprefix(label).replace("RUN --network=none ", "RUN ") == expected
     assert re.findall("^COPY .*", build, re.M) == ["COPY scripts/offline_install.py scripts/release_check.py ./"]
     assert re.findall("^RUN .*", build, re.M) == [
         "RUN --network=none --mount=type=bind,target=/inputs python -I -S -B - /inputs/portable <<'PY'",
@@ -651,6 +671,8 @@ python() {
   elif [[ $1 == -B && $2 == -m && $3 == pytest ]]; then
     test "$DEPREACH_CLI_IMAGE" = "$IMAGE_ID"
     test "$DEPREACH_CLI_WHEEL_SHA256" = "$EXPECTED_DIGEST"
+    test "$DEPREACH_CLI_KIT_MANIFEST_SHA256" = "$EXPECTED_KIT"
+    test ! -v PYTEST_ADDOPTS
     test "$DEPREACH_CLI_REVISION" = "$HEAD_PIN"
     test "$DEPREACH_CLI_VERSION" = 1.2.3
     echo smoke >> "$RUNNER_TEMP/events"
@@ -669,9 +691,12 @@ python() {
     env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
     env.update(PATH="/usr/bin:/bin", INTERPRETER=Path(sys.executable).as_posix(), TEMP_ROOT=tmp_path.as_posix(),
                HEAD_PIN=head, EXPECTED_DIGEST=digest, CASE=case, RECEIPT_PATH=receipt.as_posix(),
+               EXPECTED_KIT=hashlib.sha256(b"{}\n").hexdigest(), DEPREACH_CLI_KIT_MANIFEST_SHA256="ab" * 32,
+               PYTEST_ADDOPTS="--collect-only",
                IMAGE_ID="invalid" if case == "invalid_image" else "sha256:" + "ab" * 32)
-    result = subprocess.run([*_image_bash(), "-c", stub + script, "helper", *args], env=env, cwd=ROOT,
-                            capture_output=True, timeout=30)
+    # Stream the helper to avoid the Windows command-line length limit.
+    result = subprocess.run([*_image_bash(), "-s", "--", *args], input=(stub + script).encode(),
+                            env=env, cwd=ROOT, capture_output=True, timeout=30)
     assert (result.returncode == 0) is (case in ("valid", "receipt")), result.stderr
     if case == "receipt":
         expected = _local_smoke_record(artifacts.TAG[1:], head, digest, env["IMAGE_ID"])
@@ -706,7 +731,7 @@ python() {
     "smoke_failure", "inspect_failure", "partial", "wrong_yaml", "existing_ci", "overlap",
     "valid", "other_pin", "index", "changed_bytes", "skipped", "missing", "duplicate",
     "version", "revision", "wheel_sha256", "platform", "schema", "smoke", "kit_manifest_sha256",
-    "image_config_id", "extra",
+    "image_config_id", "extra", "substituted_kit", "missing_kit_label",
 ])
 def test_documented_wheel_to_gitlab_preview(tmp_path, case):
     from tests import test_verify_release_image as images
@@ -743,6 +768,10 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
 
     receipt = tmp_path / "private smoke.json"
     local = _local_smoke_record(images._VERSION, images._REVISION, "ef" * 32, images._ID)
+    if case != "missing_kit_label":
+        record["Config"]["Labels"][_KIT_LABEL] = local["kit_manifest_sha256"]
+    if case == "substituted_kit":
+        local["kit_manifest_sha256"] = "df" * 32
     invalid = case in local or case in ("missing", "duplicate", "extra")
     if case in local or case == "extra":
         local[case] = {"revision": "be" * 20, "version": "1.2.4", "wheel_sha256": "ab" * 32,
@@ -783,6 +812,7 @@ python() {
       test "$DEPREACH_CLI_VERSION" = "$EXPECTED_VERSION" || return 81
       test "$DEPREACH_CLI_REVISION" = "$EXPECTED_SHA" || return 81
       test "$DEPREACH_CLI_WHEEL_SHA256" = "$EXPECTED_WHEEL" || return 81
+      test "$DEPREACH_CLI_KIT_MANIFEST_SHA256" = "$EXPECTED_KIT" || return 81
       test "$DEPREACH_CLI_SMOKE_ID" = "$EXPECTED_ID" || return 81
       test "$DEPREACH_CLI_MANIFEST" = "$EXPECTED_MANIFEST" || return 81
       test "$8" = "--junitxml=$SCRATCH/smoke.xml" || return 81
@@ -793,7 +823,7 @@ python() {
       if [[ $CASE == smoke_failure ]]; then return 1; fi
       ;;
     "-I -S -"|"-I -B -c") "$INTERPRETER" "$@" ;;
-    "-I -B -"|"-B -m scripts.verify_release_image")
+    "-I -B -"|"-B -c "*)
       result="$("$INTERPRETER" "$@")" || {
         code=$?
         if [[ $1 == -B ]]; then echo verify >> "$SCRATCH/events"; fi
@@ -820,6 +850,7 @@ python() {
     env.update(PATH="", INTERPRETER=Path(sys.executable).as_posix(), SCRATCH=tmp_path.as_posix(), CASE=case,
                EXPECTED_PIN=approved, EXPECTED_VERSION=images._VERSION, EXPECTED_SHA=images._REVISION,
                EXPECTED_WHEEL=args[3], EXPECTED_MANIFEST=args[5], EXPECTED_ROOT=args[6], EXPECTED_ID=images._ID,
+               EXPECTED_KIT=local["kit_manifest_sha256"], DEPREACH_CLI_KIT_MANIFEST_SHA256="be" * 32,
                INSPECTION=json.dumps([record]), HEAD_PIN="ab" * 20 if case == "head" else images._REVISION,
                CHILD="<skipped/>" if case == "skipped" else "", PYTEST_ADDOPTS="--collect-only",
                DEPREACH_CLI_IMAGE="stale", DEPREACH_CLI_SMOKE_ID="stale", DEPREACH_CLI_PIN="stale",
@@ -837,8 +868,8 @@ python() {
         args[0] = "registry.example/team/scanner:latest"
     elif case == "overlap":
         args[-1] = tmp_path.as_posix()
-    result = subprocess.run([*_image_bash(), "-c", stub + script, "helper", *args], cwd=ROOT, env=env,
-                            capture_output=True, timeout=45)
+    result = subprocess.run([*_image_bash(), "-s", "--", *args], input=(stub + script).encode(),
+                            cwd=ROOT, env=env, capture_output=True, timeout=45)
     log = tmp_path / "events"
     events = log.read_text().splitlines() if log.exists() else []
     assert _snapshot(app) == before and not any(p.is_dir() for p in app.iterdir())
@@ -867,3 +898,37 @@ python() {
         assert events == ["smoke", "inspect", "verify"]
     else:
         assert result.returncode == 4 and not result.stdout and events == ["smoke", "inspect", "verify"]
+
+
+@pytest.mark.parametrize("post_pull", [False, True])
+@pytest.mark.parametrize("case", ["match", "replacement", "missing_label", "missing_kit", "missing_wheel", "uppercase"])
+def test_wheel_smoke_checks_kit_before_any_container(tmp_path, monkeypatch, post_pull, case):
+    from tests import test_verify_release_image as images
+
+    record = images.record.__wrapped__()
+    _, env, calls = images.smoke.__wrapped__(record, monkeypatch)
+    if post_pull:
+        images._post_pull(tmp_path, record, env)
+    else:
+        env.pop("DEPREACH_CLI_RELEASE")
+        env.pop("DEPREACH_CLI_PIN")
+        env["DEPREACH_CLI_IMAGE"] = images._ID
+    kit = "ab" * 32
+    if case != "missing_label":
+        record["Config"]["Labels"][_KIT_LABEL] = kit
+    if case != "missing_kit":
+        env["DEPREACH_CLI_KIT_MANIFEST_SHA256"] = {
+            "replacement": "df" * 32, "uppercase": kit.upper(),
+        }.get(case, kit)
+    if case != "missing_wheel":
+        env["DEPREACH_CLI_WHEEL_SHA256"] = "ef" * 32
+
+    pin = env.get("DEPREACH_CLI_PIN")
+    args = (pin, images._VERSION, images._REVISION,
+            env.get("DEPREACH_CLI_MANIFEST"), env.get("DEPREACH_CLI_SMOKE_ID"))
+    if case == "match":
+        assert _inspect_smoke_image(*args) == record
+    else:
+        with pytest.raises(ValueError, match="kit"):
+            _inspect_smoke_image(*args)
+    assert calls == [["docker", "image", "inspect", pin or images._ID]]

@@ -21,7 +21,7 @@ git diff --quiet HEAD -- depreach.py scripts tests
 unset DEPREACH_CLI_IMAGE PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DEBUG_TEMPROOT PYTHONPATH PYTHONHOME PYTHONOPTIMIZE
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TMPDIR=/tmp
 
-smoke_id="$(python -I -B - "$@" <<'PY'
+evidence="$(python -I -B - "$@" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -60,9 +60,10 @@ try:
     verify_release_image._require_digest(image)
 except Exception:
     sys.exit("Invalid local smoke receipt")
-print(image)
+print(image, kit)
 PY
 )"
+read -r smoke_id kit_sha <<< "$evidence"
 
 # Finish cleaning up the private smoke report before any preview can be emitted.
 (
@@ -71,7 +72,7 @@ PY
   DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$pin" \
     DEPREACH_CLI_VERSION="$version" DEPREACH_CLI_REVISION="$revision" \
     DEPREACH_CLI_WHEEL_SHA256="$wheel_sha" DEPREACH_CLI_SMOKE_ID="$smoke_id" \
-    DEPREACH_CLI_MANIFEST="$manifest" \
+    DEPREACH_CLI_MANIFEST="$manifest" DEPREACH_CLI_KIT_MANIFEST_SHA256="$kit_sha" \
     python -B -m pytest -p no:cacheprovider -q -rs --junitxml="$work/smoke.xml" \
       tests/test_container.py::test_linux_cli_smoke > /dev/null 2>&1 || {
         echo 'Release image smoke failed' >&2
@@ -86,9 +87,22 @@ if case.get("name") != "test_linux_cli_smoke" or any(case.find(k) is not None fo
 PY
 )
 
-verified="$(docker image inspect "$pin" | python -B -m scripts.verify_release_image \
-  --pin "$pin" --version "$version" --revision "$revision" \
-  --manifest "$manifest" --smoke-id "$smoke_id")"
+# Bind the kit to the same fresh inspection verified against the registry manifest.
+verified="$(docker image inspect "$pin" | python -B -c '
+import sys
+from scripts import verify_release_image as verifier
+from tests.test_container import _require_kit
+
+pin, version, revision, manifest, image, kit = sys.argv[1:]
+try:
+    record = verifier.verified_pull(manifest, pin, version, revision, image,
+                                    inspect=lambda _: sys.stdin.buffer.read(verifier._MAX_BYTES + 1))
+    _require_kit(record, kit)
+except (AttributeError, OSError, ValueError, RecursionError):
+    print("DepReach release image verification failed.", file=sys.stderr)
+    sys.exit(4)
+print(pin)
+' "$pin" "$version" "$revision" "$manifest" "$smoke_id" "$kit_sha")"
 test "$verified" = "$pin"
 
 # Withhold even partial CLI output until init succeeds and the rendered job matches.

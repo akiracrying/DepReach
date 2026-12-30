@@ -73,6 +73,7 @@ SMOKE_ID="$(cat "$work/image.id")"
 unset DEPREACH_CLI_RELEASE DEPREACH_CLI_PIN DEPREACH_CLI_MANIFEST DEPREACH_CLI_SMOKE_ID
 DEPREACH_CLI_IMAGE="$SMOKE_ID" DEPREACH_CLI_VERSION="$RELEASE_VERSION" \
   DEPREACH_CLI_REVISION="$RELEASE_SHA" DEPREACH_CLI_WHEEL_SHA256="$WHEEL_SHA256" \
+  DEPREACH_CLI_KIT_MANIFEST_SHA256="$MANIFEST_SHA256" \
   python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
 ```
 
@@ -174,9 +175,14 @@ assembly, image installation and smoke containers run with networking
 disabled. The original wheel digest and the separate kit receipt supply
 the expected hashes before the restricted build context is assembled.
 
-With `DEPREACH_CLI_WHEEL_SHA256` set, the smoke test also compares pip's
-installed archive digest, the recorded Action revision and the package
-version with the expected values. It checks UID and GID 10001, runs CLI
+The release build records the validated kit manifest SHA-256 in the
+`io.github.akiracrying.depreach.kit-manifest-sha256` image label.
+The wheel smoke requires both `DEPREACH_CLI_WHEEL_SHA256` and
+`DEPREACH_CLI_KIT_MANIFEST_SHA256`. It matches the latter against this
+label before starting a container. The source-build smoke needs neither.
+The wheel check compares pip's installed archive digest, the recorded
+Action revision and the package version with the expected values.
+It checks UID and GID 10001, runs CLI
 help and exercises the installed parser grammars as the default image
 user. The scan and GitLab checks use the non-root runner's UID for bind
 mounts. All runs use the same local image ID. CI requires one passing
@@ -230,8 +236,14 @@ bash tests/containers/preview-gitlab-image.sh \
   "$SMOKE_RECEIPT" "$MANIFEST_FILE" "$APP_ROOT"
 ```
 
-All seven arguments are required. The helper reads the image ID only from
-the local receipt. It runs the [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
+All seven arguments are required. The helper takes both the image ID and
+the kit digest from the protected local receipt. It checks the release
+label against that digest during smoke and again on the final inspection.
+A missing label or a different kit digest stops the preview even if the
+wheel, version and commit match. This binds the kit to the inspected image.
+It does not establish independent approval of the kit or the upload.
+
+The helper runs the [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
 including the installed wheel check, then verifies a fresh inspection against
 the manifest. It prints YAML only after `depreach init` succeeds and
 `depreach-sca.image.name` matches the entire approved pin. It leaves the

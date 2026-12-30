@@ -94,8 +94,11 @@ DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --network=none --pull=fals
 image="$(cat "$work/image.id")"
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
 unset DEPREACH_CLI_RELEASE DEPREACH_CLI_PIN DEPREACH_CLI_MANIFEST DEPREACH_CLI_SMOKE_ID
+unset PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DEBUG_TEMPROOT PYTHONPATH PYTHONHOME PYTHONOPTIMIZE
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 DEPREACH_CLI_IMAGE="$image" DEPREACH_CLI_VERSION="$version" \
   DEPREACH_CLI_REVISION="$revision" DEPREACH_CLI_WHEEL_SHA256="$wheel_sha" \
+  DEPREACH_CLI_KIT_MANIFEST_SHA256="$manifest_sha" \
   python -B -m pytest -p no:cacheprovider -q -rs --junitxml="$work/smoke.xml" \
     tests/test_container.py::test_linux_cli_smoke
 python -I -S - "$work/smoke.xml" <<'PY'

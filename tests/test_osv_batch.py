@@ -193,6 +193,71 @@ def test_repeated_id_at_different_revisions_abstains_for_all_affected_queries():
     assert result[C] == ([], []) and not api.gets
 
 
+@pytest.mark.parametrize("fraction,detail", [
+    ("085813", "085813876"), ("085810", "08581001"), ("000000", "0000001"),
+    ("999999", "999999999"),
+])
+def test_microsecond_stub_preserves_finer_detail_evidence(fraction, detail):
+    prefix = "2026-04-04T10:11:12."
+    modified = prefix + detail + "Z"
+    api = API(page({"vulns": [stub(modified=prefix + fraction + "Z")]}),
+              details={"TEST-1": record(modified=modified)})
+    findings, issues = batch_lookup([A], fetch=api)[A]
+    assert not issues and len(findings) == 1
+    assert findings[0]["source_records"][0]["modified"] == modified
+
+
+@pytest.mark.parametrize("batch,detail", [
+    ("12.085813876Z", "12.085813Z"), ("12.085813876Z", "12.085813877Z"),
+    ("12.085813000Z", "12.085813876Z"), ("12.0858130Z", "12.085813876Z"),
+    ("12.08581Z", "12.085810876Z"), ("12Z", "12.000000876Z"),
+    ("12.085813Z", "12.085814Z"), ("12.085813Z", "12.085812999Z"),
+    ("12.085813Z", "13.085813876Z"), ("12.085813Z", "12.0858138760Z"),
+    ("12.085813Z", "12.085813876+00:00"), ("12.085813Z", "12.085813xyzZ"),
+])
+def test_only_batch_microsecond_truncation_is_compatible(batch, detail):
+    prefix = "2026-04-04T10:11:"
+    api = API(page({"vulns": [stub(modified=prefix + batch)]}),
+              details={"TEST-1": record(modified=prefix + detail)})
+    assert batch_lookup([A], fetch=api)[A] == ([], ["osv_modified_mismatch"])
+
+
+@pytest.mark.parametrize("other", ["123456789", "123456000"])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_every_stub_must_allow_the_detail_precision(other, reverse):
+    stubs = [stub(modified=f"2026-04-04T10:11:12.{digits}Z") for digits in ("123456", other)]
+    if reverse:
+        stubs.reverse()
+    api = API(page({"vulns": [stubs[0]]}, {"vulns": [stubs[1]]}), details={"TEST-1": record()})
+    result = batch_lookup([A, B], fetch=api)
+    assert result[A] == result[B] == ([], ["osv_modified_mismatch"])
+    if other == "123456789":
+        assert not api.gets  # Conflicting stubs never reach detail lookup.
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"id": "TEST-2"}, "osv_detail_invalid"),
+    ({"withdrawn": STAMP}, "osv_detail_withdrawn"),
+    ({"modified": "2026-02-31T10:11:12.123456789Z"}, "osv_modified_mismatch"),
+    ({"affected": [package("other")]}, "osv_package_mismatch"),
+])
+def test_matching_microseconds_do_not_override_other_checks(change, reason):
+    api = API(page({"vulns": [stub(modified="2026-04-04T10:11:12.123456Z")]}),
+              details={"TEST-1": record(**change)})
+    assert batch_lookup([A], fetch=api)[A] == ([], [reason])
+
+
+def test_microsecond_stub_keeps_unsupported_npm_range_gap():
+    affected = package("@team/client", "npm")
+    del affected["versions"]
+    affected["ranges"] = [{"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "deadbeef"}]}]
+    api = API(page({"vulns": [stub(modified="2026-04-04T10:11:12.123456Z")]}),
+              details={"TEST-1": record(affected=[affected])})
+    findings, issues = batch_lookup([B], fetch=api)[B]
+    assert findings and issues == ["osv_range_unresolved"]
+    assert not findings[0]["osv_fix_versions"]
+
+
 def test_fractional_zero_padding_is_equivalent():
     api = API(page({"vulns": [stub(modified="2026-04-04T10:11:12.001Z")]}),
               details={"TEST-1": record(modified="2026-04-04T10:11:12.001000000Z")})

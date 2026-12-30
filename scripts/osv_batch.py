@@ -85,6 +85,17 @@ def _revision(value):
 class _Reference:
     revision: tuple | None
     queries: set = field(default_factory=set)
+    microsecond_stubs: bool = True
+
+    def matches_detail(self, value):
+        detail = _revision(value)
+        if detail is None or self.revision is None:
+            return False
+        if detail == self.revision:
+            return True
+        # Only querybatch may omit sub-microsecond digits. Never round either timestamp.
+        return (self.microsecond_stubs and len(detail[1]) > 6
+                and (detail[0], detail[1][:6].rstrip("0")) == self.revision)
 
 
 def _query(key, token):
@@ -151,6 +162,9 @@ def _collect(keys, fetch, issues, deadline):
                         references[identifier] = _Reference(revision)
                     ref = references[identifier]
                     ref.queries.add(key)
+                    # Equal instants can have different wire precision, including trailing zeros.
+                    if len(stub["modified"][20:-1]) != 6:
+                        ref.microsecond_stubs = False
                     if ref.revision != revision:
                         ref.revision = None  # conflicting pages or package queries
                 token = result.get("next_page_token", "")
@@ -181,7 +195,7 @@ def _detail(identifier, ref, fetch):
         return None, "osv_detail_invalid"
     if "withdrawn" in row:
         return None, "osv_detail_withdrawn"
-    if _revision(row.get("modified")) != ref.revision:
+    if not ref.matches_detail(row.get("modified")):
         return None, "osv_modified_mismatch"
     aliases = row.get("aliases", [])
     if not isinstance(aliases, list) or not all(isinstance(v, str) and _ID.fullmatch(v) for v in aliases):

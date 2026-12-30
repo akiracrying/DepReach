@@ -3,8 +3,11 @@ import pytest
 
 from scripts import ci, ci_data, watch
 from tests.test_ci import read, advisory, write
+from tests.test_ci_npm import advisory as npm_advisory, repo as npm_repo
 
 MODIFIED = "2026-01-03T19:00:00Z"
+BATCH_TIME = "2026-01-03T19:00:00.085813Z"
+DETAIL_TIME = "2026-01-03T19:00:00.085813876Z"
 
 
 @pytest.mark.parametrize("failure", ["", "http", "changed"])
@@ -19,12 +22,12 @@ def test_querybatch_preserves_findings_and_never_uses_missing_details(tmp_path, 
         if payload is not None:
             assert url == "https://api.osv.dev/v1/querybatch"
             batch.append(payload)
-            return {"results": [{"vulns": [{"id": name, "modified": MODIFIED}]}
-                                for name in ("TEST-1", "TEST-2")]}
+            return {"results": [{"vulns": [{"id": "TEST-1", "modified": BATCH_TIME}]},
+                                {"vulns": [{"id": "TEST-2", "modified": MODIFIED}]}]}
         details.append(url)
         assert url.startswith("https://api.osv.dev/v1/vulns/")
         if url.endswith("/TEST-1"):
-            return {**advisory(), "modified": MODIFIED}
+            return {**advisory(), "modified": DETAIL_TIME}
         if failure == "http":
             raise RuntimeError("private token")
         return {**advisory(name="other"), "id": "TEST-2", "aliases": [],
@@ -38,11 +41,18 @@ def test_querybatch_preserves_findings_and_never_uses_missing_details(tmp_path, 
         {"package": {"ecosystem": "PyPI", "name": name}, "version": "1.0.0"} for name in ("demo", "other")]}]
     assert code == (4 if failure else 0)
     assert report["findings"] == (1 if failure else 2) and "private token" not in str(report)
-    assert read(output / "findings.json")[0]["cve"] == "CVE-2000-0001"
+    first = read(output / "findings.json")[0]
+    assert first["cve"] == "CVE-2000-0001"
+    assert first["source_records"][0]["modified"] == DETAIL_TIME
     if failure:
+        assert report["errors"] == [
+            {"stage": "advisories", "manifest": "requirements.txt", "kind": "incomplete_osv_response"},
+            {"stage": "comparison", "kind": "base_scan_failed"},
+        ]
         assert report["projects"][0]["lookup_issues"] == [
             "osv_modified_mismatch" if failure == "changed" else "osv_detail_fetch_failed"]
     else:
+        assert not report["errors"] and not report["projects"][0]["lookup_issues"]
         assert watch.main([str(output), "--source", "osv", "-o", str(tmp_path / "watch")]) == 0
         assert len(batch) == 2 and len(details) == 4
 
@@ -71,3 +81,43 @@ def test_batch_failure_blocks_apply_across_projects(tmp_path, monkeypatch):
 def test_invalid_single_query_never_leaves_machine(monkeypatch):
     monkeypatch.setattr(ci_data, "_fetch_json", lambda *a: pytest.fail("unexpected fetch"))
     assert ci_data.Advisories("osv").lookup("pkg:npm/demo@file%3Aprivate") == ([], ["osv_unsupported_package"])
+
+
+@pytest.mark.parametrize("changed", [(), ("TEST-002",), ("TEST-001", "TEST-002")],
+                         ids=["complete", "partial", "zero-findings-incomplete"])
+def test_querybatch_checks_each_alias_for_both_npm_installations(npm_repo, tmp_path, monkeypatch, changed):
+    from tests.test_osv_batch import API, GET, page, stub
+
+    times = {"TEST-001": DETAIL_TIME, "TEST-002": "2026-01-03T19:00:00.085813002Z"}
+    changed_time = "2026-01-03T19:00:00.085814000Z"
+    cve = "CVE-2000-0001"
+    details = {
+        key: dict(npm_advisory(), id=key, aliases=[cve], modified=changed_time if key in changed else value)
+        for key, value in times.items()
+    }
+    api = API(page({"vulns": [stub(key, BATCH_TIME) for key in times]}, {}), details=details)
+    monkeypatch.setattr(ci_data, "_fetch_json", api)
+    output = tmp_path / "scan"
+    code = ci.main([str(npm_repo), "--source", "osv", "-o", str(output)])
+    summary = read(output / "summary.json")
+    rows = read(output / "findings.json")
+    assert api.posts == [[
+        {"package": {"ecosystem": "npm", "name": "@example/lib"}, "version": "1.0.0"},
+        {"package": {"ecosystem": "npm", "name": "parent"}, "version": "2.0.0"},
+    ]]
+    assert api.gets == [GET + key for key in times]
+    assert code == summary["exit_code"] == (4 if changed else 0)
+    assert summary["projects"][0]["lookup_issues"] == (["osv_modified_mismatch"] if changed else [])
+    error = {"stage": "advisories", "manifest": "package-lock.json", "kind": "incomplete_osv_response"}
+    assert summary["errors"] == ([error] if changed else [])
+    valid = {key: value for key, value in times.items() if key not in changed}
+    assert summary["findings"] == len(rows) == (1 if valid else 0)
+    sbom = read(output / "project-0001/sbom.json")
+    copies = {c["bom-ref"] for c in sbom["components"] if c["purl"] == "pkg:npm/%40example/lib@1.0.0"}
+    assert len(copies) == 2
+    if valid:
+        finding, = rows
+        assert finding["cve"] == cve and set(finding["aliases"]) == set(valid)
+        assert {r["id"]: r["modified"] for r in finding["source_records"]} == valid
+        assert set(finding["component_refs"]) == copies
+        assert sorted(len(p["steps"]) for p in finding["installation_paths"]) == [1, 2]

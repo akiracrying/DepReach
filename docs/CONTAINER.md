@@ -169,6 +169,34 @@ The archive digest identifies these transport bytes. It grants no
 permission to publish and cannot serve as a registry manifest digest.
 The export step performs no registry operations or network transfers.
 
+### Verify a received transfer offline
+
+On the receiving host, use a trusted copy of the
+[standalone verifier](../tests/containers/verify-image-export.py) with
+Python 3.10 or later. Keep the two files in a private, stable directory
+at the absolute path `EXPORT_DIR`. Obtain `RECEIPT_SHA256` for the exact
+bytes of `receipt.json` through an independently authenticated approval
+channel. Obtain the expected release version, revision and wheel digest
+from approved release records. Computing these inputs from the received
+files would let a replacement transfer verify itself.
+
+```bash
+set -euo pipefail
+CONFIG_ID="$(python -I -S -B tests/containers/verify-image-export.py \
+  "$EXPORT_DIR" "$RECEIPT_SHA256" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256")"
+```
+
+The verifier requires exactly two regular, unlinked files. It checks
+the receipt digest, strict UTF-8 JSON (at most 4096 bytes), smoke fields
+and release inputs. It streams the opaque archive to check its byte count
+and SHA-256 without extracting it, loading it or contacting Docker.
+Success prints only the configuration ID recorded in the verified receipt.
+Failure exits with code 4, a generic diagnostic and empty stdout.
+
+This verifies integrity at read time. Keep the files protected after
+verification. Recheck them if custody changes. The verifier cannot
+establish which image a later load will produce or authorize publication.
+
 ### How the release build verifies its wheel
 
 The read-only `build` job in the [release workflow](../.github/workflows/release.yml)

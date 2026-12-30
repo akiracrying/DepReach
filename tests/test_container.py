@@ -743,8 +743,12 @@ python() {
             "smoke": _local_smoke_record(artifacts.TAG[1:], head, digest, env["IMAGE_ID"]),
             "archive": {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()},
         }
-        assert evidence.read_bytes() == (json.dumps(expected, sort_keys=True) + "\n").encode()
+        expected_bytes = (json.dumps(expected, sort_keys=True) + "\n").encode()
+        assert evidence.read_bytes() == expected_bytes
         assert archive.stat().st_nlink == evidence.stat().st_nlink == 1
+        received = _receive(transfer, hashlib.sha256(expected_bytes).hexdigest(), artifacts.TAG[1:], head, digest)
+        assert received.returncode == 0 and not received.stderr
+        assert received.stdout.splitlines() == [env["IMAGE_ID"].encode()]
         if os.name == "posix":
             assert all(p.stat().st_mode & 0o077 == 0 for p in (transfer, archive, evidence))
     elif case == "export_empty_race":
@@ -1021,3 +1025,135 @@ def test_export_requires_exact_stream_length_even_with_stable_metadata(tmp_path,
         exec(compile(writer, _WHEEL_HELPER, "exec"), {})
     assert reads and all(0 < size <= 1024 * 1024 for size in reads)
     assert not target.exists()
+
+
+_RECEIVER = ROOT / "tests/containers/verify-image-export.py"
+
+
+def _receive(folder, *args):
+    return subprocess.run([sys.executable, "-I", "-S", "-B", str(_RECEIVER), str(folder), *args],
+                          cwd=folder.parent, capture_output=True, timeout=15)
+
+
+@pytest.mark.parametrize("change", [
+    "valid", "same_size", "truncated", "swapped", "rewritten", "approval", "version", "revision", "wheel",
+    "missing_arg", "bad_version", "bad_revision", "bad_wheel",
+    "extra_arg", "extra_file", "missing", "archive_directory", "linked_receipt", "linked_archive", "symlink",
+    "schema", "unexpected", "smoke_extra", "wrong_platform", "skipped", "kit", "image", "archive_extra",
+    "size_bool", "size_float", "empty", "wrong_digest", "duplicate", "oversize", "utf8", "trailing", "nan",
+])
+def test_receive_image_export(tmp_path, change):
+    folder = tmp_path / "private-sentinel"
+    folder.mkdir()
+    receipt, archive = folder / "receipt.json", folder / "image.tar"
+    raw = b"" if change == "empty" else b"x"
+    version, revision, wheel, image = "1.2.3", "ab" * 20, "cd" * 32, "sha256:" + "ef" * 32
+    if change == "bad_version":
+        version = "01.2.3"
+    elif change == "bad_revision":
+        revision = "0" * 40
+    elif change == "bad_wheel":
+        wheel = wheel.upper()
+    smoke = _local_smoke_record(version, revision, wheel, image)
+    details = {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    record = {"schema": "depreach.local-image-export.v1", "smoke": smoke, "archive": details}
+    if change == "schema":
+        record["schema"] = "depreach.local-image-export.v2"
+    elif change == "unexpected":
+        record["path"] = "private-sentinel"
+    elif change == "smoke_extra":
+        smoke["approved"] = True
+    elif change == "wrong_platform":
+        smoke["platform"] = "linux/arm64"
+    elif change == "skipped":
+        smoke["smoke"] = "skipped"
+    elif change == "kit":
+        smoke["kit_manifest_sha256"] = "AB" * 32
+    elif change == "image":
+        smoke["image_config_id"] = "private-sentinel"
+    elif change == "archive_extra":
+        details["filename"] = "private-sentinel"
+    elif change == "wrong_digest":
+        details["sha256"] = "ab" * 32
+    elif change in ("size_bool", "size_float", "nan"):
+        details["size"] = {"size_bool": True, "size_float": 1.0, "nan": float("nan")}[change]
+    payload = json.dumps(record).encode()
+    if change == "duplicate":
+        payload = payload.replace(b'"size": 1', b'"size": 1, "size": 1')
+    elif change == "oversize":
+        payload += b" " * 4096
+    elif change == "utf8":
+        payload += b"\xff"
+    elif change == "trailing":
+        payload += b"{}"
+    # Malformed inputs have matching approvals so the parser itself must reject them.
+    approval = hashlib.sha256(payload).hexdigest()
+    if change == "swapped":
+        payload = payload.replace(image.encode(), b"sha256:" + b"12" * 32)
+    elif change == "rewritten":
+        payload += b"\n"
+    receipt.write_bytes(payload)
+    archive.write_bytes({"same_size": b"y", "truncated": b""}.get(change, raw))
+    if change == "extra_file":
+        (folder / "extra").touch()
+    elif change == "missing":
+        receipt.unlink()
+    elif change == "archive_directory":
+        archive.unlink()
+        archive.mkdir()
+    elif change in ("linked_receipt", "linked_archive"):
+        os.link(receipt if change == "linked_receipt" else archive, tmp_path / "alias")
+    elif change == "symlink":
+        real = archive.rename(tmp_path / "real")
+        try:
+            archive.symlink_to(real)
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("Creating symlinks requires Windows privileges")
+            raise
+    args = [approval, version, revision, wheel]
+    if change in ("approval", "version", "revision", "wheel"):
+        index = ("approval", "version", "revision", "wheel").index(change)
+        args[index] = ("12" * 32, "1.2.4", "34" * 20, "56" * 32)[index]
+    elif change == "extra_arg":
+        args.append("private-sentinel")
+    elif change == "missing_arg":
+        args.pop(0)
+    before = _snapshot(folder)
+    result = _receive(folder, *args)
+    assert _snapshot(folder) == before
+    if change == "valid":
+        assert result.returncode == 0 and not result.stderr and result.stdout.splitlines() == [image.encode()]
+    else:
+        assert result.returncode == 4 and not result.stdout
+        assert result.stderr.splitlines() == [b"Invalid DepReach image transfer."]
+
+
+@pytest.mark.parametrize("name", ["receipt.json", "image.tar"])
+def test_receive_image_export_rechecks_both_files_after_streaming(tmp_path, monkeypatch, name):
+    import runpy
+
+    folder = tmp_path / "transfer"
+    folder.mkdir()
+    raw = b"opaque"
+    (folder / "image.tar").write_bytes(raw)
+    smoke = _local_smoke_record("1.2.3", "ab" * 20, "cd" * 32, "sha256:" + "ef" * 32)
+    payload = json.dumps({"schema": "depreach.local-image-export.v1", "smoke": smoke,
+                          "archive": {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}}).encode()
+    (folder / "receipt.json").write_bytes(payload)
+    verify = runpy.run_path(str(_RECEIVER))["verify"]
+    read = verify.__globals__["_verify_file"]
+    replacement = tmp_path / "same bytes"
+    replacement.write_bytes((folder / name).read_bytes())
+
+    def swap(path, *args, **kwargs):
+        data = read(path, *args, **kwargs)
+        if path.name == "image.tar":
+            replacement.replace(folder / name)
+        return data
+
+    monkeypatch.setitem(verify.__globals__, "_verify_file", swap)
+    with pytest.raises(ValueError):
+        verify(str(folder), hashlib.sha256(payload).hexdigest(),
+               smoke["version"], smoke["revision"], smoke["wheel_sha256"])
+    assert not replacement.exists()

@@ -1539,6 +1539,13 @@ signals. It does not import historical scores or CI policy from old reports.
 
 ## Policies and artifacts
 
+Pass `--fail-on` at most once per `depreach ci` invocation. Repeating it
+returns exit code 2 before scanning or creating a report, even when both
+values match. This applies to both `--fail-on high` and `--fail-on=high`.
+If a wrapper sets a default, replace that value before invoking the CLI.
+The separate `--fail-on-kev` and `--fail-on-supply-chain` gates can still
+accompany one severity threshold when their required inputs are present.
+
 `--fail-on never` is the default observation mode. Choose `any`, `high` or
 `critical` to fail on matching findings. Unknown severity counts towards
 `any`. `--require-complete` rejects gaps, including the unverified closure

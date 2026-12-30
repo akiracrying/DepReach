@@ -1735,13 +1735,17 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--npm-typescript", action="append", choices=("node24-strip",),
                         help="Review first-party TypeScript under the Node 24 type-stripping profile")
     parser.add_argument("--npm-archive-cache", type=Path, help="Local verified npm archive cache. Never downloads.")
-    parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), default="never")
+    parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"), action="append",
+                        help="Set one severity threshold for this scan (default: never)")
     parser.add_argument("--require-complete", action="store_true", help="Fail on coverage gaps")
     parser.add_argument("--base-root", type=Path, help="Compare another checkout using this run's advisory provider")
     parser.add_argument("--new-only", action="store_true", help="Gate new findings and fail on uncertain comparison")
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.fail_on and len(args.fail_on) > 1:
+        parser.error("Supply --fail-on only once")
+    args.fail_on = args.fail_on[0] if args.fail_on else "never"
     if args.mitigations:
         if args.go_calls and len(args.mitigations) != 1:
             parser.error("Provide at most one --mitigations policy for a Go call review")

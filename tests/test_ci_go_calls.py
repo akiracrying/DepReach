@@ -220,3 +220,24 @@ def test_go_policy_remains_a_dedicated_read_only_review(tmp_path, extra):
     with pytest.raises(SystemExit) as exc:
         ci.main([*args, "--mitigations", str(policy), *extra])
     assert exc.value.code == 2 and not (tmp_path / "report").exists()
+
+
+@pytest.mark.parametrize("with_policy", [False, True])
+@pytest.mark.parametrize("extra,first", [
+    ("--fail-on=never", False), ("--fail-on=never", True), ("--fail-on=critical", False),
+])
+def test_repeated_severity_threshold_cannot_override_go_critical(tmp_path, with_policy, extra, first):
+    args, policy = _critical_review(tmp_path)
+    if with_policy:
+        args.extend(["--mitigations", str(policy)])
+    with pytest.raises(SystemExit) as exc:
+        ci.main([extra, *args] if first else [*args, extra])
+    out = tmp_path / "report"
+    assert exc.value.code == 2 and not out.exists()
+
+    assert ci.main(args) == 1
+    summary = read(out / "summary.json")
+    assert summary["policy"]["fail_on"] == "critical" and summary["policy"]["triggered"]
+    assert ("mitigations_sha256" in summary) is with_policy
+    row, = read(out / "findings.json")
+    assert row["severity"] == "CRITICAL" and row["go_call_evidence"]["status"] == "reachable"

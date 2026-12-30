@@ -214,6 +214,43 @@ def test_unsupported_is_not_checked(tmp_path):
     assert report["projects"][0]["lookup_issues"] == ["osv_unsupported_package"]
 
 
+@pytest.mark.parametrize("flags,threshold,expected", [
+    ([], "never", 0), (["--fail-on=never"], "never", 0), (["--fail-on", "any"], "any", 1),
+    (["--fail-on=high"], "high", 1), (["--fail-on", "critical"], "critical", 0),
+])
+def test_one_severity_threshold_on_a_high_finding(repo, flags, threshold, expected):
+    code, _, summary = run(repo, *flags)
+    assert summary["findings"] == 1
+    assert code == summary["exit_code"] == expected
+    assert summary["policy"]["fail_on"] == threshold
+    assert summary["policy"]["triggered"] is bool(expected)
+
+
+@pytest.mark.parametrize("flags", [
+    ["--fail-on", "critical", "--fail-on", "never"],
+    ["--fail-on", "never", "--fail-on", "critical"],
+    ["--fail-on=critical", "--fail-on=never"],
+    ["--fail-on=never", "--fail-on=critical"],
+    ["--fail-on=high", "--fail-on", "high"],
+    ["--fail-on", "any", "--fail-on=any"],
+    ["--fail-on", "never", "--fail-on", "never"],
+    ["--fail-on=critical", "--fail-on=critical"],
+])
+def test_repeated_severity_threshold_stops_before_scan(repo, flags, monkeypatch, capsys):
+    monkeypatch.setattr(ci, "_run", lambda *a, **kw: pytest.fail("Ambiguous policy reached the scanner"))
+    with pytest.raises(SystemExit) as exc:
+        run(repo, *flags)
+    assert exc.value.code == 2 and not (repo.parent / "out").exists()
+    assert "Supply --fail-on only once" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [["--fail-on"], ["--fail-on="], ["--fail-on", "low"], ["--fail-on=invalid"]])
+def test_invalid_severity_threshold_is_a_usage_error(repo, flags):
+    with pytest.raises(SystemExit) as exc:
+        run(repo, *flags)
+    assert exc.value.code == 2 and not (repo.parent / "out").exists()
+
+
 @pytest.mark.parametrize("flag, expected", [("--require-complete", 3), ("--fail-on=any", 1)])
 def test_policy_failure_does_not_change_pins(repo, flag, expected):
     code, _, report = run(repo, "--releases", str(repo.parent / "releases.json"), "--apply", flag)

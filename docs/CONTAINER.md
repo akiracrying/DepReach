@@ -166,6 +166,81 @@ mounts. All runs use the same local image ID. CI requires one passing
 `test_linux_cli_smoke` case in the fresh JUnit report. Missing, skipped
 or duplicate results fail the step.
 
+## From a verified wheel image to GitLab
+
+This walkthrough assumes an operator manages a registry and a
+trusted release process. The DepReach build job verifies a local image.
+It supplies no hosted image or upload receipt.
+
+1. On a trusted Linux amd64 worker, [verify the approved wheel](#verify-a-pre-built-release-wheel).
+   Keep the exact passing image on that worker. Set `SMOKE_ID` to the
+   full `sha256:...` ID printed after `Verified image`. Record it with
+   the successful smoke result, `RELEASE_VERSION`, `RELEASE_SHA`
+   and `WHEEL_SHA256` together **before upload**. A different build needs
+   its own smoke result, even at the same commit.
+2. Have the authorized publisher upload that exact image. Independently
+   authenticate its receipt through your release process. Check the
+   publisher, destination registry and repository, Linux amd64 platform,
+   version, revision and link to that passing image. Obtain
+   `APPROVED_PIN` from the receipt, for example
+   `registry.example/team/depreach@sha256:<64 lowercase hex digits>`.
+   A tag, a local inspection or a digest computed from a download cannot
+   authorize the destination or authenticate the upload.
+3. Obtain the [exact manifest bytes](#bind-a-single-image-manifest-to-the-smoke-test-offline)
+   for that pin in a private, absolute `MANIFEST_FILE` outside both
+   checkouts. Preserve the response body byte for byte. For a multi-platform
+   release, require separate approval of the Linux amd64 **child manifest**
+   and its repository pin. Stop if only an index or manifest list is approved.
+
+| Value | What it identifies |
+| --- | --- |
+| `WHEEL_SHA256` | Exact approved Python wheel bytes |
+| `MANIFEST_SHA256` from the kit receipt | Local offline kit's `portable/manifest.json` |
+| `SMOKE_ID` | Local image configuration, equal to the registry manifest's `config.digest` |
+| Digest in `APPROVED_PIN` | Exact single-platform registry manifest bytes, including config and layer descriptors |
+
+Use a clean image store on a trusted non-root Linux amd64 runner. Have the
+host pull only `APPROVED_PIN` for that platform. Keep the same protected
+daemon and client configuration throughout this check. Run the following
+Bash block from the trusted DepReach checkout with its test environment
+active. Set `APP_ROOT` to the separate application's absolute directory.
+Keep the temporary inspection private. No registry credentials belong in
+the application or in the pin.
+
+```bash
+set -euo pipefail
+umask 077
+work="$(mktemp -d)"
+unset DEPREACH_CLI_IMAGE
+DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$APPROVED_PIN" \
+  DEPREACH_CLI_VERSION="$RELEASE_VERSION" DEPREACH_CLI_REVISION="$RELEASE_SHA" \
+  DEPREACH_CLI_WHEEL_SHA256="$WHEEL_SHA256" DEPREACH_CLI_SMOKE_ID="$SMOKE_ID" \
+  DEPREACH_CLI_MANIFEST="$MANIFEST_FILE" \
+  python -B -m pytest -p no:cacheprovider -q -rs --junitxml="$work/smoke.xml" \
+    tests/test_container.py::test_linux_cli_smoke
+python -I -S - "$work/smoke.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+case, = ET.parse(sys.argv[1]).iter("testcase")
+if case.get("name") != "test_linux_cli_smoke" or any(case.find(k) is not None for k in ("skipped", "failure", "error")):
+    sys.exit("The release image smoke test did not pass")
+PY
+docker image inspect "$APPROVED_PIN" > "$work/inspect.json"
+DEPREACH_IMAGE="$(python -B -m scripts.verify_release_image \
+  --pin "$APPROVED_PIN" --version "$RELEASE_VERSION" --revision "$RELEASE_SHA" \
+  --manifest "$MANIFEST_FILE" --smoke-id "$SMOKE_ID" < "$work/inspect.json")"
+test "$DEPREACH_IMAGE" = "$APPROVED_PIN"
+depreach init "$APP_ROOT" --platform gitlab --sca --image "$DEPREACH_IMAGE"
+```
+
+The [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
+also checks the installed wheel digest here. The final comparison checks
+the manifest and a fresh inspection before preview. Require
+`depreach-sca.image.name` in the YAML to equal the **entire** approved pin.
+Stop on missing evidence, a skipped check or any mismatch. Never substitute
+the kit digest, local ID, index or a mutable tag. Continue with
+[GitLab setup](GITLAB.md#use-the-published-image-reference) after review.
+
 ## Check a release build locally
 
 This source-build example checks the version and revision labels. For a
@@ -332,7 +407,7 @@ Omit both for the inspection-only check. Neither mode publishes anything.
 1. Supply the approved repository pin, release version, commit and private
    inspection file from the [inspection comparison](#compare-a-future-gitlab-release-with-a-local-inspection).
 2. Set `SMOKE_ID` to the full local configuration ID used by the passing
-   [pre-upload smoke test](#check-a-release-build-locally). Retain the ID
+   [pre-upload smoke test](#verify-a-pre-built-release-wheel). Retain the ID
    only after that test passes. Never infer it from the manifest.
 3. Set `MANIFEST_FILE` to the absolute path of a private, regular local file
    containing the exact registry response body for that pin. Reformatting

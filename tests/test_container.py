@@ -664,3 +664,91 @@ python() {
             assert b"Usage: verify-wheel-image.sh" in result.stderr
         elif case != "wrong_head":
             assert b"Invalid DepReach release wheel" in result.stderr
+
+
+@pytest.mark.parametrize("case", ["valid", "other_pin", "index", "changed_bytes", "skipped"])
+def test_documented_wheel_to_gitlab_preview(tmp_path, case):
+    from tests import test_verify_release_image as images
+
+    guide = (ROOT / "docs/CONTAINER.md").read_text(encoding="utf-8")
+    section = guide.split("## From a verified wheel image to GitLab\n", 1)[1].split("\n## ", 1)[0]
+    script = section.split("```bash\n", 1)[1].split("```", 1)[0]
+    subprocess.run([*_image_bash(), "-n"], input=script.encode(), check=True, timeout=15)
+
+    app = tmp_path / "application checkout"
+    app.mkdir()
+    manifest = tmp_path / "private manifest.json"
+    record = images.record.__wrapped__()
+    data = images._manifest()
+    if case == "index":
+        child = json.dumps(data).encode()
+        descriptor = dict(mediaType=data["mediaType"], size=len(child), digest=images._pin(child).split("@")[1],
+                          platform={"os": "linux", "architecture": "amd64"})
+        data = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [descriptor]}
+    raw = json.dumps(data, indent=2).encode() + b"\n"
+    manifest.write_bytes(raw + (b"\n" if case == "changed_bytes" else b""))
+    # Even an internally consistent inspection and index digest cannot attest a platform manifest.
+    pin = images._pin(raw)
+    record["RepoDigests"] = [pin]
+    approved = pin.replace("/team/", "/other/") if case == "other_pin" else pin
+
+    # Simulate the external observations only. Run the documented JUnit gate,
+    # combined manifest checker and actual init dispatch with no Docker client on PATH.
+    stub = r"""
+mktemp() { test "$1" = -d && echo "$SCRATCH"; }
+docker() {
+  test "$#" = 3 && test "$*" = "image inspect $APPROVED_PIN" || return 80
+  echo inspect >> "$SCRATCH/events"
+  printf '%s\n' "$INSPECTION"
+}
+python() {
+  case "$1 $2 $3" in
+    "-B -m pytest")
+      test "$DEPREACH_CLI_RELEASE" = 1
+      test "$DEPREACH_CLI_PIN" = "$APPROVED_PIN"
+      test "$DEPREACH_CLI_VERSION" = "$RELEASE_VERSION"
+      test "$DEPREACH_CLI_REVISION" = "$RELEASE_SHA"
+      test "$DEPREACH_CLI_WHEEL_SHA256" = "$WHEEL_SHA256"
+      test "$DEPREACH_CLI_SMOKE_ID" = "$SMOKE_ID"
+      test "$DEPREACH_CLI_MANIFEST" = "$MANIFEST_FILE"
+      test "$8" = "--junitxml=$SCRATCH/smoke.xml"
+      test "$9" = tests/test_container.py::test_linux_cli_smoke
+      echo smoke >> "$SCRATCH/events"
+      echo "<testsuite><testcase name='test_linux_cli_smoke'>$CHILD</testcase></testsuite>" > "$SCRATCH/smoke.xml"
+      ;;
+    "-I -S -") "$INTERPRETER" "$@" ;;
+    "-B -m scripts.verify_release_image")
+      echo verify >> "$SCRATCH/events"
+      result="$("$INTERPRETER" "$@")" || return $?
+      printf '%s\n' "${result%$'\r'}"
+      ;;
+    *) return 81 ;;
+  esac
+}
+depreach() {
+  test "$1" = init
+  test "$2" = "$APP_ROOT"
+  echo preview >> "$SCRATCH/events"
+  "$INTERPRETER" -B -m depreach "$@"
+}
+"""
+    env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+    env.update(PATH="", INTERPRETER=Path(sys.executable).as_posix(), SCRATCH=tmp_path.as_posix(),
+               RELEASE_VERSION=images._VERSION, RELEASE_SHA=images._REVISION, WHEEL_SHA256="ef" * 32,
+               SMOKE_ID=images._ID, APPROVED_PIN=approved, MANIFEST_FILE=manifest.as_posix(),
+               INSPECTION=json.dumps([record]), APP_ROOT=app.as_posix(), CHILD="<skipped/>" if case == "skipped" else "")
+    result = subprocess.run([*_image_bash(), "-c", stub + script], cwd=ROOT, env=env,
+                            capture_output=True, timeout=45)
+    events = (tmp_path / "events").read_text().splitlines()
+    assert not list(app.iterdir()) and manifest.read_bytes() == raw + (b"\n" if case == "changed_bytes" else b"")
+    assert b"private-sentinel" not in result.stdout + result.stderr
+    if case == "valid":
+        import yaml
+
+        assert result.returncode == 0, result.stderr
+        assert events == ["smoke", "inspect", "verify", "preview"]
+        assert yaml.safe_load(result.stdout)["depreach-sca"]["image"]["name"] == pin
+    elif case == "skipped":
+        assert result.returncode != 0 and not result.stdout and events == ["smoke"]
+    else:
+        assert result.returncode == 4 and not result.stdout and events == ["smoke", "inspect", "verify"]

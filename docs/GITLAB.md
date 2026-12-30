@@ -32,23 +32,18 @@ dependencies. Neither mode installs the project's packages.
 
 ### Use the published image reference
 
-After publication, get the full repository path and manifest digest from
-the approved release record or the registry's digest view for that
-release. Check the repository, Linux amd64 platform, version and source
-commit against the [reviewed build](CONTAINER.md#check-a-release-build-locally).
-If a release includes several platforms, use the exact manifest or index
-digest approved for your runner. A local `docker image inspect` ID
-identifies the image configuration. It cannot supply the registry pin.
+For first use, follow [the wheel image to GitLab walkthrough](CONTAINER.md#from-a-verified-wheel-image-to-gitlab).
+It starts with your operator's verified local build and requires an
+independently authenticated upload receipt, the exact registry manifest
+and a passing smoke test after a clean pull. It ends with an actual YAML
+preview. No hosted image is assumed.
 
-Copy the approved `registry/path@sha256:...` reference unchanged into
-`DEPREACH_IMAGE`. If the record gives the repository and digest separately,
-the following example assumes `APPROVED_DIGEST` already includes the
-`sha256:` prefix. Substitute your approved repository path.
-
-```bash
-DEPREACH_IMAGE="registry.example:5000/group/subgroup/security/depreach-cli@${APPROVED_DIGEST:?Missing manifest digest}"
-depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE"
-```
+Keep the resulting `DEPREACH_IMAGE` unchanged for the commands below.
+It must include the approved registry, repository and Linux amd64
+single-platform manifest digest. For a multi-platform release, obtain
+approval for that child manifest. An index or manifest list cannot pass
+this verification path. The offline kit digest and Docker configuration
+ID identify different objects.
 
 Pass `--image` exactly once. Expand variables in your trusted setup shell.
 Use a literal reference without credentials, tags, query strings or

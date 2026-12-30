@@ -251,10 +251,204 @@ def test_manifest_rejects_ambiguous_or_oversized_input():
     assert verifier.verified_manifest(padded, _pin(padded), _ID) == _pin(padded)
 
 
+def _config_bytes(**changes):
+    plain = _manifest()["layers"][0]["digest"]
+    diffs = [plain, "sha256:" + "ab" * 32, "sha256:" + "bc" * 32]
+    image = {"os": "linux", "architecture": "amd64", "rootfs": {"type": "layers", "diff_ids": diffs},
+             "config": {"Labels": {"fixture": "caf\u00e9"}}}
+    return json.dumps({**image, **changes}, ensure_ascii=False).encode() + b"\n"
+
+
+def _config_pair(config, *, docker=False):
+    manifest = _manifest(docker=docker)
+    manifest["config"].update(size=len(config), digest="sha256:" + sha256(config).hexdigest())
+    return json.dumps(manifest).encode(), manifest["config"]["digest"]
+
+
+def _reject_config(raw, config, pin, image_id):
+    with pytest.raises(ValueError) as error:
+        verifier.verified_oci_config(raw, config, pin, image_id)
+    assert str(error.value) == "DepReach release image verification failed."
+
+
+def test_oci_config_binds_raw_bytes_and_independent_smoke_id(capsys):
+    config = _config_bytes()
+    raw, image_id = _config_pair(config)
+    pin = _pin(raw)
+    assert verifier.verified_oci_config(raw, config, pin, image_id) == pin
+    assert verifier.verified_manifest(raw, pin, image_id) == pin
+    _reject_config(raw + b" ", config, pin, image_id)
+    _reject_config(raw, config[:-1] + b" ", pin, image_id)
+    _reject_config(raw, bytearray(config), pin, image_id)
+    _reject_config(raw, config, pin, pin.split("@")[1])
+    archive = "sha256:" + sha256(b"synthetic archive").hexdigest()
+    _reject_config(raw, config, pin, archive)
+    _reject_config(raw, config, pin.split("@")[0] + "@" + archive, image_id)
+    changed = _config_bytes(author="private-sentinel")
+    replacement, other_id = _config_pair(changed)
+    assert other_id != image_id
+    assert verifier.verified_oci_config(replacement, changed, _pin(replacement), other_id) == _pin(replacement)
+    _reject_config(replacement, changed, _pin(replacement), image_id)
+    assert capsys.readouterr() == ("", "")
+
+
+def test_oci_config_checks_descriptor_size_and_media():
+    config = _config_bytes()
+    raw, image_id = _config_pair(config)
+    for size in (True, len(config.decode()), len(config) + 1):
+        manifest = json.loads(raw)
+        manifest["config"]["size"] = size
+        invalid = json.dumps(manifest).encode()
+        _reject_config(invalid, config, _pin(invalid), image_id)
+    manifest = json.loads(raw)
+    manifest["config"]["mediaType"] = "application/vnd.docker.container.image.v1+json"
+    wrong_type = json.dumps(manifest).encode()
+    index = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
+    docker, _ = _config_pair(config, docker=True)
+    docker_doc = json.loads(docker)
+    docker_doc["layers"] *= 3
+    docker = json.dumps(docker_doc).encode()
+    assert verifier.verified_manifest(docker, _pin(docker), image_id) == _pin(docker)
+    for invalid in (wrong_type, index, docker, raw.replace(b'"config":', b'"config": {}, "config":')):
+        _reject_config(invalid, config, _pin(invalid), image_id)
+
+
+@pytest.mark.parametrize("change", [
+    {"os": "windows"}, {"architecture": "arm64"}, {"architecture": None}, {"variant": "v3"},
+    {"rootfs": None}, {"rootfs": {"type": "layers", "diff_ids": []}},
+    {"rootfs": {"type": "layers", "diff_ids": [_ID] * 3}},  # Uncompressed layer digest differs.
+    {"history": [False]}, {"config": []}, {"extra": "private-sentinel"},
+    {"config": {"custom": 10**20}},
+])
+def test_oci_config_rejects_incompatible_images_even_with_matching_digests(change):
+    config = _config_bytes(**change)
+    raw, image_id = _config_pair(config)
+    assert verifier.verified_manifest(raw, _pin(raw), image_id) == _pin(raw)
+    _reject_config(raw, config, _pin(raw), image_id)
+
+
+def test_oci_config_rejects_ambiguous_or_oversized_bytes():
+    config = _config_bytes()
+    nested = config.replace(b'"fixture":', b'"fixture": "private-sentinel", "fixture":')
+    escaped = config.replace(b'"architecture":', b'"architectur\\u0065": "amd64", "architecture":')
+    for invalid in (b"\xff", b"[]", b"[" * 2048, config + config, nested, escaped,
+                    config.replace(b'"fixture"', b'"\\ud800"'), _config_bytes(created=float("nan")),
+                    _config_bytes(created=1.5), config.ljust(verifier._MAX_BYTES + 1)):
+        raw, image_id = _config_pair(invalid)
+        _reject_config(raw, invalid, _pin(raw), image_id)
+    padded = config.ljust(verifier._MAX_BYTES)
+    raw, image_id = _config_pair(padded)
+    assert verifier.verified_oci_config(raw, padded, _pin(raw), image_id) == _pin(raw)
+
+
 def _combined(record, path, raw, smoke_id=_ID):
     pin = _pin(raw)
     record["RepoDigests"] = [pin]
     return ["--pin", pin, *_ARGS[2:], "--manifest", str(path), "--smoke-id", smoke_id]
+
+
+def _oci_args(tmp_path, record, config=None):
+    config = _config_bytes() if config is None else config
+    raw, image_id = _config_pair(config)
+    record["Id"] = image_id
+    manifest = tmp_path / "private manifest"
+    blob = tmp_path / "private-sentinel config"
+    manifest.write_bytes(raw)
+    blob.write_bytes(config)
+    args = _combined(record, manifest, raw, image_id) + ["--oci-config", str(blob)]
+    return args, manifest, blob
+
+
+def test_oci_config_cli_checks_both_files_and_one_inspection(tmp_path, record, monkeypatch, capsys):
+    args, manifest, blob = _oci_args(tmp_path, record, _config_bytes().ljust(verifier._MAX_BYTES))
+    original = manifest.read_bytes(), blob.read_bytes()
+    checks = []
+    verify = verifier.verified_image
+
+    def inspect(*values):
+        checks.append(values[1])
+        return verify(*values)
+
+    monkeypatch.setattr(verifier, "verified_image", inspect)
+    _run(monkeypatch, capsys, [record], args, accepted=True)
+    assert checks == [args[1]]
+    assert original == (manifest.read_bytes(), blob.read_bytes())
+    # A valid config cannot authorize a different inspected image.
+    record["Id"] = _ID
+    _run(monkeypatch, capsys, [record], args)
+    assert checks == [args[1], args[1]]
+
+
+def test_oci_config_cli_requires_one_complete_set_before_stdin(tmp_path, record, monkeypatch, capsys):
+    args, manifest, blob = _oci_args(tmp_path, record)
+    base, file, smoke, config = args[:-6], args[-6:-4], args[-4:-2], args[-2:]
+    for options in (config, file + config, smoke + config, file + smoke + config * 2,
+                    file * 2 + smoke + config, file + smoke * 2 + config,
+                    file + smoke + ["--oci-config="], file + smoke + ["--oci", str(blob)],
+                    file + smoke + ["--oci-config", str(manifest)],
+                    file + smoke + ["--oci-config", blob.name]):
+        _run(monkeypatch, capsys, [record], base + options)
+        assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("damage", ["missing", "directory", "hardlink", "oversize", "edit", "arm64", "size"])
+def test_oci_config_cli_invalid_evidence_never_reads_stdin(tmp_path, record, monkeypatch, capsys, damage):
+    config = _config_bytes(architecture="arm64") if damage == "arm64" else _config_bytes()
+    args, manifest, blob = _oci_args(tmp_path, record, config)
+    if damage == "missing":
+        blob.unlink()
+    elif damage == "directory":
+        args[-1] = str(tmp_path)
+    elif damage == "hardlink":
+        try:
+            os.link(blob, tmp_path / "alias")
+        except PermissionError:
+            if os.name == "nt":
+                pytest.skip("This Windows environment forbids hard links")
+            raise
+    elif damage == "oversize":
+        blob.write_bytes(config.ljust(verifier._MAX_BYTES + 1))
+    elif damage == "edit":
+        blob.write_bytes(config[:-1] + b" ")
+    elif damage == "size":
+        doc = json.loads(manifest.read_bytes())
+        doc["config"]["size"] += 1
+        raw = json.dumps(doc).encode()
+        manifest.write_bytes(raw)
+        args = _combined(record, manifest, raw, record["Id"]) + args[-2:]
+    _run(monkeypatch, capsys, [record], args)
+    assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("target", ["manifest", "config"])
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("change", ["edit", "replace"])
+def test_oci_config_cli_rechecks_both_files_around_inspection(
+        tmp_path, record, monkeypatch, capsys, target, when, change):
+    args, manifest, blob = _oci_args(tmp_path, record)
+    path = manifest if target == "manifest" else blob
+    hook = "verified_oci_config" if when == "before" else "verified_image"
+    verify = getattr(verifier, hook)
+    mutations = []
+
+    def changed(*values):
+        result = verify(*values)
+        raw = path.read_bytes()
+        if change == "replace":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(raw)
+            replacement.replace(path)
+        else:
+            info = path.stat()
+            path.write_bytes(raw[:-1] + b" ")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        mutations.append(path)
+        return result
+
+    monkeypatch.setattr(verifier, hook, changed)
+    _run(monkeypatch, capsys, [record], args)
+    assert mutations == [path]
+    assert (sys.stdin.buffer.tell() > 0) == (when == "during")
 
 
 @pytest.mark.parametrize("docker", [False, True])

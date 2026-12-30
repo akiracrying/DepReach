@@ -3,19 +3,22 @@
 set -euo pipefail
 umask 077
 usage() {
-  echo 'Usage: preview-gitlab-image.sh PIN VERSION REVISION WHEEL_SHA256 (SMOKE_RECEIPT | --from-export DIRECTORY RECEIPT_SHA256) MANIFEST_FILE APP_ROOT' >&2
+  echo 'Usage: preview-gitlab-image.sh PIN VERSION REVISION WHEEL_SHA256 (SMOKE_RECEIPT | --from-export DIRECTORY RECEIPT_SHA256) MANIFEST_FILE APP_ROOT [--oci-config PATH]' >&2
   exit 2
 }
 for arg in "$@"; do [[ -n "$arg" ]] || usage; done
-if [[ $# == 7 && $5 != --from-export ]]; then
-  manifest=$6
-  app=$7
-elif [[ $# == 9 && $5 == --from-export ]]; then
-  manifest=$8
-  app=$9
-else
-  usage
+(( $# >= 7 )) || usage
+count=7
+if [[ $5 == --from-export ]]; then count=9; fi
+oci_config=
+if (( $# == count + 2 )); then
+  [[ ${@: -2:1} == --oci-config ]] || usage
+  oci_config=${!#}
+  set -- "${@:1:count}"
 fi
+(( $# == count )) || usage
+manifest=${@: -2:1}
+app=${!#}
 pin=$1
 version=$2
 revision=$3
@@ -26,10 +29,10 @@ test "$(uname -m)" = x86_64
 test "$(id -u)" -ne 0
 test "$(git rev-parse --verify HEAD)" = "$revision"
 git diff --quiet HEAD -- depreach.py scripts tests
-unset DEPREACH_CLI_IMAGE PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DEBUG_TEMPROOT PYTHONPATH PYTHONHOME PYTHONOPTIMIZE
+unset DEPREACH_CLI_IMAGE DEPREACH_CLI_OCI_CONFIG PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DEBUG_TEMPROOT PYTHONPATH PYTHONHOME PYTHONOPTIMIZE
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 TMPDIR=/tmp
 
-evidence="$(python -I -B - "$@" <<'PY'
+evidence="$(python -I -B - "$@" "$oci_config" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -37,7 +40,7 @@ import sys
 sys.path.insert(0, str(Path.cwd()))
 from scripts import offline_install, release_check, verify_release_image
 
-pin, version, revision, wheel, *source, manifest, app = sys.argv[1:]
+pin, version, revision, wheel, *source, manifest, app, config = sys.argv[1:]
 from_export = source[0] == "--from-export"
 receipt = source[1] if from_export else source[0]
 try:
@@ -49,12 +52,18 @@ try:
     checkout = Path.cwd()
     if root.is_relative_to(checkout) or checkout.is_relative_to(root) or Path("/tmp").is_relative_to(root):
         raise ValueError
-    for path in (Path(receipt), Path(manifest)):
+    files = [Path(manifest)]
+    if config:
+        files.append(Path(config))
+    if len(set(files + [Path(receipt)])) != len(files) + 1:
+        raise ValueError
+    for path in (Path(receipt), *files):
         offline_install._safe_path(path)
         if path.is_relative_to(root) or path.is_relative_to(checkout):
             raise ValueError
-    offline_install._ordinary(Path(manifest))
-    if from_export and any(path.is_relative_to(Path(receipt)) for path in (root, checkout, Path(manifest))):
+    for path in files:
+        offline_install._ordinary(path)
+    if from_export and any(path.is_relative_to(Path(receipt)) for path in (root, checkout, *files)):
         raise ValueError
 except Exception:
     sys.exit("Invalid release inputs or checkout")
@@ -92,6 +101,7 @@ read -r smoke_id kit_sha <<< "$evidence"
 
 # Finish cleaning up the private smoke report before any preview can be emitted.
 (
+  if [[ -n $oci_config ]]; then export DEPREACH_CLI_OCI_CONFIG="$oci_config"; fi
   work="$(mktemp -d)"
   trap 'rm -f -- "$work/smoke.xml"; rmdir -- "$work"' EXIT
   DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$pin" \
@@ -118,16 +128,17 @@ import sys
 from scripts import verify_release_image as verifier
 from tests.test_container import _require_kit
 
-pin, version, revision, manifest, image, kit = sys.argv[1:]
+pin, version, revision, manifest, image, kit, config = sys.argv[1:]
 try:
     record = verifier.verified_pull(manifest, pin, version, revision, image,
-                                    inspect=lambda _: sys.stdin.buffer.read(verifier._MAX_BYTES + 1))
+                                    inspect=lambda _: sys.stdin.buffer.read(verifier._MAX_BYTES + 1),
+                                    oci_config=config or None)
     _require_kit(record, kit)
 except (AttributeError, OSError, ValueError, RecursionError):
     print("DepReach release image verification failed.", file=sys.stderr)
     sys.exit(4)
 print(pin)
-' "$pin" "$version" "$revision" "$manifest" "$smoke_id" "$kit_sha")"
+' "$pin" "$version" "$revision" "$manifest" "$smoke_id" "$kit_sha" "$oci_config")"
 test "$verified" = "$pin"
 
 # Withhold even partial CLI output until init succeeds and the rendered job matches.

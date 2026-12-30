@@ -2917,3 +2917,64 @@ def test_frontend_parser_failure_preserves_only_earlier_calls(
         assert choose(damaged) == dict(status="abstain", reason="observation_unverified")
         _check_pinned_priority(damaged, monkeypatch, accepted=False)
         _check_pinned_priority(job, monkeypatch, accepted=True)
+
+
+@pytest.mark.parametrize("case,state,expected", [
+    ("matched", "reachable", 1), ("indirect", "unknown", 3), ("wrong_version", "reachable", 1),
+    ("expired", "reachable", 1), ("alias_conflict", "reachable", 1),
+])
+def test_go_policy_preserves_call_evidence_and_gate(tmp_path, case, state, expected):
+    from tests.test_ci_go_calls import _API, _CODEC, _critical_review
+
+    args, policy = _critical_review(tmp_path, indirect=case == "indirect")
+    data = read(policy)
+    control, = data["mitigations"]
+    if case == "wrong_version":
+        control["purl"] = control["purl"].replace("v1.2.3", "v1.2.4")
+    elif case == "expired":
+        control["review_by"] = "2001-01-01"
+    elif case == "alias_conflict":
+        db = tmp_path / "osv.json"
+        record, = read(db)
+        alias = "CVE-2099-1234"
+        write(db, [dict(record, aliases=[alias])])
+        data["mitigations"].append(dict(control, advisory=alias, upstream="fix_available"))
+    write(policy, data)
+    baseline = tmp_path / "baseline"
+    original = args.copy()
+    original[args.index("-o") + 1] = str(baseline)
+    assert ci.main(original) == expected
+    initial, _ = _brief(baseline)
+    assert initial["entries"][0]["fix_status"] == "unknown"
+    assert "mitigations_sha256" not in read(baseline / "summary.json")
+
+    assert ci.main([*args, "--mitigations", str(policy)]) == expected
+    out = tmp_path / "report"
+    before, after = (read(root / "summary.json") for root in (baseline, out))
+    assert after["mitigations_sha256"] == sha256(policy.read_bytes()).hexdigest()
+    assert after["policy"] == before["policy"] and after["policy"]["triggered"]
+    assert after["coverage"] == before["coverage"] == ("partial" if expected == 3 else "complete_for_inputs")
+    assert after["projects"][0]["go_calls"] == before["projects"][0]["go_calls"]
+    assert read(out / "findings.json") == read(baseline / "findings.json")
+    row, = read(out / "findings.json")
+    path, = row["dependency_paths"]
+    assert [s["to"] for s in path["steps"]] == ["go-import:" + _API, "go-import:" + _CODEC]
+    brief, page = _brief(out)
+    item, = brief["entries"]
+    risk, = read(out / "project-0001/open-risks.json")
+    assert item["component_ref"] == path["component_ref"] == "go-import:" + _CODEC
+    assert item["purl"] == row["purl"] == risk["purl"]
+    assert item["advisory"] == row["cve"] == risk["advisory"]
+    assert item["status"] == row["go_call_evidence"]["status"] == state
+    assert item["is_reachable"] is (True if state == "reachable" else None)
+    assert item["runtime_proven"] is False and risk["status"] == "open"
+    assert brief["scan_exit_code"] == expected and brief["policy_triggered"]
+    assert brief["counts"]["critical_with_path"] == int(state == "reachable")
+    active = case in ("matched", "indirect")
+    assert risk["mitigation_status"] == {
+        "wrong_version": "none", "expired": "expired", "alias_conflict": "ambiguous",
+    }.get(case, "active")
+    assert risk["fix_status"] == item["fix_status"] == ("no_fix_available" if active else "unknown")
+    assert item["action"] == ("contain" if active else "check_upstream")
+    assert ("temporary restriction" in page) is active
+    assert "Static paths do not establish exploitability" in page

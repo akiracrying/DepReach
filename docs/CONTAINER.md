@@ -329,6 +329,29 @@ A missing label or a different kit digest stops the preview even if the
 wheel, version and commit match. This binds the kit to the inspected image.
 It does not establish independent approval of the kit or the upload.
 
+For an OCI image, append `--oci-config "$CONFIG_FILE"` to either command
+to require the [raw config check](#check-raw-oci-config-bytes-offline).
+Use a separate absolute path outside the application, release checkout
+and export directory. Keep both evidence files private and unchanged.
+
+```bash
+bash tests/containers/preview-gitlab-image.sh \
+  "$APPROVED_PIN" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" \
+  "$SMOKE_RECEIPT" "$MANIFEST_FILE" "$APP_ROOT" --oci-config "$CONFIG_FILE"
+```
+
+```bash
+bash tests/containers/preview-gitlab-image.sh \
+  "$APPROVED_PIN" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" \
+  --from-export "$EXPORT_DIR" "$RECEIPT_SHA256" "$MANIFEST_FILE" "$APP_ROOT" \
+  --oci-config "$CONFIG_FILE"
+```
+
+The helper checks the config against the smoke ID and approved manifest
+before running any container and again during the fresh inspection before
+preview. A missing, repeated or invalid config argument stops the command.
+The two original forms continue to work without a config file.
+
 The helper runs the [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
 including the installed wheel check, then verifies a fresh inspection against
 the manifest. It prints YAML only after `depreach init` succeeds and
@@ -547,6 +570,60 @@ repositories. The host must authenticate the repository and publisher,
 verify the platform and release labels, and retain the actual smoke result.
 This check cannot verify blob contents or sizes, prove a successful
 push or pull, check signatures, or establish that a registry serves the pin.
+
+### Check raw OCI config bytes offline
+
+A trusted Python caller can also verify the config blob for one approved
+Linux amd64 OCI child manifest. Supply the same externally approved repository
+pin and pre-upload smoke ID as above. Keep the two unmodified response bodies
+as bytes. Bound each to 1 MiB while collecting it. The helper performs no I/O.
+
+```python
+from scripts.verify_release_image import verified_oci_config
+
+verified_pin = verified_oci_config(manifest_bytes, config_bytes, approved_pin, smoke_id)
+```
+
+The helper verifies the manifest as above, checks the byte count against
+`config.size` and requires the SHA-256 of the config bytes to match both
+`config.digest` and the independent smoke ID. The digest of `image.tar`
+identifies only the local transfer. It cannot replace either approval.
+Success returns the unchanged pin. A mismatch raises `ValueError`. Stop
+on failure.
+
+This helper accepts OCI image media types only. It requires unique UTF-8
+JSON keys, integer-only numbers with at most 20 characters, `os=linux`,
+`architecture=amd64` and a `rootfs` of type `layers` with one SHA-256
+DiffID per descriptor. Only `created`, `author`, `config` and `history`
+are optional top-level fields. Uncompressed tar descriptors must match
+their DiffIDs. Compressed descriptors identify different bytes.
+
+To check the config alongside a local inspection, supply `--oci-config`
+once with both `--manifest` and `--smoke-id`. Set `CONFIG_FILE` to the
+absolute path of a separate, private regular file containing the exact
+config bytes. Apply the same path and link restrictions as for the manifest.
+Use a trusted directory that other processes cannot modify.
+
+```bash
+set -eu
+DEPREACH_IMAGE="$(python -B -m scripts.verify_release_image \
+  --pin "$APPROVED_PIN" --version "$RELEASE_VERSION" --revision "$RELEASE_SHA" \
+  --manifest "$MANIFEST_FILE" --smoke-id "$SMOKE_ID" --oci-config "$CONFIG_FILE" \
+  < "$INSPECT_JSON")"
+test "$DEPREACH_IMAGE" = "$APPROVED_PIN"
+```
+
+The CLI verifies both files before reading the inspection from stdin.
+It checks both file identities, sizes and digests again after that single
+inspection. Success prints only the approved pin. Missing companion flags,
+aliases, repeated arguments or changed evidence fail with exit code 4 and
+empty stdout. Stop on failure. Omitting `--oci-config` retains the existing
+inspection and manifest modes.
+
+The config check does not verify layer contents, signatures or release labels.
+Keep the [post-pull smoke test](#include-the-pre-upload-smoke-id-and-registry-manifest)
+and fresh inspection. The [GitLab preview helper](#from-a-verified-wheel-image-to-gitlab)
+also accepts the optional config file.
 
 ## Scan a checkout
 

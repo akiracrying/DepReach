@@ -21,9 +21,9 @@ _CONFIG = {
     _OCI: "application/vnd.oci.image.config.v1+json",
     _DOCKER: "application/vnd.docker.container.image.v1+json",
 }
+_OCI_TAR = "application/vnd.oci.image.layer.v1.tar"
 _LAYERS = {
-    _OCI: ("application/vnd.oci.image.layer.v1.tar", "application/vnd.oci.image.layer.v1.tar+gzip",
-           "application/vnd.oci.image.layer.v1.tar+zstd"),
+    _OCI: (_OCI_TAR, _OCI_TAR + "+gzip", _OCI_TAR + "+zstd"),
     _DOCKER: ("application/vnd.docker.image.rootfs.diff.tar.gzip",),
 }
 
@@ -112,12 +112,8 @@ def _descriptor(value, media, allowed):
     _require_digest(value["digest"])
 
 
-def verified_manifest(raw, pin, image_id):
-    """Bind exact manifest bytes to an approved pin and the independent ID used for smoke.
-
-    The caller authenticates the repository, Linux platform and smoke result.
-    No blob contents are read or verified here.
-    """
+def _checked_manifest(raw, pin, image_id):
+    """Return the parsed manifest only after checking its exact bytes and descriptors."""
     digest = _pin_digest(pin)
     _require_digest(image_id)
     _require(image_id != digest and type(raw) is bytes and 0 < len(raw) <= _MAX_BYTES)
@@ -139,11 +135,65 @@ def verified_manifest(raw, pin, image_id):
             _require(layer["digest"] not in (digest, image_id))
     except (ValueError, RecursionError):
         raise ValueError(_ERROR) from None
+    return manifest
+
+
+def verified_manifest(raw, pin, image_id):
+    """Bind exact manifest bytes to an approved pin and the independent ID used for smoke.
+
+    The caller authenticates the repository, Linux platform and smoke result.
+    No blob contents are read or verified here.
+    """
+    _checked_manifest(raw, pin, image_id)
     return pin
 
 
-def verified_pull(name, pin, version, revision, smoke_id, *, inspect):
-    """Check the manifest around one inspection and return that exact verified record.
+def _config_integer(token):
+    _require(len(token) <= 20)
+    return int(token)
+
+
+def verified_oci_config(raw, config, pin, image_id):
+    """Check exact OCI manifest and config bytes against independent pin and smoke evidence.
+
+    The caller authenticates the repository and passing smoke ID. No layer blobs are read.
+    """
+    _require(type(pin) is str and type(image_id) is str)
+    manifest = _checked_manifest(raw, pin, image_id)
+    _require(manifest["mediaType"] == _OCI)
+    _require(type(config) is bytes and 0 < len(config) <= _MAX_BYTES)
+    _require(len(config) == manifest["config"]["size"])
+    _require("sha256:" + hashlib.sha256(config).hexdigest() == image_id)
+    try:
+        image = json.loads(config.decode("utf-8"), object_pairs_hook=_unique, parse_int=_config_integer,
+                           parse_constant=_invalid_constant, parse_float=_invalid_constant)
+        _require(isinstance(image, dict))
+        # Also reject escaped lone surrogates in nested metadata.
+        json.dumps(image, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        raise ValueError(_ERROR) from None
+
+    _require(image.keys() <= {"os", "architecture", "rootfs", "config", "history", "author", "created"})
+    _require(image.get("os") == "linux" and image.get("architecture") == "amd64")
+    _require(isinstance(image.get("config", {}), dict))
+    history = image.get("history", [])
+    _require(isinstance(history, list) and all(isinstance(item, dict) for item in history))
+    root = image.get("rootfs")
+    _require(isinstance(root, dict) and root.keys() == {"type", "diff_ids"} and root["type"] == "layers")
+    layers, diffs = manifest["layers"], root["diff_ids"]
+    _require(isinstance(diffs, list) and len(diffs) == len(layers))
+    manifest_digest = pin.split("@", 1)[1]
+    for layer, diff in zip(layers, diffs):
+        _require_digest(diff)
+        _require(diff not in (image_id, manifest_digest))
+        # Compressed descriptors and DiffIDs hash different representations.
+        if layer["mediaType"] == _OCI_TAR:
+            _require(layer["digest"] == diff)
+    return pin
+
+
+def verified_pull(name, pin, version, revision, smoke_id, *, inspect, oci_config=None):
+    """Check the manifest and optional OCI config around one inspection.
 
     The trusted caller supplies the pre-upload smoke ID and a callback that
     returns raw Docker inspection bytes for the approved pin.
@@ -152,22 +202,42 @@ def verified_pull(name, pin, version, revision, smoke_id, *, inspect):
 
     digest = validate_approval(pin, version, revision)
     _require_digest(smoke_id)
-    path = Path(name)
-    review_files._location(path)
-    discovery.check_path(path)
-    initial = path.lstat()
-    snapshot = {path: review_files._identity(initial)}
-    identity = initial.st_dev, initial.st_ino
-    with discovery._declaration_stream(path, _MAX_BYTES, expected_file=identity) as (stream, size):
-        raw = stream.read(size + 1)
-    _require(len(raw) == size == initial.st_size)
-    verified_manifest(raw, pin, smoke_id)
+    snapshot = {}
+    files = {}
+
+    def capture(filename, expected):
+        path = Path(filename)
+        review_files._location(path)
+        discovery.check_path(path)
+        initial = path.lstat()
+        identity = initial.st_dev, initial.st_ino
+        _require(path not in snapshot and identity not in files)
+        snapshot[path] = review_files._identity(initial)
+        with discovery._declaration_stream(path, _MAX_BYTES, expected_file=identity) as (stream, size):
+            raw = stream.read(size + 1)
+        _require(len(raw) == size == initial.st_size)
+        files[identity] = (path, size, expected.removeprefix("sha256:"))
+        return raw
+
+    def recheck():
+        for identity, (path, size, expected) in files.items():
+            _require(discovery.declaration_digest(path, size, expected_file=identity) == expected)
+        for path in snapshot:
+            discovery.check_path(path)
+        review_files.check_stable(snapshot)
+
+    raw = capture(name, digest)
+    if oci_config is None:
+        verified_manifest(raw, pin, smoke_id)
+    else:
+        config = capture(oci_config, smoke_id)
+        verified_oci_config(raw, config, pin, smoke_id)
+        # Neither file may change while the other is being checked.
+        recheck()
 
     image = verified_image(inspect(pin), pin, version, revision)
     _require(image["Id"] == smoke_id)
-    _require(discovery.declaration_digest(path, size, expected_file=identity) == digest.removeprefix("sha256:"))
-    discovery.check_path(path)
-    review_files.check_stable(snapshot)
+    recheck()
     return image
 
 
@@ -178,14 +248,18 @@ def main(argv=None):
     parser.add_argument("--revision", action="append", required=True, help="Approved full lowercase Git SHA")
     parser.add_argument("--manifest", action="append", default=[], help="Absolute path to the raw image manifest")
     parser.add_argument("--smoke-id", action="append", default=[], help="Full local ID used by the passing smoke test")
+    parser.add_argument("--oci-config", action="append", default=[],
+                        help="Absolute path to the raw OCI config. Requires --manifest and --smoke-id.")
     try:
         args = parser.parse_args(argv)
         _require(len(args.pin) == len(args.version) == len(args.revision) == 1)
         _require(len(args.manifest) == len(args.smoke_id) <= 1)
+        _require(len(args.oci_config) <= len(args.manifest))
         pin = args.pin[0]
         if args.manifest:
             verified_pull(args.manifest[0], pin, args.version[0], args.revision[0], args.smoke_id[0],
-                          inspect=lambda _: sys.stdin.buffer.read(_MAX_BYTES + 1))
+                          inspect=lambda _: sys.stdin.buffer.read(_MAX_BYTES + 1),
+                          oci_config=args.oci_config[0] if args.oci_config else None)
         else:
             verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, args.version[0], args.revision[0])
     except (AttributeError, OSError, ValueError, RecursionError):

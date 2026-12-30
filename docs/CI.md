@@ -1334,6 +1334,41 @@ For a selected executable, the development CLI supports an additional
 `--go-reviewed-targets` together in a read-only scan of a single export.
 Only that separate review can report a path from main to an approved Go function.
 
+A dedicated Go review can also take one trusted
+[mitigation policy](AUTOFIX.md#when-there-is-no-verified-update).
+Keep the policy outside the scanned directory and report directory, separate
+from the capture and review, and outside pull request control. Use a regular
+UTF-8 JSON file without links (up to 16 MiB). The scanner records its SHA-256
+in `summary.json` as `mitigations_sha256` and rechecks the file with the
+reviewed build inputs.
+
+With the matching CLI and brief module installed in the same environment,
+use absolute paths and a fresh output directory. This example keeps the
+scan exit code while producing a brief for blocked or incomplete scans.
+
+```bash
+set -eu
+report="$WORK/report"
+status=0
+python -I -B -m depreach ci "$WORK/inventory" --offline --advisories "$WORK/osv.json" \
+  --go-calls "$WORK/calls.json" --go-reviewed-targets "$WORK/approved.json" \
+  --mitigations "$WORK/mitigations.json" --fail-on critical --require-complete \
+  --output "$report" || status=$?
+case "$status" in 0|1|3) ;; *) exit "$status" ;; esac
+python -I -B -m scripts.sca_brief "$report" || exit 4
+exit "$status"
+```
+
+A matching, current assessment can report `no_fix_available` alongside
+a `reachable` Go witness for the same component in `sca-brief.json`.
+Without a fixed version or an assessment, fix availability remains
+`unknown`. Check the witness in `findings.json` under `go_call_evidence`
+and the proposed measures in the project's `open-risks.json`. A static path
+does not establish runtime exposure. The policy leaves the risk open and
+preserves the severity gate (exit 1 for a Critical match) and coverage gate
+(exit 3 for incomplete analysis with `--require-complete`). This mode cannot
+apply changes, run a `--mitigation-rule` or waive a finding.
+
 On a recheck, `watch` reconstructs the paths from the saved SBOM and uses
 the current bulletin. Refresh the original export when the build changes.
 
@@ -1503,6 +1538,13 @@ Watch accepts the same snapshot options. Supply them again to refresh the
 signals. It does not import historical scores or CI policy from old reports.
 
 ## Policies and artifacts
+
+Pass `--fail-on` at most once per `depreach ci` invocation. Repeating it
+returns exit code 2 before scanning or creating a report, even when both
+values match. This applies to both `--fail-on high` and `--fail-on=high`.
+If a wrapper sets a default, replace that value before invoking the CLI.
+The separate `--fail-on-kev` and `--fail-on-supply-chain` gates can still
+accompany one severity threshold when their required inputs are present.
 
 `--fail-on never` is the default observation mode. Choose `any`, `high` or
 `critical` to fail on matching findings. Unknown severity counts towards

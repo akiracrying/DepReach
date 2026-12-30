@@ -1,5 +1,6 @@
 """Compare a trusted Docker inspect snapshot on stdin with independent release inputs."""
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -11,6 +12,19 @@ from scripts.polyglot import _invalid_constant, _unique
 _MAX_BYTES = 1024 * 1024
 _SOURCE = "https://github.com/akiracrying/DepReach"
 _ERROR = "DepReach release image verification failed."
+
+# A single deployable image only. Index selection and artifact manifests are outside this check.
+_OCI = "application/vnd.oci.image.manifest.v1+json"
+_DOCKER = "application/vnd.docker.distribution.manifest.v2+json"
+_CONFIG = {
+    _OCI: "application/vnd.oci.image.config.v1+json",
+    _DOCKER: "application/vnd.docker.container.image.v1+json",
+}
+_LAYERS = {
+    _OCI: ("application/vnd.oci.image.layer.v1.tar", "application/vnd.oci.image.layer.v1.tar+gzip",
+           "application/vnd.oci.image.layer.v1.tar+zstd"),
+    _DOCKER: ("application/vnd.docker.image.rootfs.diff.tar.gzip",),
+}
 
 
 class _Parser(argparse.ArgumentParser):
@@ -24,14 +38,24 @@ def _require(condition):
         raise ValueError(_ERROR)
 
 
-def validate_approval(pin, version, revision):
-    """Reject missing or invalid release inputs before inspecting a local image."""
-    _require(all(isinstance(value, str) for value in (pin, version, revision)))
-    _require(ci_setup._image(pin))
+def _require_digest(value):
+    _require(isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value)
+             and len(set(value.removeprefix("sha256:"))) > 1)
+
+
+def _pin_digest(pin):
+    _require(isinstance(pin, str) and ci_setup._image(pin))
     registry = pin.split("/", 1)[0]
     _require(registry == "localhost" or "." in registry or ":" in registry)
     digest = pin.split("@", 1)[1]
-    _require(len(set(digest.removeprefix("sha256:"))) > 1)
+    _require_digest(digest)
+    return digest
+
+
+def validate_approval(pin, version, revision):
+    """Reject missing or invalid release inputs before inspecting a local image."""
+    digest = _pin_digest(pin)
+    _require(isinstance(version, str) and isinstance(revision, str))
     _require(len(version) <= 63 and release_check._TAG.fullmatch("v" + version) and version != "0.0.0")
     _require(release_check._SHA.fullmatch(revision) and revision != "0" * 40)
     return digest
@@ -46,8 +70,8 @@ def verified_image(raw, pin, version, revision):
     image = records[0]
     # Id identifies the local configuration. Only RepoDigests binds the repository.
     local = image.get("Id")
-    _require(isinstance(local, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", local)
-             and len(set(local.removeprefix("sha256:"))) > 1 and local != digest)
+    _require_digest(local)
+    _require(local != digest)
     _require(image.get("RepoDigests") == [pin])
     if "Descriptor" in image:
         descriptor = image["Descriptor"]
@@ -64,6 +88,57 @@ def verified_image(raw, pin, version, revision):
              and labels.get("org.opencontainers.image.version") == version
              and labels.get("org.opencontainers.image.revision") == revision)
     return image
+
+
+def _manifest_fields(value, fields, media):
+    _require(isinstance(value, dict))
+    if media == _OCI and "annotations" in value:
+        annotations = value["annotations"]
+        _require(isinstance(annotations, dict))
+        for key, text in annotations.items():
+            _require(isinstance(text, str))
+            # JSON escapes can introduce unpaired surrogates even in valid UTF-8 input.
+            key.encode("utf-8")
+            text.encode("utf-8")
+        fields = fields | {"annotations"}
+    _require(value.keys() == fields)
+
+
+def _descriptor(value, media, allowed):
+    _manifest_fields(value, {"mediaType", "size", "digest"}, media)
+    _require(value["mediaType"] in allowed)
+    _require(type(value["size"]) is int and 0 < value["size"] < 2**63)
+    _require_digest(value["digest"])
+
+
+def verified_manifest(raw, pin, image_id):
+    """Bind exact manifest bytes to an approved pin and the independent ID used for smoke.
+
+    The caller authenticates the repository, Linux platform and smoke result.
+    No blob contents are read or verified here.
+    """
+    digest = _pin_digest(pin)
+    _require_digest(image_id)
+    _require(image_id != digest and type(raw) is bytes and 0 < len(raw) <= _MAX_BYTES)
+    _require("sha256:" + hashlib.sha256(raw).hexdigest() == digest)
+    try:
+        manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                              parse_constant=_invalid_constant, parse_float=_invalid_constant)
+        _require(isinstance(manifest, dict))
+        media = manifest.get("mediaType")
+        _require(isinstance(media, str) and media in _CONFIG)
+        _manifest_fields(manifest, {"schemaVersion", "mediaType", "config", "layers"}, media)
+        _require(type(manifest["schemaVersion"]) is int and manifest["schemaVersion"] == 2)
+        _descriptor(manifest["config"], media, (_CONFIG[media],))
+        _require(manifest["config"]["digest"] == image_id)
+        layers = manifest["layers"]
+        _require(isinstance(layers, list) and layers)
+        for layer in layers:
+            _descriptor(layer, media, _LAYERS[media])
+            _require(layer["digest"] not in (digest, image_id))
+    except (ValueError, RecursionError):
+        raise ValueError(_ERROR) from None
+    return pin
 
 
 def main(argv=None):

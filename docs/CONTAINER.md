@@ -150,6 +150,57 @@ version and revision. Missing inputs, unsupported hosts, unavailable
 images and conflicting records fail the check. Require a passing test
 before using the pin. This check does not publish or sign an image.
 
+## Bind a single image manifest to the smoke test offline
+
+A future release host can call `verified_manifest(raw, pin, image_id)` from
+[the offline checker](../scripts/verify_release_image.py). The existing CLI
+still reads only Docker inspection JSON. No publication step runs here.
+
+Keep three inputs from trusted, independent evidence.
+
+1. Use the approved repository pin from the [inspection comparison](#compare-a-future-gitlab-release-with-a-local-inspection).
+2. Retain the full local configuration ID used by the passing
+   [Linux amd64 smoke test](#run-the-release-smoke-test-after-a-trusted-pull).
+   For example, supply that ID as `DEPREACH_CLI_IMAGE` for the release smoke
+   and retain it only after the test passes. Never infer it from the manifest.
+3. Preserve the exact registry response body for that pin in a private file.
+   Reformatting JSON or adding a newline changes the digest. Keep registry
+   credentials and response headers out of the file.
+
+In trusted Python code, pass the opened binary file and the two approved
+values. Stop on any exception. The extra byte detects oversized input.
+
+```python
+from scripts.verify_release_image import verified_manifest
+
+def check_release_manifest(stream, approved_pin, smoked_id):
+    raw = stream.read(1024 * 1024 + 1)
+    return verified_manifest(raw, approved_pin, smoked_id)
+```
+
+The function returns the unchanged pin only when SHA-256 of the raw bytes
+matches its digest and `config.digest` matches the distinct local ID.
+Invalid evidence raises `ValueError`. Input is limited to 1 MiB of UTF-8
+JSON with unique keys, integer `schemaVersion` 2, explicit matching media
+types, a config descriptor and at least one layer. Descriptors require
+positive signed 64-bit sizes and lowercase SHA-256 digests. Repeated
+single-digit placeholders are rejected.
+
+| Manifest | Accepted layers |
+| --- | --- |
+| OCI image manifest v1 | OCI tar, gzip or zstd |
+| Docker distribution manifest v2 | Docker gzip root filesystem layers |
+
+The supported subset permits string annotations on OCI manifests and
+descriptors. Indexes, manifest lists, artifact fields, external URLs,
+embedded data and other extra fields are rejected.
+
+The check compares identities only. Identical bytes can appear in multiple
+repositories. The host must authenticate the repository and publisher,
+verify the platform and release labels, and retain the actual smoke result.
+This function cannot verify blob contents or sizes, prove a successful
+push or pull, check signatures, or establish that a registry serves the pin.
+
 ## Scan a checkout
 
 Set `project` to an absolute path. Keep both writable directories outside

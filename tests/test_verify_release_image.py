@@ -1,4 +1,5 @@
-"""Synthetic Docker inspection records only. No daemon or registry is required."""
+"""Synthetic inspection records and manifests. No daemon or registry is required."""
+from hashlib import sha256
 import io
 import json
 import sys
@@ -134,6 +135,117 @@ def test_reject_ambiguous_arguments_without_echoing_input(record, monkeypatch, c
     for args in ([], _ARGS[2:], _ARGS + ["--private-sentinel"], ["--pi", *_ARGS[1:]],
                  *(_ARGS + _ARGS[i:i + 2] for i in (0, 2, 4))):
         _run(monkeypatch, capsys, [record], args)
+
+
+def _manifest(*, docker=False):
+    if docker:
+        media = "application/vnd.docker.distribution.manifest.v2+json"
+        config = "application/vnd.docker.container.image.v1+json"
+        layers = ["application/vnd.docker.image.rootfs.diff.tar.gzip"]
+    else:
+        media = "application/vnd.oci.image.manifest.v1+json"
+        config = "application/vnd.oci.image.config.v1+json"
+        layers = ["application/vnd.oci.image.layer.v1.tar" + suffix for suffix in ("", "+gzip", "+zstd")]
+    return {"schemaVersion": 2, "mediaType": media,
+            "config": {"mediaType": config, "size": 829, "digest": _ID},
+            "layers": [{"mediaType": kind, "size": 223, "digest": "sha256:" + sha256(kind.encode()).hexdigest()}
+                       for kind in layers]}
+
+
+def _pin(raw):
+    return _PIN.split("@")[0] + "@sha256:" + sha256(raw).hexdigest()
+
+
+def _reject_manifest(raw, *, pin=None, image_id=_ID):
+    # Re-pin malformed samples to exercise parsing independently of the digest check.
+    with pytest.raises(ValueError) as error:
+        verifier.verified_manifest(raw, _pin(raw) if pin is None else pin, image_id)
+    assert str(error.value) == "DepReach release image verification failed."
+
+
+@pytest.mark.parametrize("docker", [False, True])
+def test_manifest_binds_exact_bytes_to_approved_pin_and_smoked_id(record, docker, capsys, monkeypatch):
+    manifest = _manifest(docker=docker)
+    if not docker:
+        manifest["annotations"] = {"org.opencontainers.image.title": "private-sentinel"}
+        manifest["layers"][0]["annotations"] = {"example.org/key": "value"}
+    raw = json.dumps(manifest, indent=2).encode() + b"\n"
+    pin = _pin(raw)
+    record["RepoDigests"] = [pin]
+    inspected = verifier.verified_image(json.dumps([record]).encode(), pin, _VERSION, _REVISION)
+    assert verifier.verified_manifest(raw, pin, inspected["Id"]) == pin
+    assert capsys.readouterr() == ("", "")
+    _reject_manifest(raw.rstrip(), pin=pin)
+    _reject_manifest(raw, pin=_PIN)
+    _reject_manifest(raw, image_id="sha256:" + "ef" * 32)
+    _reject_manifest(raw, image_id=pin.split("@")[1])
+    _reject_manifest(raw, pin=pin.replace("registry.example:5000/", ""))
+    _reject_manifest(raw, pin=pin.replace("@", ":latest@"))
+    # The inspection CLI still accepts inspection arrays only.
+    _run(monkeypatch, capsys, raw, ["--pin", pin, *_ARGS[2:]])
+
+
+@pytest.mark.parametrize("value", [None, 42, "sha256:" + "f" * 64, "sha256:" + "0" * 64, _ID.upper(),
+                                   _ID[7:], _ID[:-1], _ID + "\n", "sha512:" + "cd" * 64])
+def test_manifest_rejects_even_matching_invalid_local_ids(value):
+    manifest = _manifest()
+    manifest["config"]["digest"] = value
+    _reject_manifest(json.dumps(manifest).encode(), image_id=value)
+
+
+@pytest.mark.parametrize("change", [
+    {"schemaVersion": True}, {"schemaVersion": 2.0}, {"schemaVersion": 1}, {"mediaType": []},
+    {"mediaType": "application/vnd.oci.image.index.v1+json"},
+    {"mediaType": "application/vnd.docker.distribution.manifest.list.v2+json"},
+    {"manifests": []}, {"artifactType": "application/example"}, {"subject": {}},
+    {"annotations": {"key": 1}}, {"annotations": {"key": "\ud800"}}, {"layers": []},
+    {"layers": {}}, {"layers": [None]}, {"config": []},
+])
+def test_manifest_rejects_indexes_artifacts_and_malformed_fields(change):
+    _reject_manifest(json.dumps(_manifest() | change).encode())
+
+
+@pytest.mark.parametrize("docker", [False, True])
+@pytest.mark.parametrize("part", ["config", "layer"])
+def test_manifest_requires_consistent_descriptors(docker, part):
+    manifest = _manifest(docker=docker)
+    other = _manifest(docker=not docker)
+    config = part == "config"
+    value = manifest["config"] if config else manifest["layers"][-1]
+    wrong_family = other["config"] if config else other["layers"][0]
+    wrong_role = manifest["layers"][0] if config else manifest["config"]
+    for field in ("mediaType", "digest", "size"):
+        saved = value.pop(field)
+        _reject_manifest(json.dumps(manifest).encode())
+        value[field] = saved
+    for field, variants in (
+        ("mediaType", [None, wrong_family["mediaType"], wrong_role["mediaType"]]),
+        ("digest", [None, _ID[:-1], "sha256:" + "a" * 64, wrong_role["digest"]]),
+        ("size", [0, -1, True, 1.5, 2**63, "1"]),
+    ):
+        original = value[field]
+        for invalid in variants:
+            value[field] = invalid
+            _reject_manifest(json.dumps(manifest).encode())
+        value[field] = original
+    value["urls"] = ["https://private-sentinel.invalid"]
+    _reject_manifest(json.dumps(manifest).encode())
+
+
+def test_manifest_rejects_ambiguous_or_oversized_input():
+    manifest = _manifest()
+    for key in manifest:
+        _reject_manifest(json.dumps({k: v for k, v in manifest.items() if k != key}).encode())
+    raw = json.dumps(manifest).encode()
+    for invalid in (b"", b"\xff", b"[" * 2048, b"[]", raw + raw, b"\xef\xbb\xbf" + raw,
+                    raw.replace(b'"schemaVersion":', b'"schemaVersion": 2, "schemaVersion":'),
+                    raw.replace(b'"digest":', b'"digest": "private-sentinel", "di\\u0067est":'),
+                    raw.replace(b"829", b"NaN"), raw.ljust(verifier._MAX_BYTES + 1)):
+        _reject_manifest(invalid)
+    for invalid in (None, raw.decode(), bytearray(raw)):
+        _reject_manifest(invalid, pin=_pin(raw))
+    padded = raw.ljust(verifier._MAX_BYTES)
+    assert verifier.verified_manifest(padded, _pin(padded), _ID) == _pin(padded)
 
 
 @pytest.fixture

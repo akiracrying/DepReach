@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections import OrderedDict
+from contextlib import ExitStack
 from urllib.parse import quote
 
 import requests
@@ -33,27 +34,59 @@ def _document(path):
     return json.loads(data, object_pairs_hook=_unique), hashlib.sha256(data).hexdigest()
 
 
+def _request_json(session, url, payload):
+    session.trust_env = False
+    session.cookies.clear()
+    with session.request("GET" if payload is None else "POST", url, json=payload,
+                         stream=True, allow_redirects=False, timeout=(5, 15)) as response:
+        if response.status_code == 404 and payload is None:
+            return None
+        if response.status_code != 200:
+            raise RuntimeError(f"Data provider HTTP {response.status_code}")
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            body.extend(chunk)
+            if len(body) > MAX_BYTES:
+                raise ValueError("Response too large")
+        data = json.loads(body, object_pairs_hook=_unique)
+        if not isinstance(data, dict):
+            raise ValueError("Expected provider JSON object")
+        return data
+
+
 def _fetch_json(url, payload=None):
     """Fixed endpoints only. Do not send ambient credentials or follow redirects."""
     with requests.Session() as session:
-        session.trust_env = False
         if url.startswith("https://pypi.org/simple/"):
             session.headers["Accept"] = "application/vnd.pypi.simple.v1+json"
-        with session.request("GET" if payload is None else "POST", url, json=payload,
-                             stream=True, allow_redirects=False, timeout=(5, 15)) as response:
-            if response.status_code == 404 and payload is None:
-                return None
-            if response.status_code != 200:
-                raise RuntimeError(f"Data provider HTTP {response.status_code}")
-            body = bytearray()
-            for chunk in response.iter_content(chunk_size=65536):
-                body.extend(chunk)
-                if len(body) > MAX_BYTES:
-                    raise ValueError("Response too large")
-            data = json.loads(body, object_pairs_hook=_unique)
-            if not isinstance(data, dict):
-                raise ValueError("Expected provider JSON object")
-            return data
+        return _request_json(session, url, payload)
+
+
+_DEFAULT_FETCH = _fetch_json
+
+
+def _prefetch_osv(pending):
+    from scripts import osv_batch
+
+    # An injected transport owns its own lifetime and keeps the two-argument API.
+    if _fetch_json is not _DEFAULT_FETCH:
+        return osv_batch.batch_lookup(pending, fetch=_fetch_json)
+
+    # Open only on the first permitted request, inside the existing batch deadline.
+    with ExitStack() as stack:
+        session = None
+
+        def fetch(url, payload=None):
+            nonlocal session
+            valid = url.startswith(osv_batch.DETAIL_URL) if payload is None else url == osv_batch.QUERY_URL
+            if not valid:
+                raise ValueError("Invalid OSV batch endpoint")
+            if session is None:
+                session = stack.enter_context(requests.Session())
+                stack.callback(session.cookies.clear)
+            return _request_json(session, url, payload)
+
+        return osv_batch.batch_lookup(pending, fetch=fetch)
 
 
 def _osv_query(purl):
@@ -118,10 +151,9 @@ class Advisories:
             return
         pending = sorted(set(purls) - self._cache.keys())
         if len(pending) > 1:
-            from scripts.osv_batch import batch_lookup
             if len(pending) + len(self._cache) > 50000:
                 raise ValueError("Advisory query limit exceeded")
-            self._cache.update(batch_lookup(pending, fetch=_fetch_json))
+            self._cache.update(_prefetch_osv(pending))
 
     def lookup(self, purl):
         if purl not in self._cache:

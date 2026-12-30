@@ -4,6 +4,7 @@ import pytest
 from scripts import ci, ci_data, watch
 from tests.test_ci import read, advisory, write
 from tests.test_ci_npm import advisory as npm_advisory, repo as npm_repo
+from tests.test_ci_data import fake_transport
 
 MODIFIED = "2026-01-03T19:00:00Z"
 BATCH_TIME = "2026-01-03T19:00:00.085813Z"
@@ -121,3 +122,116 @@ def test_querybatch_checks_each_alias_for_both_npm_installations(npm_repo, tmp_p
         assert {r["id"]: r["modified"] for r in finding["source_records"]} == valid
         assert set(finding["component_refs"]) == copies
         assert sorted(len(p["steps"]) for p in finding["installation_paths"]) == [1, 2]
+
+
+def test_querybatch_preserves_verified_findings_when_detail_deadline_expires(tmp_path, monkeypatch, fake_transport):
+    from types import SimpleNamespace
+    from scripts import osv_batch
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "requirements.txt").write_text("demo==1.0.0\nother==1.0.0\n", encoding="utf-8")
+    fake_transport.replies.extend([
+        {"results": [{"vulns": [{"id": name, "modified": BATCH_TIME}]} for name in ("TEST-1", "TEST-2")]},
+        dict(advisory(), modified=DETAIL_TIME),
+    ])
+
+    def clock():
+        return osv_batch.MAX_SECONDS if len(fake_transport.calls) >= 2 else 0
+
+    monkeypatch.setattr(osv_batch, "time", SimpleNamespace(monotonic=clock))
+    output = tmp_path / "scan"
+    assert ci.main([str(root), "--source", "osv", "-o", str(output)]) == 4
+    report = read(output / "summary.json")
+    assert report["projects"][0]["lookup_issues"] == ["osv_detail_resource_limit"]
+    assert report["errors"] == [{"stage": "advisories", "manifest": "requirements.txt",
+                                 "kind": "incomplete_osv_response"}]
+    finding, = read(output / "findings.json")
+    assert finding["cve"] == "CVE-2000-0001" and finding["source_records"][0]["modified"] == DETAIL_TIME
+    assert fake_transport.calls == [("POST", osv_batch.QUERY_URL), ("GET", osv_batch.DETAIL_URL + "TEST-1")]
+    session, = fake_transport.sessions
+    assert session.closed
+
+
+def test_querybatch_closes_partial_detail_and_isolates_the_next_request(tmp_path, monkeypatch):
+    from email.message import Message
+    from io import BytesIO
+    import json
+    from types import SimpleNamespace
+
+    import requests
+    from urllib3.exceptions import ProtocolError
+
+    from scripts import osv_batch
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "requirements.txt").write_text("demo==1.0.0\nother==1.0.0\n", encoding="utf-8")
+    first, second = (osv_batch.DETAIL_URL + key for key in ("TEST-1", "TEST-2"))
+    sessions, closed, calls = [], [], []
+    sent_headers, before_peer = [], []
+
+    class Session(requests.Session):
+        def __init__(self):
+            super().__init__()
+            sessions.append(self)
+
+        def close(self):
+            super().close()
+            closed.append(self)
+
+    class InterruptedBody(BytesIO):
+        interrupted = False
+
+        def stream(self, size, decode_content):
+            # Real Session.send must already have extracted the cookie before reading.
+            assert sessions[0].cookies.get("fixture") == "private"
+            yield b'{"id":"TEST-1",'
+            self.interrupted = True
+            raise ProtocolError("incomplete body")
+
+    broken = InterruptedBody()
+
+    def send(adapter, request, **options):
+        session, = sessions
+        assert session.get_adapter(request.url) is adapter and not closed
+        assert options["stream"] and not session.trust_env
+        sent_headers.append(frozenset(h.lower() for h in request.headers))
+        calls.append((request.method, request.url))
+        response = requests.Response()
+        response.request, response.url, response.status_code = request, request.url, 200
+        if request.url == osv_batch.QUERY_URL:
+            page = {"results": [{"vulns": [{"id": key, "modified": BATCH_TIME}]} for key in ("TEST-1", "TEST-2")]}
+            response.raw = BytesIO(json.dumps(page).encode())
+        elif request.url == first:
+            # Supply the same cookie metadata that Requests reads from an HTTP response.
+            headers = Message()
+            headers["Set-Cookie"] = "fixture=private; Path=/; Secure"
+            response.headers.update(headers.items())
+            broken._original_response = SimpleNamespace(msg=headers)
+            response.raw = broken
+        else:
+            assert request.url == second
+            before_peer.append((broken.interrupted, broken.closed))
+            peer = dict(advisory(name="other"), id="TEST-2", aliases=[], modified=DETAIL_TIME)
+            response.raw = BytesIO(json.dumps(peer).encode())
+        return response
+
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lambda *_: pytest.fail("Ambient credentials"))
+    monkeypatch.setattr(requests, "Session", Session)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    output = tmp_path / "scan"
+    assert ci.main([str(root), "--source", "osv", "-o", str(output)]) == 4
+    assert calls == [("POST", osv_batch.QUERY_URL), ("GET", first), ("GET", second)]
+    assert before_peer == [(True, True)]
+    for names in sent_headers:
+        assert names.isdisjoint({"cookie", "authorization", "proxy-authorization"})
+    session, = sessions
+    assert closed == [session] and not session.cookies
+    report = read(output / "summary.json")
+    assert report["exit_code"] == 4 and report["findings"] == 1
+    assert report["projects"][0]["lookup_issues"] == ["osv_detail_fetch_failed"]
+    assert report["errors"] == [{"stage": "advisories", "manifest": "requirements.txt",
+                                 "kind": "incomplete_osv_response"}]
+    finding, = read(output / "findings.json")
+    assert finding["cve"] == "TEST-2" and finding["source_records"][0]["modified"] == DETAIL_TIME

@@ -88,15 +88,36 @@ pass registry or GitHub credentials into the scanner.
 
 ## Local image smoke test
 
-With the same image ID and the development test dependencies installed in
-the trusted checkout, run the [container fixture](../tests/test_container.py).
+Use a non-root account on Ubuntu amd64 with the reviewed image already
+available locally. Set `$image` to its full local ID (`sha256:` and 64
+lowercase hex digits). From the trusted checkout with the development
+dependencies installed, run the [container fixture](../tests/test_container.py).
 
 ```bash
-DEPREACH_CLI_IMAGE="$image" python -m pytest tests/test_container.py::test_linux_cli_smoke -q
+test -n "$image" && DEPREACH_CLI_IMAGE="$image" python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
 ```
 
-The test uses an authored package pin and a local advisory. A policy exit
-code of 1, the expected finding and exported reports, and an unchanged
-source tree are the success criteria. The container runs with networking
-disabled. The smoke test is skipped when the explicit image ID is absent
-or the host is outside Linux.
+The smoke test checks the packaged entrypoint against a read-only Python
+checkout. It expects exit 1, one High finding and retained reports.
+It then runs the image's `depreach init` for [GitLab SCA](GITLAB.md)
+with `--application-calls`. The sample registry reference only serves
+as generator input. Every container uses the local image ID with
+`--pull=never` and `--network=none`.
+
+The test adds `--offline --advisories /advisories.json` to the generated
+scan command and runs the job script with the image's `/bin/sh`.
+Disposable npm checkouts on `/out` allow GitLab's job-specific report
+directory to be created while `/workspace` stays read-only. A dependent
+`echo` runs only on success.
+
+| Synthetic input | Exit | Expected outcome |
+| --- | --- | --- |
+| Critical version installed directly and under a wrapper | 1 | Both locations appear in the brief. The echo stays blocked. |
+| Both installations updated | 0 | No findings. The echo runs. |
+| Reuse of the successful job's output directory | 4 | The echo stays blocked and the previous reports remain byte-identical. |
+
+The test checks the retained JSON, SARIF, HTML and Markdown files,
+the brief's summary digest and the workflow revision. It uses no
+credentials or publishing step. GitLab scheduling and artifact upload
+require a separate runner check. A missing image ID or a non-Linux host
+skips the image test. Check the pytest result for a pass.

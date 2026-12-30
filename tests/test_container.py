@@ -1,4 +1,4 @@
-"""Verify the image contract and run one authored project with independent OSV data."""
+"""Verify the image contract and run authored projects with independent OSV data."""
 import hashlib
 import json
 import os
@@ -58,7 +58,8 @@ def fixture(tmp_path):
 
 
 def _snapshot(source):
-    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source.iterdir()}
+    return {path.relative_to(source): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in source.rglob("*") if path.is_file()}
 
 
 def _assert_scan(result, output):
@@ -85,6 +86,83 @@ def test_isolated_module_entrypoint_on_host(fixture):
     assert _snapshot(source) == before
 
 
+def _offline_gitlab_script(preview):
+    import yaml
+
+    job = yaml.safe_load(preview)["depreach-sca"]
+    assert job["allow_failure"] is False
+    assert job["artifacts"]["when"] == "always" and job["artifacts"]["paths"] == [".depreach-ci/$CI_JOB_ID/"]
+    script, = job["script"]
+    # Preserve the packaged interpreter, shell logic and threshold. Only change the advisory source.
+    scan = " ".join(ENTRYPOINT) + ' ci "$CI_PROJECT_DIR"'
+    assert script.count(scan) == 1 and "--fail-on critical" in script
+    return script.replace(scan, scan + " --offline --advisories /advisories.json")
+
+
+def _assert_gitlab_gate(result, checkout, code):
+    assert result.returncode == code, (result.stdout, result.stderr)
+    assert (b"Release gate passed" in result.stdout.splitlines()) == (code == 0)
+    assert f"DepReach scan exit {code}.".encode() in result.stdout
+    assert b"DepReach next step: " in result.stdout
+    assert b"TEST-IMAGE-GATE" not in result.stdout + result.stderr
+    report = checkout / ".depreach-ci/42"
+    for name in ("summary.json", "findings.json", "results.sarif", "index.html", "summary.md",
+                 "sca-brief.json", "sca-brief.md", "sca-brief.html"):
+        path = report / name
+        assert path.is_file() and not path.is_symlink() and path.stat().st_size
+    raw = (report / "summary.json").read_bytes()
+    summary = json.loads(raw)
+    brief = json.loads((report / "sca-brief.json").read_bytes())
+    findings = json.loads((report / "findings.json").read_bytes())
+    assert summary["advisories"]["mode"] == "snapshot"
+    assert summary["exit_code"] == brief["scan_exit_code"] == code
+    assert summary["policy"]["triggered"] is brief["policy_triggered"] is (code == 1)
+    assert summary["coverage"] == brief["coverage"] == "complete_for_inputs"
+    assert brief["summary_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert brief["application_calls"]["workflow_revision"] == "a" * 40
+    assert not summary["applied"] and brief["delivery"] is None
+    if code:
+        row, = findings
+        assert row["cve"] == "TEST-IMAGE-GATE" and row["severity"] == "CRITICAL" and not row["osv_fix_versions"]
+        assert {entry["component_ref"] for entry in brief["entries"]} == set(row["component_refs"]) == {
+            "npm-instance:node_modules/demo", "npm-instance:node_modules/wrapper/node_modules/demo"}
+    else:
+        assert not findings and not brief["entries"]
+
+
+def _gitlab_image_smoke(sandbox, image, output):
+    from tests.test_ci_risk import _project
+    from tests.test_ci_setup import GL
+
+    # GitLab writes reports into the checkout. Use disposable inputs on /out, keeping /workspace read-only.
+    db = output.parent / "gate.json"
+    db.write_text(json.dumps([{"id": "TEST-IMAGE-GATE", "database_specific": {"severity": "CRITICAL"},
+                               "affected": [{"package": {"ecosystem": "npm", "name": "demo"},
+                                             "versions": ["1.0.0"]}]}]), encoding="utf-8")
+    runner = [*sandbox, "--mount", f"type=bind,src={db},dst=/advisories.json,readonly"]
+    preview = subprocess.run([*runner, image, "init", "/workspace", *GL, "--sca", "--application-calls"],
+                             capture_output=True, check=True, timeout=60)
+    script = _offline_gitlab_script(preview.stdout)
+    for code, version in ((1, "1.0.0"), (0, "1.1.0")):
+        checkout = output / f"gate-{code}"
+        _project(checkout, version=version, nested=True)
+        before = _snapshot(checkout)
+        command = [
+            *runner, "--env", f"CI_PROJECT_DIR=/out/{checkout.name}", "--env", "CI_JOB_ID=42",
+            "--env", "CI_COMMIT_SHA=" + "a" * 40, "--entrypoint", "/bin/sh", image,
+            "-c", 'sh -ec "$1" && echo "Release gate passed"', "gate", script,
+        ]
+        result = subprocess.run(command, capture_output=True, timeout=90)
+        _assert_gitlab_gate(result, checkout, code)
+        saved = _snapshot(checkout)
+        assert {p: digest for p, digest in saved.items() if p.parts[0] != ".depreach-ci"} == before
+        if code == 0:
+            # A previous pass at the same job path must never satisfy a new scan.
+            retry = subprocess.run(command, capture_output=True, timeout=90)
+            assert retry.returncode == 4 and b"Release gate passed" not in retry.stdout
+            assert b"DepReach scan failed (exit 4)" in retry.stderr and _snapshot(checkout) == saved
+
+
 @pytest.mark.skipif(sys.platform != "linux" or not os.getenv("DEPREACH_CLI_IMAGE"),
                     reason="requires an explicitly provisioned Linux DepReach CLI image")
 def test_linux_cli_smoke(fixture):
@@ -99,17 +177,20 @@ def test_linux_cli_smoke(fixture):
     assert metadata["Config"]["Entrypoint"] == ENTRYPOINT and metadata["Config"]["Cmd"] == ["ci", "/workspace"]
     assert os.getuid() != 0, "Use a non-root runner for bind mounts"
     before = _snapshot(source)
-    command = [
+    sandbox = [
         "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--pids-limit=128", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=128m",
         "--user", f"{os.getuid()}:{os.getgid()}", "--env", "PYTHONPATH=/workspace",
         "--mount", f"type=bind,src={source},dst=/workspace,readonly",
         "--mount", f"type=bind,src={output},dst=/out",
         "--mount", f"type=bind,src={cache},dst=/cache",
-        "--mount", f"type=bind,src={db},dst=/advisories.json,readonly",
+    ]
+    command = [
+        *sandbox, "--mount", f"type=bind,src={db},dst=/advisories.json,readonly",
         image, "ci", "/workspace", "--offline", "--advisories", "/advisories.json", "--fail-on", "high",
         "-o", "/out/run",
     ]
     result = subprocess.run(command, capture_output=True, timeout=90)
     _assert_scan(result, output)
+    _gitlab_image_smoke(sandbox, image, output)
     assert _snapshot(source) == before

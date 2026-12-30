@@ -570,7 +570,7 @@ def _python_merge_job(job, trusted, reader):
     return fresh, project, folder
 
 
-def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude=()):
+def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude=(), hashed_approval=None):
     """Reconstruct the declared selection. Nothing here observes a running interpreter or deployment."""
     import hashlib
     import json
@@ -598,10 +598,17 @@ def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude
     declaration, manifest = inputs.capture(merged / "requirements.in", inventory=True, limit=4096)
     _check(initial == trusted.before_sha256 and current == trusted.after_sha256 == project["input_sha256"]
            and manifest == trusted.declaration_sha256 == project["manifest_sha256"])
-    exact = re.compile(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?")
-    old, new = exact.fullmatch(before), exact.fullmatch(raw)
-    _check(old and new and old[1] == new[1] and old[2] != new[2])
-    name, version = (value.decode("ascii") for value in new.groups())
+    if hashed_approval is not None:
+        _check(project["hash_mode"] == "declared" and trusted.wheel_sha256 == hashed_approval.after_wheel_sha256
+               and all(fresh[key] is None for key in ("target_os", "target_cpu", "node_version", "libc")))
+        old_name, old_version = _canonical_hashed_pin(before, hashed_approval.before_wheel_sha256)
+        name, version = _canonical_hashed_pin(raw, trusted.wheel_sha256)
+        _check(old_name == name and old_version != version)
+    else:
+        exact = re.compile(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?")
+        old, new = exact.fullmatch(before), exact.fullmatch(raw)
+        _check(old and new and old[1] == new[1] and old[2] != new[2])
+        name, version = (value.decode("ascii") for value in new.groups())
     line, = declaration.decode("ascii").splitlines()
     requirement = Requirement(line)
     _check(requirement.name == name and not requirement.url and not requirement.marker and not requirement.extras
@@ -640,7 +647,8 @@ def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude
         raise ValueError("Unverified export") from None
     _check(not excluded and hashes[0] == trusted.export_sha256 and discovery.discover(merged) == ([pin], []))
     _check(_checkout_layout(merged) == layout)
-    evidence = ["python-merge-v1", *trusted[:-3], hashes[1], purl, wheel.filename, manifest, selection["pin_graph"]]
+    scope = ["python-merge-v1"] if hashed_approval is None else ["hashed-python-merge-v1", *hashed_approval[:-3]]
+    evidence = [*scope, *trusted[:-3], hashes[1], purl, wheel.filename, manifest, selection["pin_graph"]]
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return digest, resolved, manifest
 
@@ -661,6 +669,35 @@ def observe_python_merge(*, root, merged, job, trusted):
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
         return None
+
+
+def observe_hashed_pin_merge(report, *, root, revision, approval, merged, job, trusted):
+    """Observe one approved hashed selection in a host-authenticated job, or return None."""
+    if (type(approval) is not HashedPinApproval or type(trusted) is not PythonMergeInputs
+            or type(revision) is not str or type(trusted.revision) is not str or trusted.revision == revision
+            or any(type(path) is not type(Path()) or not path.is_absolute() or not path.name
+                   for path in (root, report, merged, job))):
+        return None
+    checks = _draft_checks(report, root=root, revision=revision, approval=approval, candidate=merged,
+                           merge=(job, trusted.revision, trusted.brief_sha256), python_observation=trusted,
+                           hashed_proof=True)
+    return checks.get("hashed_pin_observation")
+
+
+def hashed_pin_merge(report, *, root, revision, approval, merged, merge_revision, job, brief_sha256,
+                     python_observation):
+    """Repeat an independent observation. A match covers only the approved selection."""
+    if type(python_observation) is not tuple or len(python_observation) != 2:
+        return "unknown"
+    trusted, expected = python_observation
+    if (type(trusted) is not PythonMergeInputs or type(expected) is not str
+            or type(merge_revision) is not str or type(brief_sha256) is not str
+            or type(trusted.revision) is not str or type(trusted.brief_sha256) is not str
+            or trusted.revision != merge_revision or trusted.brief_sha256 != brief_sha256):
+        return "unknown"
+    digest = observe_hashed_pin_merge(report, root=root, revision=revision, approval=approval,
+                                      merged=merged, job=job, trusted=trusted)
+    return "matched" if digest == expected else "unknown"
 
 
 def merged_candidate(report, *, root, revision, approval, merged, merge_revision, job, brief_sha256,
@@ -694,16 +731,25 @@ def merged_candidate(report, *, root, revision, approval, merged, merge_revision
 
 
 def _match_python_merge(reader, report, root, merged, merge, approved, verification, approval, observation):
-    from scripts import build_calls
+    from scripts import build_calls, evidence_bundle
     from scripts.reach_explain import _check, _same
 
-    _check(type(observation) is tuple and len(observation) == 2)
-    trusted, expected = observation
     job, revision, pin = merge
-    _check(type(trusted) is PythonMergeInputs and type(expected) is str)
+    hashed = type(approval) is HashedPinApproval
+    if hashed:
+        # The host records this digest, then hashed_pin_merge repeats the entire proof.
+        trusted = observation
+        evidence_bundle._external(job, (approval.advisories, approval.releases, approval.wheelhouse))
+    else:
+        _check(type(observation) is tuple and len(observation) == 2)
+        trusted, expected = observation
+        _check(type(expected) is str)
     inputs = build_calls.Inputs(merged, job)
-    digest, bom, manifest = _observe_python_merge(root, merged, job, trusted, reader, inputs, exclude=(report,))
-    _check(digest == expected and trusted.revision == revision and trusted.brief_sha256 == pin
+    digest, bom, manifest = _observe_python_merge(root, merged, job, trusted, reader, inputs, exclude=(report,),
+                                                 hashed_approval=approval if hashed else None)
+    if not hashed:
+        _check(digest == expected)
+    _check(trusted.revision == revision and trusted.brief_sha256 == pin
            and trusted.before_sha256 == approval.before_sha256 and trusted.after_sha256 == approval.after_sha256
            and trusted.declaration_sha256 == approved["projects"][0]["manifest_sha256"]
            and trusted.export_sha256 == verification["after"]["snapshot_sha256"]
@@ -711,7 +757,7 @@ def _match_python_merge(reader, report, root, merged, merge, approved, verificat
            and trusted.releases_sha256 == approved["releases"]["pypi"]["sha256"])
     _same(verification["wheel_preparation"]["after"], dict(wheels=1, manifest_sha256=manifest))
     _same(reader(report / "project-0001/proposed-sbom.json")[0], bom)
-    return inputs
+    return inputs, digest
 
 
 def _validate_merge_job(reader, report, root, merged, merge, approved, proposal, manifest):
@@ -997,8 +1043,11 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
     unknown = dict.fromkeys(("binding", "scope", "inputs", "comparison", "rescan"), "unknown")
     try:
         if hashed_proof:
-            _check(type(approval) is HashedPinApproval and candidate is not None
-                   and retained is None and merge is None and python_observation is None)
+            _check(type(approval) is HashedPinApproval and candidate is not None and retained is None)
+            if merge is not None:
+                _check(host is None and type(python_observation) is PythonMergeInputs)
+            else:
+                _check(python_observation is None)
         python_approval = hashed_proof or type(approval) is PythonApproval
         _check(python_approval or (type(approval) is tuple and len(approval) == 2))
         original, digest = approval[:2]
@@ -1095,8 +1144,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                     _validate_merge_job(reader, report, root, candidate, merge, summary, proposal, manifest)
                 else:
                     _check(python_approval)
-                    observed = _match_python_merge(reader, report, root, candidate, merge, summary, verification,
-                                                    approval, python_observation)
+                    observed, observation_digest = _match_python_merge(
+                        reader, report, root, candidate, merge, summary, verification, approval, python_observation)
             if host is not None:
                 candidate_revision, delta = host
                 _validate_host_delta(delta, revision=revision, candidate_revision=candidate_revision,
@@ -1123,8 +1172,13 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                     _check(not repair_rank._exists(tree / "requirements.txt"))
                 elif project["manifest_sha256"] is None:
                     _check(not repair_rank._exists(tree / "requirements.in"))
+            if merge is not None and python_approval:
+                observed.confirm()
+                reader.confirm()
             if hashed_proof:
                 _check(result["comparison"] == result["rescan"] == "passed")
+                if merge is not None:
+                    return {"hashed_pin_observation": observation_digest}
                 if host is not None:
                     return {"hashed_pin_delta": "matched"}
                 return {"hashed_pin": "verified"}
@@ -1135,9 +1189,6 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
             if host is not None:
                 result["candidate_delta"] = "matched"
             if merge is not None:
-                if python_approval:
-                    observed.confirm()
-                    reader.confirm()
                 result["merge_evidence"] = "matched"
         return result
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,

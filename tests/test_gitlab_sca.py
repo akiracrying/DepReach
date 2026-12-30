@@ -6400,3 +6400,127 @@ def test_hashed_pin_delta_rechecks_exports_after_host_match(hashed_pin_proof, mo
     monkeypatch.setattr(gate, "_validate_host_delta", drift)
     assert gate.hashed_pin_delta(report, **args, candidate_revision=pin, delta=delta) == "unknown"
     assert changed == [side]
+
+
+def test_hashed_pin_merge_observes_only_a_partial_selection(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs, _state
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    job = args["job"]
+    fresh = read(job / "summary.json")
+    assert fresh["coverage"] == "partial" and fresh["exit_code"] == 0
+    assert read(job / "sca-brief.json")["verification"] == "not_run"
+    trees = report, args["root"], args["merged"], job, trusted.wheelhouse
+    original = list(map(_state, trees))
+    digest = gate.observe_hashed_pin_merge(report, **args, trusted=trusted)
+    assert digest and len(digest) == 64
+    bound = dict(args, merge_revision=trusted.revision, brief_sha256=trusted.brief_sha256,
+                 python_observation=(trusted, digest))
+    assert gate.hashed_pin_merge(report, **bound) == "matched"
+    assert gate.merged_candidate(report, **bound) == "unknown"
+    assert gate.observe_python_merge(root=args["root"], merged=args["merged"], job=job, trusted=trusted) is None
+    for changes in (dict(merge_revision="b" * 40), dict(brief_sha256="b" * 64), dict(python_observation=None),
+                    dict(python_observation=(trusted, None)), dict(python_observation=(trusted, "b" * 64)),
+                    dict(approval=tuple(proof["approval"]))):
+        assert gate.hashed_pin_merge(report, **dict(bound, **changes)) == "unknown"
+    assert list(map(_state, trees)) == original
+
+
+def test_hashed_pin_merge_binds_both_approvals_and_fresh_inputs(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    approval = args["approval"]
+    for field in ("before_sha256", "after_sha256", "before_wheel_sha256", "after_wheel_sha256"):
+        changed = dict(args, approval=approval._replace(**{field: "f" * 64}))
+        assert gate.observe_hashed_pin_merge(report, **changed, trusted=trusted) is None, field
+    for field in ("before_sha256", "after_sha256", "wheel_sha256", "declaration_sha256", "export_sha256",
+                  "releases_sha256", "advisories_sha256", "brief_sha256", "image"):
+        changed = trusted._replace(**{field: "f" * 64})
+        assert gate.observe_hashed_pin_merge(report, **args, trusted=changed) is None, field
+    for changed in (trusted._replace(job_id="43"), trusted._replace(revision=approval.revision),
+                    trusted._replace(python_version="3.11.0"), None):
+        assert gate.observe_hashed_pin_merge(report, **args, trusted=changed) is None
+
+
+@pytest.mark.parametrize("damage", ["revision", "brief", "target", "declaration", "export", "affected", "stale"])
+def test_hashed_pin_merge_checks_fresh_job_even_with_new_digest(hashed_pin_proof, tmp_path, damage):
+    from scripts import evaluate_ci, gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs, _sha
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    digest = gate.observe_hashed_pin_merge(report, **args, trusted=trusted)
+    assert digest
+    merged = args["merged"]
+    if damage == "declaration":
+        (merged / "requirements.in").write_bytes(b"demo>=1.0\n")
+    elif damage == "export":
+        (merged / "tests/test_version.py").write_bytes(b"# changed\n")
+    elif damage == "stale":
+        cache = trusted.wheelhouse
+        (cache / "demo-1.1-py3-none-any.whl").write_bytes((cache / "demo-1.0-py3-none-any.whl").read_bytes())
+    elif damage == "affected":
+        rows = read(trusted.advisories)
+        rows[0]["affected"][0]["ranges"][0]["events"][-1] = {"fixed": "1.2"}
+        database = write(tmp_path / "new.json", rows)
+        trusted = trusted._replace(advisories=database, advisories_sha256=_sha(database.read_bytes()))
+    revision = "d" * 40 if damage in ("revision", "brief") else trusted.revision
+    target = "3.11.0" if damage == "target" else trusted.python_version
+    job = evaluate_ci._gitlab_job(shutil.copytree(merged, tmp_path / "other"), trusted.advisories,
+                                   revision=revision, review=("--python-version", target))
+    if damage == "brief":
+        shutil.copyfile(job / "sca-brief.json", args["job"] / "sca-brief.json")
+    else:
+        args["job"] = job
+    assert read(job / "summary.json")["exit_code"] == int(damage == "affected")
+    trusted = trusted._replace(brief_sha256=_sha((job / "sca-brief.json").read_bytes()))
+    assert gate.observe_hashed_pin_merge(report, **args, trusted=trusted) is None
+    assert gate.hashed_pin_merge(report, **args, merge_revision=trusted.revision, brief_sha256=trusted.brief_sha256,
+                                 python_observation=(trusted, digest)) == "unknown"
+
+
+def test_hashed_pin_merge_confirms_fresh_wheel_after_export_walk(hashed_pin_proof, monkeypatch):
+    from scripts import gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    wheel = trusted.wheelhouse / "demo-1.1-py3-none-any.whl"
+    validate = gate._verified_tree
+
+    def change(*args, **kwargs):
+        validate(*args, **kwargs)
+        if kwargs["staged"]:
+            wheel.write_bytes(b"changed")
+
+    monkeypatch.setattr(gate, "_verified_tree", change)
+    assert gate.observe_hashed_pin_merge(report, **args, trusted=trusted) is None
+    assert wheel.read_bytes() == b"changed"
+
+
+def test_hashed_pin_merge_requires_a_new_observation_for_an_updated_snapshot(hashed_pin_proof, tmp_path):
+    from scripts import evaluate_ci, gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs, _sha
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    previous = gate.observe_hashed_pin_merge(report, **args, trusted=trusted)
+    rows = read(trusted.advisories)
+    rows.append(dict(rows[0], id="TEST-2"))
+    database = write(tmp_path / "updated.json", rows)
+    job = evaluate_ci._gitlab_job(shutil.copytree(args["merged"], tmp_path / "new-runner"), database,
+                                   revision=trusted.revision, review=("--python-version", "3.11"))
+    args["job"] = job
+    pins = trusted._replace(brief_sha256=_sha((job / "sca-brief.json").read_bytes()))
+    assert gate.observe_hashed_pin_merge(report, **args, trusted=pins) is None
+    pins = pins._replace(advisories=database, advisories_sha256=_sha(database.read_bytes()))
+    current = gate.observe_hashed_pin_merge(report, **args, trusted=pins)
+    assert previous and current and current != previous
+    for digest, expected in ((previous, "unknown"), (current, "matched")):
+        assert gate.hashed_pin_merge(report, **args, merge_revision=pins.revision, brief_sha256=pins.brief_sha256,
+                                     python_observation=(pins, digest)) == expected

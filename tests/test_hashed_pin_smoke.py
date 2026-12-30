@@ -150,6 +150,30 @@ def _hashed_proof_inputs(case, summary):
     return dict(root=case.root, candidate=candidate, revision=approval.revision, approval=approval)
 
 
+def _hashed_merge_inputs(proof):
+    from shutil import copytree
+    from scripts import evaluate_ci, isolated_tests
+    from scripts.gitlab_sca import PythonMergeInputs
+
+    root, candidate, approval = proof["root"], proof["candidate"], proof["approval"]
+    merged = copytree(candidate, root.parent / "merged")
+    job = evaluate_ci._gitlab_job(copytree(merged, root.parent / "runner"), approval.advisories,
+                                   revision="c" * 40, review=("--python-version", "3.11"))
+    pin = candidate / "requirements.txt"
+    change = (pin, pin.read_bytes(), (root / pin.name).read_bytes())
+    hashes, excluded, _ = isolated_tests._snapshots(candidate, [change], (None, None), set())
+    assert not excluded
+    trusted = PythonMergeInputs(
+        revision="c" * 40, job_id="42", brief_sha256=_sha((job / "sca-brief.json").read_bytes()),
+        before_sha256=approval.before_sha256, after_sha256=approval.after_sha256,
+        declaration_sha256=_sha(b"demo>=1\n"), export_sha256=hashes[0],
+        python_version="3.11", image=isolated_tests.PYTHON_IMAGE,
+        releases_sha256=_sha(approval.releases.read_bytes()), advisories_sha256=_sha(approval.advisories.read_bytes()),
+        wheel_sha256=approval.after_wheel_sha256, releases=approval.releases, advisories=approval.advisories,
+        wheelhouse=copytree(approval.wheelhouse, root.parent / "merge-wheels"))
+    return dict(root=root, approval=approval, revision=approval.revision, merged=merged, job=job), trusted
+
+
 @pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
                     reason="requires the explicitly provisioned Linux Docker Python checker")
 def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
@@ -166,7 +190,7 @@ def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
         outcome = checks[side]
         assert outcome["status"] == "passed" and outcome["tests"] == 1 and outcome["suite_sha256"] == _SUITE
     assert _state(case.root) == original
-    from scripts.gitlab_sca import hashed_pin_delta, verify_hashed_pin
+    from scripts.gitlab_sca import hashed_pin_delta, hashed_pin_merge, observe_hashed_pin_merge, verify_hashed_pin
     from tests.test_gitlab_sca import _example_delta
 
     proof = _hashed_proof_inputs(case, summary)
@@ -176,4 +200,9 @@ def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
     delta = _example_delta(case.root, proof["candidate"], proof["revision"], pin)
     assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta) == "matched"
     assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta._replace(complete=False)) == "unknown"
+    args, trusted = _hashed_merge_inputs(proof)
+    digest = observe_hashed_pin_merge(report, **args, trusted=trusted)
+    assert digest
+    assert hashed_pin_merge(report, **args, merge_revision=trusted.revision, brief_sha256=trusted.brief_sha256,
+                            python_observation=(trusted, digest)) == "matched"
     assert _state(case.root) == original

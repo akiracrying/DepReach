@@ -1283,7 +1283,9 @@ python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py \
 ```
 
 The [Linux smoke test](#isolated-python-draft-check-on-linux) also checks
-a complete and an incomplete host comparison after real wheel verification.
+a complete and an incomplete host comparison and a
+[post-merge observation](#observe-one-hash-bound-python-pin-after-merge)
+after real wheel verification.
 
 ### Prepare bytes without requesting a draft
 
@@ -1505,6 +1507,60 @@ a changed target, an extra unresolved requirement or a new finding leaves
 the result `unknown`. A `matched` result covers only this declared selection.
 It does not verify installed packages, prove deployment, authorize a release
 or close a finding automatically.
+
+### Observe one hash-bound Python pin after merge
+
+Use the [original hash approval](#compare-a-single-hash-bound-python-pin-offline)
+and the [independent merge inputs](#compare-one-approved-python-pin-after-merge)
+for an externally merged change. The trusted host authenticates the repository,
+distinct base and merge revisions, fresh numeric job ID and raw brief digest.
+The generated scan alone cannot establish job origin, freshness or the actual
+wheel bytes. Supply a calls-enabled offline job with `--python-version 3.11`,
+development dependencies included and no OS, CPU, libc or Node overrides.
+Keep the job outside both exports, the approved report and dependency sources.
+
+The observer rechecks both approved manifest and wheel hashes. It requires
+the unchanged root declaration, the exact approved after-export (including
+tests), the approved release snapshot and the same selected universal wheel
+in the observer's wheelhouse. Pin the current OSV snapshot independently.
+The job and observer must use identical snapshot bytes. A newer snapshot
+requires a fresh observation even if the selected version remains clean.
+
+```python
+from scripts.gitlab_sca import hashed_pin_merge, observe_hashed_pin_merge
+
+
+def observe_hashed(report, original, base_sha, approval, merged, job, pins):
+    return observe_hashed_pin_merge(
+        report, root=original, revision=base_sha, approval=approval,
+        merged=merged, job=job, trusted=pins,
+    )
+
+
+def compare_observation(report, original, base_sha, approval, merged, job,
+                        merge_sha, brief_sha256, pins, recorded_digest):
+    return hashed_pin_merge(
+        report, root=original, revision=base_sha, approval=approval,
+        merged=merged, merge_revision=merge_sha, job=job, brief_sha256=brief_sha256,
+        python_observation=(pins, recorded_digest),
+    )
+```
+
+Record the first result outside the job, bound to the project and job ID.
+The second call repeats the proof using that record. Missing inputs, a
+swapped brief, a changed export, stale wheel bytes or a new advisory on
+the selected version give `None` at observation and `unknown` at comparison.
+A missing or mismatched recorded digest also gives `unknown`.
+
+A `matched` result confirms the scoped repair for this one declared
+selection. Project coverage stays `partial` and fresh job verification
+stays `not_run`. The host has no evidence here of a complete transitive
+inventory, post-merge test execution or deployment. These read-only calls
+grant no delivery authority. `request_draft` still refuses hashed pins.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k hashed_pin_merge
+```
 
 ### Check a draft against the merged commit
 

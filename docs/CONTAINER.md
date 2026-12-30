@@ -329,6 +329,29 @@ A missing label or a different kit digest stops the preview even if the
 wheel, version and commit match. This binds the kit to the inspected image.
 It does not establish independent approval of the kit or the upload.
 
+For an OCI image, append `--oci-config "$CONFIG_FILE"` to either command
+to require the [raw config check](#check-raw-oci-config-bytes-offline).
+Use a separate absolute path outside the application, release checkout
+and export directory. Keep both evidence files private and unchanged.
+
+```bash
+bash tests/containers/preview-gitlab-image.sh \
+  "$APPROVED_PIN" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" \
+  "$SMOKE_RECEIPT" "$MANIFEST_FILE" "$APP_ROOT" --oci-config "$CONFIG_FILE"
+```
+
+```bash
+bash tests/containers/preview-gitlab-image.sh \
+  "$APPROVED_PIN" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" \
+  --from-export "$EXPORT_DIR" "$RECEIPT_SHA256" "$MANIFEST_FILE" "$APP_ROOT" \
+  --oci-config "$CONFIG_FILE"
+```
+
+The helper checks the config against the smoke ID and approved manifest
+before running any container and again during the fresh inspection before
+preview. A missing, repeated or invalid config argument stops the command.
+The two original forms continue to work without a config file.
+
 The helper runs the [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
 including the installed wheel check, then verifies a fresh inspection against
 the manifest. It prints YAML only after `depreach init` succeeds and
@@ -599,7 +622,8 @@ inspection and manifest modes.
 
 The config check does not verify layer contents, signatures or release labels.
 Keep the [post-pull smoke test](#include-the-pre-upload-smoke-id-and-registry-manifest)
-and fresh inspection. The GitLab preview keeps its existing inputs.
+and fresh inspection. The [GitLab preview helper](#from-a-verified-wheel-image-to-gitlab)
+also accepts the optional config file.
 
 ## Scan a checkout
 

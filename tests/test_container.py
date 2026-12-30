@@ -254,7 +254,8 @@ def _inspect_smoke_image(pin, version, revision, manifest, smoke_id):
 
     local = os.getenv("DEPREACH_CLI_IMAGE")
     release = os.getenv("DEPREACH_CLI_RELEASE")
-    extended = manifest is not None or smoke_id is not None
+    config = os.getenv("DEPREACH_CLI_OCI_CONFIG")
+    extended = manifest is not None or smoke_id is not None or config is not None
     # Presence, including an empty value, must never fall back to the optional local check.
     if release is not None or pin is not None or extended:
         if release != "1" or sys.platform != "linux":
@@ -262,7 +263,8 @@ def _inspect_smoke_image(pin, version, revision, manifest, smoke_id):
         if extended:
             if not manifest or not smoke_id:
                 pytest.fail("Release manifest and pre-upload smoke ID must be supplied together.")
-            metadata = verifier.verified_pull(manifest, pin, version, revision, smoke_id, inspect=inspect)
+            metadata = verifier.verified_pull(manifest, pin, version, revision, smoke_id,
+                                              inspect=inspect, oci_config=config)
         else:
             verifier.validate_approval(pin, version, revision)
             metadata = verifier.verified_image(inspect(pin), pin, version, revision)
@@ -313,7 +315,7 @@ def test_linux_cli_smoke(fixture):
     except pytest.skip.Exception:
         if any(os.getenv("DEPREACH_CLI_" + key) is not None for key in ("WHEEL_SHA256", "KIT_MANIFEST_SHA256")):
             pytest.fail("The requested wheel smoke test did not complete.")
-        if manifest is not None or smoke_id is not None:
+        if manifest is not None or smoke_id is not None or os.getenv("DEPREACH_CLI_OCI_CONFIG") is not None:
             pytest.fail("The requested post-pull smoke test did not complete.")
         raise
 
@@ -611,7 +613,7 @@ def test_prebuilt_wheel_image_caller(tmp_path, case):
     _exercise_wheel_image_caller(tmp_path, case)
 
 
-def _exercise_wheel_image_caller(tmp_path, case):
+def _exercise_wheel_image_caller(tmp_path, case, *, image_id="sha256:" + "ab" * 32):
     from tests import test_release_check as artifacts
 
     folder = tmp_path / "input wheels"
@@ -735,7 +737,7 @@ python() {
                EXPECTED_KIT=hashlib.sha256(b"{}\n").hexdigest(), DEPREACH_CLI_KIT_MANIFEST_SHA256="ab" * 32,
                PYTEST_ADDOPTS="--collect-only",
                IMAGE_ID={"invalid_image": "invalid", "export_uniform": "sha256:" + "f" * 64,
-                         "uniform_receipt": "sha256:" + "7" * 64}.get(case, "sha256:" + "ab" * 32))
+                         "uniform_receipt": "sha256:" + "7" * 64}.get(case, image_id))
     # Stream the helper to avoid the Windows command-line length limit.
     result = subprocess.run([*_image_bash(), "-s", "--", *args], input=(stub + script).encode(),
                             env=env, cwd=ROOT, capture_output=True, timeout=30)
@@ -803,10 +805,14 @@ python() {
 
 @pytest.fixture(scope="module")
 def exported_image(tmp_path_factory):
-    return _exercise_wheel_image_caller(tmp_path_factory.mktemp("source"), "export")
+    from tests import test_verify_release_image as images
+
+    _, image_id = images._config_pair(images._config_bytes())
+    return _exercise_wheel_image_caller(tmp_path_factory.mktemp("source"), "export", image_id=image_id)
 
 
 @pytest.mark.parametrize("case", [
+    "oci_valid", "oci_export", "oci_after_smoke", "oci_duplicate", "oci_missing",
     "valid", "wrong_approval", "tampered_archive", "tampered_receipt", "flat_input", "missing_approval",
     "wrong_mode", "wrong_kit", "wrong_config", "overlap", "manifest_overlap", "other_pin", "changed_bytes",
 ])
@@ -815,6 +821,8 @@ def test_export_to_gitlab_preview(tmp_path, exported_image, case):
 
 
 @pytest.mark.parametrize("case", [
+    "oci_valid", "oci_wrong", "oci_invalid", "oci_app", "oci_checkout", "oci_alias", "oci_relative",
+    "oci_missing", "oci_duplicate", "oci_after_smoke",
     "ambient", "empty", "caller_id", "flag", "tag", "head", "dirty",
     "smoke_failure", "inspect_failure", "partial", "wrong_yaml", "existing_ci", "overlap",
     "valid", "other_pin", "index", "changed_bytes", "skipped", "missing", "duplicate",
@@ -841,6 +849,9 @@ def _exercise_preview(tmp_path, case, exported=None):
         "bash", helper, *("$" + name for name in names[:4]), "--from-export",
         "$EXPORT_DIR", "$RECEIPT_SHA256", "$MANIFEST_FILE", "$APP_ROOT",
     ]
+    for i, original in enumerate((command, alternate), start=3):
+        example = section.split("```bash\n")[i].split("```", 1)[0].replace("\\\n", " ")
+        assert shlex.split(example) == shlex.split(original) + ["--oci-config", "$CONFIG_FILE"]
     script = (ROOT / helper).read_text(encoding="utf-8")
     subprocess.run([*_image_bash(), "-n"], input=script.encode(), check=True, timeout=15)
 
@@ -848,6 +859,12 @@ def _exercise_preview(tmp_path, case, exported=None):
     app.mkdir()
     if case == "existing_ci":
         (app / ".gitlab-ci.yml").write_bytes(b"existing-job: {script: echo private-sentinel}\n")
+    config = tmp_path / "private config.json"
+    if case == "oci_app":
+        config = app / config.name
+    if case.startswith("oci_"):
+        content = images._config_bytes(architecture="arm64") if case == "oci_invalid" else images._config_bytes()
+        config.write_bytes(content)
     before = _snapshot(app)
     manifest = tmp_path / "private manifest.json"
     record = images.record.__wrapped__()
@@ -868,6 +885,15 @@ def _exercise_preview(tmp_path, case, exported=None):
         original_transfer = _snapshot(transfer)
     else:
         local = _local_smoke_record(images._VERSION, images._REVISION, "ef" * 32, images._ID)
+    if case.startswith("oci_"):
+        encoded, config_id = images._config_pair(content)
+        data = json.loads(encoded)
+        if exported:
+            assert local["image_config_id"] == config_id
+        else:
+            local["image_config_id"] = record["Id"] = config_id
+        if case == "oci_wrong":
+            config.write_bytes(content[:-1] + b" ")
     revision, wheel, image = local["revision"], local["wheel_sha256"], local["image_config_id"]
     if case == "index":
         child = json.dumps(data).encode()
@@ -932,9 +958,15 @@ python() {
       test "$DEPREACH_CLI_KIT_MANIFEST_SHA256" = "$EXPECTED_KIT" || return 81
       test "$DEPREACH_CLI_SMOKE_ID" = "$EXPECTED_ID" || return 81
       test "$DEPREACH_CLI_MANIFEST" = "$EXPECTED_MANIFEST" || return 81
+      if [[ $CASE == oci_* ]]; then
+        test "$DEPREACH_CLI_OCI_CONFIG" = "$EXPECTED_CONFIG" || return 81
+      else
+        test ! -v DEPREACH_CLI_OCI_CONFIG || return 81
+      fi
       test "$8" = "--junitxml=$SCRATCH/smoke.xml" || return 81
       test "$9" = tests/test_container.py::test_linux_cli_smoke || return 81
       echo smoke >> "$SCRATCH/events"
+      if [[ $CASE == oci_after_smoke ]]; then printf 'changed' > "$SCRATCH/private config.json"; fi
       echo 'private-sentinel'
       echo "<testsuite><testcase name='test_linux_cli_smoke'>$CHILD</testcase></testsuite>" > "$SCRATCH/smoke.xml"
       if [[ $CASE == smoke_failure ]]; then return 1; fi
@@ -971,6 +1003,7 @@ python() {
                INSPECTION=json.dumps([record]), HEAD_PIN="ab" * 20 if case == "head" else revision,
                CHILD="<skipped/>" if case == "skipped" else "", PYTEST_ADDOPTS="--collect-only",
                DEPREACH_CLI_IMAGE="stale", DEPREACH_CLI_SMOKE_ID="stale", DEPREACH_CLI_PIN="stale",
+               EXPECTED_CONFIG=config.as_posix(), DEPREACH_CLI_OCI_CONFIG="stale",
                APPROVED_PIN="stale", SMOKE_ID="stale", APP_ROOT="stale")
     if exported:
         env.update(SMOKE_RECEIPT=receipt.as_posix(), RECEIPT_SHA256=approval, EXPORT_DIR=transfer.as_posix())
@@ -985,6 +1018,16 @@ python() {
             args[4] = "--unknown"
         elif case == "manifest_overlap":
             args[7] = (transfer / "image.tar").as_posix()
+    if case.startswith("oci_"):
+        path = {"oci_alias": manifest.as_posix(), "oci_relative": config.name,
+                "oci_checkout": (ROOT / "pyproject.toml").as_posix()}.get(case, config.as_posix())
+        if case == "oci_export":
+            path = (transfer / "image.tar").as_posix()
+        args.extend(["--oci-config", path])
+        if case == "oci_missing":
+            args.pop()
+        elif case == "oci_duplicate":
+            args.extend(["--oci-config", path])
     if case == "ambient":
         env.update(zip(names, args))
         args.clear()
@@ -1007,18 +1050,19 @@ python() {
     assert b"private-sentinel" not in result.stdout + result.stderr
     if exported:
         assert _snapshot(transfer) == original_transfer
-    if case not in ("valid", "existing_ci"):
+    if case not in ("valid", "oci_valid", "existing_ci"):
         assert result.returncode != 0 and not result.stdout
-    if case in ("ambient", "empty", "caller_id", "missing_approval", "wrong_mode"):
+    if case in ("ambient", "empty", "caller_id", "missing_approval", "wrong_mode", "oci_missing", "oci_duplicate"):
         assert result.returncode == 2 and not events
-    elif case in ("flag", "tag", "head", "dirty", "overlap", "manifest_overlap"):
+    elif case in ("flag", "tag", "head", "dirty", "overlap", "manifest_overlap",
+                  "oci_app", "oci_alias", "oci_checkout", "oci_export", "oci_relative"):
         assert not events
     elif case in ("wrong_approval", "flat_input", "tampered_receipt", "tampered_archive"):
         assert not events and b"Invalid image export" in result.stderr
     elif invalid:
         assert not events
         assert b"Invalid local smoke receipt" in result.stderr
-    elif case in ("valid", "existing_ci"):
+    elif case in ("valid", "oci_valid", "existing_ci"):
         import yaml
 
         assert result.returncode == 0 and not result.stderr, result.stderr
@@ -1258,7 +1302,7 @@ sys.addaudithook(observe)
 """
     check = '\nassert opened == ["receipt.json", "image.tar"] and not writes\n'
     args = [images._PIN, smoke["version"], smoke["revision"], smoke["wheel_sha256"],
-            "--from-export", str(folder), hashlib.sha256(expected).hexdigest(), str(manifest), str(app)]
+            "--from-export", str(folder), hashlib.sha256(expected).hexdigest(), str(manifest), str(app), ""]
     result = subprocess.run([sys.executable, "-I", "-B", "-", *args], input=(audit + reader + check).encode(),
                             cwd=ROOT, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
@@ -1412,3 +1456,28 @@ def test_export_receiver_matches_path_policy_before_io(monkeypatch, flavor, dire
     with pytest.raises(ValueError):
         verify(directory, "ab" * 32, "1.2.3", "cd" * 20, "ef" * 32)
     assert calls == ([kind(path.anchor)] if allowed else [])
+
+
+@pytest.mark.parametrize("change", ["valid", "wrong_bytes", "missing_manifest", "empty_config"])
+def test_preview_oci_smoke_validates_before_container_runs(tmp_path, monkeypatch, change):
+    from tests import test_verify_release_image as images
+
+    record = images.record.__wrapped__()
+    _, env, calls = images.smoke.__wrapped__(record, monkeypatch)
+    args, manifest, config = images._oci_args(tmp_path, record)
+    env["DEPREACH_CLI_OCI_CONFIG"] = str(config)
+    if change == "wrong_bytes":
+        config.write_bytes(b"{}")
+    elif change == "missing_manifest":
+        manifest = None
+    elif change == "empty_config":
+        env["DEPREACH_CLI_OCI_CONFIG"] = ""
+
+    inputs = (args[1], images._VERSION, images._REVISION, manifest, record["Id"])
+    if change == "valid":
+        assert _inspect_smoke_image(*inputs) == record
+        assert calls == [["docker", "image", "inspect", args[1]]]
+    else:
+        with pytest.raises((ValueError, pytest.fail.Exception)):
+            _inspect_smoke_image(*inputs)
+        assert not calls

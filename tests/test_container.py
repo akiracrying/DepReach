@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -39,6 +40,75 @@ def test_container_source_is_allowlisted_and_runtime_is_unprivileged():
     assert runtime.count("COPY ") == 1 and "COPY --from=build /opt/depreach /opt/depreach" in runtime
     assert "VDB_HOME=/cache/vdb" in runtime and "VDB_CACHE=/cache/vdb-cache" in runtime
     assert "ENTRYPOINT " + json.dumps(ENTRYPOINT) in runtime and 'CMD ["ci", "/workspace"]' in runtime
+    # Both stages inherit the same inputs. No source tree or Git metadata enters the runtime.
+    base, build = text.split("FROM base AS build\n")
+    assert re.findall(r"^ARG (.+)$", text, re.M) == ["DEPREACH_VERSION=0.0.0.dev0", "DEPREACH_REVISION"]
+    assert "ARG DEPREACH_VERSION=0.0.0.dev0\nARG DEPREACH_REVISION\n" in base
+    assert 'assert version("depreach") == sys.argv[1]\' "$DEPREACH_VERSION"' in build
+    assert "DEPREACH_REVISION" in build.split("COPY ", 1)[0]
+    assert not re.search(r"^ENV .*DEPREACH_(VERSION|REVISION)", text, re.M)
+    label, = re.findall(r"^LABEL (.+)$", runtime.replace("\\\n", ""), re.M)
+    assert shlex.split(label) == [
+        "org.opencontainers.image.source=https://github.com/akiracrying/DepReach",
+        "org.opencontainers.image.version=$DEPREACH_VERSION",
+        "org.opencontainers.image.revision=$DEPREACH_REVISION",
+    ]
+
+
+@pytest.mark.parametrize("revision", [
+    None, "01" * 20, "", "0" * 40, "a" * 39, "a" * 41, "A" * 40, "g" * 40,
+    "a" * 40 + "\n", " a" * 20, "v1.2.3", "private-sentinel",
+])
+def test_container_revision_guard(revision):
+    # Exercise the actual pre-install guard without Docker, Git or a package install.
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", "")
+    guard, = re.findall(r"^RUN python -I -B -c (.+)$", text, re.M)
+    code, = shlex.split(guard)
+    env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
+    if revision is not None:
+        env["DEPREACH_REVISION"] = revision
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", code], env=env, capture_output=True, timeout=15)
+    assert not result.stdout
+    if revision in (None, "01" * 20):
+        assert result.returncode == 0 and not result.stderr
+    else:
+        assert result.returncode == 1 and result.stderr.strip() == b"Invalid DEPREACH_REVISION"
+
+
+def _assert_image_provenance(labels, installed, expected_version=None, expected_revision=None):
+    assert labels and labels.get("org.opencontainers.image.source") == "https://github.com/akiracrying/DepReach"
+    version = labels.get("org.opencontainers.image.version")
+    assert isinstance(version, str) and version and installed == (version + "\n").encode()
+    if expected_version is not None:
+        assert version == expected_version
+    revision = labels.get("org.opencontainers.image.revision")
+    if revision != "" or expected_revision is not None:
+        assert isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision) and revision != "0" * 40
+    if expected_revision is not None:
+        assert revision == expected_revision
+
+
+def test_container_provenance_requires_matching_release_inputs():
+    version, revision = "1.2.3", "ab" * 20
+    labels = {"org.opencontainers.image.source": "https://github.com/akiracrying/DepReach",
+              "org.opencontainers.image.version": version, "org.opencontainers.image.revision": revision}
+    installed = b"1.2.3\n"
+    _assert_image_provenance(labels, installed, version, revision)
+    for key in labels:
+        with pytest.raises(AssertionError):
+            _assert_image_provenance({k: v for k, v in labels.items() if k != key}, installed)
+    for version_arg, revision_arg in (("1.2.4", revision), (version, "cd" * 20), (version, "")):
+        with pytest.raises(AssertionError):
+            _assert_image_provenance(labels, installed, version_arg, revision_arg)
+    with pytest.raises(AssertionError):
+        _assert_image_provenance(labels, b"1.2.4\n")
+    for invalid in ("0" * 40, "bad", revision.upper(), None):
+        with pytest.raises(AssertionError):
+            _assert_image_provenance({**labels, "org.opencontainers.image.revision": invalid}, installed)
+    labels.update({"org.opencontainers.image.version": "0.0.0.dev0", "org.opencontainers.image.revision": ""})
+    _assert_image_provenance(labels, b"0.0.0.dev0\n")
+    with pytest.raises(AssertionError):
+        _assert_image_provenance(labels, b"0.0.0.dev0\n", expected_revision=revision)
 
 
 @pytest.fixture
@@ -185,6 +255,12 @@ def test_linux_cli_smoke(fixture):
         "--mount", f"type=bind,src={output},dst=/out",
         "--mount", f"type=bind,src={cache},dst=/cache",
     ]
+    installed = subprocess.run([
+        *sandbox, "--entrypoint", ENTRYPOINT[0], image, "-I", "-B", "-c",
+        'from importlib.metadata import version; print(version("depreach"))',
+    ], check=True, capture_output=True, timeout=30)
+    _assert_image_provenance(metadata["Config"].get("Labels"), installed.stdout,
+                             os.getenv("DEPREACH_CLI_VERSION"), os.getenv("DEPREACH_CLI_REVISION"))
     command = [
         *sandbox, "--mount", f"type=bind,src={db},dst=/advisories.json,readonly",
         image, "ci", "/workspace", "--offline", "--advisories", "/advisories.json", "--fail-on", "high",

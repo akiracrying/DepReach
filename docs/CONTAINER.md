@@ -20,11 +20,58 @@ The [Dockerfile](../Dockerfile) pins the Python 3.11 slim Bookworm image by
 its [official manifest digest](https://github.com/docker-library/repo-info/blob/master/repos/python/remote/3.11-slim-bookworm.md).
 The build needs access to the base image and Python package indexes. The
 package inputs are allowlisted in [.dockerignore](../.dockerignore). The
-source version defaults to `0.0.0.dev0` so the build works without Git
-metadata. A release build can pass a verified numeric version through
-`--build-arg DEPREACH_VERSION=1.2.3`. Python requirements use the ranges
+source version defaults to `0.0.0.dev0` with an empty revision label, so
+development builds work without Git. Python requirements use the ranges
 in [pyproject.toml](../pyproject.toml), so separate builds can resolve
 different dependency versions. Use the same image ID for repeat runs.
+
+## Check a release build locally
+
+Use a fresh, trusted Linux amd64 checkout with test dependencies in a
+separate environment. Obtain `RELEASE_VERSION` (canonical `X.Y.Z` without
+the `v`) and `RELEASE_SHA` (the approved commit) independently from
+[release checks](DELIVERY.md). Use a non-root runner. Run the following
+as a Bash script from the scanner repository root.
+
+```bash
+set -eu
+export LC_ALL=C
+[[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+[[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$RELEASE_SHA" =~ ^0{40}$ ]]
+head_sha="$(git rev-parse --verify HEAD)"
+changes="$(git status --porcelain --untracked-files=all --ignored)"
+[[ "$head_sha" == "$RELEASE_SHA" && -z "$changes" ]]
+docker build --platform linux/amd64 --tag depreach-cli:review \
+  --build-arg DEPREACH_VERSION="$RELEASE_VERSION" \
+  --build-arg DEPREACH_REVISION="$RELEASE_SHA" .
+image="$(docker image inspect --format '{{.Id}}' depreach-cli:review)"
+test -n "$image"
+DEPREACH_CLI_IMAGE="$image" DEPREACH_CLI_VERSION="$RELEASE_VERSION" \
+  DEPREACH_CLI_REVISION="$RELEASE_SHA" \
+  python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
+```
+
+Check for a passing smoke test. The build rejects an explicitly empty,
+abbreviated, uppercase or all-zero revision. The full value must contain
+40 lowercase hexadecimal digits. Omit the argument for development.
+The build also checks that the installed package version matches
+`DEPREACH_VERSION`. Keep credentials out of build arguments and labels.
+Only the installed virtual environment crosses into the runtime stage.
+The checkout and `.git` stay outside the runtime image.
+
+The smoke test checks the inspected `org.opencontainers.image.source`
+against the project URL and `org.opencontainers.image.version` against
+the installed package inside the isolated container. It checks the
+format of any nonempty `org.opencontainers.image.revision`. Supplying
+both expected values as above also requires an exact match to the
+approved version and commit. Labels alone cannot authenticate a build.
+
+The local ID `sha256:<64 hex digits>` identifies the image configuration
+on this Docker host. For [GitLab setup](GITLAB.md#prepare-a-trusted-runner),
+obtain the published manifest digest from the trusted release process
+and use `registry.example/team/depreach@sha256:<64 hex digits>`. Never
+substitute the local ID for the registry digest. This example does not
+publish an image.
 
 ## Scan a checkout
 

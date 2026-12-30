@@ -1399,6 +1399,19 @@ updates. The same scan reuses results across projects and both sides of
 a comparison. Partial batch failures keep confirmed matches in the report
 and return an error.
 
+During one online OSV batch prefetch, DepReach reuses a single HTTP session
+for batch pages and advisory details on `api.osv.dev`. It discards cookies
+between requests and closes the session on success or failure. Single-package
+queries, registry lookups and subsequent batches use separate sessions.
+Offline snapshots open no session. The transport ignores ambient credentials,
+does not follow redirects and adds no retries.
+
+Connection reuse can reduce setup time. Each response still has a 16 MiB
+limit, with 5-second connect and 15-second read timeouts. The batch checks
+its 120-second budget before starting another page or detail request.
+Slow responses or large inventories can still exhaust that budget. Skipped
+details leave `osv_detail_resource_limit` and CI exits with code 4.
+
 Batch references for the same advisory ID must agree on the UTC modification
 time. Trailing fractional zeros do not change the instant. When every
 reference for that ID has exactly six fractional digits, a more precise

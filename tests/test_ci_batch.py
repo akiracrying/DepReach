@@ -4,6 +4,7 @@ import pytest
 from scripts import ci, ci_data, watch
 from tests.test_ci import read, advisory, write
 from tests.test_ci_npm import advisory as npm_advisory, repo as npm_repo
+from tests.test_ci_data import fake_transport
 
 MODIFIED = "2026-01-03T19:00:00Z"
 BATCH_TIME = "2026-01-03T19:00:00.085813Z"
@@ -121,3 +122,32 @@ def test_querybatch_checks_each_alias_for_both_npm_installations(npm_repo, tmp_p
         assert {r["id"]: r["modified"] for r in finding["source_records"]} == valid
         assert set(finding["component_refs"]) == copies
         assert sorted(len(p["steps"]) for p in finding["installation_paths"]) == [1, 2]
+
+
+def test_querybatch_preserves_verified_findings_when_detail_deadline_expires(tmp_path, monkeypatch, fake_transport):
+    from types import SimpleNamespace
+    from scripts import osv_batch
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "requirements.txt").write_text("demo==1.0.0\nother==1.0.0\n", encoding="utf-8")
+    fake_transport.replies.extend([
+        {"results": [{"vulns": [{"id": name, "modified": BATCH_TIME}]} for name in ("TEST-1", "TEST-2")]},
+        dict(advisory(), modified=DETAIL_TIME),
+    ])
+
+    def clock():
+        return osv_batch.MAX_SECONDS if len(fake_transport.calls) >= 2 else 0
+
+    monkeypatch.setattr(osv_batch, "time", SimpleNamespace(monotonic=clock))
+    output = tmp_path / "scan"
+    assert ci.main([str(root), "--source", "osv", "-o", str(output)]) == 4
+    report = read(output / "summary.json")
+    assert report["projects"][0]["lookup_issues"] == ["osv_detail_resource_limit"]
+    assert report["errors"] == [{"stage": "advisories", "manifest": "requirements.txt",
+                                 "kind": "incomplete_osv_response"}]
+    finding, = read(output / "findings.json")
+    assert finding["cve"] == "CVE-2000-0001" and finding["source_records"][0]["modified"] == DETAIL_TIME
+    assert fake_transport.calls == [("POST", osv_batch.QUERY_URL), ("GET", osv_batch.DETAIL_URL + "TEST-1")]
+    session, = fake_transport.sessions
+    assert session.closed

@@ -7,6 +7,15 @@ from scripts.gitlab_ledger import CreationRecord, DraftLedger
 from scripts.gitlab_lookup import _valid_inputs, _valid_row
 
 
+_DESCRIPTION = (
+    "This draft proposes a dependency update to address a reported vulnerability. "
+    "Human review is required.\n\n"
+    "Compare baseline and candidate test results for regressions. Check parent constraints and "
+    "verify the rescan covers every affected installation, including direct and transitive copies. "
+    "Confirm compatibility and assess any remaining risk before approval."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class DraftApproval:
     instance: str
@@ -74,12 +83,16 @@ def _confirmed(reply, approved, observe):
 def request_once(identity, *, ledger: DraftLedger, instance: str, approved: DraftApproval,
                  current: Callable[[], CurrentRefs | None],
                  create: Callable[[str, str, dict[str, str]], tuple[int, dict] | None],
-                 observe: Callable[[], tuple[CreationRecord, dict] | None]) -> bool | None:
+                 observe: Callable[[], tuple[CreationRecord, dict] | None],
+                 include_description: bool = False) -> bool | None:
     """Reserve one approved handoff. Only a trusted host can authenticate the callbacks.
 
     Bind this function as request_draft's request_once after a read-only lookup.
     The host must disable transport retries and use one protected ledger per instance.
+    The optional fixed review instructions do not change the approval or reservation.
     """
+    if type(include_description) is not bool:
+        return None
     if type(ledger) is not DraftLedger or type(approved) is not DraftApproval or type(instance) is not str:
         return None
     host = re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::([1-9][0-9]{0,4}))?", instance)
@@ -101,6 +114,8 @@ def request_once(identity, *, ledger: DraftLedger, instance: str, approved: Draf
         if key != approved.identity or not _current(current(), approved):
             return None
         fields = {"source_branch": source, "target_branch": target, "title": "Draft: Update dependencies with DepReach"}
+        if include_description:
+            fields["description"] = _DESCRIPTION
         try:
             reply = create(instance, f"/projects/{approved.project_id}/merge_requests", fields)
             confirmed = _confirmed(reply, approved, observe)

@@ -70,6 +70,51 @@ def _attempt(database, *, before=_STATE, after=_STATE, reply=None, evidence=None
     return events
 
 
+@pytest.mark.parametrize("include_description", [False, True])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_description_choice_cannot_reopen_delivery(database, include_description, confirmed):
+    writes = []
+
+    def create(instance, path, fields):
+        writes.append((instance, path, fields))
+        return 201, _draft(description="private-sentinel")
+
+    def attempt(explain):
+        return request_once(
+            KEY, ledger=DraftLedger(database, PID), instance=_INSTANCE, approved=_APPROVED,
+            current=lambda: _STATE, create=create, include_description=explain,
+            observe=lambda: (_creation(), _draft()) if confirmed else None,
+        )
+
+    expected = True if confirmed else None
+    assert attempt(include_description) is expected
+    assert DraftLedger(database, PID).lookup(KEY) is expected
+    saved = database.read_bytes()
+    assert attempt(not include_description) is expected
+    assert database.read_bytes() == saved
+    fields = {"source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach"}
+    if include_description:
+        fields["description"] = (
+            "This draft proposes a dependency update to address a reported vulnerability. "
+            "Human review is required.\n\n"
+            "Compare baseline and candidate test results for regressions. Check parent constraints and "
+            "verify the rescan covers every affected installation, including direct and transitive copies. "
+            "Confirm compatibility and assess any remaining risk before approval."
+        )
+    assert writes == [(_INSTANCE, f"/projects/{PID}/merge_requests", fields)]
+
+
+@pytest.mark.parametrize("invalid", [None, 0, 1, "true", "private-sentinel", {"description": "text"}, ["text"]])
+def test_description_option_rejects_non_booleans_before_reservation(database, invalid):
+    def forbidden(*args):
+        pytest.fail("Invalid description options cannot reach host callbacks")
+
+    ledger = DraftLedger(database, PID)
+    assert request_once(KEY, ledger=ledger, instance=_INSTANCE, approved=_APPROVED, include_description=invalid,
+                        current=forbidden, create=forbidden, observe=forbidden) is None
+    assert ledger.lookup(KEY) is False
+
+
 def test_confirm_only_authenticated_matching_creation(database):
     events = _attempt(database, reply=(201, _draft()), evidence=(_creation(), _draft()), confirmed=True)
     assert events == ["check", "write", "observe", "check"]

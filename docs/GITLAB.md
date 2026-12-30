@@ -1047,6 +1047,22 @@ callbacks["request_once"] = partial(
 )
 ```
 
+By default the host sends only the branch pair and draft title. To include
+fixed review instructions, add `include_description=True` to the `partial`
+binding above in trusted host code. The adapter accepts only a Boolean.
+It rejects custom text and other values before reserving delivery. Leave
+this choice outside the scanned project and any model response.
+
+The optional `description` field contains exactly these two paragraphs.
+
+> This draft proposes a dependency update to address a reported vulnerability. Human review is required.
+>
+> Compare baseline and candidate test results for regressions. Check parent constraints and verify the rescan covers every affected installation, including direct and transitive copies. Confirm compatibility and assess any remaining risk before approval.
+
+Changing this option leaves the approval and ledger key unchanged.
+A pending or confirmed reservation prevents another send in either mode.
+The adapter never edits an existing draft or grants merge permission.
+
 Use a lowercase host name with an optional port for the instance.
 `ledger_instance` comes from trusted storage configuration. Use short
 branch names such as `updates/service` and `main`. Keep that branch pair
@@ -1058,10 +1074,9 @@ fixed for the identity's lifetime. The ledger key omits the branches.
    state before delivery and again after the attempt. The source must
    still point to the candidate and the target to the approved base.
 2. `create(instance, path, fields)` receives the approved instance,
-   `/projects/<numeric-id>/merge_requests` and only the two branch names
-   and a fixed draft title. Disable retries. Return `(201, row)` for a
-   created draft. The adapter sends no credentials, description, file
-   bytes or receipt through these fields.
+   `/projects/<numeric-id>/merge_requests` and the fields described above.
+   Disable retries. Return `(201, row)` for a created draft. These fields
+   carry no credentials, file bytes or receipt.
 3. `observe()` must independently authenticate this specific creation.
    Return `(CreationRecord, row)` using the host's creation evidence and
    an authenticated draft observation. Both rows must identify the same

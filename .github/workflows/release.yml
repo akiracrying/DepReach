@@ -65,12 +65,51 @@ jobs:
           python -m twine check --strict "$RUNNER_TEMP"/dist/*
           python -I scripts/release_check.py --tag "$RELEASE_TAG" --sha "$GITHUB_SHA" \
             --main-sha "$GITHUB_SHA" --dist "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/preflight.json"
+      - name: Bind the checked wheel before provisioning
+        id: wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I -S -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, str(Path.cwd() / "scripts"))
+          import offline_install
+          import release_check
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          tag, sha = os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"]
+          try:
+              record = json.loads(release_check._regular(root / "preflight.json", 65536),
+                                  object_pairs_hook=offline_install._unique)
+              if (record["tag"] != tag or record["sha"] != sha or not release_check._TAG.fullmatch(tag)
+                      or len(tag) > 64 or tag == "v0.0.0" or not release_check._SHA.fullmatch(sha) or sha == "0" * 40):
+                  raise ValueError
+              rows = record["artifacts"]
+              base = "depreach-" + tag[1:]
+              if (type(rows) is not list or len(rows) != 2
+                      or {row["name"] for row in rows} != {base + "-py3-none-any.whl", base + ".tar.gz"}):
+                  raise ValueError
+              wheel, = (row for row in rows if row["name"].endswith(".whl"))
+              path, digest = root / "dist" / wheel["name"], wheel["sha256"]
+              if type(wheel["size"]) is not int or not offline_install._SHA.fullmatch(digest):
+                  raise ValueError
+              offline_install._verified(path, digest, size=wheel["size"], limit=release_check._MAX_ARCHIVE)
+          except Exception:
+              sys.exit("Invalid release wheel evidence")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              print(f"RELEASE_WHEEL={path}", file=output)
+              print(f"RELEASE_WHEEL_SHA256={digest}", file=output)
+          PY
       - name: Install the exact release wheel outside the checkout
         working-directory: ${{ runner.temp }}
         run: |
           python -m venv release-env
           source release-env/bin/activate
-          python -m pip install dist/*.whl
+          python -m pip install "$RELEASE_WHEEL"
           python -m pip check
           python -I -c 'from scripts.vulnerability_models import load_catalog; assert load_catalog()[0]'
           depreach --help
@@ -95,7 +134,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/npm"
           archive="$RUNNER_TEMP/npm/depreach-${RELEASE_TAG#v}.tgz"
-          python -m scripts.npm_bundle --wheel "$RUNNER_TEMP"/dist/*.whl --release-archive "$archive"
+          python -m scripts.npm_bundle --wheel "$RELEASE_WHEEL" --release-archive "$archive"
           cd "$RUNNER_TEMP"
           mkdir consumer && cd consumer
           npm install --offline --ignore-scripts --no-audit --no-fund "$archive"
@@ -104,6 +143,18 @@ jobs:
           ./node_modules/.bin/depreach init . --sca > npm.yml
           cmp npm.yml "$RUNNER_TEMP/sca.yml"
           echo "digest=$(sha256sum "$archive" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Verify the release image from the checked wheel
+        id: wheel-image
+        shell: bash
+        env:
+          PYTHON_IMAGE: docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/release-env/bin/activate"
+          python -I -m pip install 'pytest>=7.0'
+          docker pull --platform linux/amd64 "$PYTHON_IMAGE"
+          bash tests/containers/verify-wheel-image.sh \
+            "$RELEASE_WHEEL" "$RELEASE_WHEEL_SHA256" "${RELEASE_TAG#v}" "$GITHUB_SHA"
       - name: Verify package identity and recheck main
         id: seal
         env:

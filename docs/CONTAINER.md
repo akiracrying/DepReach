@@ -116,8 +116,28 @@ For a worker without index access, use the
 On success, retain the printed local image ID and kit manifest SHA-256
 with the inputs and job results. The generated kit digest describes this
 run. It cannot replace independent approval of a pre-provisioned kit.
-This command creates no tag and does not upload the image. The release
-workflow does not invoke it automatically.
+This command creates no tag and does not upload the image.
+
+### How the release build verifies its wheel
+
+The read-only `build` job in the [release workflow](../.github/workflows/release.yml)
+runs the same helper before sealing the artifacts. After building once,
+it reads the verified `preflight.json` for the selected tag and commit.
+It requires one version-matched wheel and one source archive. A missing
+or duplicate wheel record, mismatched digest, size, tag or revision stops
+the job before it provisions the wheel environment or the image base.
+
+The installation check, npm packaging and image check use the same path.
+The job installs pytest in the release environment and pulls the same
+digest-pinned Linux amd64 base as the test workflow. Provisioning needs
+network access. Kit assembly, the image build and smoke containers run
+offline. The helper rechecks the supplied wheel against the preflight
+digest. A skipped or failed smoke test blocks sealing and publication.
+
+The existing seal step checks the current main commit and compares the
+final manifest byte for byte with the preflight record. The local image
+stays on the disposable runner. This gate does not publish a container
+or produce a registry pin.
 
 ### What the Ubuntu workflow verifies
 

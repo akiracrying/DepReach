@@ -347,6 +347,110 @@ def _combined(record, path, raw, smoke_id=_ID):
     return ["--pin", pin, *_ARGS[2:], "--manifest", str(path), "--smoke-id", smoke_id]
 
 
+def _oci_args(tmp_path, record, config=None):
+    config = _config_bytes() if config is None else config
+    raw, image_id = _config_pair(config)
+    record["Id"] = image_id
+    manifest = tmp_path / "private manifest"
+    blob = tmp_path / "private-sentinel config"
+    manifest.write_bytes(raw)
+    blob.write_bytes(config)
+    args = _combined(record, manifest, raw, image_id) + ["--oci-config", str(blob)]
+    return args, manifest, blob
+
+
+def test_oci_config_cli_checks_both_files_and_one_inspection(tmp_path, record, monkeypatch, capsys):
+    args, manifest, blob = _oci_args(tmp_path, record, _config_bytes().ljust(verifier._MAX_BYTES))
+    original = manifest.read_bytes(), blob.read_bytes()
+    checks = []
+    verify = verifier.verified_image
+
+    def inspect(*values):
+        checks.append(values[1])
+        return verify(*values)
+
+    monkeypatch.setattr(verifier, "verified_image", inspect)
+    _run(monkeypatch, capsys, [record], args, accepted=True)
+    assert checks == [args[1]]
+    assert original == (manifest.read_bytes(), blob.read_bytes())
+    # A valid config cannot authorize a different inspected image.
+    record["Id"] = _ID
+    _run(monkeypatch, capsys, [record], args)
+    assert checks == [args[1], args[1]]
+
+
+def test_oci_config_cli_requires_one_complete_set_before_stdin(tmp_path, record, monkeypatch, capsys):
+    args, manifest, blob = _oci_args(tmp_path, record)
+    base, file, smoke, config = args[:-6], args[-6:-4], args[-4:-2], args[-2:]
+    for options in (config, file + config, smoke + config, file + smoke + config * 2,
+                    file * 2 + smoke + config, file + smoke * 2 + config,
+                    file + smoke + ["--oci-config="], file + smoke + ["--oci", str(blob)],
+                    file + smoke + ["--oci-config", str(manifest)],
+                    file + smoke + ["--oci-config", blob.name]):
+        _run(monkeypatch, capsys, [record], base + options)
+        assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("damage", ["missing", "directory", "hardlink", "oversize", "edit", "arm64", "size"])
+def test_oci_config_cli_invalid_evidence_never_reads_stdin(tmp_path, record, monkeypatch, capsys, damage):
+    config = _config_bytes(architecture="arm64") if damage == "arm64" else _config_bytes()
+    args, manifest, blob = _oci_args(tmp_path, record, config)
+    if damage == "missing":
+        blob.unlink()
+    elif damage == "directory":
+        args[-1] = str(tmp_path)
+    elif damage == "hardlink":
+        try:
+            os.link(blob, tmp_path / "alias")
+        except PermissionError:
+            if os.name == "nt":
+                pytest.skip("This Windows environment forbids hard links")
+            raise
+    elif damage == "oversize":
+        blob.write_bytes(config.ljust(verifier._MAX_BYTES + 1))
+    elif damage == "edit":
+        blob.write_bytes(config[:-1] + b" ")
+    elif damage == "size":
+        doc = json.loads(manifest.read_bytes())
+        doc["config"]["size"] += 1
+        raw = json.dumps(doc).encode()
+        manifest.write_bytes(raw)
+        args = _combined(record, manifest, raw, record["Id"]) + args[-2:]
+    _run(monkeypatch, capsys, [record], args)
+    assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("target", ["manifest", "config"])
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("change", ["edit", "replace"])
+def test_oci_config_cli_rechecks_both_files_around_inspection(
+        tmp_path, record, monkeypatch, capsys, target, when, change):
+    args, manifest, blob = _oci_args(tmp_path, record)
+    path = manifest if target == "manifest" else blob
+    hook = "verified_oci_config" if when == "before" else "verified_image"
+    verify = getattr(verifier, hook)
+    mutations = []
+
+    def changed(*values):
+        result = verify(*values)
+        raw = path.read_bytes()
+        if change == "replace":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(raw)
+            replacement.replace(path)
+        else:
+            info = path.stat()
+            path.write_bytes(raw[:-1] + b" ")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        mutations.append(path)
+        return result
+
+    monkeypatch.setattr(verifier, hook, changed)
+    _run(monkeypatch, capsys, [record], args)
+    assert mutations == [path]
+    assert (sys.stdin.buffer.tell() > 0) == (when == "during")
+
+
 @pytest.mark.parametrize("docker", [False, True])
 def test_combined_cli_checks_exact_manifest_bytes(tmp_path, record, monkeypatch, capsys, docker):
     path = tmp_path / "private manifest.json"

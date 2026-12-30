@@ -575,9 +575,31 @@ DiffID per descriptor. Only `created`, `author`, `config` and `history`
 are optional top-level fields. Uncompressed tar descriptors must match
 their DiffIDs. Compressed descriptors identify different bytes.
 
-The helper does not verify layer contents, signatures or release labels.
-It is an optional additional check. Keep the [post-pull smoke test](#include-the-pre-upload-smoke-id-and-registry-manifest)
-and fresh inspection. The CLI and GitLab preview continue to use their existing inputs.
+To check the config alongside a local inspection, supply `--oci-config`
+once with both `--manifest` and `--smoke-id`. Set `CONFIG_FILE` to the
+absolute path of a separate, private regular file containing the exact
+config bytes. Apply the same path and link restrictions as for the manifest.
+Use a trusted directory that other processes cannot modify.
+
+```bash
+set -eu
+DEPREACH_IMAGE="$(python -B -m scripts.verify_release_image \
+  --pin "$APPROVED_PIN" --version "$RELEASE_VERSION" --revision "$RELEASE_SHA" \
+  --manifest "$MANIFEST_FILE" --smoke-id "$SMOKE_ID" --oci-config "$CONFIG_FILE" \
+  < "$INSPECT_JSON")"
+test "$DEPREACH_IMAGE" = "$APPROVED_PIN"
+```
+
+The CLI verifies both files before reading the inspection from stdin.
+It checks both file identities, sizes and digests again after that single
+inspection. Success prints only the approved pin. Missing companion flags,
+aliases, repeated arguments or changed evidence fail with exit code 4 and
+empty stdout. Stop on failure. Omitting `--oci-config` retains the existing
+inspection and manifest modes.
+
+The config check does not verify layer contents, signatures or release labels.
+Keep the [post-pull smoke test](#include-the-pre-upload-smoke-id-and-registry-manifest)
+and fresh inspection. The GitLab preview keeps its existing inputs.
 
 ## Scan a checkout
 

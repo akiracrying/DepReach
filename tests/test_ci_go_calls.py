@@ -133,6 +133,10 @@ def test_go_call_rejections_do_not_publish_a_witness(tmp_path, case, monkeypatch
     ["--go-calls", "a", "--go-calls", "b", "--go-reviewed-targets", "c"],
     ["--go-calls", "a", "--go-reviewed-targets", "b", "--apply"],
     ["--go-calls", "a", "--go-reviewed-targets", "b", "--base-root", "c"],
+    ["--go-calls", "a", "--mitigations", "policy"],
+    ["--go-reviewed-targets", "b", "--mitigations", "policy"],
+    ["--jvm-jars", "a", "--jvm-reviewed-targets", "b", "--mitigations", "policy"],
+    ["--dotnet-il", "a", "--dotnet-reviewed-targets", "b", "--mitigations", "policy"],
 ])
 def test_dedicated_call_review(tmp_path, extra):
     with pytest.raises(SystemExit) as exc:
@@ -156,3 +160,63 @@ def test_bounded_walk_reports_limits_and_ignores_recursive_back_edges():
         assert list(build_calls.trace(previous, 1)) == [(0, 2), (1, None)]
         assert gaps == {"call_" + option + "_limit"} and 3 not in previous
         assert build_calls.evidence([], gaps, reviewed=True)["is_reachable"] is None
+
+
+def _critical_review(root, *, indirect=False):
+    from tests.test_ci_go_list import _LEAF
+    from tests.test_mitigations import _entry, _policy
+
+    records, calls, review = _fixture()
+    if indirect:
+        calls["functions"][0].update(calls=[], gaps=["indirect_call"])
+    advisory = _advisory()
+    advisory["database_specific"]["severity"] = "CRITICAL"
+    advisory["affected"][0]["ecosystem_specific"] = {"imports": [{"path": _CODEC}]}
+    args = _save(root, records, calls, review, advisory=advisory)
+    entry = _entry(purl=_LEAF, advisory=advisory["id"], review_by="2099-12-31")
+    return [*args, "--fail-on", "critical", "--require-complete"], write(root / "policy.json", _policy(entry))
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate_key", "duplicate_entry", "exemption", "inside", "changed",
+                                  "second_build"])
+def test_go_review_rejects_invalid_policy_or_build(tmp_path, monkeypatch, case):
+    args, policy = _critical_review(tmp_path)
+    data = read(policy)
+    if case == "missing":
+        policy = tmp_path / "missing.json"
+    elif case == "duplicate_key":
+        policy.write_bytes(b'{"schema_version":1,' + policy.read_bytes()[1:])
+    elif case == "duplicate_entry":
+        data["mitigations"].append(dict(data["mitigations"][0], upstream="fix_available"))
+        write(policy, data)
+    elif case == "exemption":
+        data["mitigations"][0]["exempt"] = True
+        write(policy, data)
+    elif case == "inside":
+        policy = write(tmp_path / "inventory/policy.json", data)
+    elif case == "second_build":
+        (tmp_path / "inventory/go.mod").write_bytes(b"module example.org/other\n")
+    else:
+        original = ci._matches
+
+        def changed(*a, **kw):
+            policy.write_bytes(policy.read_bytes().replace(b"payments", b"shipping"))
+            return original(*a, **kw)
+
+        monkeypatch.setattr(ci, "_matches", changed)
+    assert ci.main([*args, "--mitigations", str(policy)]) == 4
+    out = tmp_path / "report"
+    assert read(out / "summary.json")["errors"]
+    assert not (out / "project-0001/findings.json").exists()
+
+
+@pytest.mark.parametrize("extra", [
+    ["--mitigations", "other"], ["--mitigation-rule", "rule"], ["--apply"], ["--github-draft"],
+    ["--verify-go"], ["--go-releases", "releases"], ["--new-only"], ["--base-root", "old"],
+    ["--jvm-jars", "jars", "--jvm-reviewed-targets", "catalog"],
+])
+def test_go_policy_remains_a_dedicated_read_only_review(tmp_path, extra):
+    args, policy = _critical_review(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        ci.main([*args, "--mitigations", str(policy), *extra])
+    assert exc.value.code == 2 and not (tmp_path / "report").exists()

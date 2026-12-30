@@ -977,7 +977,9 @@ def _run(args, root, output, *, candidate_request=None):
                 if args.mitigation_rule:
                     from scripts.flag_control import policy_digest
                     approved = policy_digest(args.mitigations, root)
-                policy, report["mitigations_sha256"] = _document(args.mitigations)
+                # Keep the optional Go policy in the same external, rechecked input set as the call review.
+                load_policy = args.build_review.inputs.document if args.go_calls else _document
+                policy, report["mitigations_sha256"] = load_policy(args.mitigations)
                 if args.mitigation_rule and approved != report["mitigations_sha256"]:
                     raise ValueError("Mitigation policy changed before scan")
                 validate_policy(policy)
@@ -1338,6 +1340,8 @@ def _scope_root(parser, args):
 def _build_review(parser, args, pair):
     allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", *pair}
+    if pair == ("go_calls", "go_reviewed_targets"):
+        allowed.add("mitigations")
     names = " and ".join("--" + key.replace("_", "-") for key in pair)
     if (any(len(getattr(args, name) or []) != 1 for name in pair)
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
@@ -1696,7 +1700,7 @@ def _main(argv, *, candidate_request=None):
     wheels.add_argument("--download-wheels", action="store_true",
                         help="Allow verified downloads from files.pythonhosted.org for built-in Python checks")
     parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds per check, default 300")
-    parser.add_argument("--mitigations", type=Path, help="Trusted mitigation records for open risks")
+    parser.add_argument("--mitigations", type=Path, action="append", help="Trusted mitigation records for open risks")
     parser.add_argument("--mitigation-rule", type=Path,
                         help="External reviewed rule for a single temporary JSON feature switch")
     risk.add_arguments(parser, policy=True)
@@ -1738,6 +1742,10 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.mitigations:
+        if args.go_calls and len(args.mitigations) != 1:
+            parser.error("Provide at most one --mitigations policy for a Go call review")
+        args.mitigations = args.mitigations[-1]
     args.source = args.source or "vdb"
     _select_approved_build(parser, args)
     validate_arguments(parser, args)

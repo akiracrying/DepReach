@@ -1873,6 +1873,54 @@ def _branch_parent():
     return yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
 
 
+@pytest.mark.parametrize("source,branch,tag,expected", [
+    ("merge_request_event", None, None, {"verify"}),
+    ("web", "feature", None, {"verify"}),
+    ("web", None, "v1.2.3", {"verify"}),
+    ("web", "main", None, {"verify", "release"}),
+    ("push", "main", None, {"release"}),
+    ("push", "feature", None, set()),
+    ("push", None, "v1.2.3", set()),
+])
+def test_first_use_include_has_regular_jobs_for_selected_scans(tmp_path, capsys, offline,
+                                                            source, branch, tag, expected):
+    # Evaluate only the exact predicates in the documented parent and generated defaults.
+    matches = {
+        '$CI_PIPELINE_SOURCE == "merge_request_event"': source == "merge_request_event",
+        '$CI_PIPELINE_SOURCE == "web"': source == "web",
+        "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH": branch == "main",
+        "$CI_COMMIT_TAG": bool(tag),
+    }
+
+    def selected(job):
+        assert "when" not in job and job.get("allow_failure", False) is False
+        assert all(set(rule) == {"if"} for rule in job["rules"])
+        return any(matches[rule["if"]] for rule in job["rules"])
+
+    standalone, _ = preview(tmp_path, capsys, *SCA)
+    assert set(standalone) == {"depreach-sca"}
+    scan = standalone["depreach-sca"]
+    assert scan["stage"] == "test" and selected(scan) == bool(expected)
+
+    parent = _branch_parent()
+    path = tmp_path / ".gitlab-ci.yml"
+    path.write_text(yaml.safe_dump(parent), encoding="utf-8")
+    before = path.read_bytes()
+    assert ci_setup.main([str(tmp_path), *SCA, "--write"]) == 0
+    assert path.read_bytes() == before
+    assert parent.pop("include") == [{"local": "/depreach.gitlab-ci.yml"}]
+    generated = yaml.safe_load((tmp_path / "depreach.gitlab-ci.yml").read_bytes())
+    assert generated == {"depreach-sca": dict(scan, stage=".pre")}
+    assert _release_sentinel(generated, parent["release"]) == 'echo "Release gate passed"'
+    regular = {name for name, job in parent.items() if selected(job)}
+    assert regular == expected
+    assert selected(generated["depreach-sca"]) == bool(regular)
+    assert set(parent) == {"verify", "release"} and parent["release"]["stage"] == "deploy"
+    assert parent["verify"]["stage"] == "test" and parent["verify"]["script"] == ['echo "Scan gate passed"']
+    for job in parent.values():
+        assert job["needs"] == [{"job": "depreach-sca", "artifacts": False}]
+
+
 def test_existing_deployment_onboarding(tmp_path, capsys, monkeypatch, offline):
     guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
     example = guide.split("### Connect an existing deployment", 1)[1].split("```diff\n", 1)[1].split("```", 1)[0]

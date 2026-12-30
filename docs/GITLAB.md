@@ -88,6 +88,17 @@ parent pipeline with a default-branch release gate.
 include:
   - local: '/depreach.gitlab-ci.yml'
 
+verify:
+  stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  needs:
+    - job: depreach-sca
+      artifacts: false
+  script:
+    - echo "Scan gate passed"
+
 release:
   stage: deploy
   rules:
@@ -99,10 +110,19 @@ release:
     - echo "Release gate passed"
 ```
 
-The included job runs in `.pre`. Replace the echo with your trusted
-release step or add the required dependency to your existing job. Keep
-the release job's other prerequisites. Ensure all release pipelines also
-select the scan. For tag releases, preview with
+The scan runs in `.pre`. GitLab needs a regular stage job in the selected
+pipeline too. Here `verify` provides one for merge requests and web runs
+without deploying. If your pipeline already selects a regular job for
+those runs, keep it instead. Use one of your defined stages if you have
+custom stages.
+
+Only the default branch selects `release`, including a web run on that
+branch. Ordinary feature branch pushes and tag pushes select none of
+these jobs. A web run on a tag selects the scan and `verify` only.
+Both regular jobs require the scan to pass. Replace only the release
+echo with your trusted release step or add the mandatory dependency to
+your existing release job. Keep its other prerequisites. Ensure all
+release pipelines also select the scan. For tag releases, preview with
 [`--include-tags`](#gate-release-tags) and check the parent permits tag
 pipelines before enabling that release path. Keep the dependency mandatory and the
 scan blocking. For a new pipeline, append the same release job without

@@ -1014,6 +1014,64 @@ host responsibility. The generated job stays read-only.
 python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_ledger.py
 ```
 
+### Check a draft creation response offline
+
+The optional [creation adapter](../scripts/gitlab_create.py) supplies
+`deliver(identity)` inside `DraftLedger.request_once`. It has no network
+client. Use it only in a trusted host after the candidate checks and
+[read-only lookup](#persist-delivery-across-retries). The generated
+GitLab job stays read-only.
+
+Keep the ledger and lookup from the preceding example. Replace the
+`request_once` callback with the following binding. The host supplies
+the approved scope independently of the request and all three callbacks.
+
+```python
+from scripts.gitlab_create import DraftApproval, request_once
+
+approved = DraftApproval(instance, project_id, source_branch, target_branch, expected)
+callbacks["request_once"] = partial(
+    request_once, ledger=ledger, instance=ledger_instance, approved=approved,
+    current=current, create=create, observe=observe,
+)
+```
+
+Use a lowercase host name with an optional port for the instance.
+`ledger_instance` comes from trusted storage configuration. Use short
+branch names such as `updates/service` and `main`. Keep that branch pair
+fixed for the identity's lifetime. The ledger key omits the branches.
+
+1. `current()` returns a fresh `scripts.gitlab_create.CurrentRefs` with
+   the current approval, a Boolean delivery permission, the observed
+   source SHA and the observed target SHA. Read these from trusted
+   state before delivery and again after the attempt. The source must
+   still point to the candidate and the target to the approved base.
+2. `create(instance, path, fields)` receives the approved instance,
+   `/projects/<numeric-id>/merge_requests` and only the two branch names
+   and a fixed draft title. Disable retries. Return `(201, row)` for a
+   created draft. The adapter sends no credentials, description, file
+   bytes or receipt through these fields.
+3. `observe()` must independently authenticate this specific creation.
+   Return `(CreationRecord, row)` using the host's creation evidence and
+   an authenticated draft observation. Both rows must identify the same
+   positive integer `iid`, source and target projects, branches and
+   candidate `sha`, with `draft=True` and `state="opened"`. The record
+   must also bind the instance and all three approval pins. Never derive
+   this evidence from the create response or a list match alone.
+
+Return unknown evidence when any check is inconclusive. The adapter
+cannot authenticate a callback or make two ref reads atomic. The host
+must protect the refs during the operation. After a reservation, even
+a lost reply or a failed final check leaves delivery pending. Reopening
+the same ledger prevents a second send. Use the existing reconciliation
+procedure. A confirmed delivery grants no merge authority.
+
+Replay with synthetic observations and a temporary SQLite ledger.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_create.py
+```
+
 ### Retry one approved Python pin offline
 
 Run the following test from the development checkout.

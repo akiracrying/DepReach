@@ -225,8 +225,17 @@ image check and runs a separate wheel build on the Python 3.11 matrix leg.
 It exports the tested Git commit to a temporary directory, stamps that
 revision into a disposable `0.0.1` fixture and builds a real wheel. This
 version is synthetic. Only this fixture step builds a wheel and computes
-its own test digest. It passes both to the same helper used above. The
-test creates no tag, upload or registry login.
+its own test digest. It passes both to the same helper used above.
+
+The job exports the single smoke-tested wheel image in a fresh directory
+under the runner's temporary directory. It records the SHA-256 of that
+build's receipt before running the
+[offline receiver](#verify-a-received-transfer-offline) with the original
+fixture version, revision and wheel digest. A local inspection by the
+returned configuration ID must yield exactly that ID.
+This checks consistency within one run. A separate publisher still needs
+independently authenticated approval. The test never loads, caches
+or uploads the archive, tags the image or logs in to a registry.
 
 The Ubuntu distribution kit is tied to the host Python and libc. The
 fixture resolves binary wheels inside the pinned Linux amd64 Bookworm

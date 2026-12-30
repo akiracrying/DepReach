@@ -479,6 +479,8 @@ def _wheel_image_step():
     step, = (s for s in steps if _WHEEL_HELPER in s.get("run", ""))
     assert step["if"] == "matrix.python == '3.11'" and step["shell"] == "bash"
     assert not step.get("continue-on-error")
+    assert not any(s.get("uses", "").startswith(("actions/upload-artifact@", "actions/cache"))
+                   for s in steps[steps.index(step) + 1:])
     previous = steps[:steps.index(step)]
     assert any("depreach-cli:local" in s.get("run", "") for s in previous)
     checker, = (s for s in previous if "tests/autofix_image.py unittest" in s.get("run", ""))
@@ -497,9 +499,11 @@ def test_wheel_image_job_uses_a_separate_pinned_context():
     assert 'git archive "$GITHUB_SHA"' in script and 'test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"' in script
     assert 'SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$FIXTURE_VERSION"' in script
     assert 'sha256sum "$work/dist/$wheel"' in script
-    assert script.rstrip().endswith(
-        f'bash {_WHEEL_HELPER} "$work/dist/$wheel" "$wheel_sha" "$FIXTURE_VERSION" "$GITHUB_SHA"')
-    assert "docker " not in script
+    assert 'mktemp -d "$RUNNER_TEMP/wheel-image.XXXXXXXX"' in script
+    assert script.count(f"bash {_WHEEL_HELPER} ") == 1
+    assert script.count("tests/containers/verify-image-export.py") == 1
+    assert script.count("docker ") == 1 and "docker image inspect " in script
+    assert "upload-artifact" not in script and "|| true" not in script
     script = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
     assert "set -euo pipefail" in script and 'test "$(git rev-parse --verify HEAD)" = "$revision"' in script
     assert not any(token in script for token in ("pip wheel", "git archive", "SETUPTOOLS_SCM", "FIXTURE_VERSION"))
@@ -1256,3 +1260,97 @@ sys.addaudithook(observe)
                             cwd=ROOT, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert result.stdout.decode().split() == [smoke["image_config_id"], smoke["kit_manifest_sha256"]]
+
+
+@pytest.mark.parametrize("failure,last", [
+    ("", "done"), ("export", "export"), ("receipt", "verify"), ("archive", "verify"),
+    ("hash_failure", "export"), ("receiver_failure", "verify"), ("invalid_id", "verify"),
+    ("wrong_image", "inspect"), ("missing_image", "inspect"),
+])
+def test_wheel_image_job_verifies_the_same_local_export(tmp_path, failure, last):
+    step = _wheel_image_step()
+    revision = "ab" * 20
+    image = "sha256:" + "cd" * 32
+    wheel = hashlib.sha256(b"wheel").hexdigest()
+    raw = b"opaque"
+    record = {
+        "schema": "depreach.local-image-export.v1",
+        "smoke": _local_smoke_record("0.0.1", revision, wheel, image),
+        "archive": {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()},
+    }
+    receipt = json.dumps(record).encode()
+    scratch = tmp_path / "runner temp"
+    scratch.mkdir()
+    (scratch / "fixture.json").write_bytes(receipt)
+
+    # Replay the Ubuntu step with fake build tools and daemon. Keep the actual
+    # digest commands, receiver and image identity comparison.
+    stub = r"""
+GITHUB_WORKSPACE="$PWD"
+RUNNER_TEMP="$(cd "$TEMP_ROOT" && pwd)"
+uname() { echo x86_64; }
+id() { echo 1001; }
+git() {
+  case "$1" in
+    rev-parse) echo "$GITHUB_SHA" ;;
+    archive) test "$2" = "$GITHUB_SHA" ;;
+    *) return 80 ;;
+  esac
+}
+tar() { mkdir "$4/scripts"; }
+bash() {
+  echo export >> "$RUNNER_TEMP/events"
+  test "$#" = 7 && test "$1" = tests/containers/verify-wheel-image.sh || return 81
+  test "$2" = "$work/dist/depreach-0.0.1-py3-none-any.whl" && test "$3" = "$WHEEL_PIN" || return 81
+  test "$4" = 0.0.1 && test "$5" = "$GITHUB_SHA" && test "$6" = --export || return 81
+  [[ $work == "$RUNNER_TEMP"/wheel-image.* ]] || return 81
+  test "$7" = "$work/image-export" && test ! -e "$7" || return 81
+  mkdir "$7"
+  cp "$RUNNER_TEMP/fixture.json" "$7/receipt.json"
+  printf opaque > "$7/image.tar"
+  if [[ $FAILURE == export ]]; then return 82; fi
+}
+sha256sum() {
+  command sha256sum "$@" || return 86
+  if [[ $FAILURE == hash_failure && $1 == "$work/image-export/receipt.json" ]]; then return 87; fi
+}
+python() {
+  if [[ $1 == -m && $2 == pip && $3 == wheel ]]; then
+    printf wheel > "$work/dist/depreach-0.0.1-py3-none-any.whl"
+    return
+  fi
+  echo verify >> "$RUNNER_TEMP/events"
+  test "$#" = 9 && test "$1 $2 $3 $4" = "-I -S -B tests/containers/verify-image-export.py" || return 83
+  test "$5" = "$work/image-export" && test "$6" = "$RECEIPT_PIN" || return 83
+  test "$7" = 0.0.1 && test "$8" = "$GITHUB_SHA" && test "$9" = "$WHEEL_PIN" || return 83
+  case "$FAILURE" in
+    receipt) echo >> "$5/receipt.json" ;;
+    archive) printf broken > "$5/image.tar" ;;
+    receiver_failure) echo "$IMAGE_PIN"; return 88 ;;
+    invalid_id) echo "sha256:abcd"; return 0 ;;
+  esac
+  "$INTERPRETER" "$@" | tr -d '\r'
+}
+docker() {
+  echo inspect >> "$RUNNER_TEMP/events"
+  test "$#" = 5 && test "$*" = "image inspect --format {{.Id}} $IMAGE_PIN" || return 84
+  if [[ $FAILURE == wrong_image ]]; then echo "$OTHER_ID"; else echo "$IMAGE_PIN"; fi
+  if [[ $FAILURE == missing_image ]]; then return 85; fi
+}
+"""
+    env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+    env.update(step["env"], PATH="/usr/bin:/bin", INTERPRETER=Path(sys.executable).as_posix(), FAILURE=failure,
+               TEMP_ROOT=scratch.as_posix(), WHEEL_PIN=wheel, GITHUB_SHA=revision, IMAGE_PIN=image,
+               OTHER_ID="sha256:" + "ef" * 32, RECEIPT_PIN=hashlib.sha256(receipt).hexdigest())
+    script = stub + step["run"] + '\necho done >> "$RUNNER_TEMP/events"\n'
+    result = subprocess.run([*_image_bash(), "-s"], cwd=ROOT, env=env, input=script.encode(),
+                            capture_output=True, timeout=30)
+    assert (result.returncode == 0) is (not failure), result.stderr
+    events = ["export", "verify", "inspect", "done"]
+    assert (scratch / "events").read_text().splitlines() == events[:events.index(last) + 1]
+    # A plausible digest, ID or complete transfer cannot mask a producer failure.
+    statuses = {"export": 82, "hash_failure": 87, "missing_image": 85, "receiver_failure": 88}
+    if failure in statuses:
+        assert result.returncode == statuses[failure]
+    if failure in ("receipt", "archive"):
+        assert result.returncode == 4 and b"Invalid DepReach image transfer." in result.stderr

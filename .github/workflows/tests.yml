@@ -592,7 +592,16 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           wheel="depreach-$FIXTURE_VERSION-py3-none-any.whl"
           wheel_sha="$(sha256sum "$work/dist/$wheel" | cut -d' ' -f1)"
-          bash tests/containers/verify-wheel-image.sh "$work/dist/$wheel" "$wheel_sha" "$FIXTURE_VERSION" "$GITHUB_SHA"
+          transfer="$work/image-export"
+          bash tests/containers/verify-wheel-image.sh "$work/dist/$wheel" "$wheel_sha" "$FIXTURE_VERSION" "$GITHUB_SHA" \
+            --export "$transfer"
+          # Pin this build's receipt before read-back. This checks same-run consistency only.
+          receipt_sha="$(sha256sum "$transfer/receipt.json" | cut -d' ' -f1)"
+          image="$(python -I -S -B tests/containers/verify-image-export.py \
+            "$transfer" "$receipt_sha" "$FIXTURE_VERSION" "$GITHUB_SHA" "$wheel_sha")"
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          local_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          test "$local_id" = "$image"
 
   go_checker:
     runs-on: ubuntu-latest

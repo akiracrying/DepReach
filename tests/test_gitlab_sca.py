@@ -6648,7 +6648,6 @@ def _hashed_draft_host(report, proof):
 
 
 def _check_explained_hashed_draft(report, proof):
-    from scripts.gitlab_create import _DESCRIPTION
     from tests.test_gitlab_lookup import PID, SRC, TGT
 
     original = snapshot(report), snapshot(proof["root"]), snapshot(proof["candidate"])
@@ -6658,10 +6657,27 @@ def _check_explained_hashed_draft(report, proof):
     assert host.attempt() == "existing"
     path = f"/projects/{PID}/merge_requests"
     assert host.pages == [(path, dict(scope="all", state="all", source_branch=SRC, page=1, per_page=100))]
+    description = (
+        "This draft proposes a dependency update to address a reported vulnerability. "
+        "Human review is required.\n\n"
+        "### Review this update\n"
+        "- [ ] Confirm the trusted wheel origin and approved SHA-256 hash.\n"
+        "- [ ] Check that the exact pinned version matches the approved pin.\n"
+        "- [ ] Compare baseline and candidate tests and rescan before approval."
+    )
     expected = dict(source_branch=SRC, target_branch=TGT, title="Draft: Update dependencies with DepReach",
-                    description=_DESCRIPTION)
+                    description=description)
     assert host.requests == [("gitlab.example.invalid", path, expected)]
     assert original == (snapshot(report), snapshot(proof["root"]), snapshot(proof["candidate"]))
+
+
+def test_hashed_pin_draft_rejects_checklist_override_and_mismatched_wheel(hashed_pin_proof):
+    host = _hashed_draft_host(*hashed_pin_proof)
+    with pytest.raises(TypeError, match="review_kind"):
+        host.attempt(review_kind="npm-lock")
+    wrong = host.approval._replace(after_wheel_sha256=host.approval.before_wheel_sha256)
+    assert host.attempt(approval=lambda: wrong) == "refused"
+    assert not host.pages and not host.requests and host.ledger.lookup(host.identity) is False
 
 
 def test_hashed_pin_draft_requires_distinct_live_authority(hashed_pin_proof):

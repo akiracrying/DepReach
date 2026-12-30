@@ -1435,8 +1435,24 @@ There is no staging callback, Git operation or credential discovery here.
 4. Bind the protected [ledger](#persist-delivery-across-retries) to one
    trusted instance outside all input trees. Provide the scoped, read-only
    `get_page` and the [creation callbacks](#check-a-draft-creation-response-offline).
-   Disable transport retries. The adapter includes fixed review instructions
-   and requires independent confirmation through `observe()`.
+   Disable transport retries. The adapter requires independent confirmation
+   through `observe()`.
+
+`request_hashed_pin_draft` automatically selects the fixed `python-hash-pin`
+checklist for this verified change. Neither the caller nor scanned content
+can set the kind. The description contains no package names, paths, hash
+values or other project metadata. The generic sender keeps its existing
+defaults. This path sends the following text in place of the general review
+instructions.
+
+```markdown
+This draft proposes a dependency update to address a reported vulnerability. Human review is required.
+
+### Review this update
+- [ ] Confirm the trusted wheel origin and approved SHA-256 hash.
+- [ ] Check that the exact pinned version matches the approved pin.
+- [ ] Compare baseline and candidate tests and rescan before approval.
+```
 
 ```python
 from scripts.gitlab_sca import request_hashed_pin_draft

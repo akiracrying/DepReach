@@ -936,7 +936,7 @@ def request_draft(*, root, output, revision, advisories, releases, cache, profil
 
 def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_revision, delta, approval,
                              delivery, instance, ledger, current, get_page, create, observe):
-    """Opt in to one explained draft for an independently authenticated, already staged change.
+    """Request one draft with a fixed wheel checklist for an authenticated, already staged pin.
 
     The host owns both immutable exports, the complete comparison, protected ledger,
     live approvals and all transport. No staging, execution or credentials here.
@@ -1000,7 +1000,7 @@ def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_rev
         # Recheck inside the durable reservation too. Failure now needs reconciliation.
         sent = gitlab_create.request_once(
             identity, ledger=ledger, instance=instance, approved=delivery, current=lambda: recheck(approval()),
-            create=create, observe=observe, include_description=True)
+            create=create, observe=observe, include_description=True, review_kind="python-hash-pin")
         return "confirmed" if sent is True else "unknown"
     except Exception:
         return "unknown"

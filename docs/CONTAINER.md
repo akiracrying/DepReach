@@ -212,78 +212,31 @@ It supplies no hosted image or upload receipt.
 | --- | --- |
 | `WHEEL_SHA256` | Exact approved Python wheel bytes |
 | `kit_manifest_sha256` in the local receipt | Local offline kit's `portable/manifest.json` |
-| `image_config_id` read into `SMOKE_ID` | Local image configuration, equal to the registry manifest's `config.digest` |
+| `image_config_id` in the local receipt | Local image configuration, equal to the registry manifest's `config.digest` |
 | Digest in `APPROVED_PIN` | Exact single-platform registry manifest bytes, including config and layer descriptors |
 
 Use a clean image store on a trusted non-root Linux amd64 runner. Have the
 host pull only `APPROVED_PIN` for that platform. Keep the same protected
-daemon and client configuration throughout this check. Run the following
-Bash block from the trusted DepReach checkout with its test environment
-active. Set `APP_ROOT` to the separate application's absolute directory.
-Keep the temporary inspection private. No registry credentials belong in
-the application or in the pin.
+daemon and client configuration throughout this check. In a clean DepReach
+checkout at `RELEASE_SHA` with its test environment active, run the
+[preview helper](../tests/containers/preview-gitlab-image.sh). Set
+`APP_ROOT` to the separate application's absolute directory. Both evidence
+files must have absolute paths outside both checkouts. Keep registry
+credentials out of the pin and application.
 
 ```bash
-set -euo pipefail
-umask 077
-work="$(mktemp -d)"
-SMOKE_ID="$(python -I -S -B - "$SMOKE_RECEIPT" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" <<'PY'
-import json
-from pathlib import Path
-import re
-import sys
-
-sys.path.insert(0, str(Path.cwd() / "scripts"))
-import offline_install
-import release_check
-
-path = Path(sys.argv[1])
-try:
-    offline_install._safe_path(path)
-    raw = release_check._regular(path, 4096)
-    record = json.loads(raw.decode("utf-8"), object_pairs_hook=offline_install._unique)
-    image = record.pop("image_config_id")
-    kit = record.pop("kit_manifest_sha256")
-    expected = {
-        "schema": "depreach.local-image-smoke.v1", "smoke": "passed", "platform": "linux/amd64",
-        "version": sys.argv[2], "revision": sys.argv[3], "wheel_sha256": sys.argv[4],
-    }
-    if (record != expected or not offline_install._SHA.fullmatch(kit)
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)):
-        raise ValueError
-except Exception:
-    sys.exit("Invalid local smoke receipt")
-print(image)
-PY
-)"
-unset DEPREACH_CLI_IMAGE
-DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$APPROVED_PIN" \
-  DEPREACH_CLI_VERSION="$RELEASE_VERSION" DEPREACH_CLI_REVISION="$RELEASE_SHA" \
-  DEPREACH_CLI_WHEEL_SHA256="$WHEEL_SHA256" DEPREACH_CLI_SMOKE_ID="$SMOKE_ID" \
-  DEPREACH_CLI_MANIFEST="$MANIFEST_FILE" \
-  python -B -m pytest -p no:cacheprovider -q -rs --junitxml="$work/smoke.xml" \
-    tests/test_container.py::test_linux_cli_smoke
-python -I -S - "$work/smoke.xml" <<'PY'
-import sys
-import xml.etree.ElementTree as ET
-case, = ET.parse(sys.argv[1]).iter("testcase")
-if case.get("name") != "test_linux_cli_smoke" or any(case.find(k) is not None for k in ("skipped", "failure", "error")):
-    sys.exit("The release image smoke test did not pass")
-PY
-docker image inspect "$APPROVED_PIN" > "$work/inspect.json"
-DEPREACH_IMAGE="$(python -B -m scripts.verify_release_image \
-  --pin "$APPROVED_PIN" --version "$RELEASE_VERSION" --revision "$RELEASE_SHA" \
-  --manifest "$MANIFEST_FILE" --smoke-id "$SMOKE_ID" < "$work/inspect.json")"
-test "$DEPREACH_IMAGE" = "$APPROVED_PIN"
-depreach init "$APP_ROOT" --platform gitlab --sca --image "$DEPREACH_IMAGE"
+bash tests/containers/preview-gitlab-image.sh \
+  "$APPROVED_PIN" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" \
+  "$SMOKE_RECEIPT" "$MANIFEST_FILE" "$APP_ROOT"
 ```
 
-The [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
-also checks the installed wheel digest here. The final comparison checks
-the manifest and a fresh inspection before preview. Require
-`depreach-sca.image.name` in the YAML to equal the **entire** approved pin.
-Stop on missing evidence, a skipped check or any mismatch. Never substitute
-the kit digest, local ID, index or a mutable tag. Continue with
+All seven arguments are required. The helper reads the image ID only from
+the local receipt. It runs the [post-pull smoke](#include-the-pre-upload-smoke-id-and-registry-manifest)
+including the installed wheel check, then verifies a fresh inspection against
+the manifest. It prints YAML only after `depreach init` succeeds and
+`depreach-sca.image.name` matches the entire approved pin. It leaves the
+application untouched and performs no login, pull, upload or deployment.
+Stop on any failure. Continue with
 [GitLab setup](GITLAB.md#use-the-published-image-reference) after review.
 
 ## Check a release build locally

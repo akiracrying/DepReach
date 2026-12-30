@@ -702,6 +702,8 @@ python() {
 
 
 @pytest.mark.parametrize("case", [
+    "ambient", "empty", "caller_id", "flag", "tag", "head", "dirty",
+    "smoke_failure", "inspect_failure", "partial", "wrong_yaml", "existing_ci", "overlap",
     "valid", "other_pin", "index", "changed_bytes", "skipped", "missing", "duplicate",
     "version", "revision", "wheel_sha256", "platform", "schema", "smoke", "kit_manifest_sha256",
     "image_config_id", "extra",
@@ -711,11 +713,19 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
 
     guide = (ROOT / "docs/CONTAINER.md").read_text(encoding="utf-8")
     section = guide.split("## From a verified wheel image to GitLab\n", 1)[1].split("\n## ", 1)[0]
-    script = section.split("```bash\n", 1)[1].split("```", 1)[0]
+    command = section.split("```bash\n", 1)[1].split("```", 1)[0].replace("\\\n", " ")
+    helper = "tests/containers/preview-gitlab-image.sh"
+    names = ["APPROVED_PIN", "RELEASE_VERSION", "RELEASE_SHA", "WHEEL_SHA256",
+             "SMOKE_RECEIPT", "MANIFEST_FILE", "APP_ROOT"]
+    assert shlex.split(command) == ["bash", helper, *("$" + name for name in names)]
+    script = (ROOT / helper).read_text(encoding="utf-8")
     subprocess.run([*_image_bash(), "-n"], input=script.encode(), check=True, timeout=15)
 
     app = tmp_path / "application checkout"
     app.mkdir()
+    if case == "existing_ci":
+        (app / ".gitlab-ci.yml").write_bytes(b"existing-job: {script: echo private-sentinel}\n")
+    before = _snapshot(app)
     manifest = tmp_path / "private manifest.json"
     record = images.record.__wrapped__()
     data = images._manifest()
@@ -743,68 +753,117 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
             payload = '{"smoke":"passed",' + payload[1:]
         receipt.write_text(payload, encoding="utf-8")
 
-    # Simulate the external observations only. Run the documented JUnit gate,
-    # combined manifest checker and actual init dispatch with no Docker client on PATH.
+    # Keep Docker off PATH. Substitute the host checks and smoke, but run the
+    # actual receipt reader, JUnit gate, manifest verifier, init and YAML check.
     stub = r"""
+uname() { if [[ $1 == -s ]]; then echo Linux; else echo x86_64; fi; }
+id() { echo 1001; }
+git() {
+  case "$1" in
+    rev-parse) echo "$HEAD_PIN" ;;
+    diff) test "$CASE" != dirty ;;
+    *) return 80 ;;
+  esac
+}
 mktemp() { test "$1" = -d && echo "$SCRATCH"; }
+rm() { test "$*" = "-f -- $SCRATCH/smoke.xml"; }
+rmdir() { test "$*" = "-- $SCRATCH"; }
 docker() {
-  test "$#" = 3 && test "$*" = "image inspect $APPROVED_PIN" || return 80
   echo inspect >> "$SCRATCH/events"
+  test "$#" = 3 && test "$*" = "image inspect $EXPECTED_PIN" || return 80
   printf '%s\n' "$INSPECTION"
+  if [[ $CASE == inspect_failure ]]; then return 1; fi
 }
 python() {
   case "$1 $2 $3" in
     "-B -m pytest")
-      test "$DEPREACH_CLI_RELEASE" = 1
-      test "$DEPREACH_CLI_PIN" = "$APPROVED_PIN"
-      test "$DEPREACH_CLI_VERSION" = "$RELEASE_VERSION"
-      test "$DEPREACH_CLI_REVISION" = "$RELEASE_SHA"
-      test "$DEPREACH_CLI_WHEEL_SHA256" = "$WHEEL_SHA256"
-      test "$DEPREACH_CLI_SMOKE_ID" = "$EXPECTED_ID"
-      test "$DEPREACH_CLI_MANIFEST" = "$MANIFEST_FILE"
-      test "$8" = "--junitxml=$SCRATCH/smoke.xml"
-      test "$9" = tests/test_container.py::test_linux_cli_smoke
+      [[ ! -v DEPREACH_CLI_IMAGE && ! -v PYTEST_ADDOPTS ]] || return 81
+      test "$DEPREACH_CLI_RELEASE" = 1 || return 81
+      test "$DEPREACH_CLI_PIN" = "$EXPECTED_PIN" || return 81
+      test "$DEPREACH_CLI_VERSION" = "$EXPECTED_VERSION" || return 81
+      test "$DEPREACH_CLI_REVISION" = "$EXPECTED_SHA" || return 81
+      test "$DEPREACH_CLI_WHEEL_SHA256" = "$EXPECTED_WHEEL" || return 81
+      test "$DEPREACH_CLI_SMOKE_ID" = "$EXPECTED_ID" || return 81
+      test "$DEPREACH_CLI_MANIFEST" = "$EXPECTED_MANIFEST" || return 81
+      test "$8" = "--junitxml=$SCRATCH/smoke.xml" || return 81
+      test "$9" = tests/test_container.py::test_linux_cli_smoke || return 81
       echo smoke >> "$SCRATCH/events"
+      echo 'private-sentinel'
       echo "<testsuite><testcase name='test_linux_cli_smoke'>$CHILD</testcase></testsuite>" > "$SCRATCH/smoke.xml"
+      if [[ $CASE == smoke_failure ]]; then return 1; fi
       ;;
-    "-I -S -") "$INTERPRETER" "$@" ;;
-    "-I -S -B"|"-B -m scripts.verify_release_image")
+    "-I -S -"|"-I -B -c") "$INTERPRETER" "$@" ;;
+    "-I -B -"|"-B -m scripts.verify_release_image")
+      result="$("$INTERPRETER" "$@")" || {
+        code=$?
+        if [[ $1 == -B ]]; then echo verify >> "$SCRATCH/events"; fi
+        return "$code"
+      }
       if [[ $1 == -B ]]; then echo verify >> "$SCRATCH/events"; fi
-      result="$("$INTERPRETER" "$@")" || return $?
       printf '%s\n' "${result%$'\r'}"
+      ;;
+    "-B -m depreach")
+      echo preview >> "$SCRATCH/events"
+      test "$#" = 10 && test "$4" = init && test "$5" = "$EXPECTED_ROOT" || return 81
+      test "$6 $7 $8 $9 ${10}" = "--platform gitlab --sca --image $EXPECTED_PIN" || return 81
+      if [[ $CASE == partial ]]; then echo private-sentinel; return 4; fi
+      if [[ $CASE == wrong_yaml ]]; then echo 'depreach-sca: {image: {name: private-sentinel}}'; return 0; fi
+      "$INTERPRETER" "$@"
       ;;
     *) return 81 ;;
   esac
 }
-depreach() {
-  test "$1" = init
-  test "$2" = "$APP_ROOT"
-  echo preview >> "$SCRATCH/events"
-  "$INTERPRETER" -B -m depreach "$@"
-}
 """
+    args = [approved, images._VERSION, images._REVISION, "ef" * 32, receipt.as_posix(),
+            manifest.as_posix(), app.as_posix()]
     env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
-    env.update(PATH="", INTERPRETER=Path(sys.executable).as_posix(), SCRATCH=tmp_path.as_posix(),
-               RELEASE_VERSION=images._VERSION, RELEASE_SHA=images._REVISION, WHEEL_SHA256="ef" * 32,
-               SMOKE_RECEIPT=receipt.as_posix(), EXPECTED_ID=images._ID, SMOKE_ID="stale",
-               APPROVED_PIN=approved, MANIFEST_FILE=manifest.as_posix(),
-               INSPECTION=json.dumps([record]), APP_ROOT=app.as_posix(), CHILD="<skipped/>" if case == "skipped" else "")
-    result = subprocess.run([*_image_bash(), "-c", stub + script], cwd=ROOT, env=env,
+    env.update(PATH="", INTERPRETER=Path(sys.executable).as_posix(), SCRATCH=tmp_path.as_posix(), CASE=case,
+               EXPECTED_PIN=approved, EXPECTED_VERSION=images._VERSION, EXPECTED_SHA=images._REVISION,
+               EXPECTED_WHEEL=args[3], EXPECTED_MANIFEST=args[5], EXPECTED_ROOT=args[6], EXPECTED_ID=images._ID,
+               INSPECTION=json.dumps([record]), HEAD_PIN="ab" * 20 if case == "head" else images._REVISION,
+               CHILD="<skipped/>" if case == "skipped" else "", PYTEST_ADDOPTS="--collect-only",
+               DEPREACH_CLI_IMAGE="stale", DEPREACH_CLI_SMOKE_ID="stale", DEPREACH_CLI_PIN="stale",
+               APPROVED_PIN="stale", SMOKE_ID="stale", APP_ROOT="stale")
+    if case == "ambient":
+        env.update(zip(names, args))
+        args.clear()
+    elif case == "empty":
+        args[0] = ""
+    elif case == "caller_id":
+        args.append(images._ID)
+    elif case == "flag":
+        args[-1] = "--write"
+    elif case == "tag":
+        args[0] = "registry.example/team/scanner:latest"
+    elif case == "overlap":
+        args[-1] = tmp_path.as_posix()
+    result = subprocess.run([*_image_bash(), "-c", stub + script, "helper", *args], cwd=ROOT, env=env,
                             capture_output=True, timeout=45)
     log = tmp_path / "events"
     events = log.read_text().splitlines() if log.exists() else []
-    assert not list(app.iterdir()) and manifest.read_bytes() == raw + (b"\n" if case == "changed_bytes" else b"")
+    assert _snapshot(app) == before and not any(p.is_dir() for p in app.iterdir())
+    assert manifest.read_bytes() == raw + (b"\n" if case == "changed_bytes" else b"")
     assert b"private-sentinel" not in result.stdout + result.stderr
-    if invalid:
-        assert result.returncode != 0 and not result.stdout and events == []
+    if case not in ("valid", "existing_ci"):
+        assert result.returncode != 0 and not result.stdout
+    if case in ("ambient", "empty", "caller_id"):
+        assert result.returncode == 2 and not events
+    elif case in ("flag", "tag", "head", "dirty", "overlap"):
+        assert not events
+    elif invalid:
+        assert not events
         assert b"Invalid local smoke receipt" in result.stderr
-    elif case == "valid":
+    elif case in ("valid", "existing_ci"):
         import yaml
 
-        assert result.returncode == 0, result.stderr
+        assert result.returncode == 0 and not result.stderr, result.stderr
         assert events == ["smoke", "inspect", "verify", "preview"]
         assert yaml.safe_load(result.stdout)["depreach-sca"]["image"]["name"] == pin
-    elif case == "skipped":
-        assert result.returncode != 0 and not result.stdout and events == ["smoke"]
+    elif case in ("skipped", "smoke_failure"):
+        assert events == ["smoke"]
+    elif case in ("partial", "wrong_yaml"):
+        assert events == ["smoke", "inspect", "verify", "preview"]
+    elif case == "inspect_failure":
+        assert events == ["smoke", "inspect", "verify"]
     else:
         assert result.returncode == 4 and not result.stdout and events == ["smoke", "inspect", "verify"]

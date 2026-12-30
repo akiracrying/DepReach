@@ -1041,6 +1041,36 @@ host responsibility. The generated job stays read-only.
 python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_ledger.py
 ```
 
+#### Isolated npm draft check on Linux
+
+The [Node smoke job](../.github/workflows/tests.yml) also runs the following
+cases. On a Linux runner with Docker and the pinned Node image already
+provisioned, set `DEPREACH_NODE_SMOKE_IMAGE` to the full local image ID
+as in that job. Run from the development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs \
+  tests/test_npm_stable_smoke.py::test_gitlab_draft_linux_smoke
+```
+
+The cases skip outside Linux or when the variable is empty. A local
+`docker image inspect` must resolve the checker's pinned digest to that ID.
+The checker runs two authored `node:test` tests against synthetic tarballs
+in isolated baseline and candidate containers with networking and pulls
+disabled. The GitLab host callbacks are simulated. No live draft is created.
+
+- With `leaf@1.1.0`, the baseline passes and the test through `exporter`
+  fails on the candidate. `request_draft` returns `refused` before approval,
+  staging, lookup or delivery, even though the rescan passes.
+- With `leaf@1.1.1`, a separate verified run supplies the expected receipt
+  for the synthetic approval. Both installations under `wrapper` and
+  `exporter` must appear in the updated lockfile and rescan. The request
+  produces one explained draft, then returns `existing` on retry with the
+  same SQLite ledger.
+
+The ordinary `test_two_copy_draft_without_docker` cases check that a missing
+checker blocks both versions before approval. They do not execute Node.
+
 ### Check a draft creation response offline
 
 The optional [creation adapter](../scripts/gitlab_create.py) supplies

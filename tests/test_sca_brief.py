@@ -2368,10 +2368,18 @@ def test_two_service_retry_score(tmp_path, monkeypatch, capsys, blocked):
         print(json.dumps(score, sort_keys=True))
 
 
-def _selection_job(tmp_path, monkeypatch, case, *, overflow=False):
+def _selection_job(tmp_path, monkeypatch, case, *, overflow=False, script=None):
     from scripts import evaluate_ci, isolated_tests
 
-    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch, blocked=case == "blocked")
+    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch, blocked=case in ("blocked", "attested"))
+    review = []
+    if case == "attested":
+        # The operator supplies this assessment separately. The generated job cannot infer it.
+        record = dict(purl="pkg:npm/demo@1.2.0", advisory="CVE-2000-0002", upstream="no_fix_available",
+                      owner="team-sentinel", review_by="2099-01-01", measures=["measure-sentinel"],
+                      reference="https://example.invalid/record-sentinel")
+        policy = write(tmp_path / "policy.json", dict(schema_version=1, mitigations=[record]))
+        review = ["--mitigations", str(policy)]
     records = read(db)
     if case in ("tie", "active"):
         records[0]["database_specific"]["severity"] = "CRITICAL"
@@ -2384,7 +2392,7 @@ def _selection_job(tmp_path, monkeypatch, case, *, overflow=False):
         (other / "requirements.txt").write_bytes("".join(f"{name}==1.0.0\n" for name in names).encode())
         records.extend(dict(advisory(name=name), id=f"TEST-{name}", aliases=[]) for name in names)
     write(db, records)
-    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION, script=script, review=review)
     assert not checks
     return job, dict(revision=node["revision"], brief_sha256=_job_pins(job, node["revision"])[-1],
                      allowed_services=("api", "web"))
@@ -2441,22 +2449,36 @@ def test_service_selection_requires_consistent_counts_even_with_a_new_digest(tmp
 @pytest.mark.parametrize("case,reply", [
     ("eligible", "accepted"), ("eligible", "denied"), ("eligible", "timeout"),
     ("eligible", "invented"), ("blocked", "accepted"), ("tie", "accepted"), ("active", "accepted"),
+    ("attested", "disabled"), ("attested", "timeout"), ("attested", "accepted"),
 ])
 def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, case, reply):
     import requests
-    from scripts import ci_explain, gitlab_sca
+    from scripts import ci_explain, evaluate_ci, gitlab_sca
     from tests.test_ai_dependencies import _anonymous
     from tests.test_ci_explain import KEY
     from tests.test_gitlab_sca import _review_transport
 
-    job, options = _selection_job(tmp_path, monkeypatch, case)
+    enabled = reply != "disabled"
+    script = evaluate_ci._gitlab_script(priority=True if enabled else None)
+    assert ("--review-dependencies" in script) == ("--prioritize-brief" in script) == enabled
+    assert script.rstrip().endswith('exit "$status"')
+    if not enabled:
+        monkeypatch.setattr(ci_explain, "_ask", lambda *_: pytest.fail("AI disabled"))
+    job, options = _selection_job(tmp_path, monkeypatch, case, script=script)
     checkout = job.parents[1]
     before = snapshot(checkout)
-    first = read(job / "sca-brief.json")["entries"][0]
+    brief = evaluate_ci._gitlab_report(job)
+    first = brief["entries"][0]
     assert first["status"] in ("unknown", "unsupported") and first["is_reachable"] is None
+    blocked = case in ("blocked", "attested")
+    if blocked:
+        assert brief["policy_triggered"] and brief["scan_exit_code"] == 1
+        assert first["severity"] == "CRITICAL" and first["candidate_version"] is None
+        assert first["fix_status"] == ("no_fix_available" if case == "attested" else "unknown")
+        assert first["action"] == ("contain" if case == "attested" else "check_upstream")
     selected = sca_brief.select_service(job, **options)
-    if case in ("blocked", "tie"):
-        reason = "priority_blocked" if case == "blocked" else "ambiguous_priority"
+    if blocked or case == "tie":
+        reason = "priority_blocked" if blocked else "ambiguous_priority"
         assert selected == dict(status="abstain", reason=reason)
     else:
         assert selected == dict(status="review", project_index=1 if case == "active" else 2,
@@ -2465,15 +2487,18 @@ def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, c
     initial = gitlab_sca.draft_prerequisites(job, **approval)
     assert set(initial.values()) == {"unknown"}
 
-    focus = "monitor_fix_hints" if case == "blocked" else "verify_registry_release"
+    focus = "monitor_fix_hints" if blocked else "verify_registry_release"
     answer = dict(focus=focus, evidence_ids=["e1", "e2", "e3"], next_steps=[])
     if reply == "invented":
         answer.update(approval="untrusted-approval", project_index=99, scan_exit_code=0)
-    calls = _review_transport(monkeypatch, "deepseek", requests.Timeout(KEY) if reply == "timeout" else answer)
-    monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", options["brief_sha256"])
+    if enabled:
+        calls = _review_transport(monkeypatch, "deepseek", requests.Timeout(KEY) if reply == "timeout" else answer)
+        monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", options["brief_sha256"])
     args = [str(job), "1", "deepseek", "example-model", "--prioritize-brief"]
     key = io.BytesIO((KEY + "\n").encode())
-    if reply == "denied":
+    if not enabled:
+        assert not list(job.glob("ai-review.*"))
+    elif reply == "denied":
         monkeypatch.delenv("DEPREACH_AI_TRUSTED_PUSH")
         with pytest.raises(ValueError):
             gitlab_sca._review_dependencies(args, key)
@@ -2493,7 +2518,7 @@ def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, c
         assert body == ci_explain._request("deepseek", "example-model", packet, 500)
         _anonymous(json.dumps(body))
         public = json.dumps([body, data]) + (job / "ai-review.html").read_text(encoding="utf-8")
-        assert not any(token in public for token in (KEY, "untrusted-approval", "demo", "app.py", "1.2.0",
+        assert not any(token in public for token in (KEY, "untrusted-approval", "sentinel", "demo", "app.py", "1.2.0",
                                                      first["component_ref"], first["advisory"], options["brief_sha256"]))
     assert sca_brief.select_service(job, **options) == selected
     assert gitlab_sca.draft_prerequisites(job, **approval) == initial

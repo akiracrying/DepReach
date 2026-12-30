@@ -6176,12 +6176,10 @@ def test_priority_verification_reasons_must_agree_with_the_scan(tmp_path, monkey
 
 
 @pytest.fixture
-def hashed_pin_proof(tmp_path, monkeypatch, offline, request):
+def simulated_hashed_checks(monkeypatch, offline):
     from scripts import isolated_tests
-    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs, _SUITE
-    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+    from tests.test_hashed_pin_smoke import _SUITE
 
-    case = _case(tmp_path, continued=getattr(request, "param", False))
     staged = []
 
     def invoke(args, *_, stdout):
@@ -6193,6 +6191,16 @@ def hashed_pin_proof(tmp_path, monkeypatch, offline, request):
     # Real offline wheel staging and inventory. Only the test process is simulated.
     monkeypatch.setattr(isolated_tests, "_docker", lambda _: "synthetic-docker")
     monkeypatch.setattr(isolated_tests, "_invoke", invoke)
+    return staged
+
+
+@pytest.fixture
+def hashed_pin_proof(tmp_path, simulated_hashed_checks, request):
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+
+    case = _case(tmp_path, continued=getattr(request, "param", False))
+    staged = simulated_hashed_checks
     report = tmp_path / "report"
     summary, checks = _refused_draft(_draft_inputs(case.root, case.wheels), report)
     assert checks["status"] == "passed" and staged == ["unittest", "unittest"]
@@ -6524,3 +6532,27 @@ def test_hashed_pin_merge_requires_a_new_observation_for_an_updated_snapshot(has
     for digest, expected in ((previous, "unknown"), (current, "matched")):
         assert gate.hashed_pin_merge(report, **args, merge_revision=pins.revision, brief_sha256=pins.brief_sha256,
                                      python_observation=(pins, digest)) == expected
+
+
+def test_hashed_pin_proof_requires_empty_applied_list_with_recomputed_evidence(hashed_pin_proof):
+    from hashlib import sha256
+    from scripts import gitlab_sca, repair_rank
+
+    report, args = hashed_pin_proof
+    summary = read(report / "summary.json")
+    assert summary["applied"] == [] and gitlab_sca.verify_hashed_pin(report, **args)
+    for applied in (None, {}, False, 0, ""):
+        summary["applied"] = applied
+        evidence = repair_rank._receipt(report, summary, lambda path: sha256(path.read_bytes()).hexdigest())
+        summary["repair_evidence"] = evidence
+        write(report / "summary.json", summary)
+        approval = args["approval"]._replace(receipt_sha256=evidence["sha256"])
+        assert approval != args["approval"]
+        assert not gitlab_sca.verify_hashed_pin(report, **dict(args, approval=approval)), applied
+
+
+def test_hashed_pin_proof_checks_independent_baseline_and_refuses_request(tmp_path, simulated_hashed_checks):
+    from tests.test_hashed_pin_smoke import _check_hashed_request
+
+    _check_hashed_request(tmp_path)
+    assert simulated_hashed_checks == ["unittest"] * 4

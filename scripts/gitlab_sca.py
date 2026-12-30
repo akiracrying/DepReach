@@ -355,7 +355,7 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
     else:
         _check(_python_scope(summary))
     _check(summary["exit_code"] == 0 and summary["verification"] == "passed"
-           and not summary["applied"] and "delivery" not in summary and "project_directory" not in summary
+           and summary["applied"] == [] and "delivery" not in summary and "project_directory" not in summary
            and rescan["status"] == "passed" and not rescan["remaining"] and rescan["removed"]
            and rescan["completeness"] == "partial" and proposal["apply_eligible"] is True)
     graph = dict(status="resolved", reasons=[], pins=1, roots=1, reachable=1, metadata_checked=1, edges=1)
@@ -1070,7 +1070,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         repair_rank._candidates(report, 1, reader, Counter())
         proposal, _ = reader(report / "project-0001" / "proposal.json")
         if candidate is not None:
-            _check(candidate.is_absolute() and candidate.name and not summary["applied"] and "delivery" not in summary)
+            _check(candidate.is_absolute() and candidate.name
+                   and summary["applied"] == [] and "delivery" not in summary)
             candidate = evidence_bundle._checked(evidence_bundle._absolute(candidate), (root, report), directory=True)
         trees = (root, candidate) if candidate is not None else (root,) if retained is not None else ()
         if trees:

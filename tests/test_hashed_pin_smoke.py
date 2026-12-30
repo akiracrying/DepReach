@@ -178,24 +178,46 @@ def _hashed_merge_inputs(proof):
                     reason="requires the explicitly provisioned Linux Docker Python checker")
 def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
     _check_draft_image(tmp_path)
-    case = _case(tmp_path)
-    inputs = _draft_inputs(case.root, case.wheels)
-    original = _state(case.root)
-    # Even a resolved single root with two verified wheel hashes is outside the plain-pin approval scope.
-    summary, checks = _refused_draft(inputs, tmp_path / "verified")
+    _check_hashed_request(tmp_path)
+
+
+def _check_hashed_run(summary, checks):
+    assert summary["exit_code"] == 0
     project, = summary["projects"]
     assert project["hash_mode"] == "declared" and project["declared_hashes_verified"] is True
     assert checks["status"] == "passed" and checks["wheel_preparation"]["declared_hashes_verified"] is True
     for side in ("before", "after"):
         outcome = checks[side]
         assert outcome["status"] == "passed" and outcome["tests"] == 1 and outcome["suite_sha256"] == _SUITE
-    assert _state(case.root) == original
-    from scripts.gitlab_sca import hashed_pin_delta, hashed_pin_merge, observe_hashed_pin_merge, verify_hashed_pin
-    from tests.test_gitlab_sca import _example_delta
 
-    proof = _hashed_proof_inputs(case, summary)
+
+def _check_hashed_request(tmp_path):
+    from scripts.gitlab_sca import (
+        hashed_pin_delta, hashed_pin_merge, observe_hashed_pin_merge, prepare_candidate, verify_hashed_pin,
+    )
+    from tests.test_gitlab_sca import _example_delta
+    from tests.test_python_checker_smoke import _draft_report
+
+    case = _case(tmp_path)
+    inputs = _draft_inputs(case.root, case.wheels)
+    original = _state(case.root)
+    reference = tmp_path / "reference"
+    assert prepare_candidate(**inputs, output=reference, approval=lambda: None) is None
+    prior, checks = _draft_report(reference)
+    _check_hashed_run(prior, checks)
+    proof = _hashed_proof_inputs(case, prior)
+    assert verify_hashed_pin(reference, **proof)
+    assert _state(case.root) == original
+
+    # A separate request must still stop before any host callback.
     report = tmp_path / "verified"
+    summary, checks = _refused_draft(inputs, report)
+    _check_hashed_run(summary, checks)
+    approval = proof["approval"]
+    assert summary["repair_evidence"]["sha256"] == approval.receipt_sha256
     assert verify_hashed_pin(report, **proof)
+    wrong = approval._replace(receipt_sha256=approval.before_sha256)
+    assert not verify_hashed_pin(report, **dict(proof, approval=wrong))
     pin = "b" * 40
     delta = _example_delta(case.root, proof["candidate"], proof["revision"], pin)
     assert hashed_pin_delta(report, **proof, candidate_revision=pin, delta=delta) == "matched"

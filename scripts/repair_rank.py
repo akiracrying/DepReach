@@ -42,7 +42,7 @@ def _receipt(root, report, read_hash):
 
 def record(root, report):
     """An optional ranking receipt never changes scan policy or authorizes an edit."""
-    if (report["errors"] or report["applied"] or "delivery" in report
+    if (report["errors"] or report.get("applied") != [] or "delivery" in report
             or not any(p.get("update") == "proposed" for p in report["projects"])):
         return
     remaining = _MAX_RUN
@@ -147,7 +147,7 @@ def _projects(root, summary, reader):
 def _policy(summary, rows):
     from scripts import ci
 
-    _check(type(summary["schema_version"]) is int and not summary["applied"]
+    _check(type(summary["schema_version"]) is int and summary.get("applied") == []
            and summary["exit_code"] in (0, 1, 3) and type(summary["exit_code"]) is int
            and not {"comparison", "supply_chain", "inventory_reused", "inventory_precedes_update", "unconfirmed",
                     "migration", "mitigation_control", "delivery", "risk"}.intersection(summary))

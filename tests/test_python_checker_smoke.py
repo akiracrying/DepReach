@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import zipfile
 from email.parser import BytesHeaderParser
 from pathlib import Path
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
-from scripts import ci
+from scripts import ci, gitlab_sca, isolated_tests
 
 
 BEFORE = b"demo==1.0\n"
@@ -124,7 +125,13 @@ def _fixture(tmp_path, scenario):
     wheels.mkdir()
     (root / "tests").mkdir(parents=True)
     (root / "requirements.txt").write_bytes(_pins(scenario)[0])
-    (root / "tests" / "__init__.py").write_bytes(b"")
+    if scenario == "shadowed_wheel":
+        # With an unpackaged tests directory, unittest discovery puts it first on sys.path.
+        # This local copy satisfies the original contract but cannot follow the updated pin.
+        (root / "tests/demo").mkdir()
+        (root / "tests/demo/__init__.py").write_bytes(b'__version__ = "1.0"\n\ndef answer():\n    return 42\n')
+    else:
+        (root / "tests" / "__init__.py").write_bytes(b"")
     (root / "tests" / "test_version.py").write_text(_tests(scenario), encoding="utf-8")
     dependencies = {
         "missing_before": (_LINUX_DEPENDENCY, None),
@@ -457,3 +464,162 @@ def test_python_migration_linux_smoke(tmp_path, scenario):
     else:
         assert report["status"] == "blocked" and report["reasons"] == ["before_failed"], report
         assert report["after"]["status"] == "not_run"
+
+
+def _draft_inputs(root, wheels):
+    # Both versions are permitted by the same independently declared root.
+    (root / "requirements.in").write_bytes(b"demo>=1\n")
+    return dict(root=root, cache=wheels, profile="unittest", revision="a" * 40,
+                advisories=root.parent / "advisories.json", releases=root.parent / "releases.json")
+
+
+def _draft_report(output):
+    summary = _json(output / "summary.json")
+    assert summary["coverage"] == "partial" and summary["applied"] == []
+    project, = summary["projects"]
+    assert project["pin_graph"]["status"] == "resolved" and project["instances"] == 1
+    proposal = _json(output / "project-0001/proposal.json")
+    assert proposal["rescan"]["pin_graph"] == project["pin_graph"]
+    assert proposal["rescan"]["status"] == "passed" and not proposal["rescan"]["remaining"]
+    evidence = _json(output / "verification.json")
+    assert evidence["status"] == summary["verification"]
+    assert evidence["image"] == isolated_tests.PYTHON_IMAGE
+    raw = str(output.parent)
+    for path in output.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            if any(value.encode() in data for value in (raw, output.parent.as_posix(), json.dumps(raw)[1:-1])):
+                pytest.fail("A draft report exposed a worker path")
+    return summary, evidence
+
+
+def _unexpected(*args):
+    pytest.fail("Ineligible draft reached a trusted host callback")
+
+
+def _refused_draft(inputs, output):
+    result = gitlab_sca.request_draft(**inputs, output=output, approval=_unexpected, stage=_unexpected,
+                                      lookup=_unexpected, request_once=_unexpected)
+    assert result == "refused"
+    return _draft_report(output)
+
+
+def _check_draft_image(tmp_path):
+    # The public gate uses the built-in digest. Check it against the provisioned local ID.
+    inspect = [isolated_tests._docker(tmp_path), "image", "inspect", "--format", "{{.Id}}",
+               isolated_tests.PYTHON_IMAGE]
+    with tempfile.TemporaryFile(dir=tmp_path) as stream:
+        assert isolated_tests._invoke(inspect, tmp_path, 10, stdout=stream) == 0
+        stream.seek(0)
+        assert stream.read(74) == (os.environ[IMAGE_ENV] + "\n").encode()
+
+
+@pytest.mark.parametrize("scenario", ["passing", "shadowed_wheel", "skipped", "changed", "regression"])
+def test_python_draft_without_docker(tmp_path, monkeypatch, scenario):
+    root, wheels, _ = _fixture(tmp_path, scenario)
+    monkeypatch.setenv("PATH", "")
+    summary, checks = _refused_draft(_draft_inputs(root, wheels), tmp_path / "blocked")
+    assert summary["verification"] == "blocked" and checks["reasons"] == ["docker_unavailable"]
+    assert checks["before"]["status"] == checks["after"]["status"] == "not_run"
+    assert (root / "requirements.txt").read_bytes() == BEFORE
+
+
+def _check_case(side, case="tests.test_version.VersionTest.test_contract"):
+    _passed(side)
+    assert side["suite_sha256"] == hashlib.sha256(json.dumps([case]).encode()).hexdigest()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
+                    reason="requires an explicitly provisioned local Linux Docker Python checker image")
+@pytest.mark.parametrize("scenario", ["regression", "skipped", "changed", "shadowed_wheel"])
+def test_python_gitlab_draft_refusal_linux_smoke(tmp_path, scenario):
+    _check_draft_image(tmp_path)
+    root, wheels, _ = _fixture(tmp_path, scenario)
+    inputs = _draft_inputs(root, wheels)
+    _, checks = _refused_draft(inputs, tmp_path / "request")
+    assert (root / "requirements.txt").read_bytes() == BEFORE
+    assert checks["wheel_preparation"]["status"] == "prepared"
+    before, after = checks["before"], checks["after"]
+    if scenario == "skipped":
+        assert checks["status"] == "blocked" and checks["reasons"] == ["before_failed"]
+        assert before["status"] == "failed" and before["exit_code"] > 0
+        assert after["status"] == "not_run"
+    elif scenario == "changed":
+        _check_case(before, "tests.test_version.VersionTest.test_previous_contract")
+        _check_case(after, "tests.test_version.VersionTest.test_updated_contract")
+        assert checks["status"] == "blocked" and checks["reasons"] == ["test_suite_changed"]
+    else:
+        if scenario == "shadowed_wheel":
+            _check_case(before, "test_version.VersionTest.test_contract")
+        else:
+            _check_case(before)
+        assert checks["status"] == "failed" and checks["reasons"] == ["after_failed"]
+        assert after["status"] == "failed" and after["exit_code"] > 0
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
+                    reason="requires an explicitly provisioned local Linux Docker Python checker image")
+def test_python_gitlab_draft_linux_smoke(tmp_path):
+    from functools import partial
+    from scripts import gitlab_create
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from scripts.gitlab_lookup import lookup_for_request
+    from tests.test_ci_explain import snapshot
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+    from tests.test_gitlab_sca import _python_stage
+
+    _check_draft_image(tmp_path)
+    root, wheels, _ = _fixture(tmp_path, "passing")
+    inputs = _draft_inputs(root, wheels)
+    original = snapshot(root)
+    reference = tmp_path / "reference"
+    assert gitlab_sca.prepare_candidate(**inputs, output=reference, approval=lambda: None) is None
+    prior, checks = _draft_report(reference)
+    assert prior["exit_code"] == 0 and checks["status"] == "passed"
+    _check_case(checks["before"])
+    _check_case(checks["after"])
+    # The synthetic host pins a separate receipt and both independently known byte strings.
+    approval = gitlab_sca.PythonApproval(inputs["revision"], prior["repair_evidence"]["sha256"],
+                                         hashlib.sha256(BEFORE).hexdigest(), hashlib.sha256(AFTER).hexdigest(),
+                                         inputs["advisories"])
+    instance, pin = "gitlab.example.invalid", "b" * 40
+    identity = (approval.revision, pin, approval.receipt_sha256)
+    approved = gitlab_create.DraftApproval(instance, PID, SRC, TGT, identity)
+    database = tmp_path / "drafts.sqlite"
+    DraftLedger.initialize(database)
+    writes = []
+
+    def create(host, path, fields):
+        writes.append((host, path, fields.copy()))
+        return 201, _row(iid=1, sha=pin)
+
+    def observe():
+        assert len(writes) == 1
+        return CreationRecord(instance, PID, identity, SRC, TGT, 1), _row(iid=1, sha=pin)
+
+    def stage(candidate, proposal):
+        assert proposal == ("requirements.txt", BEFORE, AFTER)
+        return _python_stage(root, candidate, proposal)
+
+    for expected in ("confirmed", "existing"):
+        output = tmp_path / expected
+        ledger = DraftLedger(database, PID)
+        lookup = partial(lookup_for_request, approved_identity=identity, ledger=ledger,
+                         get_page=lambda *_: (200, [], ""), project_id=PID, source_branch=SRC, target_branch=TGT)
+        send = partial(gitlab_create.request_once, ledger=ledger, instance=instance, approved=approved,
+                       current=lambda: gitlab_create.CurrentRefs(approved, True, pin, approval.revision),
+                       create=create, observe=observe, include_description=True)
+        export = tmp_path / f"{expected}-export"
+        result = gitlab_sca.request_draft(**inputs, output=output, approval=lambda: approval,
+                                         stage=partial(stage, export), lookup=lookup, request_once=send)
+        assert result == expected and ledger.lookup(identity) is True
+        assert writes == [(instance, f"/projects/{PID}/merge_requests", {
+            "source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach",
+            "description": gitlab_create._DESCRIPTION,
+        })]
+        summary, evidence = _draft_report(output)
+        assert summary["repair_evidence"]["sha256"] == approval.receipt_sha256
+        assert evidence["status"] == "passed" and evidence["wheel_preparation"]["source"] == "wheelhouse"
+        _check_case(evidence["before"])
+        _check_case(evidence["after"])
+        assert snapshot(root) == original

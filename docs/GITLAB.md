@@ -1194,6 +1194,44 @@ Use clean exports without excluded files, including Git metadata. Only
 the approved pin may change. The project still reports `partial` coverage.
 A draft gives no assurance about the deployed environment or merged commit.
 
+#### Isolated Python draft check on Linux
+
+The [Python smoke job](../.github/workflows/tests.yml) includes these cases.
+On a Linux runner with Docker and the pinned Python image already present,
+set `DEPREACH_PYTHON_SMOKE_IMAGE` to its full local ID as in that job.
+Run from the development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs \
+  tests/test_python_checker_smoke.py tests/test_hashed_pin_smoke.py \
+  -k gitlab_draft
+```
+
+These cases skip outside Linux or without the image ID. They check the
+local ID against the built-in digest before running the isolated
+`unittest` checker with synthetic wheels and no network. Only the host
+interactions are simulated. No live merge request is sent.
+
+The example declares `demo>=1` in `requirements.in` and proposes a change
+from `demo==1.0` to `demo==1.1` in `requirements.txt`. A separate verified
+run supplies the receipt for the synthetic approval. Both runs must match
+the expected test case identity on both sides. One explained draft is
+confirmed, and reopening the same ledger returns `existing` on retry.
+The checkout stays unchanged and coverage remains `partial`.
+
+The following cases must stop before approval or delivery.
+
+| Fixture | Reason |
+| --- | --- |
+| Candidate wheel returns the wrong value | The baseline passes and the candidate fails. |
+| A local package in the test directory shadows the wheel | The loaded version stays at 1.0 and fails the candidate's pin assertion. |
+| The baseline test is skipped | The baseline fails and the candidate does not run. |
+| Both sides pass one test with different names | The test case digests differ. |
+| The pin includes a verified `--hash` | Even with one resolved root and matching tests, the current GitLab approval contract only accepts a plain pin. |
+
+The portable `-k draft_without_docker` tests check that an unavailable
+checker blocks both plain and hash-bound pins without executing a wheel.
+
 ### Prepare bytes without requesting a draft
 
 A trusted host can use the following Python function. Unlike the tests,

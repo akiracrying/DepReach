@@ -8,7 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import ci
-from tests.test_python_checker_smoke import IMAGE_ENV, _fixture, _json, _wheel
+from tests.test_python_checker_smoke import (
+    IMAGE_ENV, _check_draft_image, _draft_inputs, _fixture, _json, _refused_draft, _wheel,
+)
 
 
 _SUITE = hashlib.sha256(b'["tests.test_version.HashTest.test_locked_wheel"]').hexdigest()
@@ -124,3 +126,30 @@ def _verify(case, image):
 def test_hash_and_version_are_applied_together_only_after_both_test_runs(tmp_path, continued, regression):
     case = _case(tmp_path, continued=continued, regression=regression)
     _verify(case, os.environ[IMAGE_ENV])
+
+
+def test_hashed_draft_without_docker(tmp_path, monkeypatch):
+    case = _case(tmp_path)
+    monkeypatch.setenv("PATH", "")
+    summary, checks = _refused_draft(_draft_inputs(case.root, case.wheels), tmp_path / "blocked")
+    assert summary["projects"][0]["hash_mode"] == "declared"
+    assert checks["status"] == "blocked" and checks["reasons"] == ["docker_unavailable"]
+    assert case.pin.read_bytes() == case.before
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv(IMAGE_ENV),
+                    reason="requires the explicitly provisioned Linux Docker Python checker")
+def test_hashed_pin_gitlab_draft_linux_smoke(tmp_path):
+    _check_draft_image(tmp_path)
+    case = _case(tmp_path)
+    inputs = _draft_inputs(case.root, case.wheels)
+    original = _state(case.root)
+    # Even a resolved single root with two verified wheel hashes is outside the plain-pin approval scope.
+    summary, checks = _refused_draft(inputs, tmp_path / "verified")
+    project, = summary["projects"]
+    assert project["hash_mode"] == "declared" and project["declared_hashes_verified"] is True
+    assert checks["status"] == "passed" and checks["wheel_preparation"]["declared_hashes_verified"] is True
+    for side in ("before", "after"):
+        outcome = checks[side]
+        assert outcome["status"] == "passed" and outcome["tests"] == 1 and outcome["suite_sha256"] == _SUITE
+    assert _state(case.root) == original

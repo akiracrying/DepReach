@@ -142,8 +142,12 @@ def verified_manifest(raw, pin, image_id):
     return pin
 
 
-def _check_manifest_file(name, pin, version, revision, smoke_id):
-    """Check a local manifest before stdin and recheck it after reading the inspection."""
+def verified_pull(name, pin, version, revision, smoke_id, *, inspect):
+    """Check the manifest around one inspection and return that exact verified record.
+
+    The trusted caller supplies the pre-upload smoke ID and a callback that
+    returns raw Docker inspection bytes for the approved pin.
+    """
     from scripts import discovery, review_files
 
     digest = validate_approval(pin, version, revision)
@@ -159,11 +163,12 @@ def _check_manifest_file(name, pin, version, revision, smoke_id):
     _require(len(raw) == size == initial.st_size)
     verified_manifest(raw, pin, smoke_id)
 
-    image = verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, version, revision)
+    image = verified_image(inspect(pin), pin, version, revision)
     _require(image["Id"] == smoke_id)
     _require(discovery.declaration_digest(path, size, expected_file=identity) == digest.removeprefix("sha256:"))
     discovery.check_path(path)
     review_files.check_stable(snapshot)
+    return image
 
 
 def main(argv=None):
@@ -179,7 +184,8 @@ def main(argv=None):
         _require(len(args.manifest) == len(args.smoke_id) <= 1)
         pin = args.pin[0]
         if args.manifest:
-            _check_manifest_file(args.manifest[0], pin, args.version[0], args.revision[0], args.smoke_id[0])
+            verified_pull(args.manifest[0], pin, args.version[0], args.revision[0], args.smoke_id[0],
+                          inspect=lambda _: sys.stdin.buffer.read(_MAX_BYTES + 1))
         else:
             verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, args.version[0], args.revision[0])
     except (AttributeError, OSError, ValueError, RecursionError):

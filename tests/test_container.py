@@ -235,28 +235,32 @@ def _gitlab_image_smoke(sandbox, image, output, pin):
             assert b"DepReach scan failed (exit 4)" in retry.stderr and _snapshot(checkout) == saved
 
 
-def _inspect_smoke_image(pin, version, revision):
+def _inspect_smoke_image(pin, version, revision, manifest, smoke_id):
     from scripts import verify_release_image as verifier
+
+    def inspect(reference):
+        return subprocess.run(["docker", "image", "inspect", reference], check=True,
+                              capture_output=True, timeout=30).stdout
 
     local = os.getenv("DEPREACH_CLI_IMAGE")
     release = os.getenv("DEPREACH_CLI_RELEASE")
+    extended = manifest is not None or smoke_id is not None
     # Presence, including an empty value, must never fall back to the optional local check.
-    if release is not None or pin is not None:
+    if release is not None or pin is not None or extended:
         if release != "1" or sys.platform != "linux":
             pytest.fail("Release smoke requires DEPREACH_CLI_RELEASE=1 on Linux.")
-        verifier.validate_approval(pin, version, revision)
-        reference = pin
+        if extended:
+            if not manifest or not smoke_id:
+                pytest.fail("Release manifest and pre-upload smoke ID must be supplied together.")
+            metadata = verifier.verified_pull(manifest, pin, version, revision, smoke_id, inspect=inspect)
+        else:
+            verifier.validate_approval(pin, version, revision)
+            metadata = verifier.verified_image(inspect(pin), pin, version, revision)
     else:
         if sys.platform != "linux" or not local:
             pytest.skip("requires an explicitly provisioned Linux DepReach CLI image")
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", local)
-        reference = local
-
-    inspected = subprocess.run(["docker", "image", "inspect", reference], check=True, capture_output=True, timeout=30)
-    if release is not None:
-        metadata = verifier.verified_image(inspected.stdout, pin, version, revision)
-    else:
-        metadata, = json.loads(inspected.stdout)
+        metadata, = json.loads(inspect(local))
     if local is not None and metadata["Id"] != local:
         pytest.fail("Inspected image does not match the requested local ID.")
     return metadata
@@ -264,11 +268,22 @@ def _inspect_smoke_image(pin, version, revision):
 
 def test_linux_cli_smoke(fixture):
     """Use only the immutable ID from the same inspection that passed validation."""
+    manifest = os.getenv("DEPREACH_CLI_MANIFEST")
+    smoke_id = os.getenv("DEPREACH_CLI_SMOKE_ID")
+    try:
+        _run_linux_cli_smoke(fixture, manifest, smoke_id)
+    except pytest.skip.Exception:
+        if manifest is not None or smoke_id is not None:
+            pytest.fail("The requested post-pull smoke test did not complete.")
+        raise
+
+
+def _run_linux_cli_smoke(fixture, manifest, smoke_id):
     source, output, cache, db = fixture
     pin = os.getenv("DEPREACH_CLI_PIN")
     version = os.getenv("DEPREACH_CLI_VERSION")
     revision = os.getenv("DEPREACH_CLI_REVISION")
-    metadata = _inspect_smoke_image(pin, version, revision)
+    metadata = _inspect_smoke_image(pin, version, revision, manifest, smoke_id)
     image = metadata["Id"]
     assert metadata["Os"] == "linux" and metadata["Architecture"] == "amd64"
     assert metadata["Config"]["User"] == "10001:10001"

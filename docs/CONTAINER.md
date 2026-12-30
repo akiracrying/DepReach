@@ -150,6 +150,35 @@ version and revision. Missing inputs, unsupported hosts, unavailable
 images and conflicting records fail the check. Require a passing test
 before using the pin. This check does not publish or sign an image.
 
+### Include the pre-upload smoke ID and registry manifest
+
+For a single post-pull check, use this invocation in place of the one above.
+Retain `SMOKE_ID` from the exact image that passed the
+[local release smoke test](#check-a-release-build-locally) **before upload**.
+Obtain the [raw manifest file](#bind-a-single-image-manifest-to-the-smoke-test-offline)
+independently for the approved pin. Keep the same trusted Linux amd64
+environment and local image store for the entire post-pull test.
+
+```bash
+set -eu
+DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$APPROVED_PIN" \
+  DEPREACH_CLI_VERSION="$RELEASE_VERSION" DEPREACH_CLI_REVISION="$RELEASE_SHA" \
+  DEPREACH_CLI_MANIFEST="$MANIFEST_FILE" DEPREACH_CLI_SMOKE_ID="$SMOKE_ID" \
+  python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
+```
+
+Setting either extra variable requests both, even if the value is empty.
+Leave both unset for ordinary runs. The test validates the manifest before
+inspecting the approved pin once. It rechecks the file after inspection and
+requires the inspected `Id`, manifest `config.digest` and pre-upload ID to
+agree before starting a container. Every run uses that same immutable ID.
+No saved inspection or separate CLI invocation is needed.
+
+Require a passing test result. Incomplete inputs and skips inside the
+extended smoke test fail the check. A test skipped by the runner before
+execution provides no evidence. The host must authenticate the earlier
+smoke result and the manifest source.
+
 ## Bind a single image manifest to the smoke test offline
 
 Run the [offline checker](../scripts/verify_release_image.py) with
@@ -159,9 +188,8 @@ Omit both for the inspection-only check. Neither mode publishes anything.
 1. Supply the approved repository pin, release version, commit and private
    inspection file from the [inspection comparison](#compare-a-future-gitlab-release-with-a-local-inspection).
 2. Set `SMOKE_ID` to the full local configuration ID used by the passing
-   [Linux amd64 smoke test](#run-the-release-smoke-test-after-a-trusted-pull).
-   For example, supply that ID as `DEPREACH_CLI_IMAGE` for the release smoke
-   and retain it only after the test passes. Never infer it from the manifest.
+   [pre-upload smoke test](#check-a-release-build-locally). Retain the ID
+   only after that test passes. Never infer it from the manifest.
 3. Set `MANIFEST_FILE` to the absolute path of a private, regular local file
    containing the exact registry response body for that pin. Reformatting
    JSON or adding a newline changes the digest. Keep registry credentials

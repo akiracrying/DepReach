@@ -435,16 +435,27 @@ def smoke(record, monkeypatch):
     return container, env, calls
 
 
-@pytest.mark.parametrize("mode", ["local", "release", "matching_id"])
-def test_linux_smoke_binds_every_run_to_inspected_id(smoke, fixture, mode, capsys, monkeypatch):
+def _post_pull(tmp_path, record, env):
+    raw = json.dumps(_manifest()).encode()
+    path = tmp_path / "manifest.json"
+    path.write_bytes(raw)
+    record["RepoDigests"] = [_pin(raw)]
+    env.update(DEPREACH_CLI_PIN=_pin(raw), DEPREACH_CLI_MANIFEST=str(path), DEPREACH_CLI_SMOKE_ID=_ID)
+    return path
+
+
+@pytest.mark.parametrize("mode", ["local", "release", "matching_id", "post_pull"])
+def test_linux_smoke_binds_every_run_to_inspected_id(tmp_path, record, smoke, fixture, mode, capsys, monkeypatch):
     from tests.test_ci_setup import IMAGE
 
     container, env, calls = smoke
     if mode == "local":
         env.clear()
-    if mode != "release":
+    if mode in ("local", "matching_id"):
         env["DEPREACH_CLI_IMAGE"] = _ID
-    expected = IMAGE if mode == "local" else _PIN
+    if mode == "post_pull":
+        _post_pull(tmp_path, record, env)
+    expected = IMAGE if mode == "local" else env["DEPREACH_CLI_PIN"]
     _, generated = preview(fixture[0], capsys, "--platform", "gitlab", "--sca", "--image", expected,
                            "--application-calls")
     inspect = container.subprocess.run
@@ -471,8 +482,89 @@ def test_linux_smoke_binds_every_run_to_inspected_id(smoke, fixture, mode, capsy
     monkeypatch.setattr(container, "_assert_scan", lambda result, output: None)
     monkeypatch.setattr(container, "_assert_gitlab_gate", lambda result, checkout, code: None)
     container.test_linux_cli_smoke(fixture)
-    assert calls == [["docker", "image", "inspect", _ID if mode == "local" else _PIN]]
+    assert calls == [["docker", "image", "inspect", _ID if mode == "local" else expected]]
     assert steps == ["-I", "ci", "init", "-c", "-c", "-c"]
+
+
+@pytest.mark.parametrize("key", ["MANIFEST", "SMOKE_ID"])
+@pytest.mark.parametrize("missing", [None, ""])
+def test_post_pull_requires_both_inputs(tmp_path, record, smoke, fixture, key, missing):
+    container, env, calls = smoke
+    _post_pull(tmp_path, record, env)
+    env["DEPREACH_CLI_IMAGE"] = _ID
+    if missing is None:
+        del env["DEPREACH_CLI_" + key]
+    else:
+        env["DEPREACH_CLI_" + key] = missing
+    with pytest.raises(pytest.fail.Exception):
+        container.test_linux_cli_smoke(fixture)
+    assert not calls
+
+
+@pytest.mark.parametrize("mode", ["no_release", "local", "wrong_platform", "missing_pin"])
+def test_post_pull_cannot_fall_back_or_skip(tmp_path, record, smoke, fixture, mode):
+    container, env, calls = smoke
+    if mode in ("no_release", "local"):
+        env.clear()
+    _post_pull(tmp_path, record, env)
+    if mode in ("no_release", "local", "missing_pin"):
+        del env["DEPREACH_CLI_PIN"]
+    if mode == "local":
+        env["DEPREACH_CLI_IMAGE"] = _ID
+    if mode == "wrong_platform":
+        container.sys.platform = "win32"
+    with pytest.raises((ValueError, pytest.fail.Exception)):
+        container.test_linux_cli_smoke(fixture)
+    assert not calls
+
+
+@pytest.mark.parametrize("change", ["different_image", "wrong_bytes", "wrong_config", "changed_during_inspection"])
+def test_post_pull_refuses_substitution_before_any_run(tmp_path, record, smoke, fixture, monkeypatch, change):
+    container, env, calls = smoke
+    path = _post_pull(tmp_path, record, env)
+    other = "sha256:" + "ef" * 32
+    if change == "different_image":
+        record["Id"] = other
+    elif change == "wrong_bytes":
+        path.write_bytes(path.read_bytes() + b"\n")
+    elif change == "wrong_config":
+        # The approved manifest and pulled image agree, but this ID never passed the earlier smoke.
+        data = _manifest()
+        data["config"]["digest"] = record["Id"] = other
+        raw = json.dumps(data).encode()
+        path.write_bytes(raw)
+        record["RepoDigests"] = [_pin(raw)]
+        env["DEPREACH_CLI_PIN"] = _pin(raw)
+    else:
+        inspect = container.subprocess.run
+
+        def changed(command, **kwargs):
+            result = inspect(command, **kwargs)
+            path.write_bytes(b"{}")
+            return result
+
+        monkeypatch.setattr(container.subprocess, "run", changed)
+    with pytest.raises(ValueError):
+        container.test_linux_cli_smoke(fixture)
+    expected = [["docker", "image", "inspect", env["DEPREACH_CLI_PIN"]]]
+    assert calls == ([] if change in ("wrong_bytes", "wrong_config") else expected)
+
+
+def test_post_pull_fails_if_smoke_is_skipped_after_inspection(tmp_path, record, smoke, fixture, monkeypatch):
+    container, env, calls = smoke
+    _post_pull(tmp_path, record, env)
+    inspect = container.subprocess.run
+
+    def skipped(command, **kwargs):
+        if command[1] == "image":
+            return inspect(command, **kwargs)
+        calls.append(command)
+        pytest.skip("Simulated unavailable smoke step")
+
+    monkeypatch.setattr(container.subprocess, "run", skipped)
+    with pytest.raises(pytest.fail.Exception, match="did not complete"):
+        container.test_linux_cli_smoke(fixture)
+    assert len(calls) == 2 and calls[1][:2] == ["docker", "run"] and _ID in calls[1]
 
 
 @pytest.mark.parametrize("key", ["RELEASE", "PIN", "VERSION", "REVISION"])

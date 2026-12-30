@@ -272,13 +272,20 @@ def test_only_gitlab_sca_emits_fixed_recovery_instructions(tmp_path, capsys, off
     plain, _ = preview(tmp_path, capsys, *GL)
     script, = job["depreach-sca"]["script"]
     assert 'artifact: $file' not in script
-    for hint in ("Check for a fresh checkout and advisory source access.",
+    for hint in ("Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary.",
                  "Check free space and report write permissions.",
-                 "Check this job's scan reports for missing data.",
-                 "Check both brief outputs in this job."):
+                 "Check this job's scan reports for missing or invalid data.",
+                 "Check the required brief outputs in this job."):
         line, = [line for line in script.splitlines() if hint in line]
         assert '>&2' in line and '$' not in line.replace('$status', '')
         assert hint not in plain["depreach-review"]["script"][0]
+
+
+_VERDICTS = {
+    0: "DepReach scan exit 0. See the job artifacts for the report and local agent brief.",
+    1: "DepReach scan exit 1. Policy blocked release. Review the findings and local agent brief.",
+    3: "DepReach scan exit 3. Scan incomplete. Review inventory coverage and gaps.",
+}
 
 
 def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
@@ -306,8 +313,7 @@ def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
     advice, verdict = example.splitlines()
     assert advice == "DepReach next step: " + sca_brief.NEXT_STEPS["incomplete"]
     assert shlex.quote(advice) in script
-    assert verdict == "DepReach scan exit 1. See the job artifacts for the report and local agent brief."
-    assert verdict.replace("exit 1", "exit $status") in script
+    assert verdict == _VERDICTS[1] and all(line in script for line in _VERDICTS.values())
     assert (root / "scripts/sca_brief.py").is_file()
     assert 'packages = ["scripts"]' in (root / "pyproject.toml").read_text(encoding="utf-8")
     assert "recursive-include scripts *.py" in (root / "MANIFEST.in").read_text(encoding="utf-8")
@@ -351,7 +357,7 @@ set -x
     advice = ("DepReach next step unavailable. Review the job artifacts." if unexpected
               else "DepReach next step: " + normal)
     assert result.stdout.decode().splitlines() == [
-        advice, f"DepReach scan exit {status}. See the job artifacts for the report and local agent brief."]
+        advice, _VERDICTS[status]]
 
 
 def test_advice_reads_only_the_current_job_on_retry(tmp_path, capsys, monkeypatch, offline):
@@ -661,7 +667,7 @@ esac
             assert not (previous / "42").exists()
         if case not in ("earlier-job", "calls-retry"):
             assert result.stderr.strip() == (
-                b"DepReach scan failed (exit 4). Check for a fresh checkout and advisory source access.")
+                b"DepReach scan failed (exit 4). Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary.")
     if expected in (0, 1, 3):
         report = source / ".depreach-ci/42"
         assert read(report / "summary.json")["exit_code"] == read(report / "sca-brief.json")["scan_exit_code"] == expected
@@ -669,7 +675,7 @@ esac
         advice = ("DepReach next step unavailable. Review the job artifacts." if case.endswith("-advice")
                   else "DepReach next step: Resolve gaps in the scan")
         assert result.stdout.decode().splitlines() == [
-            advice, f"DepReach scan exit {expected}. See the job artifacts for the report and local agent brief."]
+            advice, _VERDICTS[expected]]
         if tagged:
             summary = read(report / "summary.json")
             assert summary["policy"]["fail_on"] == "critical"
@@ -721,11 +727,11 @@ esac
                 assert not extra
     elif case in ("scan-error", "no-report", "no-brief", "brief-error", "calls-no-html"):
         hints = {
-            "scan-error": "DepReach scan failed (exit 7). Check for a fresh checkout and advisory source access.",
-            "no-report": "DepReach scan missing a required artifact. Check free space and report write permissions.",
-            "calls-no-html": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
-            "no-brief": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
-            "brief-error": "DepReach could not generate the local agent brief. Check this job's scan reports for missing data.",
+            "scan-error": "DepReach scan failed (exit 7). Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary.",
+            "no-report": "DepReach scan missing a required artifact (scan exit 0). Check free space and report write permissions.",
+            "calls-no-html": "DepReach brief missing a required artifact (scan exit 0). Check the required brief outputs in this job.",
+            "no-brief": "DepReach brief missing a required artifact (scan exit 0). Check the required brief outputs in this job.",
+            "brief-error": "DepReach could not generate the local agent brief (scan exit 0). Check this job's scan reports for missing or invalid data.",
         }
         assert not result.stdout and result.stderr.decode().splitlines() == [hints[case]]
         if case == "brief-error":
@@ -1680,16 +1686,38 @@ if sys.argv[4] in ("depreach", "scripts.sca_brief"):
     ci_explain._ask = requests.Session.request = forbidden
     assert sys.argv[1:4] == ["-I", "-B", "-m"]
     sys.argv = sys.argv[4:]
+    case = (home / "mode").read_text(encoding="utf-8")
     if sys.argv[0] == "depreach":
         assert sys.argv[1] == "ci" and Path(sys.argv[2]) == home / "source"
         assert sys.argv[3] == "--output" and Path(sys.argv[4]) == home / "source/.depreach-ci/42"
         assert sys.argv[5:] == ["--fail-on", "critical"]
-        if (home / "mode").read_text(encoding="utf-8") == "missing":
+        if case == "missing":
             raise SystemExit(0)  # A skipped scanner cannot supply a passing result.
         sys.argv.extend(["--offline", "--advisories", str(home / "db.json")])
     elif sys.argv[1] == "--next-step":
         shutil.copytree(home / "source/.depreach-ci/42", home / "before")
-    runpy.run_module(sys.argv[0], run_name="__main__")
+    module = sys.argv[0]
+    try:
+        runpy.run_module(module, run_name="__main__")
+    except SystemExit as result:
+        if case.startswith("fault_"):
+            report = home / "source/.depreach-ci/42"
+            if module == "depreach":
+                (home / "scanner-exit").write_text(str(result.code), encoding="ascii")
+                # Simulate lost or partial outputs after the real scanner has finished.
+                if case == "fault_sarif":
+                    (report / "results.sarif").unlink()
+                elif case == "fault_markdown":
+                    (report / "summary.md").write_bytes(b"")
+                elif case == "fault_findings":
+                    (report / "findings.json").write_bytes(b"[")
+                elif case == "fault_sbom":
+                    (report / "project-0001/sbom.json").unlink()
+                shutil.copytree(report, home / "scan")
+            elif case == "fault_brief" and result.code == 0:
+                (report / "sca-brief.md").write_bytes(b"")
+                shutil.copytree(report, home / "brief")
+        raise
     raise AssertionError("CLI did not exit")
 
 assert sys.argv[1:6] == ["-I", "-B", "-m", "scripts.gitlab_sca", "--review-dependencies"]
@@ -1918,7 +1946,49 @@ _MR_CASES = {
 }
 
 
+# Real scanner exit and the diagnostic expected after a failure in the job.
+_GATE_FAILURES = {
+    "fault_missing_snapshot": (4, "scan failed (exit 4)"),
+    "fault_invalid_snapshot": (4, "scan failed (exit 4)"),
+    "fault_inventory": (4, "scan failed (exit 4)"),
+    "fault_sarif": (1, "scan missing a required artifact (scan exit 1)"),
+    "fault_markdown": (3, "scan missing a required artifact (scan exit 3)"),
+    "fault_findings": (0, "could not generate the local agent brief (scan exit 0)"),
+    "fault_sbom": (1, "could not generate the local agent brief (scan exit 1)"),
+    "fault_brief": (1, "brief missing a required artifact (scan exit 1)"),
+}
+
+
+def _assert_gate_failure(home, case, run, report):
+    scanner, message = _GATE_FAILURES[case]
+    assert (home / "scanner-exit").read_text(encoding="ascii") == str(scanner)
+    assert not run.stdout and message.encode() in run.stderr
+    assert not any((home / name).exists() for name in ("before", "review-started", "body"))
+    saved = home / "scan"
+    after = snapshot(report)
+    for path, raw in snapshot(saved).items():
+        assert after[report / path.relative_to(saved)] == raw
+    if case == "fault_brief":
+        saved = home / "brief"
+        assert not (saved / "sca-brief.md").read_bytes()
+    assert after == {report / path.relative_to(saved): raw for path, raw in snapshot(saved).items()}
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == scanner
+    if scanner == 4:
+        error, = summary["errors"]
+        assert summary["status"] == "error" and b"inventory" in run.stderr
+        if case == "fault_inventory":
+            assert error["stage"] == "scan" and summary["policy"]["triggered"]
+            row, = read(report / "findings.json")
+            assert row["severity"] == "CRITICAL"
+        else:
+            assert error["stage"] == "advisories" and not summary["policy"]["triggered"]
+            assert error["kind"] == ("FileNotFoundError" if case == "fault_missing_snapshot" else "UnicodeDecodeError")
+
+
 @pytest.mark.parametrize("tag,case,provider", [
+    (False, case, "deepseek") for case in _GATE_FAILURES
+] + [
     (False, case, provider) for case in _MR_CASES for provider in (None, "deepseek")
 ] + [
     (False, "mr_metadata", "deepseek"),
@@ -1957,7 +2027,16 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
     _project(root / "private-service")
     record = _advisory("transitive")
     record["database_specific"]["severity"] = "CRITICAL"
-    write(tmp_path / "db.json", [] if case == "clean" else [record])
+    db = tmp_path / "db.json"
+    if case == "fault_invalid_snapshot":
+        db.write_bytes(b"private-sentinel\xff")
+    elif case != "fault_missing_snapshot":
+        write(db, [] if case in ("clean", "fault_findings") else [record])
+    if case == "fault_inventory":
+        _project(root / "broken-service")
+        (root / "broken-service/composer.lock").write_bytes(b"private-sentinel\xff")
+    elif case == "fault_markdown":
+        write(root / "private-service/composer.lock", {"packages": []})
     parent = _branch_parent()
     flags = []
     if tag:
@@ -1991,6 +2070,8 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
     run = subprocess.run([*shell, "-c", command, "gate", script, sentinel],
                          env=env, cwd=root, capture_output=True, timeout=90)
     code = {"clean": 0, "missing": 4}.get(case, 1)
+    if case in _GATE_FAILURES:
+        code = _GATE_FAILURES[case][0] or 4
     assert run.returncode == code, (run.stdout, run.stderr)
     assert (sentinel.split('"')[1].encode() in run.stdout.splitlines()) == (code == 0)
     logs = run.stdout + run.stderr
@@ -2001,7 +2082,12 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
         return
 
     report = root / ".depreach-ci" / "42"
-    assert f"DepReach scan exit {code}.".encode() in run.stdout
+    if case in _GATE_FAILURES:
+        assert str(root).encode() not in logs and b"broken-service" not in logs
+        assert snapshot(root) == {**checkout, **snapshot(report)}
+        _assert_gate_failure(tmp_path, case, run, report)
+        return
+    assert _VERDICTS[code].encode() in run.stdout
     summary = read(report / "summary.json")
     assert summary["exit_code"] == code and summary["applied"] == [] and "delivery" not in summary
     project, = summary["projects"]

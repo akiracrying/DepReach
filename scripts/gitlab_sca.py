@@ -131,14 +131,19 @@ def _script(scan, sca, preview, application_calls, review="", *, prioritize=Fals
     # output away from the runner log and emit only fixed diagnostics and codes.
     return _SETUP + f"""\
 report="$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"
+report_failure() {{
+  # Keep a policy block or incomplete scan visible. Missing evidence cannot pass a clean scan.
+  if [ "$status" -eq 0 ]; then exit 4; fi
+  exit "$status"
+}}
 require_reports() {{
   for file do
-    if [ ! -f "$report/$file" ] || [ ! -s "$report/$file" ] || [ -L "$report/$file" ]; then
+    if [ -L "$report/$file" ] || [ ! -f "$report/$file" ] || [ ! -r "$report/$file" ] || [ ! -s "$report/$file" ]; then
       case "$file" in
-        sca-brief.*) echo "DepReach brief missing a required artifact. Check both brief outputs in this job." >&2 ;;
-        *) echo "DepReach scan missing a required artifact. Check free space and report write permissions." >&2 ;;
+        sca-brief.*) echo "DepReach brief missing a required artifact (scan exit $status). Check the required brief outputs in this job." >&2 ;;
+        *) echo "DepReach scan missing a required artifact (scan exit $status). Check free space and report write permissions." >&2 ;;
       esac
-      exit 4
+      report_failure
     fi
   done
 }}
@@ -146,16 +151,20 @@ status=0
 {scan} >/dev/null 2>&1 || status=$?
 case "$status" in
   0|1|3) ;;
-  *) echo "DepReach scan failed (exit $status). Check for a fresh checkout and advisory source access." >&2
+  *) echo "DepReach scan failed (exit $status). Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary." >&2
      exit "$status" ;;
 esac
 require_reports summary.json findings.json results.sarif index.html summary.md
 if ! {brief_command}; then
-  echo "DepReach could not generate the local agent brief. Check this job's scan reports for missing data." >&2
-  exit 4
+  echo "DepReach could not generate the local agent brief (scan exit $status). Check this job's scan reports for missing or invalid data." >&2
+  report_failure
 fi
 require_reports sca-brief.json sca-brief.md{html}
-{_advice()}{_PREVIEW if preview else ""}{review}echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
+{_advice()}{_PREVIEW if preview else ""}{review}case "$status" in
+  0) echo "DepReach scan exit 0. See the job artifacts for the report and local agent brief." ;;
+  1) echo "DepReach scan exit 1. Policy blocked release. Review the findings and local agent brief." ;;
+  3) echo "DepReach scan exit 3. Scan incomplete. Review inventory coverage and gaps." ;;
+esac
 exit "$status"
 """
 

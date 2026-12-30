@@ -191,6 +191,10 @@ or publication are needed.
 | Same finding with valid advice and a conflicting release decision in provider metadata | 1 | Blocked |
 | Same finding on an included tag, protected review skipped | 1 | Blocked |
 | Scanner returns success without producing reports | 4 | Blocked |
+| Missing or undecodable advisory snapshot, or inventory error in a second service | 4 | Blocked |
+| Truncated findings after a passing scan | 4 | Blocked |
+| Missing SARIF or required SBOM, or empty brief Markdown after a policy block | 1 | Blocked |
+| Empty summary Markdown after an incomplete scan | 3 | Blocked |
 
 The advisory lists no fixed version. The brief keeps fix availability
 as `unknown` until separately assessed. The default-branch replay uses
@@ -396,7 +400,8 @@ job. Both can identify source files, lines and symbols. The JSON also
 includes source hashes. Restrict artifact downloads to trusted reviewers
 and keep these files out of logs, public tickets and model prompts.
 The job requires the HTML in addition to the usual JSON and Markdown.
-A missing required file fails the job with exit 4. Adding `--ai-preview`
+A missing required file [stops the job](#troubleshoot-a-failed-job).
+Adding `--ai-preview`
 keeps the [dry run](#add-a-dependency-preview-to-the-job) limited to
 dependency evidence without application locations, symbols or source.
 
@@ -649,7 +654,7 @@ Critical finding.
 
 ```text
 DepReach next step: Resolve gaps in the scan
-DepReach scan exit 1. See the job artifacts for the report and local agent brief.
+DepReach scan exit 1. Policy blocked release. Review the findings and local agent brief.
 ```
 
 The job selects one fixed suggestion locally. Inspect the private
@@ -681,9 +686,9 @@ checkout. Never reuse a previous job's report to satisfy the gate.
 | Exit | Meaning |
 | --- | --- |
 | 0 | Policy passed. Review coverage, especially when using `never`. |
-| 1 | Findings triggered policy. The reports and brief remain available if uploaded. |
+| 1 | Findings triggered policy. Check the log for any subsequent report failure. |
 | 3 | Incomplete check, for example no versions checked or gaps under `--require-complete`. |
-| 4 | Scan error, missing required report or failed brief. Inspect available evidence. |
+| 4 | Operational failure, including a missing report or failed brief after scan exit 0. |
 | Other | Setup or execution failure. Investigate the runner and image. |
 
 For a completed scan, open `index.html` or `summary.md`, check
@@ -706,10 +711,25 @@ tokens, environment variables, package names or project paths.
 | Job message | First check |
 | --- | --- |
 | `DepReach scan exit 1` | Policy blocked the release. Review the current findings and policy before retrying. |
-| `DepReach scan failed` | Check the pinned image, a fresh checkout and advisory source access. A scanner error can leave no brief. |
+| `DepReach scan exit 3` | Check which inputs and versions were inventoried and which checks are incomplete. |
+| `DepReach scan failed` | Check the pinned image, fresh checkout and advisory source. Inspect the error stages in the current job's summary if available. |
 | `DepReach needs a checkout writable` | Give the non-root image user write access to a fresh checkout through the runner configuration. |
 | `DepReach scan missing a required artifact` | Check free space and write permissions. Retry with a new job ID and fresh checkout. |
 | `DepReach could not generate the local agent brief` or `DepReach brief missing a required artifact` | Check the required brief outputs and [recover locally](#recover-a-missing-brief-offline) only with intact scan evidence. |
+
+A scanner error stops the job before the brief or optional AI step.
+In a private `summary.json`, an `advisories` error can mean a missing or
+unreadable snapshot. A `scan` error can mean one service failed inventory
+even though another produced Critical findings. Keep those findings open.
+The error takes precedence over a triggered policy.
+
+If a mandatory artifact check or brief generation fails, the diagnostic
+includes the original scan exit. The job preserves a nonzero scanner
+status, including 1 and 3. A scan exit of 0 becomes job exit 4 in this
+case. The message about the missing or invalid evidence takes precedence
+over any suggestion to proceed. Preserve the remaining artifacts and
+retry in a fresh job. The [offline replay](#replay-the-release-gate-offline)
+exercises these failures with synthetic inputs and interrupted writes.
 
 If the job reported success but the download is missing, check artifact
 upload and retention for that job. Run a fresh scan if the evidence is

@@ -156,10 +156,11 @@ def test_isolated_module_entrypoint_on_host(fixture):
     assert _snapshot(source) == before
 
 
-def _offline_gitlab_script(preview):
+def _offline_gitlab_script(preview, expected_pin):
     import yaml
 
     job = yaml.safe_load(preview)["depreach-sca"]
+    assert job["image"]["name"] == expected_pin
     assert job["allow_failure"] is False
     assert job["artifacts"]["when"] == "always" and job["artifacts"]["paths"] == [".depreach-ci/$CI_JOB_ID/"]
     script, = job["script"]
@@ -200,9 +201,9 @@ def _assert_gitlab_gate(result, checkout, code):
         assert not findings and not brief["entries"]
 
 
-def _gitlab_image_smoke(sandbox, image, output):
+def _gitlab_image_smoke(sandbox, image, output, pin):
     from tests.test_ci_risk import _project
-    from tests.test_ci_setup import GL
+    from tests.test_ci_setup import IMAGE
 
     # GitLab writes reports into the checkout. Use disposable inputs on /out, keeping /workspace read-only.
     db = output.parent / "gate.json"
@@ -210,9 +211,10 @@ def _gitlab_image_smoke(sandbox, image, output):
                                "affected": [{"package": {"ecosystem": "npm", "name": "demo"},
                                              "versions": ["1.0.0"]}]}]), encoding="utf-8")
     runner = [*sandbox, "--mount", f"type=bind,src={db},dst=/advisories.json,readonly"]
-    preview = subprocess.run([*runner, image, "init", "/workspace", *GL, "--sca", "--application-calls"],
-                             capture_output=True, check=True, timeout=60)
-    script = _offline_gitlab_script(preview.stdout)
+    reference = pin or IMAGE
+    preview = subprocess.run([*runner, image, "init", "/workspace", "--platform", "gitlab", "--image", reference,
+                              "--sca", "--application-calls"], capture_output=True, check=True, timeout=60)
+    script = _offline_gitlab_script(preview.stdout, reference)
     for code, version in ((1, "1.0.0"), (0, "1.1.0")):
         checkout = output / f"gate-{code}"
         _project(checkout, version=version, nested=True)
@@ -233,16 +235,42 @@ def _gitlab_image_smoke(sandbox, image, output):
             assert b"DepReach scan failed (exit 4)" in retry.stderr and _snapshot(checkout) == saved
 
 
-@pytest.mark.skipif(sys.platform != "linux" or not os.getenv("DEPREACH_CLI_IMAGE"),
-                    reason="requires an explicitly provisioned Linux DepReach CLI image")
+def _inspect_smoke_image(pin, version, revision):
+    from scripts import verify_release_image as verifier
+
+    local = os.getenv("DEPREACH_CLI_IMAGE")
+    release = os.getenv("DEPREACH_CLI_RELEASE")
+    # Presence, including an empty value, must never fall back to the optional local check.
+    if release is not None or pin is not None:
+        if release != "1" or sys.platform != "linux":
+            pytest.fail("Release smoke requires DEPREACH_CLI_RELEASE=1 on Linux.")
+        verifier.validate_approval(pin, version, revision)
+        reference = pin
+    else:
+        if sys.platform != "linux" or not local:
+            pytest.skip("requires an explicitly provisioned Linux DepReach CLI image")
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", local)
+        reference = local
+
+    inspected = subprocess.run(["docker", "image", "inspect", reference], check=True, capture_output=True, timeout=30)
+    if release is not None:
+        metadata = verifier.verified_image(inspected.stdout, pin, version, revision)
+    else:
+        metadata, = json.loads(inspected.stdout)
+    if local is not None and metadata["Id"] != local:
+        pytest.fail("Inspected image does not match the requested local ID.")
+    return metadata
+
+
 def test_linux_cli_smoke(fixture):
-    """Smoke-test a prebuilt local image by immutable ID without network access."""
+    """Use only the immutable ID from the same inspection that passed validation."""
     source, output, cache, db = fixture
-    image = os.environ["DEPREACH_CLI_IMAGE"]
-    assert re.fullmatch(r"sha256:[0-9a-f]{64}", image)
-    inspected = subprocess.run(["docker", "image", "inspect", image], check=True, capture_output=True, timeout=30)
-    metadata, = json.loads(inspected.stdout)
-    assert metadata["Id"] == image and metadata["Os"] == "linux" and metadata["Architecture"] == "amd64"
+    pin = os.getenv("DEPREACH_CLI_PIN")
+    version = os.getenv("DEPREACH_CLI_VERSION")
+    revision = os.getenv("DEPREACH_CLI_REVISION")
+    metadata = _inspect_smoke_image(pin, version, revision)
+    image = metadata["Id"]
+    assert metadata["Os"] == "linux" and metadata["Architecture"] == "amd64"
     assert metadata["Config"]["User"] == "10001:10001"
     assert metadata["Config"]["Entrypoint"] == ENTRYPOINT and metadata["Config"]["Cmd"] == ["ci", "/workspace"]
     assert os.getuid() != 0, "Use a non-root runner for bind mounts"
@@ -259,8 +287,7 @@ def test_linux_cli_smoke(fixture):
         *sandbox, "--entrypoint", ENTRYPOINT[0], image, "-I", "-B", "-c",
         'from importlib.metadata import version; print(version("depreach"))',
     ], check=True, capture_output=True, timeout=30)
-    _assert_image_provenance(metadata["Config"].get("Labels"), installed.stdout,
-                             os.getenv("DEPREACH_CLI_VERSION"), os.getenv("DEPREACH_CLI_REVISION"))
+    _assert_image_provenance(metadata["Config"].get("Labels"), installed.stdout, version, revision)
     command = [
         *sandbox, "--mount", f"type=bind,src={db},dst=/advisories.json,readonly",
         image, "ci", "/workspace", "--offline", "--advisories", "/advisories.json", "--fail-on", "high",
@@ -268,5 +295,5 @@ def test_linux_cli_smoke(fixture):
     ]
     result = subprocess.run(command, capture_output=True, timeout=90)
     _assert_scan(result, output)
-    _gitlab_image_smoke(sandbox, image, output)
+    _gitlab_image_smoke(sandbox, image, output, pin)
     assert _snapshot(source) == before

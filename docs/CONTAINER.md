@@ -119,6 +119,37 @@ This comparison neither contacts Docker nor checks a registry. Supplied
 JSON can be forged. A match cannot establish publication, authenticate
 the publisher, prove a pull occurred or replace the runtime smoke test.
 
+## Run the release smoke test after a trusted pull
+
+Use the trusted non-root Linux amd64 host and the independently approved
+values from the [inspection comparison](#compare-a-future-gitlab-release-with-a-local-inspection).
+The exact pinned image must already be present in a clean local Docker
+store. Keep the same trusted daemon and client configuration throughout
+the check. Run from the trusted DepReach checkout.
+
+```bash
+set -eu
+DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$APPROVED_PIN" \
+  DEPREACH_CLI_VERSION="$RELEASE_VERSION" DEPREACH_CLI_REVISION="$RELEASE_SHA" \
+  python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
+```
+
+The test inspects the approved repository digest once and verifies that
+record using the offline checker. It takes the full local `Id` directly
+from the verified record. Every container runs by that ID with pulls and
+networking disabled. The test compares the installed package version
+with the approved version, runs the [local checks](#local-image-smoke-test)
+and checks that the generated GitLab YAML contains the exact approved pin.
+The test does not use a saved inspection file or resolve a tag.
+
+Leave `DEPREACH_CLI_IMAGE` unset unless you have an expected local ID
+from this same host. If set, it must match the verified ID. Setting
+either `DEPREACH_CLI_RELEASE` or `DEPREACH_CLI_PIN`, even to an empty
+value, requests the release check. Both are required along with the
+version and revision. Missing inputs, unsupported hosts, unavailable
+images and conflicting records fail the check. Require a passing test
+before using the pin. This check does not publish or sign an image.
+
 ## Scan a checkout
 
 Set `project` to an absolute path. Keep both writable directories outside
@@ -212,5 +243,6 @@ directory to be created while `/workspace` stays read-only. A dependent
 The test checks the retained JSON, SARIF, HTML and Markdown files,
 the brief's summary digest and the workflow revision. It uses no
 credentials or publishing step. GitLab scheduling and artifact upload
-require a separate runner check. A missing image ID or a non-Linux host
-skips the image test. Check the pytest result for a pass.
+require a separate runner check. Only the optional local mode skips
+when the image ID is missing or the host is outside Linux. Check the
+pytest result for a pass.

@@ -24,7 +24,9 @@ def _require(condition):
         raise ValueError(_ERROR)
 
 
-def _verify(raw, pin, version, revision):
+def validate_approval(pin, version, revision):
+    """Reject missing or invalid release inputs before inspecting a local image."""
+    _require(all(isinstance(value, str) for value in (pin, version, revision)))
     _require(ci_setup._image(pin))
     registry = pin.split("/", 1)[0]
     _require(registry == "localhost" or "." in registry or ":" in registry)
@@ -32,7 +34,12 @@ def _verify(raw, pin, version, revision):
     _require(len(set(digest.removeprefix("sha256:"))) > 1)
     _require(len(version) <= 63 and release_check._TAG.fullmatch("v" + version) and version != "0.0.0")
     _require(release_check._SHA.fullmatch(revision) and revision != "0" * 40)
+    return digest
 
+
+def verified_image(raw, pin, version, revision):
+    """Return the single checked record so a caller can use its exact local Id."""
+    digest = validate_approval(pin, version, revision)
     _require(0 < len(raw) <= _MAX_BYTES)
     records = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid_constant)
     _require(isinstance(records, list) and len(records) == 1 and isinstance(records[0], dict))
@@ -56,7 +63,7 @@ def _verify(raw, pin, version, revision):
     _require(isinstance(labels, dict) and labels.get("org.opencontainers.image.source") == _SOURCE
              and labels.get("org.opencontainers.image.version") == version
              and labels.get("org.opencontainers.image.revision") == revision)
-    return pin
+    return image
 
 
 def main(argv=None):
@@ -67,7 +74,8 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         _require(len(args.pin) == len(args.version) == len(args.revision) == 1)
-        pin = _verify(sys.stdin.buffer.read(_MAX_BYTES + 1), args.pin[0], args.version[0], args.revision[0])
+        pin = args.pin[0]
+        verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, args.version[0], args.revision[0])
     except (AttributeError, OSError, ValueError, RecursionError):
         print(_ERROR, file=sys.stderr)
         return 4

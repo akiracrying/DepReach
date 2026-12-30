@@ -2,11 +2,13 @@
 import io
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from scripts import verify_release_image as verifier
 from tests.test_ci_setup import preview
+from tests.test_container import fixture
 
 
 _PIN = "registry.example:5000/group/team/scanner@sha256:" + "ab" * 32
@@ -132,3 +134,137 @@ def test_reject_ambiguous_arguments_without_echoing_input(record, monkeypatch, c
     for args in ([], _ARGS[2:], _ARGS + ["--private-sentinel"], ["--pi", *_ARGS[1:]],
                  *(_ARGS + _ARGS[i:i + 2] for i in (0, 2, 4))):
         _run(monkeypatch, capsys, [record], args)
+
+
+@pytest.fixture
+def smoke(record, monkeypatch):
+    from tests import test_container as container
+
+    env = {"DEPREACH_CLI_RELEASE": "1", "DEPREACH_CLI_PIN": _PIN,
+           "DEPREACH_CLI_VERSION": _VERSION, "DEPREACH_CLI_REVISION": _REVISION}
+    record["Config"].update(User="10001:10001", Entrypoint=container.ENTRYPOINT, Cmd=["ci", "/workspace"])
+    calls = []
+
+    def inspect(command, **kwargs):
+        calls.append(command)
+        assert command[:3] == ["docker", "image", "inspect"] and kwargs["check"]
+        return SimpleNamespace(stdout=json.dumps([record]).encode())
+
+    monkeypatch.setattr(container, "os", SimpleNamespace(getenv=env.get, getuid=lambda: 1001, getgid=lambda: 1001))
+    monkeypatch.setattr(container, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(container, "subprocess", SimpleNamespace(run=inspect))
+    return container, env, calls
+
+
+@pytest.mark.parametrize("mode", ["local", "release", "matching_id"])
+def test_linux_smoke_binds_every_run_to_inspected_id(smoke, fixture, mode, capsys, monkeypatch):
+    from tests.test_ci_setup import IMAGE
+
+    container, env, calls = smoke
+    if mode == "local":
+        env.clear()
+    if mode != "release":
+        env["DEPREACH_CLI_IMAGE"] = _ID
+    expected = IMAGE if mode == "local" else _PIN
+    _, generated = preview(fixture[0], capsys, "--platform", "gitlab", "--sca", "--image", expected,
+                           "--application-calls")
+    inspect = container.subprocess.run
+    steps = []
+
+    def docker(command, **kwargs):
+        if command[1] == "image":
+            assert not steps
+            return inspect(command, **kwargs)
+        assert command[:2] == ["docker", "run"] and len(calls) == 1
+        assert "--pull=never" in command and "--network=none" in command
+        assert command.count(_ID) == 1
+        args = command[command.index(_ID) + 1:]
+        steps.append(args[0])
+        if args[0] == "-I":
+            return SimpleNamespace(stdout=(_VERSION + "\n").encode())
+        if args[0] == "init":
+            assert args[args.index("--image") + 1] == expected
+            return SimpleNamespace(stdout=generated.out.encode())
+        return SimpleNamespace(returncode=4, stdout=b"", stderr=b"DepReach scan failed (exit 4)")
+
+    # Exercise command selection without simulating the actual scan or its reports.
+    monkeypatch.setattr(container.subprocess, "run", docker)
+    monkeypatch.setattr(container, "_assert_scan", lambda result, output: None)
+    monkeypatch.setattr(container, "_assert_gitlab_gate", lambda result, checkout, code: None)
+    container.test_linux_cli_smoke(fixture)
+    assert calls == [["docker", "image", "inspect", _ID if mode == "local" else _PIN]]
+    assert steps == ["-I", "ci", "init", "-c", "-c", "-c"]
+
+
+@pytest.mark.parametrize("key", ["RELEASE", "PIN", "VERSION", "REVISION"])
+@pytest.mark.parametrize("missing", [None, ""])
+def test_requested_release_cannot_skip_or_fall_back(smoke, fixture, key, missing):
+    container, env, calls = smoke
+    env["DEPREACH_CLI_IMAGE"] = _ID
+    if missing is None:
+        del env["DEPREACH_CLI_" + key]
+    else:
+        env["DEPREACH_CLI_" + key] = missing
+    with pytest.raises((ValueError, pytest.fail.Exception)):
+        container.test_linux_cli_smoke(fixture)
+    assert not calls
+
+
+def test_only_optional_local_smoke_can_skip(smoke, fixture):
+    container, env, calls = smoke
+    container.sys.platform = "win32"
+    with pytest.raises(pytest.fail.Exception):
+        container.test_linux_cli_smoke(fixture)
+    env.clear()
+    for platform in ("linux", "win32"):
+        container.sys.platform = platform
+        with pytest.raises(pytest.skip.Exception):
+            container.test_linux_cli_smoke(fixture)
+    assert not calls
+
+
+@pytest.mark.parametrize("change", ["id", "pin", "version", "revision", "invalid_pin"])
+def test_release_smoke_stops_before_running_mismatched_image(record, smoke, fixture, change):
+    container, env, calls = smoke
+    if change == "id":
+        env["DEPREACH_CLI_IMAGE"] = _ID
+        record["Id"] = "sha256:" + "ef" * 32
+    elif change == "pin":
+        record["RepoDigests"] = [_PIN.replace("team", "other")]
+    elif change == "invalid_pin":
+        env["DEPREACH_CLI_PIN"] = "registry.example/team/scanner:latest"
+    else:
+        record["Config"]["Labels"]["org.opencontainers.image." + change] = "wrong"
+    with pytest.raises((ValueError, pytest.fail.Exception)):
+        container.test_linux_cli_smoke(fixture)
+    assert calls == ([] if change == "invalid_pin" else [["docker", "image", "inspect", _PIN]])
+
+
+def test_release_smoke_stops_on_installed_version_mismatch(smoke, fixture, monkeypatch):
+    container, _, calls = smoke
+    inspect = container.subprocess.run
+
+    def wrong_version(command, **kwargs):
+        if command[1] == "image":
+            return inspect(command, **kwargs)
+        calls.append(command)
+        return SimpleNamespace(stdout=b"1.2.4\n")
+
+    monkeypatch.setattr(container.subprocess, "run", wrong_version)
+    with pytest.raises(AssertionError):
+        container.test_linux_cli_smoke(fixture)
+    assert len(calls) == 2 and calls[1][1] == "run"
+    assert calls[1][calls[1].index(_ID) + 1] == "-I"
+
+
+def test_missing_docker_is_a_release_failure(smoke, fixture, monkeypatch):
+    container, _, calls = smoke
+
+    def missing(command, **kwargs):
+        calls.append(command)
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(container.subprocess, "run", missing)
+    with pytest.raises(FileNotFoundError):
+        container.test_linux_cli_smoke(fixture)
+    assert calls == [["docker", "image", "inspect", _PIN]]

@@ -567,7 +567,16 @@ def test_wheel_image_shell_syntax():
         subprocess.run([*_image_bash(), "-n"], input=source.encode(), check=True, timeout=15)
 
 
+def _local_smoke_record(version, revision, wheel, image):
+    return {
+        "schema": "depreach.local-image-smoke.v1", "smoke": "passed", "platform": "linux/amd64",
+        "version": version, "revision": revision, "wheel_sha256": wheel,
+        "kit_manifest_sha256": hashlib.sha256(b"{}\n").hexdigest(), "image_config_id": image,
+    }
+
+
 @pytest.mark.parametrize("case", [
+    "receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed", "invalid_image",
     "valid", "digest", "uppercase", "short", "wrong_stamp", "zero_sha", "wrong_head", "version", "zero_version",
     "wrong_name", "missing", "extra", "linked", "bad_record", "changed_download", "skipped",
 ])
@@ -601,6 +610,14 @@ def test_prebuilt_wheel_image_caller(tmp_path, case):
     head = "c" * 40 if case == "wrong_head" else args[3]
     if case == "missing":
         args.pop()
+
+    receipt = tmp_path / "private smoke.json"
+    if case == "existing":
+        receipt.write_bytes(b"keep")
+    if case in ("receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed",
+                "invalid_image", "skipped", "changed_download", "bad_record"):
+        path = {"empty_receipt": "", "relative": "missing/relative.json"}.get(case, receipt.as_posix())
+        args.extend(["--receipt", path])
 
     # Real preflight and receipt validation. No daemon, package install or wheel import.
     stub = r"""
@@ -637,6 +654,9 @@ python() {
     test "$DEPREACH_CLI_REVISION" = "$HEAD_PIN"
     test "$DEPREACH_CLI_VERSION" = 1.2.3
     echo smoke >> "$RUNNER_TEMP/events"
+    test ! -e "$RECEIPT_PATH"
+    if [[ $CASE == failed ]]; then return 1; fi
+    if [[ $CASE == occupied_during_smoke ]]; then printf keep > "$RECEIPT_PATH"; fi
     child=""
     if [[ $CASE == skipped ]]; then child='<skipped/>'; fi
     echo "<testsuite><testcase name='test_linux_cli_smoke'>$child</testcase></testsuite>" > "$work/smoke.xml"
@@ -648,25 +668,44 @@ python() {
     script = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
     env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
     env.update(PATH="/usr/bin:/bin", INTERPRETER=Path(sys.executable).as_posix(), TEMP_ROOT=tmp_path.as_posix(),
-               HEAD_PIN=head, EXPECTED_DIGEST=digest, CASE=case, IMAGE_ID="sha256:" + "f" * 64)
+               HEAD_PIN=head, EXPECTED_DIGEST=digest, CASE=case, RECEIPT_PATH=receipt.as_posix(),
+               IMAGE_ID="invalid" if case == "invalid_image" else "sha256:" + "ab" * 32)
     result = subprocess.run([*_image_bash(), "-c", stub + script, "helper", *args], env=env, cwd=ROOT,
                             capture_output=True, timeout=30)
-    assert (result.returncode == 0) is (case == "valid"), result.stderr
+    assert (result.returncode == 0) is (case in ("valid", "receipt")), result.stderr
+    if case == "receipt":
+        expected = _local_smoke_record(artifacts.TAG[1:], head, digest, env["IMAGE_ID"])
+        assert receipt.read_bytes() == (json.dumps(expected, sort_keys=True) + "\n").encode()
+        assert receipt.stat().st_nlink == 1
+        if os.name == "posix":
+            assert receipt.stat().st_mode & 0o077 == 0
+    elif case in ("existing", "occupied_during_smoke"):
+        assert receipt.read_bytes() == b"keep"
+    else:
+        assert not receipt.exists()
     log = tmp_path / "events"
     events = log.read_text().splitlines() if log.exists() else []
-    if case in ("valid", "skipped"):
+    if case in ("valid", "receipt", "skipped", "failed", "occupied_during_smoke"):
         assert events == ["run", "run", "build", "smoke"]
+    elif case == "invalid_image":
+        assert events == ["run", "run", "build"]
     elif case == "changed_download":
         assert events == ["run"]
     else:
         assert events == []
-        if case in ("missing", "extra"):
+        if case in ("missing", "extra", "empty_receipt"):
             assert b"Usage: verify-wheel-image.sh" in result.stderr
+        elif case in ("existing", "relative"):
+            assert b"Invalid local smoke receipt destination" in result.stderr
         elif case != "wrong_head":
             assert b"Invalid DepReach release wheel" in result.stderr
 
 
-@pytest.mark.parametrize("case", ["valid", "other_pin", "index", "changed_bytes", "skipped"])
+@pytest.mark.parametrize("case", [
+    "valid", "other_pin", "index", "changed_bytes", "skipped", "missing", "duplicate",
+    "version", "revision", "wheel_sha256", "platform", "schema", "smoke", "kit_manifest_sha256",
+    "image_config_id", "extra",
+])
 def test_documented_wheel_to_gitlab_preview(tmp_path, case):
     from tests import test_verify_release_image as images
 
@@ -692,6 +731,18 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
     record["RepoDigests"] = [pin]
     approved = pin.replace("/team/", "/other/") if case == "other_pin" else pin
 
+    receipt = tmp_path / "private smoke.json"
+    local = _local_smoke_record(images._VERSION, images._REVISION, "ef" * 32, images._ID)
+    invalid = case in local or case in ("missing", "duplicate", "extra")
+    if case in local or case == "extra":
+        local[case] = {"revision": "be" * 20, "version": "1.2.4", "wheel_sha256": "ab" * 32,
+                       "smoke": "skipped", "platform": "linux/arm64"}.get(case, "private-sentinel")
+    if case != "missing":
+        payload = json.dumps(local)
+        if case == "duplicate":
+            payload = '{"smoke":"passed",' + payload[1:]
+        receipt.write_text(payload, encoding="utf-8")
+
     # Simulate the external observations only. Run the documented JUnit gate,
     # combined manifest checker and actual init dispatch with no Docker client on PATH.
     stub = r"""
@@ -709,7 +760,7 @@ python() {
       test "$DEPREACH_CLI_VERSION" = "$RELEASE_VERSION"
       test "$DEPREACH_CLI_REVISION" = "$RELEASE_SHA"
       test "$DEPREACH_CLI_WHEEL_SHA256" = "$WHEEL_SHA256"
-      test "$DEPREACH_CLI_SMOKE_ID" = "$SMOKE_ID"
+      test "$DEPREACH_CLI_SMOKE_ID" = "$EXPECTED_ID"
       test "$DEPREACH_CLI_MANIFEST" = "$MANIFEST_FILE"
       test "$8" = "--junitxml=$SCRATCH/smoke.xml"
       test "$9" = tests/test_container.py::test_linux_cli_smoke
@@ -717,8 +768,8 @@ python() {
       echo "<testsuite><testcase name='test_linux_cli_smoke'>$CHILD</testcase></testsuite>" > "$SCRATCH/smoke.xml"
       ;;
     "-I -S -") "$INTERPRETER" "$@" ;;
-    "-B -m scripts.verify_release_image")
-      echo verify >> "$SCRATCH/events"
+    "-I -S -B"|"-B -m scripts.verify_release_image")
+      if [[ $1 == -B ]]; then echo verify >> "$SCRATCH/events"; fi
       result="$("$INTERPRETER" "$@")" || return $?
       printf '%s\n' "${result%$'\r'}"
       ;;
@@ -735,14 +786,19 @@ depreach() {
     env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
     env.update(PATH="", INTERPRETER=Path(sys.executable).as_posix(), SCRATCH=tmp_path.as_posix(),
                RELEASE_VERSION=images._VERSION, RELEASE_SHA=images._REVISION, WHEEL_SHA256="ef" * 32,
-               SMOKE_ID=images._ID, APPROVED_PIN=approved, MANIFEST_FILE=manifest.as_posix(),
+               SMOKE_RECEIPT=receipt.as_posix(), EXPECTED_ID=images._ID, SMOKE_ID="stale",
+               APPROVED_PIN=approved, MANIFEST_FILE=manifest.as_posix(),
                INSPECTION=json.dumps([record]), APP_ROOT=app.as_posix(), CHILD="<skipped/>" if case == "skipped" else "")
     result = subprocess.run([*_image_bash(), "-c", stub + script], cwd=ROOT, env=env,
                             capture_output=True, timeout=45)
-    events = (tmp_path / "events").read_text().splitlines()
+    log = tmp_path / "events"
+    events = log.read_text().splitlines() if log.exists() else []
     assert not list(app.iterdir()) and manifest.read_bytes() == raw + (b"\n" if case == "changed_bytes" else b"")
     assert b"private-sentinel" not in result.stdout + result.stderr
-    if case == "valid":
+    if invalid:
+        assert result.returncode != 0 and not result.stdout and events == []
+        assert b"Invalid local smoke receipt" in result.stderr
+    elif case == "valid":
         import yaml
 
         assert result.returncode == 0, result.stderr

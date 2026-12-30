@@ -2,14 +2,15 @@
 # Run from a trusted checkout. The caller authenticates the wheel and all three pins.
 set -euo pipefail
 export LC_ALL=C
-if [[ $# != 4 ]]; then
-  echo 'Usage: verify-wheel-image.sh WHEEL SHA256 VERSION REVISION' >&2
+if [[ $# != 4 && ( $# != 6 || ${5-} != --receipt || -z ${6-} ) ]]; then
+  echo 'Usage: verify-wheel-image.sh WHEEL SHA256 VERSION REVISION [--receipt PATH]' >&2
   exit 2
 fi
 input=$1
 wheel_sha=$2
 version=$3
 revision=$4
+receipt=${6-}
 readonly PYTHON_IMAGE=docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 
 test "$(uname -s)" = Linux
@@ -26,8 +27,9 @@ cp Dockerfile.release Dockerfile.release.dockerignore "$context/"
 cp scripts/offline_install.py scripts/release_check.py "$context/scripts/"
 
 # Only the exact verified bytes enter /dist. Never import or rebuild the supplied wheel.
-python -I -S -B - "$input" "$wheel_sha" "$version" "$revision" "$work/dist" <<'PY'
+python -I -S -B - "$input" "$wheel_sha" "$version" "$revision" "$work/dist" "$receipt" <<'PY'
 import hashlib
+import os
 from pathlib import Path
 import sys
 
@@ -35,7 +37,17 @@ sys.path.insert(0, str(Path.cwd() / "scripts"))
 import offline_install
 import release_check
 
-source, digest, version, revision, output = sys.argv[1:]
+source, digest, version, revision, output, receipt = sys.argv[1:]
+if receipt:
+    target = Path(receipt)
+    try:
+        offline_install._safe_path(target)
+        offline_install._ordinary(target.parent, directory=True)
+        if os.path.lexists(target) or receipt.endswith(("/", "/.")):
+            raise ValueError
+    except Exception:
+        sys.exit("Invalid local smoke receipt destination")
+
 wheel = Path(source)
 try:
     if (len(version) > 63 or not release_check._TAG.fullmatch("v" + version) or version == "0.0.0"
@@ -93,4 +105,36 @@ case, = ET.parse(sys.argv[1]).iter("testcase")
 if case.get("name") != "test_linux_cli_smoke" or any(case.find(k) is not None for k in ("skipped", "failure", "error")):
     sys.exit("The release image smoke test did not pass")
 PY
+
+if [[ -n "$receipt" ]]; then
+  python -I -S -B - "$receipt" "$version" "$revision" "$wheel_sha" "$manifest_sha" "$image" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+import offline_install
+
+target = Path(sys.argv[1])
+record = {
+    "schema": "depreach.local-image-smoke.v1", "smoke": "passed", "platform": "linux/amd64",
+    "version": sys.argv[2], "revision": sys.argv[3], "wheel_sha256": sys.argv[4],
+    "kit_manifest_sha256": sys.argv[5], "image_config_id": sys.argv[6],
+}
+try:
+    offline_install._ordinary(target.parent, directory=True)
+    # Publish a complete private file only if the destination is still free.
+    pending = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    try:
+        with pending:
+            pending.write((json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+        os.link(pending.name, target)
+    finally:
+        os.unlink(pending.name)
+except Exception:
+    sys.exit("Cannot create local smoke receipt")
+PY
+fi
 printf 'Verified image %s (manifest %s)\n' "$image" "$manifest_sha"

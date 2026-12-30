@@ -113,10 +113,27 @@ all-parser kit, builds the image and runs the smoke containers offline.
 For a worker without index access, use the
 [pre-provisioned directory](#build-offline-from-one-approved-release-wheel).
 
-On success, retain the printed local image ID and kit manifest SHA-256
-with the inputs and job results. The generated kit digest describes this
-run. It cannot replace independent approval of a pre-provisioned kit.
-This command creates no tag and does not upload the image.
+For an automated handoff, run the following variant instead. Choose a new
+absolute `SMOKE_RECEIPT` filename in a trusted, private directory outside
+both checkouts. Use a local filesystem supporting hard links. Keep the
+directory under the runner's exclusive control throughout the job.
+
+```bash
+set -euo pipefail
+bash tests/containers/verify-wheel-image.sh \
+  "$RELEASE_WHEEL" "$WHEEL_SHA256" "$RELEASE_VERSION" "$RELEASE_SHA" \
+  --receipt "$SMOKE_RECEIPT"
+```
+
+Only after validation and exactly one passing smoke does the helper create
+the UTF-8 JSON file. It refuses to overwrite an existing destination.
+The exact string fields are `schema` (`depreach.local-image-smoke.v1`),
+`smoke` (`passed`), `platform` (`linux/amd64`), `version`, `revision`,
+`wheel_sha256`, `kit_manifest_sha256` and `image_config_id`. The two file
+digests use 64 lowercase hex digits. The config ID adds the `sha256:` prefix.
+The generated kit digest describes this run. It cannot replace independent
+approval of a pre-provisioned kit. Neither invocation tags or uploads an
+image. The local receipt is unsigned and grants no registry approval.
 
 ### How the release build verifies its wheel
 
@@ -173,11 +190,10 @@ trusted release process. The DepReach build job verifies a local image.
 It supplies no hosted image or upload receipt.
 
 1. On a trusted Linux amd64 worker, [verify the approved wheel](#verify-a-pre-built-release-wheel).
-   Keep the exact passing image on that worker. Set `SMOKE_ID` to the
-   full `sha256:...` ID printed after `Verified image`. Record it with
-   the successful smoke result, `RELEASE_VERSION`, `RELEASE_SHA`
-   and `WHEEL_SHA256` together **before upload**. A different build needs
-   its own smoke result, even at the same commit.
+   Use the `--receipt "$SMOKE_RECEIPT"` variant **before upload**. Keep the
+   exact passing image on that worker. Protect the receipt alongside the
+   approved release inputs and transfer it through a trusted channel if
+   the verification worker changes. Each build needs its own receipt.
 2. Have the authorized publisher upload that exact image. Independently
    authenticate its receipt through your release process. Check the
    publisher, destination registry and repository, Linux amd64 platform,
@@ -195,8 +211,8 @@ It supplies no hosted image or upload receipt.
 | Value | What it identifies |
 | --- | --- |
 | `WHEEL_SHA256` | Exact approved Python wheel bytes |
-| `MANIFEST_SHA256` from the kit receipt | Local offline kit's `portable/manifest.json` |
-| `SMOKE_ID` | Local image configuration, equal to the registry manifest's `config.digest` |
+| `kit_manifest_sha256` in the local receipt | Local offline kit's `portable/manifest.json` |
+| `image_config_id` read into `SMOKE_ID` | Local image configuration, equal to the registry manifest's `config.digest` |
 | Digest in `APPROVED_PIN` | Exact single-platform registry manifest bytes, including config and layer descriptors |
 
 Use a clean image store on a trusted non-root Linux amd64 runner. Have the
@@ -211,6 +227,35 @@ the application or in the pin.
 set -euo pipefail
 umask 077
 work="$(mktemp -d)"
+SMOKE_ID="$(python -I -S -B - "$SMOKE_RECEIPT" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+import offline_install
+import release_check
+
+path = Path(sys.argv[1])
+try:
+    offline_install._safe_path(path)
+    raw = release_check._regular(path, 4096)
+    record = json.loads(raw.decode("utf-8"), object_pairs_hook=offline_install._unique)
+    image = record.pop("image_config_id")
+    kit = record.pop("kit_manifest_sha256")
+    expected = {
+        "schema": "depreach.local-image-smoke.v1", "smoke": "passed", "platform": "linux/amd64",
+        "version": sys.argv[2], "revision": sys.argv[3], "wheel_sha256": sys.argv[4],
+    }
+    if (record != expected or not offline_install._SHA.fullmatch(kit)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)):
+        raise ValueError
+except Exception:
+    sys.exit("Invalid local smoke receipt")
+print(image)
+PY
+)"
 unset DEPREACH_CLI_IMAGE
 DEPREACH_CLI_RELEASE=1 DEPREACH_CLI_PIN="$APPROVED_PIN" \
   DEPREACH_CLI_VERSION="$RELEASE_VERSION" DEPREACH_CLI_REVISION="$RELEASE_SHA" \

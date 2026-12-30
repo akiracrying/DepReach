@@ -81,6 +81,40 @@ scan blocking. For a new pipeline, append the same release job without
 the include. Setup never edits the parent or overwrites an existing
 include. Compare a fresh preview with local changes before updating.
 
+### Connect an existing deployment
+
+Preview prints YAML to stdout. Read stderr for the remaining setup steps.
+With an existing parent, `--write` creates only the local file. A successful
+write does not confirm that GitLab will run the scan or block deployment.
+
+Suppose `ci/build.yml` supplies the existing `build` job. Apply just the
+added lines below to the parent after reviewing the generated file. Skip
+entries already present. Keep the existing include and the dependency
+that supplies build artifacts.
+
+```diff
+ include:
+   - local: '/ci/build.yml'  # shared build
++  - local: '/depreach.gitlab-ci.yml'
+
+ deploy:
+   stage: deploy
+   rules:
+     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+   needs:
+     - job: build  # keep build artifacts
++    - job: depreach-sca
++      artifacts: false
+   script:
+     - echo "Deployment gate passed"
+```
+
+Preview again without `--write` to compare the YAML. A second write
+returns exit code 4 even if the file is unchanged. Review any local
+differences before updating the include. A missing image or a mutable
+tag fails with exit code 2 before setup checks the destination.
+Commit the reviewed parent and include together.
+
 ### Check the combined pipeline
 
 The generated job sets `inherit.default` and `inherit.variables` to

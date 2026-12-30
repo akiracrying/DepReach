@@ -141,6 +141,7 @@ def test_layout_preview_matches_default_file_bytes(tmp_path, capsys, monkeypatch
     diagnostic = capsys.readouterr().err
     assert "api.osv.dev" in diagnostic and "private-sentinel" not in diagnostic
     assert ("include:" in diagnostic) is (layout == "include")
+    assert "--write" not in diagnostic
     assert snapshot(root) == before and set(root.rglob("*")) == set(before)
     job = yaml.safe_load(expected)["depreach-sca"]
     assert job["stage"] == (".pre" if layout == "include" else "test")
@@ -1282,7 +1283,9 @@ def test_sca_include_is_independent_of_parent_defaults(tmp_path, capsys, offline
     config["depreach-sca"] = {"before_script": ["echo collision-sentinel"]}
     parent.write_text(yaml.safe_dump(config), encoding="utf-8")
     original = snapshot(tmp_path)
-    repeated, _ = preview(tmp_path, capsys, *options)
+    repeated, warning = preview(tmp_path, capsys, *options)
+    assert "Check for a conflicting depreach-sca job" in warning.err
+    assert "collision-sentinel" not in warning.err
     assert repeated == expected and snapshot(tmp_path) == original
 
 
@@ -1840,6 +1843,57 @@ def _branch_parent():
     guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
     section = guide.split("## Add to an existing pipeline", 1)[1]
     return yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
+
+
+def test_existing_deployment_onboarding(tmp_path, capsys, monkeypatch, offline):
+    guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
+    example = guide.split("### Connect an existing deployment", 1)[1].split("```diff\n", 1)[1].split("```", 1)[0]
+    lines = example.splitlines()
+    original = "\r\n".join(line[1:] for line in lines if not line.startswith("+"))
+    connected = "\r\n".join(line[1:] for line in lines)
+    parent = tmp_path / ".gitlab-ci.yml"
+    parent.write_bytes(original.encode())
+    build = tmp_path / "ci/build.yml"
+    build.parent.mkdir()
+    build.write_bytes(b"build:\n  stage: build\n  script: ['echo build-sentinel']\n")
+    include = tmp_path / "depreach.gitlab-ci.yml"
+    before = snapshot(tmp_path)
+
+    def setup(*flags, code=0):
+        monkeypatch.setattr(sys, "argv", ["depreach", "init", str(tmp_path), *SCA, *flags])
+        assert depreach.main() == code
+        output = capsys.readouterr()
+        assert "build-sentinel" not in output.out + output.err
+        return output
+
+    previewed = setup()
+    assert "Preview only" in previewed.err and snapshot(tmp_path) == before
+    assert "repeat with --write to create depreach.gitlab-ci.yml" in previewed.err
+    assert yaml.safe_load(previewed.out)["depreach-sca"]["stage"] == ".pre"
+    written = setup("--write")
+    assert written.out.strip() == "Created depreach.gitlab-ci.yml"
+    assert snapshot(tmp_path) == {**before, include: previewed.out.encode()}
+    for result in (previewed, written):
+        assert ".gitlab-ci.yml was not edited" in result.err and "if missing" in result.err
+        assert "existing needs" in result.err and "depreach-sca" in result.err
+        assert "  - local: '/depreach.gitlab-ci.yml'" in result.err
+
+    # Only the operator applies the documented additions to the parent.
+    expected = yaml.safe_load(original)
+    expected["include"].extend(_branch_parent()["include"])
+    expected["deploy"]["needs"].extend(_branch_parent()["release"]["needs"])
+    assert yaml.safe_load(connected) == expected
+    assert expected["deploy"]["needs"] == [{"job": "build"}, {"job": "depreach-sca", "artifacts": False}]
+    parent.write_bytes(connected.encode())
+    linked = snapshot(tmp_path)
+    repeated = setup()
+    assert repeated.out == previewed.out and "depreach.gitlab-ci.yml already exists" in repeated.err
+    assert "if missing" in repeated.err and "inclusion was not checked" in repeated.err
+    assert "--write" not in repeated.err
+    refused = setup("--write", code=4)
+    assert not refused.out and "will not overwrite depreach.gitlab-ci.yml" in refused.err
+    assert "without --write" in refused.err and "include:" not in refused.err
+    assert snapshot(tmp_path) == linked
 
 
 def test_release_gate_sentinel_requires_blocking_scan(tmp_path, capsys, offline):

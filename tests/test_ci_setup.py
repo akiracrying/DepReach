@@ -213,6 +213,23 @@ def test_application_calls_requires_gitlab_sca_before_path_checks(tmp_path, monk
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("image", [[], ["--image", "registry.example/org/depreach:latest"]])
+def test_gitlab_sca_requires_pin_before_include_conflict(tmp_path, capsys, monkeypatch, image):
+    parent = tmp_path / ".gitlab-ci.yml"
+    include = tmp_path / "depreach.gitlab-ci.yml"
+    parent.write_bytes(b"# private-sentinel\n")
+    include.write_bytes(b"# local edits\n")
+    monkeypatch.setattr(ci_setup, "check_path", lambda *a, **k: pytest.fail("Checked project path"))
+    for extra in ([], ["--write"]):
+        with pytest.raises(SystemExit) as exc:
+            ci_setup.main([str(tmp_path), "--platform", "gitlab", "--sca", *image, *extra])
+        output = capsys.readouterr()
+        assert exc.value.code == 2 and not output.out
+        assert "requires --image registry/name@sha256:" in output.err
+        assert "private-sentinel" not in output.err and "include:" not in output.err
+    assert parent.read_bytes() == b"# private-sentinel\n" and include.read_bytes() == b"# local edits\n"
+
+
 def test_gitlab_custom_pipeline_is_not_parsed_or_modified(tmp_path, capsys):
     original = tmp_path / ".gitlab-ci.yml"
     original.write_bytes(b"private-sentinel\xff")

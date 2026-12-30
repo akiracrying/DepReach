@@ -106,7 +106,9 @@ jobs:
           PY
       - name: Install the exact release wheel outside the checkout
         working-directory: ${{ runner.temp }}
+        shell: bash
         run: |
+          set -euo pipefail
           python -m venv release-env
           source release-env/bin/activate
           python -m pip install "$RELEASE_WHEEL"
@@ -117,9 +119,14 @@ jobs:
           python -I -m scripts.npm_inventory --help
           depreach inventory --help
           depreach init --help
-          depreach init . --daily > pinned.yml
+          # Both distributions must discover the same inputs, independent of their install directories.
+          mkdir "$RUNNER_TEMP/preview-project"
+          printf 'demo==1.0\n' > "$RUNNER_TEMP/preview-project/requirements.txt"
+          chmod 0444 "$RUNNER_TEMP/preview-project/requirements.txt"
+          chmod 0555 "$RUNNER_TEMP/preview-project"
+          depreach init "$RUNNER_TEMP/preview-project" --daily > pinned.yml
           grep -F "akiracrying/DepReach@$GITHUB_SHA" pinned.yml
-          depreach init . --sca > sca.yml
+          depreach init "$RUNNER_TEMP/preview-project" --sca > sca.yml
           grep -F "akiracrying/DepReach@$GITHUB_SHA" sca.yml
           depreach demo --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
@@ -131,7 +138,9 @@ jobs:
           python -I -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
       - name: Package the same wheel for direct npm installation
         id: npm
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir "$RUNNER_TEMP/npm"
           archive="$RUNNER_TEMP/npm/depreach-${RELEASE_TAG#v}.tgz"
           python -m scripts.npm_bundle --wheel "$RELEASE_WHEEL" --release-archive "$archive"
@@ -140,7 +149,7 @@ jobs:
           npm install --offline --ignore-scripts --no-audit --no-fund "$archive"
           export DEPREACH_PYTHON="$RUNNER_TEMP/release-env/bin/python"
           ./node_modules/.bin/depreach --help
-          ./node_modules/.bin/depreach init . --sca > npm.yml
+          ./node_modules/.bin/depreach init "$RUNNER_TEMP/preview-project" --sca > npm.yml
           cmp npm.yml "$RUNNER_TEMP/sca.yml"
           echo "digest=$(sha256sum "$archive" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Verify the release image from the checked wheel

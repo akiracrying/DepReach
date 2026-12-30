@@ -81,7 +81,7 @@ def test_gate_order_and_minimal_authority():
     stamp = 'python -I scripts/action_pin.py --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"'
     assert sequence.index("scripts.release_check --tag") < sequence.index(stamp) < sequence.index("python -m build")
     install = 'pip install "$RELEASE_WHEEL"'
-    assert sequence.index(install) < sequence.index("depreach init . --daily")
+    assert sequence.index(install) < sequence.index('depreach init "$RUNNER_TEMP/preview-project" --daily')
     assert 'grep -F "akiracrying/DepReach@$GITHUB_SHA" pinned.yml' in sequence
     assert sequence.index("release_check.py") < sequence.index(install) < sequence.index("cmp ")
     token, oidc = JOBS["publish-token"], JOBS["publish-oidc"]
@@ -289,3 +289,101 @@ bash() {
                             cwd=tmp_path, env=env, capture_output=True, timeout=15)
     assert (result.returncode == 0) is (not failure), result.stderr
     assert result.stdout.decode().splitlines() == events
+
+
+@pytest.mark.parametrize("case", ["match", "extra_newline", "wrong_pin"])
+def test_release_previews_share_one_read_only_project(tmp_path, case):
+    from tests.test_container import _image_bash
+
+    steps = JOBS["build"]["steps"]
+    install = steps[steps.index(_build_step("wheel")) + 1]
+    npm = _build_step("npm")
+    assert install["working-directory"] == "${{ runner.temp }}" and "working-directory" not in npm
+    runner, checkout_dir = tmp_path / "runner temp", tmp_path / "checkout"
+    runner.mkdir()
+    checkout_dir.mkdir()
+    project = runner / "preview-project"
+    output = tmp_path / "step output"
+    env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+    env.update(PATH="/usr/bin:/bin", RUNNER_TEMP=runner.as_posix(), GITHUB_SHA=SHA, RELEASE_TAG=TAG,
+               RELEASE_WHEEL=(runner / "dist" / WHEEL).as_posix(), GITHUB_OUTPUT=output.as_posix(), CASE=case)
+
+    # Replay both complete steps with synthetic installers and CLI output. Keep
+    # their real working-directory changes, redirections, pin checks and cmp.
+    stub = r"""
+RUNNER_TEMP="$(cd "$RUNNER_TEMP" && pwd)"
+python() {
+  if [[ $2 == venv ]]; then
+    mkdir "$3"
+    echo 'unrelated==1' > "$3/requirements.txt"
+  elif [[ $2 == scripts.npm_bundle ]]; then
+    echo archive > "$6"
+  fi
+}
+source() { test "$1" = release-env/bin/activate; }
+depreach-review() { :; }
+npm() {
+  test "$1" = install
+  echo '{}' > package.json
+}
+preview() {
+  test "$#" = 3
+  test "$1" = init
+  test "$2" = "$RUNNER_TEMP/preview-project"
+  test "$(cat "$2/requirements.txt")" = demo==1.0
+  echo "$client $3" >> "$RUNNER_TEMP/events"
+  local pin="$GITHUB_SHA"
+  if [[ $CASE == wrong_pin && $3 == --sca ]]; then pin=wrong; fi
+  echo "uses: akiracrying/DepReach@$pin"
+}
+depreach() {
+  if [[ $1 == init && $2 != --help ]]; then
+    test "$PWD" = "$RUNNER_TEMP"
+    local client=python
+    preview "$@"
+  fi
+}
+function ./node_modules/.bin/depreach {
+  test "$PWD" = "$RUNNER_TEMP/consumer"
+  test "$DEPREACH_PYTHON" = "$RUNNER_TEMP/release-env/bin/python"
+  if [[ $1 != --help ]]; then
+    local client=npm
+    preview "$@"
+    if [[ $CASE == extra_newline ]]; then echo; fi
+  fi
+}
+"""
+
+    def run(step, cwd):
+        assert step["shell"] == "bash" and not step.get("continue-on-error")
+        subprocess.run([*_image_bash(), "-n"], input=step["run"].encode(), check=True, timeout=15)
+        return subprocess.run([*_image_bash(), "-c", stub + step["run"]], cwd=cwd, env=env,
+                              capture_output=True, timeout=20)
+
+    requirements = project / "requirements.txt"
+    try:
+        result = run(install, runner)
+        assert (runner / "events").read_text().splitlines() == ["python --daily", "python --sca"]
+        if case == "wrong_pin":
+            assert result.returncode != 0 and not (runner / "sample").exists()
+            return
+        assert result.returncode == 0, result.stderr
+        if os.name == "posix":
+            assert all(path.stat().st_mode & 0o222 == 0 for path in (project, requirements))
+        before = requirements.stat()
+        result = run(npm, checkout_dir)
+        assert (runner / "events").read_text().splitlines() == ["python --daily", "python --sca", "npm --sca"]
+        assert list(project.iterdir()) == [requirements] and requirements.read_bytes() == b"demo==1.0\n"
+        assert os.path.samestat(before, requirements.stat()) and before.st_mtime_ns == requirements.stat().st_mtime_ns
+        original = (runner / "sca.yml").read_bytes()
+        assert original == f"uses: akiracrying/DepReach@{SHA}\n".encode()
+        assert (runner / "consumer/npm.yml").read_bytes() == original + (b"\n" if case == "extra_newline" else b"")
+        if case == "extra_newline":
+            assert result.returncode != 0 and not output.exists()
+        else:
+            assert result.returncode == 0 and output.read_text().startswith("digest="), result.stderr
+    finally:
+        if project.exists():
+            project.chmod(0o700)
+        if requirements.exists():
+            requirements.chmod(0o600)

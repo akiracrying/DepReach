@@ -136,12 +136,15 @@ def test_audit_shares_the_test_walk_and_applies_its_budget_before_reading_source
         visited.append(Path(path))
         return original(path)
 
-    monkeypatch.setattr(os, "scandir", counted)
-    assert detect_profile(tmp_path) == ("unittest", "python_unittest_import")
+    with monkeypatch.context() as scan:
+        scan.setattr(os, "scandir", counted)
+        assert detect_profile(tmp_path) == ("unittest", "python_unittest_import")
     assert visited.count(tmp_path) == visited.count(tmp_path / "tests") == 2
     _file(tmp_path, "extra.txt", "extra")
-    monkeypatch.setattr(ci_profile, "_signals", lambda *_: pytest.fail("over budget"))
-    assert detect_profile(tmp_path) == (None, "unsafe_project")
+    with monkeypatch.context() as scan:
+        scan.setattr(os, "scandir", counted)
+        scan.setattr(ci_profile, "_signals", lambda *_: pytest.fail("over budget"))
+        assert detect_profile(tmp_path) == (None, "unsafe_project")
 
 
 @pytest.mark.parametrize("marker", ["go.work", "pnpm-workspace.yaml", ".npmrc", "nested/setup.py"])

@@ -197,10 +197,13 @@ def test_workflow_creation_does_not_change_detection_or_consume_the_budget(tmp_p
         assert not Path(path).is_relative_to(directory)
         return original(path)
 
-    monkeypatch.setattr(os, "scandir", protected)
-    assert detect_components(tmp_path) == expected
+    with monkeypatch.context() as scan:
+        scan.setattr(os, "scandir", protected)
+        assert detect_components(tmp_path) == expected
     _file(tmp_path, "extra.txt", "plain data")
-    assert detect_components(tmp_path) == ({}, "component_limit")
+    with monkeypatch.context() as scan:
+        scan.setattr(os, "scandir", protected)
+        assert detect_components(tmp_path) == ({}, "component_limit")
 
 
 def test_excluded_checkouts_do_not_become_nested_projects(tmp_path):

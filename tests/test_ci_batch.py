@@ -5,6 +5,8 @@ from scripts import ci, ci_data, watch
 from tests.test_ci import read, advisory, write
 
 MODIFIED = "2026-01-03T19:00:00Z"
+BATCH_TIME = "2026-01-03T19:00:00.085813Z"
+DETAIL_TIME = "2026-01-03T19:00:00.085813876Z"
 
 
 @pytest.mark.parametrize("failure", ["", "http", "changed"])
@@ -19,12 +21,12 @@ def test_querybatch_preserves_findings_and_never_uses_missing_details(tmp_path, 
         if payload is not None:
             assert url == "https://api.osv.dev/v1/querybatch"
             batch.append(payload)
-            return {"results": [{"vulns": [{"id": name, "modified": MODIFIED}]}
-                                for name in ("TEST-1", "TEST-2")]}
+            return {"results": [{"vulns": [{"id": "TEST-1", "modified": BATCH_TIME}]},
+                                {"vulns": [{"id": "TEST-2", "modified": MODIFIED}]}]}
         details.append(url)
         assert url.startswith("https://api.osv.dev/v1/vulns/")
         if url.endswith("/TEST-1"):
-            return {**advisory(), "modified": MODIFIED}
+            return {**advisory(), "modified": DETAIL_TIME}
         if failure == "http":
             raise RuntimeError("private token")
         return {**advisory(name="other"), "id": "TEST-2", "aliases": [],
@@ -38,11 +40,18 @@ def test_querybatch_preserves_findings_and_never_uses_missing_details(tmp_path, 
         {"package": {"ecosystem": "PyPI", "name": name}, "version": "1.0.0"} for name in ("demo", "other")]}]
     assert code == (4 if failure else 0)
     assert report["findings"] == (1 if failure else 2) and "private token" not in str(report)
-    assert read(output / "findings.json")[0]["cve"] == "CVE-2000-0001"
+    first = read(output / "findings.json")[0]
+    assert first["cve"] == "CVE-2000-0001"
+    assert first["source_records"][0]["modified"] == DETAIL_TIME
     if failure:
+        assert report["errors"] == [
+            {"stage": "advisories", "manifest": "requirements.txt", "kind": "incomplete_osv_response"},
+            {"stage": "comparison", "kind": "base_scan_failed"},
+        ]
         assert report["projects"][0]["lookup_issues"] == [
             "osv_modified_mismatch" if failure == "changed" else "osv_detail_fetch_failed"]
     else:
+        assert not report["errors"] and not report["projects"][0]["lookup_issues"]
         assert watch.main([str(output), "--source", "osv", "-o", str(tmp_path / "watch")]) == 0
         assert len(batch) == 2 and len(details) == 4
 

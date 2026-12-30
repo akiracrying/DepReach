@@ -1397,8 +1397,18 @@ per package and installed version. A withdrawn record in a local snapshot
 is skipped. A live response that unexpectedly references one blocks
 updates. The same scan reuses results across projects and both sides of
 a comparison. Partial batch failures keep confirmed matches in the report
-and return an error. Explicit
-versions and supported ranges are checked separately. Unsupported ordering,
+and return an error.
+
+Batch references for the same advisory ID must agree on the UTC modification
+time. Trailing fractional zeros do not change the instant. When every
+reference for that ID has exactly six fractional digits, a more precise
+detail timestamp may match by truncation to microseconds. For example,
+`.085813Z` matches `.085813876Z` within the same second. The report keeps
+the full detail timestamp in `source_records`. The reverse comparison,
+a different microsecond or conflicting references leave an
+`osv_modified_mismatch` gap and CI exits with code 4, even with zero findings.
+
+Explicit versions and supported ranges are checked separately. Unsupported ordering,
 inconsistent aliases and missing package identities produce gaps. An empty
 test dataset cannot establish that dependencies are safe.
 

@@ -998,24 +998,40 @@ authenticated creation evidence for the same instance, project, branch
 pair, identity and draft number. Without that evidence leave the
 reservation pending.
 
-Run the two-copy npm example with synthetic host callbacks and a temporary
-SQLite ledger. It uses `request_draft`, a lookup scoped to one project and
-branch pair, and the [creation adapter](#check-a-draft-creation-response-offline).
-The original checkout and scan reports stay unchanged.
+#### Offline acceptance check for an explained npm draft
+
+From the development checkout, run this command with the test dependencies
+already installed.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q \
+  tests/test_gitlab_sca.py::test_request_draft_with_read_only_lookup_and_ledger \
+  tests/test_gitlab_create.py::test_description_choice_cannot_reopen_delivery
+```
+
+The two-copy npm example uses `request_draft`, a lookup scoped to one
+project and branch pair, the [creation adapter](#check-a-draft-creation-response-offline)
+and a temporary SQLite ledger. The checker and GitLab transport are simulated.
+No packages run and no provider is contacted. The original checkout and
+scan reports stay unchanged.
+
+With `include_description=True`, the sender receives one draft with the
+fixed review instructions below. The description contains no branch names,
+package names, paths, prompts or provider text. The default request omits
+the field. Both modes require the approved receipt, comparable baseline
+and candidate tests and a rescan of both installations.
 
 | Scenario | Result | Host activity |
 | --- | --- | --- |
-| Both direct and nested copies of `leaf` rescan at `1.1.0` and the simulated tests pass | `confirmed`, then `existing` | One write across both attempts, with independent confirmation |
+| Direct and nested copies of `leaf` rescan at `1.1.0` and the simulated tests pass | `confirmed`, then `existing` | One write on the first attempt, none after reopening the ledger in the other mode |
+| Candidate tests fail after a passing baseline | `refused` | No staging, lookup, reservation or write |
 | The rescan omits the nested copy despite a complete lockfile | `refused` | No staging, lookup, reservation or write |
 | The approved target revision changes during staging | `refused` | No lookup, reservation or write |
 
-The same command covers an existing draft numbered 1, ambiguous and
-incomplete results, and a lost acknowledgement followed by a read-only
-retry and reconciliation.
-
-```bash
-python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k request_draft_with_read_only_lookup_and_ledger
-```
+The command also checks the exact description and verifies that switching
+modes cannot resend a pending or confirmed request. It covers an existing
+draft numbered 1, ambiguous and incomplete results, and a lost acknowledgement
+followed by a read-only retry and reconciliation.
 
 The ledger covers one host. It cannot authorize delivery, verify a merge or
 coordinate replicas with independent disks. The GitLab transport remains a

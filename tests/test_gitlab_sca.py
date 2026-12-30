@@ -4299,9 +4299,22 @@ def test_rejected_release_needs_a_new_hint_and_independent_approval(prepared_npm
     assert (snapshot(blocked), snapshot(failed)) == original
 
 
+def _fail_candidate_check(monkeypatch):
+    from scripts import isolated_tests
+
+    simulate = isolated_tests._invoke
+    checks = []
+
+    def regression(command, *args, stdout):
+        checks.append(command)
+        return 1 if len(checks) == 2 else simulate(command, *args, stdout=stdout)
+
+    monkeypatch.setattr(isolated_tests, "_invoke", regression)
+
+
 @pytest.mark.parametrize("case", ["confirmed", "lost", "failed", "partial", "revoked", "uncertain", "changed"])
 def test_request_draft_rechecks_the_host_before_delivery(tmp_path, monkeypatch, capsys, offline, case):
-    from scripts import gitlab_sca, isolated_tests
+    from scripts import gitlab_sca
     from tests.test_repair_checks import _builtin
 
     reference, _, _ = _builtin(tmp_path, "two_copies", monkeypatch)
@@ -4313,14 +4326,7 @@ def test_request_draft_rechecks_the_host_before_delivery(tmp_path, monkeypatch, 
     staged, lookups, requests = [], [], []
     ledger = set()
     if case == "failed":
-        simulate = isolated_tests._invoke
-        checks = []
-
-        def regression(command, *args, stdout):
-            checks.append(command)
-            return 1 if len(checks) == 2 else simulate(command, *args, stdout=stdout)
-
-        monkeypatch.setattr(isolated_tests, "_invoke", regression)
+        _fail_candidate_check(monkeypatch)
 
     def stage(proposal):
         staged.append(True)
@@ -4424,10 +4430,11 @@ def test_request_draft_lost_confirmation_is_history_not_current_authority(prepar
     assert events == [("lookup", key), ("lookup", key), ("request", key), ("lookup", key), ("lookup", key)]
 
 
-@pytest.mark.parametrize("case", ["existing", "ambiguous", "incomplete", "lost", "verified",
-                                  "missing_nested", "changed_target"])
+@pytest.mark.parametrize("case", ["existing", "ambiguous", "incomplete", "lost", "verified", "explained",
+                                  "failed", "missing_nested", "changed_target"])
 def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, monkeypatch, case):
     from functools import partial
+    import re
     from scripts import ci_proposals, gitlab_create
     from scripts.gitlab_ledger import CreationRecord, DraftLedger
     from scripts.gitlab_lookup import lookup_draft, lookup_for_request
@@ -4445,9 +4452,11 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, mo
     DraftLedger.initialize(database)
     empty = database.read_bytes()
     observed = _row(iid=1, sha=pin)
-    write_once = [(instance, f"/projects/{PID}/merge_requests", {
-        "source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach",
-    })]
+    explain = case in ("explained", "failed", "missing_nested", "changed_target")
+    payload = {"source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach"}
+    if explain:
+        payload["description"] = gitlab_create._DESCRIPTION
+    write_once = [(instance, f"/projects/{PID}/merge_requests", payload)]
     pages = {
         "existing": [(200, [observed], "")],
         "ambiguous": [(200, [observed], "2"), (200, [_row(iid=2, sha=pin)], "")],
@@ -4455,6 +4464,8 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, mo
     }.get(case, [(200, [], "")])
     reads, requests, deliveries, staged = [], [], [], []
     direct, nested = "npm-instance:node_modules/leaf", f"npm-instance:{LEAF}"
+    if case == "failed":
+        _fail_candidate_check(monkeypatch)
     if case == "missing_nested":
         load = ci_proposals.load_inventory
         omitted = []
@@ -4484,7 +4495,7 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, mo
         return candidate, pin, _example_delta(root, candidate, approval[0], pin)
 
     def create(host, path, fields):
-        deliveries.append((host, path, fields))
+        deliveries.append((host, path, fields.copy()))
         if case == "lost":
             raise TimeoutError("Lost acknowledgement")
         return 201, observed.copy()
@@ -4494,18 +4505,19 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, mo
             return None
         return CreationRecord(instance, PID, expected, SRC, TGT, 1), _row(iid=1, sha=pin)
 
-    def attempt(number):
+    def attempt(number, *, include_description=False):
         ledger = DraftLedger(database, PID)
         lookup = partial(lookup_for_request, approved_identity=expected, ledger=ledger, get_page=get_page,
                          project_id=PID, source_branch=SRC, target_branch=TGT)
+        send = partial(gitlab_create.request_once, ledger=ledger, instance=instance, approved=approved,
+                       current=lambda: gitlab_create.CurrentRefs(approved, True, pin, target),
+                       create=create, observe=observe)
+        if include_description:
+            send = partial(send, include_description=True)
 
         def request_once(key):
             requests.append(key)
-            return gitlab_create.request_once(
-                key, ledger=ledger, instance=instance, approved=approved, create=create,
-                current=lambda: gitlab_create.CurrentRefs(approved, True, pin, target),
-                observe=observe,
-            )
+            return send(key)
 
         return request_draft(
             root=root, output=parent / f"request-{number}", revision=approval[0],
@@ -4514,12 +4526,14 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, mo
             releases=parent / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
         )
 
-    result = attempt(1)
+    result = attempt(1, include_description=explain)
     ledger = DraftLedger(database, PID)
-    if case in ("missing_nested", "changed_target"):
+    if case in ("failed", "missing_nested", "changed_target"):
         assert result == "refused" and not reads and not requests and not deliveries
         assert ledger.lookup(expected) is False and database.read_bytes() == empty
-        if case == "missing_nested":
+        if case == "failed":
+            assert not staged and read(parent / "request-1/summary.json")["verification_reasons"] == ["after_failed"]
+        elif case == "missing_nested":
             assert omitted == [f"pkg:npm/leaf@{NEW}"] and not staged
         else:
             assert staged == [pin] and target != approval[0]
@@ -4528,17 +4542,32 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, mo
     assert reads == [(f"/projects/{PID}/merge_requests", dict(scope="all", state="all", source_branch=SRC,
                                                               page=n, per_page=100))
                      for n in range(1, len(pages) + 1)]
-    if case not in ("lost", "verified"):
+    if case not in ("lost", "verified", "explained"):
         assert result == ("existing" if case == "existing" else "unknown")
         assert requests == deliveries == [] and ledger.lookup(expected) is False
         return
 
-    if case == "verified":
+    if case in ("verified", "explained"):
         assert result == "confirmed" and ledger.lookup(expected) is True
-        assert attempt(2) == "existing" and len(reads) == 1
+        confirmed = database.read_bytes()
+        assert attempt(2, include_description=not explain) == "existing"
+        assert database.read_bytes() == confirmed and len(reads) == 1
         assert staged == [pin, pin] and requests == [expected] and deliveries == write_once
+        if explain:
+            description = deliveries[0][2]["description"]
+            assert "Human review is required." in description
+            words = set(re.findall(r"\w+", description.lower()))
+            assert words.isdisjoint({TGT, "app", "leaf", "wrapper", "npm", "prompt", "provider",
+                                     "openai", "claude", "deepseek"})
+            assert all(value not in description for value in (SRC, instance, *expected, str(root), str(candidate),
+                                                               "package-lock.json", "node_modules", "/", "\\", "@"))
         for number in (1, 2):
-            folder = parent / f"request-{number}" / "project-0001"
+            report = parent / f"request-{number}"
+            assert read(report / "summary.json")["repair_evidence"]["sha256"] == approval[1]
+            checks = read(report / "verification.json")
+            assert checks["before"]["suite_sha256"] == checks["after"]["suite_sha256"]
+            assert checks["before"]["tests"] == checks["after"]["tests"] == 2
+            folder = report / "project-0001"
             proposal = read(folder / "proposal.json")
             assert proposal["project_tests"] == "passed" and proposal["rescan"]["status"] == "passed"
             inventory = read(folder / "proposed-sbom.json")

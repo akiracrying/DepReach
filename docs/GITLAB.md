@@ -1222,6 +1222,33 @@ A default scan without those inputs may be inconclusive.
   Neither result verifies deployment, project execution after merge or
   runtime safety.
 
+#### Replay a two-copy npm merge offline
+
+Run this control from a trusted development checkout with the test
+dependencies installed.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k merge_result_preserves_per_copy_evidence
+```
+
+The same vulnerable version appears directly and under a wrapper. The
+approved repair updates both locations. A synthetic host pins a fresh
+GitLab job for each case. The tests use local advisories, simulate the
+isolated test runner and invoke the real read-only comparison.
+
+| Fresh lock and inventory | Scan exit | Merge comparison |
+| --- | --- | --- |
+| Both copies match the approved repair | 0 | `matched` |
+| Either the direct or nested copy remains vulnerable | 1 | `unknown` |
+| The Linux target excludes the vulnerable nested copy and leaves a required dependency unresolved | 0 | `unknown` |
+| The wrapper now shares the direct copy, the lock was reordered or the parent changed | 0 | `unknown` |
+
+In the third case the inventory is partial. An empty findings list cannot
+establish that the nested copy was fixed. The test also pairs each job
+with an unchanged copy of the approved files. A clean checkout cannot
+make unrelated job evidence match. The comparison leaves the reports,
+checkouts and original release decision untouched.
+
 #### Run the read-only merge check in trusted CI
 
 To reproduce the command offline from a trusted development checkout, run

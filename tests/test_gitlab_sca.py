@@ -3550,7 +3550,7 @@ def _merged_npm_job(checkout, revision, *, default_target=False):
     assert brief["application_calls"]["workflow_revision"] == revision
     summary = read(report / "summary.json")
     assert summary["exit_code"] == brief["scan_exit_code"] and not summary["errors"] and not summary["skipped"]
-    return summary, read(report / "project-0001/sbom.json"), read(report / "findings.json"), brief
+    return report, summary, read(report / "project-0001/sbom.json"), read(report / "findings.json"), brief
 
 
 @pytest.mark.parametrize("case", ["unchanged", "merged", "different_node"])
@@ -3570,7 +3570,7 @@ def test_merge_result_is_a_fresh_scan_of_the_pinned_npm_copies(prepared_npm_exam
     manifest = (root / "package.json").read_bytes()
     lock = (checkout / "package-lock.json").read_bytes()
     assert hashlib.sha256(lock).hexdigest() == proposal["after_sha256" if changed else "before_sha256"]
-    summary, bom, alerts, brief = _merged_npm_job(checkout, revision, default_target=case == "different_node")
+    _, summary, bom, alerts, brief = _merged_npm_job(checkout, revision, default_target=case == "different_node")
     assert (checkout / "package.json").read_bytes() == manifest and (checkout / "package-lock.json").read_bytes() == lock
 
     baseline = read(report / "summary.json")
@@ -3612,8 +3612,12 @@ def _change_npm_result(checkout, root, case):
     path = checkout / "package-lock.json"
     lock = read(path)
     packages = lock["packages"]
-    if case == "partial":
-        packages[LEAF] = read(root / path.name)["packages"][LEAF]
+    if case in ("partial", "stale_direct", "omitted"):
+        location = "node_modules/leaf" if case == "stale_direct" else LEAF
+        packages[location] = read(root / path.name)["packages"][location]
+        if case == "omitted":
+            # The required nested copy still exists in the lock, outside the Linux target.
+            packages[location]["os"] = ["darwin"]
     elif case == "hoisted":
         del packages[LEAF]
     elif case == "reordered":
@@ -3634,21 +3638,31 @@ def _change_npm_result(checkout, root, case):
     write(path, lock)
 
 
-@pytest.mark.parametrize("case", ["partial", "hoisted", "reordered", "new_parent"])
-def test_merge_result_preserves_paths_but_not_necessarily_the_approved_graph(prepared_npm_example, case):
+@pytest.mark.parametrize("case", ["approved", "partial", "stale_direct", "omitted", "hoisted", "reordered", "new_parent"])
+def test_merge_result_preserves_per_copy_evidence(prepared_npm_example, case, monkeypatch):
     import hashlib
+    from scripts import gitlab_sca
+    from tests.test_node_checker_smoke import LEAF, OLD
 
-    root, report, candidate, _ = prepared_npm_example
+    root, report, candidate, approval = prepared_npm_example
     checkout = shutil.copytree(candidate, root.parent / "merged")
-    _change_npm_result(checkout, root, case)
-    summary, bom, alerts, brief = _merged_npm_job(checkout, "c" * 40)
+    if case != "approved":
+        _change_npm_result(checkout, root, case)
+    revision = "c" * 40
+    job, summary, bom, alerts, brief = _merged_npm_job(checkout, revision)
+    pin = hashlib.sha256((job / "sca-brief.json").read_bytes()).hexdigest()
     project, = summary["projects"]
-    assert project["completeness"] == "complete" and not project["lookup_issues"]
-    assert project["versions_checked"] == (3 if case == "partial" else 2)
-    assert project["instances"] == (2 if case == "hoisted" else 3)
+    incomplete = case == "omitted"
+    vulnerable = case in ("partial", "stale_direct")
+    assert project["completeness"] == ("partial" if incomplete else "complete") and not project["lookup_issues"]
+    assert project["inventory_reasons"] == (["dependency_instance_unresolved"] if incomplete else [])
+    assert summary["coverage"] == brief["coverage"] == ("partial" if incomplete else "complete_for_inputs")
+    assert project["versions_checked"] == (3 if vulnerable else 2)
+    assert project["instances"] == (2 if case in ("hoisted", "omitted") else 3)
     proposal = read(report / "project-0001/proposal.json")
-    assert hashlib.sha256((checkout / "package-lock.json").read_bytes()).hexdigest() != proposal["after_sha256"]
-    assert project["input_sha256"] != proposal["rescan"]["input_sha256"]
+    lock_digest = hashlib.sha256((checkout / "package-lock.json").read_bytes()).hexdigest()
+    assert (lock_digest == proposal["after_sha256"]) == (case == "approved")
+    assert (project["input_sha256"] == proposal["rescan"]["input_sha256"]) == (case == "approved")
 
     direct = "npm-instance:node_modules/leaf"
     parent = "npm-instance:node_modules/wrapper"
@@ -3658,23 +3672,44 @@ def test_merge_result_preserves_paths_but_not_necessarily_the_approved_graph(pre
     original = read(report / "project-0001/sbom.json")
     inventory = {item["bom-ref"]: item["purl"] for item in bom["components"]}
     edges = {item["ref"]: item["dependsOn"] for item in bom["dependencies"]}
-    assert inventory[direct] == "pkg:npm/leaf@1.1.0"
+    assert inventory[direct] == (row["purl"] if case == "stale_direct" else "pkg:npm/leaf@1.1.0")
     assert inventory[parent] == ("pkg:npm/wrapper@2.0.1" if case == "new_parent" else "pkg:npm/wrapper@2.0.0")
-    if case == "partial":
+    if vulnerable:
         remaining, = alerts
-        assert summary["exit_code"] == 1 and remaining["component_refs"] == [nested]
-        assert remaining["purl"] == inventory[nested] == row["purl"]
+        stale = direct if case == "stale_direct" else nested
+        assert summary["exit_code"] == 1 and remaining["component_refs"] == [stale]
+        assert [entry["component_ref"] for entry in brief["entries"]] == [stale]
+        assert remaining["purl"] == inventory[stale] == row["purl"]
     else:
         assert summary["exit_code"] == 0 and not alerts and not brief["entries"]
-    if case == "hoisted":
+    if incomplete:
+        assert nested not in inventory and edges[parent] == []
+        assert read(checkout / "package-lock.json")["packages"][LEAF]["version"] == OLD
+    elif case == "hoisted":
         assert nested not in inventory and edges[parent] == [direct]
     else:
         assert original["dependencies"] == bom["dependencies"] and edges[parent] == [nested]
-        if case != "partial":
-            assert inventory[nested] == inventory[direct]
+        assert inventory[nested] == (row["purl"] if case == "partial" else "pkg:npm/leaf@1.1.0")
     if case == "reordered":
         assert read(checkout / "package.json") == read(root / "package.json")
         assert (checkout / "package.json").read_bytes() != (root / "package.json").read_bytes()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A merge comparison must not scan, apply or request delivery")
+
+    for module, name in ((ci, "main"), (ci, "apply_updates"), (gitlab_sca, "request_draft")):
+        monkeypatch.setattr(module, name, forbidden)
+    assert not summary["applied"] and "delivery" not in summary and brief["delivery"] is None
+    before = snapshot(root.parent)
+    # Pair the job with its actual checkout, then with the exact approved bytes.
+    # A mismatch in the report must still be rejected when the lock itself matches.
+    for tree in (checkout, candidate):
+        result = gitlab_sca.merged_candidate(
+            report, root=root, revision=approval[0], approval=approval, merged=tree,
+            merge_revision=revision, job=job, brief_sha256=pin,
+        )
+        assert result == ("matched" if case == "approved" else "unknown")
+        assert snapshot(root.parent) == before
 
 
 # A clean gate alone cannot authenticate a merged result.

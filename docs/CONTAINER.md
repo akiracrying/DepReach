@@ -548,6 +548,37 @@ verify the platform and release labels, and retain the actual smoke result.
 This check cannot verify blob contents or sizes, prove a successful
 push or pull, check signatures, or establish that a registry serves the pin.
 
+### Check raw OCI config bytes offline
+
+A trusted Python caller can also verify the config blob for one approved
+Linux amd64 OCI child manifest. Supply the same externally approved repository
+pin and pre-upload smoke ID as above. Keep the two unmodified response bodies
+as bytes. Bound each to 1 MiB while collecting it. The helper performs no I/O.
+
+```python
+from scripts.verify_release_image import verified_oci_config
+
+verified_pin = verified_oci_config(manifest_bytes, config_bytes, approved_pin, smoke_id)
+```
+
+The helper verifies the manifest as above, checks the byte count against
+`config.size` and requires the SHA-256 of the config bytes to match both
+`config.digest` and the independent smoke ID. The digest of `image.tar`
+identifies only the local transfer. It cannot replace either approval.
+Success returns the unchanged pin. A mismatch raises `ValueError`. Stop
+on failure.
+
+This helper accepts OCI image media types only. It requires unique UTF-8
+JSON keys, integer-only numbers with at most 20 characters, `os=linux`,
+`architecture=amd64` and a `rootfs` of type `layers` with one SHA-256
+DiffID per descriptor. Only `created`, `author`, `config` and `history`
+are optional top-level fields. Uncompressed tar descriptors must match
+their DiffIDs. Compressed descriptors identify different bytes.
+
+The helper does not verify layer contents, signatures or release labels.
+It is an optional additional check. Keep the [post-pull smoke test](#include-the-pre-upload-smoke-id-and-registry-manifest)
+and fresh inspection. The CLI and GitLab preview continue to use their existing inputs.
+
 ## Scan a checkout
 
 Set `project` to an absolute path. Keep both writable directories outside

@@ -21,9 +21,9 @@ _CONFIG = {
     _OCI: "application/vnd.oci.image.config.v1+json",
     _DOCKER: "application/vnd.docker.container.image.v1+json",
 }
+_OCI_TAR = "application/vnd.oci.image.layer.v1.tar"
 _LAYERS = {
-    _OCI: ("application/vnd.oci.image.layer.v1.tar", "application/vnd.oci.image.layer.v1.tar+gzip",
-           "application/vnd.oci.image.layer.v1.tar+zstd"),
+    _OCI: (_OCI_TAR, _OCI_TAR + "+gzip", _OCI_TAR + "+zstd"),
     _DOCKER: ("application/vnd.docker.image.rootfs.diff.tar.gzip",),
 }
 
@@ -112,12 +112,8 @@ def _descriptor(value, media, allowed):
     _require_digest(value["digest"])
 
 
-def verified_manifest(raw, pin, image_id):
-    """Bind exact manifest bytes to an approved pin and the independent ID used for smoke.
-
-    The caller authenticates the repository, Linux platform and smoke result.
-    No blob contents are read or verified here.
-    """
+def _checked_manifest(raw, pin, image_id):
+    """Return the parsed manifest only after checking its exact bytes and descriptors."""
     digest = _pin_digest(pin)
     _require_digest(image_id)
     _require(image_id != digest and type(raw) is bytes and 0 < len(raw) <= _MAX_BYTES)
@@ -139,6 +135,60 @@ def verified_manifest(raw, pin, image_id):
             _require(layer["digest"] not in (digest, image_id))
     except (ValueError, RecursionError):
         raise ValueError(_ERROR) from None
+    return manifest
+
+
+def verified_manifest(raw, pin, image_id):
+    """Bind exact manifest bytes to an approved pin and the independent ID used for smoke.
+
+    The caller authenticates the repository, Linux platform and smoke result.
+    No blob contents are read or verified here.
+    """
+    _checked_manifest(raw, pin, image_id)
+    return pin
+
+
+def _config_integer(token):
+    _require(len(token) <= 20)
+    return int(token)
+
+
+def verified_oci_config(raw, config, pin, image_id):
+    """Check exact OCI manifest and config bytes against independent pin and smoke evidence.
+
+    The caller authenticates the repository and passing smoke ID. No layer blobs are read.
+    """
+    _require(type(pin) is str and type(image_id) is str)
+    manifest = _checked_manifest(raw, pin, image_id)
+    _require(manifest["mediaType"] == _OCI)
+    _require(type(config) is bytes and 0 < len(config) <= _MAX_BYTES)
+    _require(len(config) == manifest["config"]["size"])
+    _require("sha256:" + hashlib.sha256(config).hexdigest() == image_id)
+    try:
+        image = json.loads(config.decode("utf-8"), object_pairs_hook=_unique, parse_int=_config_integer,
+                           parse_constant=_invalid_constant, parse_float=_invalid_constant)
+        _require(isinstance(image, dict))
+        # Also reject escaped lone surrogates in nested metadata.
+        json.dumps(image, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        raise ValueError(_ERROR) from None
+
+    _require(image.keys() <= {"os", "architecture", "rootfs", "config", "history", "author", "created"})
+    _require(image.get("os") == "linux" and image.get("architecture") == "amd64")
+    _require(isinstance(image.get("config", {}), dict))
+    history = image.get("history", [])
+    _require(isinstance(history, list) and all(isinstance(item, dict) for item in history))
+    root = image.get("rootfs")
+    _require(isinstance(root, dict) and root.keys() == {"type", "diff_ids"} and root["type"] == "layers")
+    layers, diffs = manifest["layers"], root["diff_ids"]
+    _require(isinstance(diffs, list) and len(diffs) == len(layers))
+    manifest_digest = pin.split("@", 1)[1]
+    for layer, diff in zip(layers, diffs):
+        _require_digest(diff)
+        _require(diff not in (image_id, manifest_digest))
+        # Compressed descriptors and DiffIDs hash different representations.
+        if layer["mediaType"] == _OCI_TAR:
+            _require(layer["digest"] == diff)
     return pin
 
 

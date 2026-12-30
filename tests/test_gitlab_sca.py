@@ -4208,6 +4208,85 @@ def test_request_draft_lost_confirmation_is_history_not_current_authority(prepar
     assert events == [("lookup", key), ("lookup", key), ("request", key), ("lookup", key), ("lookup", key)]
 
 
+@pytest.mark.parametrize("case", ["existing", "ambiguous", "incomplete", "lost"])
+def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, case):
+    from functools import partial
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from scripts.gitlab_lookup import lookup_draft, lookup_for_request
+    from scripts.gitlab_sca import request_draft
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+
+    root, _, candidate, approval = prepared_npm_example
+    parent, pin = root.parent, "b" * 40
+    expected = (approval[0], pin, approval[1])
+    instance = "gitlab.example.invalid"
+    database = parent / "example-instance.sqlite"
+    DraftLedger.initialize(database)
+    observed = _row(iid=1, sha=pin)
+    pages = {
+        "existing": [(200, [observed], "")],
+        "ambiguous": [(200, [observed], "2"), (200, [_row(iid=2, sha=pin)], "")],
+        "incomplete": [(200, [], "2"), (200, [], None)],
+        "lost": [(200, [], "")],
+    }[case]
+    reads, requests, deliveries = [], [], []
+
+    def get_page(path, params):
+        reads.append((path, params))
+        return pages[params["page"] - 1]
+
+    def stage(proposal):
+        name, before, after = proposal
+        assert (root / name).read_bytes() == before and (candidate / name).read_bytes() == after
+        return candidate, pin, _example_delta(root, candidate, approval[0], pin)
+
+    def deliver(key):
+        deliveries.append(key)
+        raise TimeoutError("Lost acknowledgement")
+
+    def attempt(number):
+        ledger = DraftLedger(database, PID)
+        lookup = partial(lookup_for_request, approved_identity=expected, ledger=ledger, get_page=get_page,
+                         project_id=PID, source_branch=SRC, target_branch=TGT)
+
+        def request_once(key):
+            requests.append(key)
+            return ledger.request_once(key, deliver)
+
+        return request_draft(
+            root=root, output=parent / f"request-{number}", revision=approval[0], approval=lambda: approval,
+            profile="node:test", cache=parent / "archives", advisories=parent / "advisories.json",
+            releases=parent / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
+        )
+
+    assert attempt(1) == ("existing" if case == "existing" else "unknown")
+    assert reads == [(f"/projects/{PID}/merge_requests", dict(scope="all", state="all", source_branch=SRC,
+                                                              page=n, per_page=100))
+                     for n in range(1, len(pages) + 1)]
+    ledger = DraftLedger(database, PID)
+    if case != "lost":
+        assert requests == deliveries == [] and ledger.lookup(expected) is False
+        return
+
+    assert ledger.lookup(expected) is None and requests == deliveries == [expected]
+    reserved = database.read_bytes()
+    # A fresh host process sees the reservation even if the remote list is still empty.
+    reads.clear()
+    assert attempt(2) == "unknown" and not reads
+    pages[:] = [(200, [observed], "")]
+    scope = dict(source_branch=SRC, target_branch=TGT)
+    iid = lookup_draft(get_page, project_id=PID, candidate_sha=pin, **scope)
+    assert type(iid) is int and iid == 1
+    assert database.read_bytes() == reserved and ledger.lookup(expected) is None
+    # The independent creation record comes from the test host, never from a list row.
+    creation = CreationRecord(instance, PID, expected, SRC, TGT, 1)
+    assert ledger.reconcile(expected, instance=instance, creation=creation, get_page=get_page, **scope) is True
+    assert len(reads) == 2
+    reads.clear()
+    assert attempt(3) == "existing" and not reads
+    assert requests == deliveries == [expected]
+
+
 def test_request_draft_uses_independent_repository_ledgers(prepared_npm_example):
     from scripts import gitlab_sca
 

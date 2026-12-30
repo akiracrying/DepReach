@@ -124,3 +124,40 @@ def lookup_draft(
             return None
         page += 1
     return None
+
+
+def lookup_for_request(
+    identity: tuple[str, str, str],
+    *,
+    approved_identity: tuple[str, str, str],
+    ledger,
+    get_page: Callable[[str, dict[str, Any]], Any],
+    project_id: int,
+    source_branch: str,
+    target_branch: str,
+) -> bool | None:
+    """Adapt a read-only MR lookup to request_draft for one approved host context.
+
+    The host independently binds the instance, project, branch pair and identity.
+    A matching list entry prevents creation but cannot confirm a reservation.
+    """
+    from scripts.gitlab_ledger import DraftLedger
+
+    for key in (identity, approved_identity):
+        if type(key) is not tuple or len(key) != 3 or not all(type(pin) is str for pin in key):
+            return None
+    if identity != approved_identity or not _valid_inputs(project_id, source_branch, target_branch, identity[1]):
+        return None
+    if type(ledger) is not DraftLedger or ledger.project_id != project_id:
+        return None
+
+    # The ledger validates all three pins. Never turn a pending reservation
+    # or unavailable storage into permission to send after an empty page.
+    history = ledger.lookup(identity)
+    if history is not False:
+        return history
+    iid = lookup_draft(get_page, project_id=project_id, source_branch=source_branch,
+                       target_branch=target_branch, candidate_sha=identity[1])
+    if iid is False:
+        return False
+    return True if _is_pos_int(iid) else None

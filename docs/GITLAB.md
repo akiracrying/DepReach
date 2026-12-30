@@ -837,12 +837,23 @@ per GitLab instance and a trusted numeric project ID. All processes for a
 project must share the same database. Keep it outside the checkout, runner
 artifacts and untrusted jobs. Do not initialize a new file on each attempt.
 
+Use the same trusted instance for the ledger, page reader and delivery.
+Pin both branches for the lifetime of the approval. Supply the approved
+identity independently of the callback argument and the list results.
+
 ```python
+from functools import partial
 from scripts.gitlab_ledger import DraftLedger
+from scripts.gitlab_lookup import lookup_for_request
 
 ledger = DraftLedger(path, project_id)
+expected = (approved_base_sha, pinned_candidate_sha, approved_receipt_sha256)
 callbacks = {
-    "lookup": ledger.lookup,
+    "lookup": partial(
+        lookup_for_request, approved_identity=expected, ledger=ledger,
+        project_id=project_id, source_branch=source_branch,
+        target_branch=target_branch, get_page=get_page,
+    ),
     "request_once": lambda key: ledger.request_once(key, deliver),
 }
 ```
@@ -860,6 +871,31 @@ send. After independently verifying a matching delivery in GitLab, the host
 can call `ledger.confirm(key)` to record it. Never clear a reservation on a
 timeout. Missing storage also blocks delivery. Protect backups against
 rollback and reconcile any restored state before enabling writes.
+
+The host supplies a read-only `get_page(path, params)` returning
+`(status, rows, next_page)`. Preserve the requested filters and page
+number. Use an empty string only for a verified final page. Missing
+pagination data must stay unknown. The adapter checks the ledger first.
+For a new identity it converts a single matching open draft's numeric
+`iid` (including `1`) to `True`. Only a verified empty list returns
+`False`. Ambiguous results or incomplete pagination return `None`.
+Do not use `bool(lookup_draft(...))`, which would treat uncertainty as
+absence.
+
+After a lost acknowledgement the reservation blocks another send, even
+if the list is empty. A list match alone cannot confirm delivery. For
+`ledger.reconcile`, supply a `CreationRecord` from independently
+authenticated creation evidence for the same instance, project, branch
+pair, identity and draft number. Without that evidence leave the
+reservation pending.
+
+Run the npm example with synthetic pages and a disposable SQLite ledger.
+It covers an existing draft numbered 1, ambiguous and incomplete results,
+and a lost acknowledgement followed by a read-only retry and reconciliation.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k request_draft_with_read_only_lookup_and_ledger
+```
 
 The ledger covers one host. It cannot authorize delivery, verify a merge or
 coordinate replicas with independent disks. The GitLab transport remains a

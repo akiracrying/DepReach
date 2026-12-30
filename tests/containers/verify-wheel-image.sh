@@ -94,6 +94,8 @@ DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --network=none --pull=fals
   "$context"
 image="$(cat "$work/image.id")"
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+# Reject the same single-digit placeholders as the receiver and preview.
+[[ ! "$image" =~ ^sha256:${image:7:1}{64}$ ]]
 unset DEPREACH_CLI_RELEASE DEPREACH_CLI_PIN DEPREACH_CLI_MANIFEST DEPREACH_CLI_SMOKE_ID
 unset PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DEBUG_TEMPROOT PYTHONPATH PYTHONHOME PYTHONOPTIMIZE
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1

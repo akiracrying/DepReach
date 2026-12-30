@@ -92,10 +92,13 @@ def _verify_file(path, snapshot, digest, *, size=None):
 def verify_evidence(directory, receipt_sha, version, revision, wheel_sha):
     """Return the configuration ID and kit digest from one verified receipt."""
     folder = Path(directory)
-    _require(folder.is_absolute() and not directory.startswith(("//", "\\\\"))
-             and ".." not in folder.parts and directory.isprintable())
+    # Match offline_install._safe_path without importing the checkout. Check
+    # the normalized root so mixed Windows separators cannot hide a UNC path.
+    _require(folder.is_absolute() and not str(folder).startswith(("\\\\", "//"))
+             and str(folder).isprintable() and ".." not in folder.parts)
     for part in folder.parts[1:]:
-        _require(":" not in part and not part.endswith((" ", ".")))
+        _require(":" not in part and not part.endswith((" ", "."))
+                 and not re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", part))
     _require(_digest(receipt_sha) and _digest(wheel_sha))
     _require(len(version) <= 63 and version != "0.0.0"
              and re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version))

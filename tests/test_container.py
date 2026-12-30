@@ -601,7 +601,7 @@ def _local_smoke_record(version, revision, wheel, image):
 
 @pytest.mark.parametrize("case", [
     "export", "export_existing", "export_race", "export_empty_race", "export_interrupted", "export_empty",
-    "export_exact", "export_tail", "export_skipped",
+    "export_exact", "export_tail", "export_skipped", "export_uniform", "uniform_receipt",
     "export_failed", "export_bad_wheel", "export_relative", "export_extra", "export_reference",
     "receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed", "invalid_image",
     "valid", "digest", "uppercase", "short", "wrong_stamp", "zero_sha", "wrong_head", "version", "zero_version",
@@ -645,7 +645,7 @@ def _exercise_wheel_image_caller(tmp_path, case):
     receipt = tmp_path / "private smoke.json"
     if case == "existing":
         receipt.write_bytes(b"keep")
-    if case in ("receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed",
+    if case in ("receipt", "uniform_receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed",
                 "invalid_image", "skipped", "changed_download", "bad_record"):
         path = {"empty_receipt": "", "relative": "missing/relative.json"}.get(case, receipt.as_posix())
         args.extend(["--receipt", path])
@@ -734,7 +734,8 @@ python() {
                TRANSFER=transfer.as_posix(), SAVED=saved.as_posix(),
                EXPECTED_KIT=hashlib.sha256(b"{}\n").hexdigest(), DEPREACH_CLI_KIT_MANIFEST_SHA256="ab" * 32,
                PYTEST_ADDOPTS="--collect-only",
-               IMAGE_ID="invalid" if case == "invalid_image" else "sha256:" + "ab" * 32)
+               IMAGE_ID={"invalid_image": "invalid", "export_uniform": "sha256:" + "f" * 64,
+                         "uniform_receipt": "sha256:" + "7" * 64}.get(case, "sha256:" + "ab" * 32))
     # Stream the helper to avoid the Windows command-line length limit.
     result = subprocess.run([*_image_bash(), "-s", "--", *args], input=(stub + script).encode(),
                             env=env, cwd=ROOT, capture_output=True, timeout=30)
@@ -782,7 +783,7 @@ python() {
         assert events == ["run", "run", "build", "smoke", "image"]
     elif case in ("valid", "receipt", "skipped", "failed", "occupied_during_smoke", "export_skipped", "export_failed"):
         assert events == ["run", "run", "build", "smoke"]
-    elif case == "invalid_image":
+    elif case in ("invalid_image", "export_uniform", "uniform_receipt"):
         assert events == ["run", "run", "build"]
     elif case == "changed_download":
         assert events == ["run"]
@@ -1106,7 +1107,7 @@ def _receive(folder, *args):
 
 @pytest.mark.parametrize("change", [
     "valid", "same_size", "truncated", "swapped", "rewritten", "approval", "version", "revision", "wheel",
-    "missing_arg", "bad_version", "bad_revision", "bad_wheel",
+    "missing_arg", "bad_version", "bad_revision", "bad_wheel", "uniform_id",
     "extra_arg", "extra_file", "missing", "archive_directory", "linked_receipt", "linked_archive", "symlink",
     "schema", "unexpected", "smoke_extra", "wrong_platform", "skipped", "kit", "image", "archive_extra",
     "size_bool", "size_float", "empty", "wrong_digest", "duplicate", "oversize", "utf8", "trailing", "nan",
@@ -1140,6 +1141,8 @@ def test_receive_image_export(tmp_path, change):
         smoke["kit_manifest_sha256"] = "AB" * 32
     elif change == "image":
         smoke["image_config_id"] = "private-sentinel"
+    elif change == "uniform_id":
+        smoke["image_config_id"] = "sha256:" + "7" * 64
     elif change == "archive_extra":
         details["filename"] = "private-sentinel"
     elif change == "wrong_digest":
@@ -1354,3 +1357,58 @@ docker() {
         assert result.returncode == statuses[failure]
     if failure in ("receipt", "archive"):
         assert result.returncode == 4 and b"Invalid DepReach image transfer." in result.stderr
+
+
+@pytest.mark.parametrize("flavor,directory,allowed", [
+    ("windows", r"C:\private/transfer", True),
+    ("windows", r"C:/private/console.txt", True),
+    ("windows", r"\\example.invalid\share\transfer", False),
+    ("windows", r"/\example.invalid/share/transfer", False),
+    ("windows", r"\/example.invalid\share\transfer", False),
+    ("windows", r"/\?/C:/transfer", False),
+    ("windows", r"\/./C:/transfer", False),
+    ("windows", r"//?/UNC/example.invalid/share/transfer", False),
+    ("windows", r"C:/private/PrN.log", False),
+    ("windows", r"C:/private/LPT9/transfer", False),
+    ("posix", "/private/transfer", True),
+    ("posix", "///private//./transfer", True),
+    ("posix", "//private/transfer", False),
+    ("posix", "/private/cOn.txt", False),
+    ("posix", "/private/nul", False),
+    ("posix", "/private/AUX.db/transfer", False),
+    ("posix", "/private/com0.bin", False),
+    ("posix", "/private/COM10", True),
+    ("posix", "/private/../transfer", False),
+    ("posix", "/private/name.", False),
+])
+def test_export_receiver_matches_path_policy_before_io(monkeypatch, flavor, directory, allowed):
+    from pathlib import PurePosixPath, PureWindowsPath
+    import runpy
+    from types import SimpleNamespace
+    from scripts import offline_install
+
+    kind = PureWindowsPath if flavor == "windows" else PurePosixPath
+    path = kind(directory)
+    # The producer and preview use this shared policy. No real path is resolved.
+    if allowed:
+        offline_install._safe_path(path)
+    else:
+        with pytest.raises(offline_install._Rejected):
+            offline_install._safe_path(path)
+
+    # Stop at the first possible stat. Even a regression cannot touch a network path.
+    calls = []
+
+    def stop(location, *args, **kwargs):
+        calls.append(location)
+        raise ValueError
+
+    class Probe(kind):
+        stat = lstat = open = stop
+
+    verify = runpy.run_path(str(_RECEIVER))["verify"]
+    monkeypatch.setitem(verify.__globals__, "Path", Probe)
+    monkeypatch.setitem(verify.__globals__, "os", SimpleNamespace(stat=stop, lstat=stop, open=stop, scandir=stop))
+    with pytest.raises(ValueError):
+        verify(directory, "ab" * 32, "1.2.3", "cd" * 20, "ef" * 32)
+    assert calls == ([kind(path.anchor)] if allowed else [])

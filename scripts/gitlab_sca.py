@@ -291,19 +291,22 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
     _check(not provider.checked(purls[1]))
 
 
-def _python_tree(tree, before, after, verification, *, staged):
-    """Match both entire exports to the isolated checks, reversing just the pin on the staged side."""
+def _verified_tree(tree, name, before, after, verification, *, staged):
+    """Replay the isolated file selection, reversing only the approved edit on the staged side."""
     from scripts import isolated_tests
     from scripts.reach_explain import _check, _same
 
-    path = tree / "requirements.txt"
-    _check(not path.lstat().st_mode & 0o111 and verification["excluded_entries"] == 0)
+    path = tree / name
+    _check(not path.lstat().st_mode & 0o111)
     update = (path, after, before) if staged else (path, before, after)
     try:
         hashes, excluded, identities = isolated_tests._snapshots(tree, [update], (None, None), set())
     except isolated_tests._Blocked:
-        raise ValueError("Unverified Python tree") from None
-    _check(not excluded)
+        raise ValueError("Unverified repair tree") from None
+    # Python approval covers the entire export. npm still relies on the host
+    # for files the isolated checker excludes, such as Git metadata.
+    if name == "requirements.txt":
+        _check(not excluded and verification["excluded_entries"] == 0)
     sides = ("after", "before") if staged else ("before", "after")
     _same(hashes, [verification[side]["snapshot_sha256"] for side in sides])
     _same(identities, dict(before=verification["verified_inputs"][sides[0]],
@@ -354,8 +357,9 @@ def candidate_delta(report, *, root, candidate, revision, candidate_revision, ap
 
     The trusted caller authenticates the original revision and its approval pair,
     pins a distinct candidate revision and supplies an unfiltered HostDelta for
-    exactly those immutable checkouts. Local files cannot prove the host supplied
-    every change. Neither return value authorizes delivery or running any job.
+    exactly those immutable checkouts. Recheck the files covered by the isolated
+    comparison on both sides. The host remains responsible for excluded paths
+    and complete history. Neither result authorizes delivery or running any job.
 
     Supply disjoint absolute Paths for the report, original and candidate trees.
     Approval is (revision, repair_evidence.sha256). Both revision pins must be
@@ -939,8 +943,10 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                 if candidate is not None:
                     evidence_bundle._external(approval.advisories, (candidate,))
                 _python_rescan(reader, report, root, inputs, summary, proposal, approval, raw, updated)
-                verification, _ = reader(report / "verification.json")
                 result["rescan"] = "passed"
+            verify_exports = python_approval or (npm and host is not None)
+            if verify_exports:
+                verification, _ = reader(report / "verification.json")
             if retained is not None:
                 _check(result["comparison"] == result["rescan"] == "passed")
             if npm:
@@ -972,8 +978,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         if trees:
             # One side may change while the other is being walked or confirmed.
             for tree, layout in layouts.items():
-                if python_approval:
-                    _python_tree(tree, raw, updated, verification, staged=tree == candidate)
+                if verify_exports:
+                    _verified_tree(tree, name, raw, updated, verification, staged=tree == candidate)
                 _check(_checkout_layout(tree) == layout)
             inputs.confirm()
             for tree in trees:

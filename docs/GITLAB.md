@@ -736,13 +736,18 @@ python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k prepare_c
 
 The `prepared_npm_example` fixture gets an expected receipt from a separate
 synthetic run before calling `prepare_candidate`. It simulates the checker
-and uses the returned bytes only in a disposable copy. The example verifies
-both affected installations. Its test host compares every file in these
-fixed-layout trees and calls `candidate_delta`. Only a complete match
-passes the base revision, candidate revision and approved receipt digest
-to an in-memory draft consumer. An extra source edit or an incomplete
-comparison leaves that consumer untouched. The original scan still exits 1.
-No Git operation, package execution or GitLab request takes place.
+and uses the returned bytes only in a disposable copy. The example checks
+both the direct and nested installation, calls `candidate_files`, then
+compares every file in the two synthetic trees and calls `candidate_delta`.
+Only the complete update passes the base revision, candidate revision and
+approved receipt digest to an in-memory draft consumer.
+
+The same command exercises a partial lock update, a replaced lock, an
+extra edit, an incomplete comparison and a stale candidate revision.
+It also reuses a previously valid comparison after replacing a test file
+on either side. Each case must leave the consumer untouched. The original
+scan still exits 1. No credential, Git operation, package execution or
+GitLab request is needed.
 
 The example crosses several host boundaries. The repair API returns bytes
 in memory after approval. The fixture copies the tree and applies those
@@ -1010,8 +1015,8 @@ The host supplies the original and candidate revision IDs, a boolean
 values from `scripts.gitlab_sca`. Compute lowercase SHA-256 digests over
 the raw bytes on each side. Include source edits and mode changes. Leave
 `complete` false for any partial, filtered or truncated comparison. The
-helper cannot detect a host falsely asserting that a list is complete or
-a checkout that has diverged from its pinned revision.
+helper cannot establish that the host supplied the full list or that
+the checkouts correspond to the pinned revisions.
 
 - `candidate_files` checks the proposed file and its companion declaration.
   This can still match after an unrelated source edit.
@@ -1019,7 +1024,12 @@ a checkout that has diverged from its pinned revision.
   `package-lock.json` or `requirements.txt`, with the same name and Git mode
   `"100644"` on both sides, exact approved bytes, a passed comparison and
   a complete rescan covering every installation with no remaining findings.
-  Missing evidence, stale revisions and additional edits give `unknown`.
+  For npm, it also recomputes the isolated checker's file fingerprints
+  for both trees. A substituted source or test file covered by those
+  fingerprints invalidates even a previously matching comparison. Keep
+  both trees immutable. The host must still cover paths outside the
+  checker snapshots, including hidden files. Missing evidence, stale
+  revisions and additional edits in the comparison give `unknown`.
 - With the approval pair alone, Python returns `unknown`. A trusted caller
   can use [the single-pin approval](#retry-one-approved-python-pin-offline)
   for the isolated wheel selection. Broader Python inventories stay partial.

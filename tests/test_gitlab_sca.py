@@ -2981,6 +2981,9 @@ def prepared_npm_example(tmp_path, monkeypatch, capsys, offline):
     from scripts import gitlab_sca
     from tests.test_repair_checks import _builtin
 
+    for variable in ("CI_JOB_TOKEN", "GITLAB_TOKEN", "GITLAB_API_TOKEN", "PRIVATE_TOKEN", "DEPREACH_AI_KEY"):
+        monkeypatch.delenv(variable, raising=False)
+
     # A separate authored reference run provides an expected receipt before this request exists.
     baseline, _, [(_, proposal)] = _builtin(tmp_path, "two_copies", monkeypatch)
     approved = ("a" * 40, baseline["repair_evidence"]["sha256"])
@@ -3050,8 +3053,10 @@ def _example_handoff(root, report, candidate, base, revision, delta, approve, co
     return consume((base, revision, approval[1]))
 
 
-@pytest.mark.parametrize("case", ["matched", "extra_edit", "incomplete"])
+@pytest.mark.parametrize("case", ["matched", "extra_edit", "incomplete", "partial_lock", "stale_revision",
+                                  "replaced_lock", "replaced_source", "replaced_original"])
 def test_prepare_candidate_uses_the_completed_independently_approved_run(prepared_npm_example, case):
+    from scripts import gitlab_sca
     from tests.test_node_checker_smoke import LEAF, NEW, OLD
 
     root, report, candidate, approved = prepared_npm_example
@@ -3067,16 +3072,39 @@ def test_prepare_candidate_uses_the_completed_independently_approved_run(prepare
     summary = read(report / "summary.json")
     assert not summary["applied"] and "delivery" not in summary
     base, revision = approved[0], "b" * 40
+    lock = candidate / "package-lock.json"
+    original = read(root / lock.name)["packages"]
+    updated = read(lock)
+    assert {i["relationship"] for i in plan["instances"]} == {"direct", "transitive"}
+    for location in ("node_modules/leaf", LEAF):
+        assert original[location]["version"] == OLD and updated["packages"][location]["version"] == NEW
+
+    if case == "partial_lock":
+        updated["packages"][LEAF] = original[LEAF]
+        write(lock, updated)
     if case == "extra_edit":
         (candidate / "test/basic.test.cjs").write_bytes(b"// Unrelated candidate edit\n")
+    before = snapshot(candidate)
+    files = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=base, approval=approved)
+    assert files == ("unknown" if case == "partial_lock" else "matched")
+    assert snapshot(candidate) == before
+
     delta = _example_delta(root, candidate, base, revision)
+    assert delta.total_changes == (2 if case == "extra_edit" else 1)
     if case == "incomplete":
         delta = delta._replace(complete=False)
-    assert delta.total_changes == (2 if case == "extra_edit" else 1)
-    for location in ("node_modules/leaf", LEAF):
-        assert read(root / "package-lock.json")["packages"][location]["version"] == OLD
-        assert read(candidate / "package-lock.json")["packages"][location]["version"] == NEW
+    elif case == "stale_revision":
+        revision = "c" * 40
+    elif case == "replaced_lock":
+        lock.write_bytes(lock.read_bytes() + b"\n")
+    elif case == "replaced_source":
+        (candidate / "test/basic.test.cjs").write_bytes(b"// Replaced after comparison\n")
+    elif case == "replaced_original":
+        root = shutil.copytree(root, report.parent / "other-base")
+        (root / "test/basic.test.cjs").write_bytes(b"// Different baseline\n")
 
+    # Exercise the final check even for an obviously partial lock. No earlier match is reusable.
+    before = snapshot(report.parent)
     drafts = []
 
     def consume(identity):
@@ -3084,6 +3112,7 @@ def test_prepare_candidate_uses_the_completed_independently_approved_run(prepare
         return "simulated"
 
     status = _example_handoff(root, report, candidate, base, revision, delta, lambda: approved, consume)
+    assert snapshot(report.parent) == before
     assert status == ("simulated" if case == "matched" else "refused")
     assert drafts == ([(base, revision, approved[1])] if case == "matched" else [])
 
@@ -5227,7 +5256,7 @@ def test_merged_candidate_rechecks_wheel_after_export_validation(tmp_path, monke
     trusted = _merge_pins(args, job, tmp_path / "staged")
     digest = gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=job, trusted=trusted)
     assert digest
-    validate = gitlab_sca._python_tree
+    validate = gitlab_sca._verified_tree
     wheel = next(args["cache"].glob("demo-1.3.0-*.whl"))
 
     def change(*args, **kwargs):
@@ -5235,7 +5264,7 @@ def test_merged_candidate_rechecks_wheel_after_export_validation(tmp_path, monke
         if kwargs["staged"]:
             wheel.write_bytes(b"1.2.0")
 
-    monkeypatch.setattr(gitlab_sca, "_python_tree", change)
+    monkeypatch.setattr(gitlab_sca, "_verified_tree", change)
     assert gitlab_sca.merged_candidate(
         report, root=args["root"], revision=approval.revision, approval=approval, merged=merged,
         merge_revision=trusted.revision, job=job, brief_sha256=trusted.brief_sha256,

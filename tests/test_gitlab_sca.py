@@ -1573,6 +1573,7 @@ _REVIEW_DENIED = [
     {"CI_PIPELINE_SOURCE": source} for source in ("merge_request_event", "web", "schedule", "api", "trigger")
 ] + [
     {"CI_COMMIT_REF_PROTECTED": "false"}, {"CI_COMMIT_BRANCH": "topic"}, {"CI_COMMIT_TAG": "v1"},
+    {"CI_MERGE_REQUEST_PROJECT_ID": "432"}, {"CI_MERGE_REQUEST_EVENT_TYPE": "detached"},
     {"CI_MERGE_REQUEST_SOURCE_PROJECT_ID": "789"}, {"CI_MERGE_REQUEST_IID": "1"}, {"CI_DEBUG_TRACE": "true"},
     {"CI_DEBUG_SERVICES": "true"}, {"CI_COMMIT_REF_NAME": "other"}, {"DEPREACH_AI_REVIEW_PROJECT_ID": "789"},
     {"CI_PROJECT_ID": "", "DEPREACH_AI_REVIEW_PROJECT_ID": ""}, {"CI_DEFAULT_BRANCH": "", "CI_COMMIT_BRANCH": ""},
@@ -1654,8 +1655,7 @@ import sys
 home = Path(__file__).parent
 sys.path.insert(0, (home / "trusted").read_text(encoding="utf-8"))
 assert sys.flags.isolated and sys.dont_write_bytecode
-assert "credential-sentinel" not in repr(sys.argv)
-assert "unrelated-sentinel" not in repr(os.environ)
+assert "-sentinel" not in repr(sys.argv) + repr(dict(os.environ))
 assert not {"DEPREACH_AI_KEY", "CI_PROJECT_DIR", "DEPREACH_CALLS_ROOT", "PYTHONPATH"}.intersection(os.environ)
 
 def deny(event, args):
@@ -1666,10 +1666,21 @@ def deny(event, args):
 sys.addaudithook(deny)
 if sys.argv[4] in ("depreach", "scripts.sca_brief"):
     import shutil
+    import requests
+    from scripts import ci, ci_explain, github_pr, gitlab_sca
+
+    def forbidden(*args, **kwargs):
+        (home / "forbidden").touch()
+        raise AssertionError("Unexpected provider or write callback")
+
+    ci.apply_updates = github_pr.submit = gitlab_sca.prepare_candidate = gitlab_sca.request_draft = forbidden
+    ci_explain._ask = requests.Session.request = forbidden
     assert sys.argv[1:4] == ["-I", "-B", "-m"]
     sys.argv = sys.argv[4:]
     if sys.argv[0] == "depreach":
-        assert sys.argv[1] == "ci"
+        assert sys.argv[1] == "ci" and Path(sys.argv[2]) == home / "source"
+        assert sys.argv[3] == "--output" and Path(sys.argv[4]) == home / "source/.depreach-ci/42"
+        assert sys.argv[5:] == ["--fail-on", "critical"]
         if (home / "mode").read_text(encoding="utf-8") == "missing":
             raise SystemExit(0)  # A skipped scanner cannot supply a passing result.
         sys.argv.extend(["--offline", "--advisories", str(home / "db.json")])
@@ -1847,7 +1858,16 @@ def test_release_gate_sentinel_requires_blocking_scan(tmp_path, capsys, offline)
     assert _release_sentinel(workflow, release) is None
 
 
+_MR_CASES = {
+    "fork_mr": "789",
+    "same_project_mr": "432",
+}
+
+
 @pytest.mark.parametrize("tag,case,provider", [
+    (False, case, provider) for case in _MR_CASES for provider in (None, "deepseek")
+] + [
+    (False, "mr_metadata", "deepseek"),
     (False, "clean", None), (False, "missing", None), (False, "disabled", None),
     (True, "clean", None), (True, "ok", "deepseek"),
 ] + [
@@ -1859,7 +1879,17 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
     from tests.test_ai_dependencies import _advisory, _anonymous, _outputs, _packet, _project
 
     shell = ["/bin/sh"]
-    env = dict(_review_context(), CI_JOB_ID="42", DEPREACH_AI_KEY="credential-sentinel")
+    env = dict(_review_context(), CI_JOB_ID="42", DEPREACH_AI_KEY="credential-sentinel",
+               CI_JOB_TOKEN="job-sentinel", GITLAB_TOKEN="write-sentinel", OPENAI_API_KEY="openai-sentinel",
+               DEEPSEEK_API_KEY="deepseek-sentinel", ANTHROPIC_API_KEY="claude-sentinel")
+    if case in _MR_CASES:
+        env.pop("CI_COMMIT_BRANCH")
+        env.update(CI_PIPELINE_SOURCE="merge_request_event", CI_MERGE_REQUEST_IID="7",
+                   CI_MERGE_REQUEST_EVENT_TYPE="detached", CI_MERGE_REQUEST_PROJECT_ID="432",
+                   CI_MERGE_REQUEST_SOURCE_PROJECT_ID=_MR_CASES[case])
+    elif case == "mr_metadata":
+        # A conflicting MR project marker on an otherwise eligible default-branch push.
+        env["CI_MERGE_REQUEST_PROJECT_ID"] = "432"
     if sys.platform == "win32":
         bash = Path("C:/Program Files/Git/bin/bash.exe")
         if not bash.is_file():
@@ -1885,6 +1915,7 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
         flags.extend(["--ai-review", "--ai-provider", provider, "--ai-model", "offline-model"])
     (root / ".gitlab-ci.yml").write_text(yaml.safe_dump(parent), encoding="utf-8")
     workflow, _ = preview(root, capsys, *SCA, *flags)
+    checkout = snapshot(root)
     sentinel = _release_sentinel(workflow, parent["release"])
     assert sentinel
     job = workflow["depreach-sca"]
@@ -1898,8 +1929,13 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
     script = script.replace("/opt/depreach/bin/python", interpreter)
     script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote((tmp_path / "work.XXXXXXXX").as_posix()))
     # Keep the generated exit and set -e behavior in a separate shell. Only an allowlisted echo can follow.
-    run = subprocess.run([*shell, "-c", 'export CI_PROJECT_DIR="$PWD"; sh -ec "$1" && sh -ec "$2"',
-                          "gate", script, sentinel], env=env, cwd=root, capture_output=True, timeout=90)
+    command = 'export CI_PROJECT_DIR="$PWD"; sh -ec "$1"'
+    if case in _MR_CASES:
+        assert {"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'} in job["rules"]
+    else:
+        command += ' && sh -ec "$2"'
+    run = subprocess.run([*shell, "-c", command, "gate", script, sentinel],
+                         env=env, cwd=root, capture_output=True, timeout=90)
     code = {"clean": 0, "missing": 4}.get(case, 1)
     assert run.returncode == code, (run.stdout, run.stderr)
     assert (sentinel.split('"')[1].encode() in run.stdout.splitlines()) == (code == 0)
@@ -1912,8 +1948,12 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
 
     report = root / ".depreach-ci" / "42"
     assert f"DepReach scan exit {code}.".encode() in run.stdout
-    assert read(report / "summary.json")["exit_code"] == code
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == code and summary["applied"] == [] and "delivery" not in summary
+    project, = summary["projects"]
+    assert project["update"] == "not_requested"
     brief = read(report / "sca-brief.json")
+    assert brief["delivery"] is None
     assert brief["scan_exit_code"] == code and brief["policy_triggered"] == bool(code)
     if code:
         row, = read(report / "findings.json")
@@ -1931,7 +1971,8 @@ def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
     assert all(b"sentinel" not in raw for raw in after.values())
     assert all(after[path] == raw for path, raw in original.items())
     body = tmp_path / "body"
-    if tag or not provider:
+    assert snapshot(root) == {**checkout, **after}
+    if tag or not provider or case in _MR_CASES or case == "mr_metadata":
         assert not (tmp_path / "review-started").exists() and not body.exists() and after == original
         return
 

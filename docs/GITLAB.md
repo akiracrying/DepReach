@@ -152,6 +152,33 @@ pinned image to verify permissions, artifact upload on failure and
 whether the dependent echo runs. Keep publication disabled during that
 check.
 
+### Replay merge requests offline
+
+Run the fork, same-project and conflicting metadata cases with a protected
+default-branch push as the control.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_gitlab_sca.py -k 'release_gate_sentinel and (fork_mr or same_project_mr or mr_metadata or (advice and deepseek))'
+```
+
+The replay places fake job, write and provider tokens in the outer shell.
+With AI disabled or enabled, both merge requests produce reports and exit
+1 for the Critical finding. The scan and brief receive no token markers
+in their arguments or environment. Logs and artifacts contain none either.
+No provider, update or draft callback runs. Checkout files outside the
+report directory stay unchanged. Only the control makes a simulated
+review request, with the same blocking exit. A nonempty
+`CI_MERGE_REQUEST_PROJECT_ID` or `CI_MERGE_REQUEST_EVENT_TYPE` also
+suppresses advice on an otherwise eligible push.
+
+**Keep real secrets out of merge request jobs.** The generated commands
+use `env -i` to isolate child processes. The runner shell can still read
+any variables GitLab supplies. Enforce trusted CI configuration and a
+pinned image, isolate untrusted runners, restrict job token permissions
+and withhold write credentials and protected variables from both kinds
+of merge request. Validate these controls in GitLab. The synthetic replay
+cannot verify host permissions or prevent changes to the job definition.
+
 ## Preview a pinned image update
 
 Set `DEPREACH_IMAGE` to the [new reviewed digest](#prepare-a-trusted-runner)

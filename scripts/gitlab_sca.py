@@ -68,6 +68,7 @@ review_allowed() {
   [ "${CI_COMMIT_REF_NAME-}" = "$CI_DEFAULT_BRANCH" ] &&
   [ -z "${CI_COMMIT_TAG-}" ] &&
   [ -z "${CI_MERGE_REQUEST_IID-}${CI_MERGE_REQUEST_ID-}${CI_MERGE_REQUEST_SOURCE_PROJECT_ID-}" ] &&
+  [ -z "${CI_MERGE_REQUEST_PROJECT_ID-}${CI_MERGE_REQUEST_EVENT_TYPE-}" ] &&
   [ "${CI_DEBUG_TRACE:-false}" = false ] &&
   [ "${CI_DEBUG_SERVICES:-false}" = false ]
 }

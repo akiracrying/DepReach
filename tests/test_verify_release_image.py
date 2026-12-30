@@ -2,6 +2,9 @@
 from hashlib import sha256
 import io
 import json
+import os
+from pathlib import Path
+import stat
 import sys
 from types import SimpleNamespace
 
@@ -48,7 +51,7 @@ def _run(monkeypatch, capsys, data, args=_ARGS, *, accepted=False):
     assert stream.tell() <= verifier._MAX_BYTES + 1
     output = capsys.readouterr()
     if accepted:
-        assert code == 0 and output == (_PIN + "\n", "")
+        assert code == 0 and output == (args[args.index("--pin") + 1] + "\n", "")
     else:
         assert code == 4 and output == ("", "DepReach release image verification failed.\n")
     return output.out
@@ -246,6 +249,170 @@ def test_manifest_rejects_ambiguous_or_oversized_input():
         _reject_manifest(invalid, pin=_pin(raw))
     padded = raw.ljust(verifier._MAX_BYTES)
     assert verifier.verified_manifest(padded, _pin(padded), _ID) == _pin(padded)
+
+
+def _combined(record, path, raw, smoke_id=_ID):
+    pin = _pin(raw)
+    record["RepoDigests"] = [pin]
+    return ["--pin", pin, *_ARGS[2:], "--manifest", str(path), "--smoke-id", smoke_id]
+
+
+@pytest.mark.parametrize("docker", [False, True])
+def test_combined_cli_checks_exact_manifest_bytes(tmp_path, record, monkeypatch, capsys, docker):
+    path = tmp_path / "private manifest.json"
+    raw = json.dumps(_manifest(docker=docker)).encode() + b"\r\n"
+    if docker:
+        raw = raw.ljust(verifier._MAX_BYTES)
+    path.write_bytes(raw)
+    args = _combined(record, path, raw)
+    assert _run(monkeypatch, capsys, [record], args, accepted=True) == _pin(raw) + "\n"
+    assert path.read_bytes() == raw
+    # The inspection alone still passes without the optional pair.
+    path.unlink()
+    _run(monkeypatch, capsys, [record], args[:-4], accepted=True)
+    _run(monkeypatch, capsys, [record], args)
+
+
+@pytest.mark.parametrize("swap", [
+    "smoke", "inspection", "manifest", "repository", "bytes", "version", "revision", "invalid_stdin",
+])
+def test_combined_cli_rejects_cross_substitution(tmp_path, record, monkeypatch, capsys, swap):
+    other = "sha256:" + "ef" * 32
+    path = tmp_path / "private-sentinel"
+    manifest = _manifest()
+    if swap == "manifest":
+        # Even with fresh approval for these exact bytes, the tested image must match.
+        manifest["config"]["digest"] = other
+    raw = json.dumps(manifest).encode()
+    args = _combined(record, path, raw, other if swap == "smoke" else _ID)
+    path.write_bytes(raw + b"\n" if swap == "bytes" else raw)
+    if swap == "inspection":
+        record["Id"] = other
+    elif swap == "repository":
+        record["RepoDigests"] = [_pin(raw).replace("team", "other")]
+    elif swap in ("version", "revision"):
+        args[args.index("--" + swap) + 1] = "1.2.4" if swap == "version" else "ef" * 20
+    _run(monkeypatch, capsys, b"private-sentinel" if swap == "invalid_stdin" else [record], args)
+
+
+def test_combined_cli_requires_one_complete_pair(tmp_path, record, capsys, monkeypatch):
+    path = tmp_path / "manifest"
+    raw = json.dumps(_manifest()).encode()
+    path.write_bytes(raw)
+    args = _combined(record, path, raw)
+    base, file, smoke = args[:-4], args[-4:-2], args[-2:]
+    for options in (file, smoke, file + file + smoke, file + smoke + smoke, file + smoke + file + smoke,
+                    file + ["--smoke-id="], ["--manifest="] + smoke, file + ["--smoke", _ID]):
+        _run(monkeypatch, capsys, [record], base + options)
+
+
+def test_combined_cli_rejects_bad_files_before_reading_stdin(tmp_path, record, capsys, monkeypatch):
+    path = tmp_path / "private-sentinel"
+    raw = json.dumps(_manifest()).encode()
+    for data in (b"", b"\xff", b"private-sentinel", raw + raw, raw.ljust(verifier._MAX_BYTES + 1),
+                 raw.replace(b'"config":', b'"config": {}, "config":')):
+        path.write_bytes(data)
+        _run(monkeypatch, capsys, [record], _combined(record, path, data))
+        assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("kind", ["relative", "parent", "directory", "hardlink", "symlink", "linked_parent", "fifo"])
+def test_combined_cli_refuses_unsafe_paths_before_open(tmp_path, record, capsys, monkeypatch, kind):
+    raw = json.dumps(_manifest()).encode()
+    source = tmp_path / "original"
+    source.write_bytes(raw)
+    path = tmp_path / "private-sentinel"
+    if kind == "relative":
+        monkeypatch.chdir(tmp_path)
+        path = source.name
+    elif kind == "parent":
+        path.mkdir()
+        path = path / ".." / source.name
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "hardlink":
+        try:
+            os.link(source, path)
+        except PermissionError:
+            if os.name == "nt":
+                pytest.skip("This Windows environment forbids hard links")
+            raise
+    elif kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO creation requires POSIX")
+        os.mkfifo(path)
+    else:
+        folder = kind == "linked_parent"
+        try:
+            if folder:
+                target = tmp_path / "directory"
+                target.mkdir()
+                source.rename(target / source.name)
+            path.symlink_to(target if folder else source, target_is_directory=folder)
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("Creating symlinks requires Windows privileges")
+            raise
+        if folder:
+            path = path / source.name
+
+    with monkeypatch.context() as guard:
+        guard.setattr(os, "open", lambda *_a, **_kw: pytest.fail("Unsafe manifest opened"))
+        _run(monkeypatch, capsys, [record], _combined(record, path, raw))
+        assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "reparse_parent", "hardlink"])
+def test_combined_cli_rejects_special_file_metadata_on_every_platform(tmp_path, record, monkeypatch, capsys, kind):
+    raw = json.dumps(_manifest()).encode()
+    path = tmp_path / "manifest"
+    path.write_bytes(raw)
+    original = Path.lstat
+
+    def metadata(self):
+        info = original(self)
+        if self != (path.parent if kind == "reparse_parent" else path):
+            return info
+        fields = {key: getattr(info, key) for key in dir(info) if key.startswith("st_")}
+        if kind == "reparse_parent":
+            fields["st_file_attributes"] = stat.FILE_ATTRIBUTE_REPARSE_POINT
+        elif kind == "hardlink":
+            fields["st_nlink"] = 2
+        else:
+            fields["st_mode"] = stat.S_IFIFO if kind == "fifo" else stat.S_IFLNK
+        return SimpleNamespace(**fields)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "lstat", metadata)
+        guard.setattr(os, "open", lambda *_a, **_kw: pytest.fail("Unsafe manifest opened"))
+        _run(monkeypatch, capsys, [record], _combined(record, path, raw))
+        assert sys.stdin.buffer.tell() == 0
+
+
+@pytest.mark.parametrize("change", ["replace", "edit", "remove"])
+def test_combined_cli_rechecks_file_after_inspection(tmp_path, record, capsys, monkeypatch, change):
+    path = tmp_path / "manifest"
+    raw = json.dumps(_manifest()).encode() + b"\n"
+    path.write_bytes(raw)
+    inspect = verifier.verified_image
+
+    def changed(*args):
+        image = inspect(*args)
+        if change == "replace":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(raw)
+            replacement.replace(path)
+        elif change == "edit":
+            info = path.stat()
+            path.write_bytes(raw[:-1] + b" ")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        else:
+            path.unlink()
+        return image
+
+    monkeypatch.setattr(verifier, "verified_image", changed)
+    _run(monkeypatch, capsys, [record], _combined(record, path, raw))
+    assert sys.stdin.buffer.tell() > 0
 
 
 @pytest.fixture

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+from pathlib import Path
 import re
 import sys
 
@@ -141,16 +142,46 @@ def verified_manifest(raw, pin, image_id):
     return pin
 
 
+def _check_manifest_file(name, pin, version, revision, smoke_id):
+    """Check a local manifest before stdin and recheck it after reading the inspection."""
+    from scripts import discovery, review_files
+
+    digest = validate_approval(pin, version, revision)
+    _require_digest(smoke_id)
+    path = Path(name)
+    review_files._location(path)
+    discovery.check_path(path)
+    initial = path.lstat()
+    snapshot = {path: review_files._identity(initial)}
+    identity = initial.st_dev, initial.st_ino
+    with discovery._declaration_stream(path, _MAX_BYTES, expected_file=identity) as (stream, size):
+        raw = stream.read(size + 1)
+    _require(len(raw) == size == initial.st_size)
+    verified_manifest(raw, pin, smoke_id)
+
+    image = verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, version, revision)
+    _require(image["Id"] == smoke_id)
+    _require(discovery.declaration_digest(path, size, expected_file=identity) == digest.removeprefix("sha256:"))
+    discovery.check_path(path)
+    review_files.check_stable(snapshot)
+
+
 def main(argv=None):
     parser = _Parser(prog="python -m scripts.verify_release_image", description=__doc__, allow_abbrev=False)
     parser.add_argument("--pin", action="append", required=True, help="Approved registry/repository@sha256 digest")
     parser.add_argument("--version", action="append", required=True, help="Approved X.Y.Z release version")
     parser.add_argument("--revision", action="append", required=True, help="Approved full lowercase Git SHA")
+    parser.add_argument("--manifest", action="append", default=[], help="Absolute path to the raw image manifest")
+    parser.add_argument("--smoke-id", action="append", default=[], help="Full local ID used by the passing smoke test")
     try:
         args = parser.parse_args(argv)
         _require(len(args.pin) == len(args.version) == len(args.revision) == 1)
+        _require(len(args.manifest) == len(args.smoke_id) <= 1)
         pin = args.pin[0]
-        verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, args.version[0], args.revision[0])
+        if args.manifest:
+            _check_manifest_file(args.manifest[0], pin, args.version[0], args.revision[0], args.smoke_id[0])
+        else:
+            verified_image(sys.stdin.buffer.read(_MAX_BYTES + 1), pin, args.version[0], args.revision[0])
     except (AttributeError, OSError, ValueError, RecursionError):
         print(_ERROR, file=sys.stderr)
         return 4

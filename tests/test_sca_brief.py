@@ -2637,6 +2637,8 @@ def _check_pinned_priority(job, monkeypatch, *, accepted):
     if accepted:
         assert gitlab_sca._review_dependencies(args, stream) == 0
         assert len(sent) == 1 and read(job / "ai-review.json")["scan_exit_code"] == 1
+        assert all(value not in json.dumps(sent) for value in ("node_parser_unavailable", "a.jsx", "b.tsx",
+                                                              "demo.send", "wrapper.open", "private-parser-location"))
     else:
         with pytest.raises(ValueError):
             gitlab_sca._review_dependencies(args, stream)
@@ -2703,3 +2705,75 @@ def test_npm_hints_bound_omitted_counts_by_route_kind(tmp_path, monkeypatch, nes
     write(changed / "sca-brief.json", brief)
     _check_pinned_priority(job, monkeypatch, accepted=True)
     _check_pinned_priority(changed, monkeypatch, accepted=False)
+
+
+@pytest.mark.parametrize("names,fail_at,error,expected,gaps", [
+    ([], 0, None, [], ["no_application_sources"]),
+    (["a.jsx"], 1, ImportError, [], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx"], 1, RuntimeError, [], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx"], 2, ImportError, ["a.jsx"], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx"], 2, RuntimeError, ["a.jsx"], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx", "c.js"], 3, RuntimeError, ["a.jsx", "b.tsx"], ["node_parser_unavailable"]),
+    (["computed.ts"], 0, None, [], ["node_call_unresolved"]),
+    (["computed.ts", "later.ts"], 2, RuntimeError, [], ["node_call_unresolved", "node_parser_unavailable"]),
+    (["a.jsx"], 0, None, ["a.jsx"], []),
+])
+def test_frontend_parser_failure_preserves_only_earlier_calls(
+        tmp_path, monkeypatch, names, fail_at, error, expected, gaps):
+    from scripts import auto_node, evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_risk import _project
+
+    if expected or "node_call_unresolved" in gaps:
+        _require_node_grammars()
+    root = tmp_path / "checkout"
+    root.mkdir()
+    web = root / "web"
+    _project(web, nested=True)
+    for name in names:
+        source = (b"import * as api from 'demo'; api[key]();" if name == "computed.ts" else
+                  b"import {send} from 'demo'; import {open} from 'wrapper';\nsend(); open();")
+        if fail_at == 3:
+            # Exercise the distinct-file limit across entries, not just within a site list.
+            source = b"import {send} from 'demo'; send();" if name == "a.jsx" else b"import {open} from 'wrapper'; open();"
+        (web / name).write_bytes(source)
+    parse = auto_node.parse_javascript
+    seen = []
+
+    def interrupted(path, raw):
+        seen.append(path.name)
+        if len(seen) == fail_at:
+            raise error("private-parser-location")
+        return parse(path, raw)
+
+    monkeypatch.setattr(auto_node, "parse_javascript", interrupted)
+    job = evaluate_ci._gitlab_job(root, write(tmp_path / "db.json", [advisory("npm")]))
+    brief = evaluate_ci._gitlab_report(job)
+    assert seen == names[:fail_at or len(names)]
+    capture, = brief["application_calls"]["projects"]
+    assert capture["files"] == len(names) and capture["gaps"] == gaps
+    page = (job / "sca-brief.html").read_text(encoding="utf-8")
+    assert all(gap in page for gap in gaps) and "private-parser-location" not in page + json.dumps(brief)
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"]
+    for entry, kind in zip(brief["entries"], ("package_call", "parent_call"), strict=True):
+        files = expected
+        if fail_at == 3:
+            files = ["a.jsx"] if kind == "package_call" else ["b.tsx"]
+        assert [site["file"] for site in entry["application"]["sites"]] == files
+        assert entry["application"]["kind"] == (kind if expected else "unknown")
+        assert brief["counts"][kind] == int(bool(expected))
+        assert entry["status"] == "unsupported" and entry["is_reachable"] is None
+
+    if expected and fail_at:
+        def choose(folder):
+            return sca_brief.select_service(folder, revision="a" * 40, allowed_services=("web",),
+                                            brief_sha256=_job_pins(folder, "a" * 40)[-1])
+
+        assert choose(job)["installation_index"] == 1
+        damaged = shutil.copytree(job, tmp_path / "damaged")
+        # A file may supply both installation hints, but the failed file cannot supply either.
+        capture["files"] = len(expected)
+        write(damaged / "sca-brief.json", brief)
+        assert choose(damaged) == dict(status="abstain", reason="observation_unverified")
+        _check_pinned_priority(damaged, monkeypatch, accepted=False)
+        _check_pinned_priority(job, monkeypatch, accepted=True)

@@ -5294,7 +5294,7 @@ def test_priority_rejects_impossible_source_capture_without_fallback(tmp_path, m
     original = snapshot(report)
     args = [str(report), "1", "deepseek", "example-model"]
     answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
-    for damage in ("digest", "files", "project_limit", "no_application_sources"):
+    for damage in ("digest", "files", "project_limit", "no_application_sources", "node_parser_unavailable"):
         brief = json.loads(original[path])
         assert brief["omitted"] == (3 if bounded else 0)
         direct, nested = brief["entries"][:2]
@@ -5323,6 +5323,7 @@ def test_priority_rejects_impossible_source_capture_without_fallback(tmp_path, m
     entry, = data["entries"]
     assert len(sent) == 1 and entry["project_index"] == entry["finding_index"] == 1
     assert data["scan_exit_code"] == 1
+    assert all(value not in json.dumps(sent) for value in ("node_parser_unavailable", "app.ts", "wrapper", "demo"))
     assert all(p.read_bytes() == raw for p, raw in original.items() if p != path)
 
 
@@ -5394,10 +5395,12 @@ def test_priority_checks_a_wholly_omitted_service_before_one_request(tmp_path, m
                 "source_unavailable", "no_application_sources"):
         assert not review(replay, gap), gap
     assert not review(replay, "unsupported_manifest", files=0)
+    assert not review(replay, "node_parser_unavailable")
     # A gap can coexist with a valid site, or leave no hidden site at all.
-    for gap, files, total in (("node_call_unresolved", 1, 101), ("selection_ambiguous", 1, 100),
+    for gap, files, total in (("node_call_unresolved", 1, 101), ("node_parser_unavailable", 2, 101),
+                              ("node_parser_unavailable", 1, 100), ("selection_ambiguous", 1, 100),
                               ("unsupported_manifest", 0, 100)):
-        replay = shutil.copytree(job, tmp_path / gap)
+        replay = shutil.copytree(job, tmp_path / f"{gap}-{files}")
         assert review(replay, gap, files=files, total=total)
 
     _pin_review_brief(monkeypatch, job)

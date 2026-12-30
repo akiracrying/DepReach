@@ -258,6 +258,21 @@ A missing required file fails the job with exit 4. Adding `--ai-preview`
 keeps the [dry run](#add-a-dependency-preview-to-the-job) limited to
 dependency evidence without application locations, symbols or source.
 
+If a JavaScript or TypeScript call is missing, find the service manifest
+in `sca-brief.html` and check its `gaps` in
+`sca-brief.json` under `application_calls.projects`.
+
+| Gap | Next check |
+| --- | --- |
+| `no_application_sources` | Check that the job includes application files under the manifest directory. |
+| `node_parser_unavailable` | Check both JavaScript and TypeScript grammars in the trusted scanner image. Rerun the same revision. |
+| `node_call_unresolved` | Inspect the import binding and how the application chooses the function, including computed property names. |
+
+A parser failure stops the walk. Earlier files can still supply calls
+for several installations. If the only file fails, there is no call site
+for that service. None of these gaps establishes that a dependency is
+unreachable.
+
 - Python uses the interpreter's parser for `.py` files with pinned
   `requirements.txt` or `requirements-*.txt` inputs. For a single
   root `uv.lock` with `pyproject.toml`, DepReach checks both file

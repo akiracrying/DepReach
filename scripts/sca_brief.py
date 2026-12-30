@@ -508,10 +508,18 @@ def _comparison_run(root, revision, pin, budget, *, selection=False):
     return {"summary": summary, "findings": rows}, confirm, brief, baseline
 
 
+def _site_file_limit(files, gaps, provider):
+    # A parser failure stops the JS/TS walk before that file supplies any calls.
+    # Earlier files can each supply sites for multiple installations.
+    if provider in ("npm", "yarn", "pnpm") and "node_parser_unavailable" in gaps:
+        return max(0, files - 1)
+    return files
+
+
 def _capture_can_supply_sites(files, gaps, provider):
     """Bound visible and omitted hints by the same project-wide failures."""
     # Per-file parser gaps and exhausted match budgets can coexist with earlier calls.
-    if not files or {
+    if not _site_file_limit(files, gaps, provider) or {
         "selection_ambiguous", "workspace_resolution", "ambiguous_python_inputs",
         "unsafe_file", "unsafe_path", "linked_entry", "directory_limit", "source_limit", "file_limit", "path_limit",
     }.intersection(gaps):
@@ -544,10 +552,11 @@ def _validate_call_sites(brief, summary):
             require(gaps and "snapshot_sha256" not in record)
         if ordinal > auto_evidence._MAX_PROJECTS:
             require(not files and gaps == ["project_limit"])
-        captures[number] = (files, set(gaps), {}, _capture_can_supply_sites(files, gaps, project["provider"]))
+        limit = _site_file_limit(files, gaps, project["provider"])
+        captures[number] = (limit, set(gaps), {}, _capture_can_supply_sites(files, gaps, project["provider"]))
 
     for entry in brief["entries"]:
-        files, gaps, sources, eligible = captures[entry["project_index"]]
+        limit, gaps, sources, eligible = captures[entry["project_index"]]
         hint = entry["application"]
         kind, sites = hint["kind"], hint["sites"]
         require(set(hint) == {"kind", "sites"} and type(sites) is list and len(sites) <= 5
@@ -562,7 +571,7 @@ def _validate_call_sites(brief, summary):
                     and all(type(site[key]) is str and site[key] for key in ("file", "package", "symbol"))
                     and type(site["line"]) is int and site["line"] > 0)
             digest = reach_explain._hash(site["source_sha256"])
-            require(sources.setdefault(site["file"], digest) == digest and len(sources) <= files)
+            require(sources.setdefault(site["file"], digest) == digest and len(sources) <= limit)
 
 
 def select_service(job, *, revision, brief_sha256, allowed_services):

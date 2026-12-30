@@ -87,13 +87,47 @@ the runtime stage, with the same entrypoint and UID/GID 10001 as the
 development image. Retain the successful local `SMOKE_ID` separately
 from any subsequent registry digest. This step does not publish an image.
 
+### Verify a pre-built release wheel
+
+A trusted Linux amd64 job can run the
+[shared image helper](../tests/containers/verify-wheel-image.sh) directly.
+Use a clean checkout of the approved commit, a non-root runner with Bash,
+Python 3.11 and the project's test dependencies, and a disposable Docker
+worker with the exact Bookworm base in `Dockerfile.release` preloaded.
+Set `RUNNER_TEMP` to a private absolute scratch directory without commas.
+Use a regular single-link wheel file at an absolute path. Supply the digest,
+stable version and full revision from independent release approval records.
+
+```bash
+set -euo pipefail
+bash tests/containers/verify-wheel-image.sh \
+  "$RELEASE_WHEEL" "$WHEEL_SHA256" "$RELEASE_VERSION" "$RELEASE_SHA"
+```
+
+The helper checks the checkout revision, wheel filename, digest, metadata,
+RECORD and embedded Action commit before provisioning. It stages only the
+validated bytes in a fresh directory. It never builds the scanner wheel.
+The first container needs index access to download binary dependencies.
+The helper checks the downloaded scanner wheel again, then assembles the
+all-parser kit, builds the image and runs the smoke containers offline.
+For a worker without index access, use the
+[pre-provisioned directory](#build-offline-from-one-approved-release-wheel).
+
+On success, retain the printed local image ID and kit manifest SHA-256
+with the inputs and job results. The generated kit digest describes this
+run. It cannot replace independent approval of a pre-provisioned kit.
+This command creates no tag and does not upload the image. The release
+workflow does not invoke it automatically.
+
 ### What the Ubuntu workflow verifies
 
 The [test workflow](../.github/workflows/tests.yml) keeps the development
 image check and runs a separate wheel build on the Python 3.11 matrix leg.
 It exports the tested Git commit to a temporary directory, stamps that
 revision into a disposable `0.0.1` fixture and builds a real wheel. This
-version is synthetic. The test creates no tag, upload or registry login.
+version is synthetic. Only this fixture step builds a wheel and computes
+its own test digest. It passes both to the same helper used above. The
+test creates no tag, upload or registry login.
 
 The Ubuntu distribution kit is tied to the host Python and libc. The
 fixture resolves binary wheels inside the pinned Linux amd64 Bookworm

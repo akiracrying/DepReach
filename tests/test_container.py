@@ -444,6 +444,9 @@ def test_release_image_preflight(tmp_path, monkeypatch, case):
         assert result.returncode == 1 and result.stderr.strip() == b"Invalid DepReach release inputs"
 
 
+_WHEEL_HELPER = "tests/containers/verify-wheel-image.sh"
+
+
 def _wheel_image_step():
     import yaml
 
@@ -453,37 +456,47 @@ def _wheel_image_step():
     assert job["runs-on"] == "ubuntu-latest" and "permissions" not in job
     assert "3.11" in job["strategy"]["matrix"]["python"]
     steps = job["steps"]
-    step, = (s for s in steps if "Dockerfile.release" in s.get("run", ""))
+    step, = (s for s in steps if _WHEEL_HELPER in s.get("run", ""))
     assert step["if"] == "matrix.python == '3.11'" and step["shell"] == "bash"
     assert not step.get("continue-on-error")
     previous = steps[:steps.index(step)]
     assert any("depreach-cli:local" in s.get("run", "") for s in previous)
-    assert any(s.get("env", {}).get("PYTHON_IMAGE") == step["env"]["PYTHON_IMAGE"]
-               and "tests/autofix_image.py unittest" in s.get("run", "") for s in previous)
+    checker, = (s for s in previous if "tests/autofix_image.py unittest" in s.get("run", ""))
+    base = checker["env"]["PYTHON_IMAGE"]
+    helper = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
+    assert f"readonly PYTHON_IMAGE={base}\n" in helper
+    assert base.split("@")[1] in _RELEASE_FILE.read_text(encoding="utf-8")
     return step
 
 
 def test_wheel_image_job_uses_a_separate_pinned_context():
     step = _wheel_image_step()
     assert step["env"]["FIXTURE_VERSION"] == "0.0.1"
-    assert step["env"]["PYTHON_IMAGE"].split("@")[1] in _RELEASE_FILE.read_text(encoding="utf-8")
     script = step["run"]
     assert script.startswith("set -euo pipefail\n")
     assert 'git archive "$GITHUB_SHA"' in script and 'test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"' in script
     assert 'SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$FIXTURE_VERSION"' in script
+    assert 'sha256sum "$work/dist/$wheel"' in script
+    assert script.rstrip().endswith(
+        f'bash {_WHEEL_HELPER} "$work/dist/$wheel" "$wheel_sha" "$FIXTURE_VERSION" "$GITHUB_SHA"')
+    assert "docker " not in script
+    script = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
+    assert "set -euo pipefail" in script and 'test "$(git rev-parse --verify HEAD)" = "$revision"' in script
+    assert not any(token in script for token in ("pip wheel", "git archive", "SETUPTOOLS_SCM", "FIXTURE_VERSION"))
     assert 'cp Dockerfile.release Dockerfile.release.dockerignore "$context/"' in script
     assert 'cp scripts/offline_install.py scripts/release_check.py "$context/scripts/"' in script
     build, smoke = script.split("DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --network=none --pull=false")
-    assert 'sha256sum "$work/dist/$wheel"' in build
+    assert build.index("offline_install._verified(") < build.index("docker run")
+    assert '--pull=never' in build and 'src=$work/dist,dst=/dist,readonly' in build
     assert '--network=none' in build and 'scripts.offline_bundle --all-parsers' in build
     assert 'json.load(sys.stdin)["manifest_sha256"]' in build
     assert build.index('< "$work/receipt.json"') < build.index('cp -a "$work/kit/portable"')
     assert '--file "$context/Dockerfile.release" --iidfile "$work/image.id"' in smoke
-    assert '--build-arg DEPREACH_VERSION="$FIXTURE_VERSION" --build-arg DEPREACH_REVISION="$GITHUB_SHA"' in smoke
+    assert '--build-arg DEPREACH_VERSION="$version" --build-arg DEPREACH_REVISION="$revision"' in smoke
     assert '--build-arg DEPREACH_WHEEL_SHA256="$wheel_sha" --build-arg DEPREACH_MANIFEST_SHA256="$manifest_sha"' in smoke
     assert 'image="$(cat "$work/image.id")"' in smoke
-    assert 'DEPREACH_CLI_IMAGE="$image" DEPREACH_CLI_VERSION="$FIXTURE_VERSION"' in smoke
-    assert 'DEPREACH_CLI_REVISION="$GITHUB_SHA" DEPREACH_CLI_WHEEL_SHA256="$wheel_sha"' in smoke
+    assert 'DEPREACH_CLI_IMAGE="$image" DEPREACH_CLI_VERSION="$version"' in smoke
+    assert 'DEPREACH_CLI_REVISION="$revision" DEPREACH_CLI_WHEEL_SHA256="$wheel_sha"' in smoke
     assert 'tests/test_container.py::test_linux_cli_smoke' in smoke
     assert '--junitxml="$work/smoke.xml"' in smoke
     assert not any(token in script for token in ("docker login", "docker push", "--tag ", "git tag", "|| true"))
@@ -491,7 +504,7 @@ def test_wheel_image_job_uses_a_separate_pinned_context():
 
 @pytest.mark.parametrize("outcome", ["passed", "skipped", "failure", "error", "missing", "other", "duplicate"])
 def test_wheel_job_requires_one_completed_smoke(tmp_path, outcome):
-    script = _wheel_image_step()["run"]
+    script = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
     guard = script.split('python -I -S - "$work/smoke.xml" <<\'PY\'\n')[1].split("\nPY\n")[0]
     child = f"<{outcome}/>" if outcome in ("skipped", "failure", "error") else ""
     name = "other" if outcome == "other" else "test_linux_cli_smoke"
@@ -540,3 +553,114 @@ def test_wheel_smoke_cannot_skip_without_image(fixture, monkeypatch):
     monkeypatch.setenv("DEPREACH_CLI_WHEEL_SHA256", "d" * 64)
     with pytest.raises(pytest.fail.Exception, match="wheel smoke test did not complete"):
         test_linux_cli_smoke(fixture)
+
+
+def _image_bash():
+    bash = Path("C:/Program Files/Git/bin/bash.exe" if sys.platform == "win32" else "/bin/bash")
+    if not bash.is_file():
+        pytest.skip("Bash is required for the release image helper")
+    return [str(bash), "--noprofile", "--norc"]
+
+
+def test_wheel_image_shell_syntax():
+    for source in (_wheel_image_step()["run"], (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")):
+        subprocess.run([*_image_bash(), "-n"], input=source.encode(), check=True, timeout=15)
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "digest", "uppercase", "short", "wrong_stamp", "zero_sha", "wrong_head", "version", "zero_version",
+    "wrong_name", "missing", "extra", "linked", "bad_record", "changed_download", "skipped",
+])
+def test_prebuilt_wheel_image_caller(tmp_path, case):
+    from tests import test_release_check as artifacts
+
+    folder = tmp_path / "input wheels"
+    folder.mkdir()
+    artifacts.wheel(folder, extra={artifacts.PIN: artifacts.STAMP}, tamper=case == "bad_record")
+    wheel = folder / artifacts.WHEEL
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    args = [wheel.as_posix(), digest, artifacts.TAG[1:], artifacts.SHA]
+    if case == "digest":
+        args[1] = "d" * 64
+    elif case == "uppercase":
+        args[1] = digest.upper()
+    elif case == "short":
+        args[1] = digest[:-1]
+    elif case == "wrong_stamp":
+        args[3] = "b" * 40
+    elif case == "zero_sha":
+        args[3] = "0" * 40
+    elif case in ("version", "zero_version"):
+        args[2] = "0.0.0" if case == "zero_version" else "01.2.3"
+    elif case == "wrong_name":
+        args[0] = wheel.rename(folder / "other.whl").as_posix()
+    elif case == "linked":
+        os.link(wheel, folder / "second.whl")
+    elif case == "extra":
+        args.append("extra")
+    head = "c" * 40 if case == "wrong_head" else args[3]
+    if case == "missing":
+        args.pop()
+
+    # Real preflight and receipt validation. No daemon, package install or wheel import.
+    stub = r"""
+RUNNER_TEMP="$(cd "$TEMP_ROOT" && pwd)"
+uname() { if [[ $1 == -s ]]; then echo Linux; else echo x86_64; fi; }
+id() { echo 1001; }
+git() {
+  case "$1" in
+    rev-parse) echo "$HEAD_PIN" ;;
+    diff) return 0 ;;
+    *) return 80 ;;
+  esac
+}
+docker() {
+  echo "$1" >> "$RUNNER_TEMP/events"
+  if [[ $1 == build ]]; then
+    echo "$IMAGE_ID" > "$work/image.id"
+  elif [[ " $* " == *" --network=none "* ]]; then
+    mkdir "$work/kit/portable"
+    echo '{}' > "$work/kit/portable/manifest.json"
+    printf '{"manifest_sha256":"%s"}\n' "$(sha256sum < "$work/kit/portable/manifest.json" | cut -d' ' -f1)"
+  else
+    cmp "$input" "$work/dist/$wheel"
+    cp "$work/dist/$wheel" "$work/wheels/"
+    if [[ $CASE == changed_download ]]; then echo x >> "$work/wheels/$wheel"; fi
+  fi
+}
+python() {
+  if [[ $1 == -I ]]; then
+    "$INTERPRETER" "$@" | tr -d '\r'
+  elif [[ $1 == -B && $2 == -m && $3 == pytest ]]; then
+    test "$DEPREACH_CLI_IMAGE" = "$IMAGE_ID"
+    test "$DEPREACH_CLI_WHEEL_SHA256" = "$EXPECTED_DIGEST"
+    test "$DEPREACH_CLI_REVISION" = "$HEAD_PIN"
+    test "$DEPREACH_CLI_VERSION" = 1.2.3
+    echo smoke >> "$RUNNER_TEMP/events"
+    child=""
+    if [[ $CASE == skipped ]]; then child='<skipped/>'; fi
+    echo "<testsuite><testcase name='test_linux_cli_smoke'>$child</testcase></testsuite>" > "$work/smoke.xml"
+  else
+    return 81
+  fi
+}
+"""
+    script = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
+    env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
+    env.update(PATH="/usr/bin:/bin", INTERPRETER=Path(sys.executable).as_posix(), TEMP_ROOT=tmp_path.as_posix(),
+               HEAD_PIN=head, EXPECTED_DIGEST=digest, CASE=case, IMAGE_ID="sha256:" + "f" * 64)
+    result = subprocess.run([*_image_bash(), "-c", stub + script, "helper", *args], env=env, cwd=ROOT,
+                            capture_output=True, timeout=30)
+    assert (result.returncode == 0) is (case == "valid"), result.stderr
+    log = tmp_path / "events"
+    events = log.read_text().splitlines() if log.exists() else []
+    if case in ("valid", "skipped"):
+        assert events == ["run", "run", "build", "smoke"]
+    elif case == "changed_download":
+        assert events == ["run"]
+    else:
+        assert events == []
+        if case in ("missing", "extra"):
+            assert b"Usage: verify-wheel-image.sh" in result.stderr
+        elif case != "wrong_head":
+            assert b"Invalid DepReach release wheel" in result.stderr

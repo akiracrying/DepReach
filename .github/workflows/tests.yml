@@ -574,7 +574,6 @@ jobs:
         shell: bash
         env:
           FIXTURE_VERSION: '0.0.1'
-          PYTHON_IMAGE: docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
@@ -582,61 +581,18 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && ! "$GITHUB_SHA" =~ ^0{40}$ ]]
           work="$(mktemp -d "$RUNNER_TEMP/wheel-image.XXXXXXXX")"
-          context="$work/context"
-          mkdir -p "$work/source" "$work/dist" "$work/wheels" "$work/kit" "$context/scripts"
+          mkdir -p "$work/source" "$work/dist"
           git archive "$GITHUB_SHA" | tar -xf - -C "$work/source"
           # The Action stamp exists only in this disposable fixture. Never change the checkout or tag it.
           cd "$work/source"
           test ! -e scripts/action_commit.json
           printf '{"repository":"akiracrying/DepReach","sha":"%s"}\n' "$GITHUB_SHA" > scripts/action_commit.json
-          cp Dockerfile.release Dockerfile.release.dockerignore "$context/"
-          cp scripts/offline_install.py scripts/release_check.py "$context/scripts/"
           SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$FIXTURE_VERSION" \
             python -m pip wheel --no-deps --wheel-dir "$work/dist" .
           cd "$GITHUB_WORKSPACE"
           wheel="depreach-$FIXTURE_VERSION-py3-none-any.whl"
           wheel_sha="$(sha256sum "$work/dist/$wheel" | cut -d' ' -f1)"
-          [[ "$wheel_sha" =~ ^[0-9a-f]{64}$ ]]
-
-          # The Ubuntu distribution kit has a different libc. Resolve binary dependencies in the
-          # same Bookworm base already provisioned by the Python checker. Only provisioning uses the index.
-          runner=(docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)"
-                  --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g -e HOME=/tmp)
-          "${runner[@]}" --mount "type=bind,src=$work/dist,dst=/dist,readonly" \
-            --mount "type=bind,src=$work/wheels,dst=/wheels" "$PYTHON_IMAGE" \
-            python -I -m pip --disable-pip-version-check download --only-binary=:all: --no-cache-dir \
-              --dest /wheels "/dist/$wheel[node,php,ruby,rust]"
-          echo "$wheel_sha  $work/wheels/$wheel" | sha256sum --strict -c -
-          "${runner[@]}" --network=none --mount "type=bind,src=$work/wheels,dst=/wheels,readonly" \
-            --mount "type=bind,src=$work/kit,dst=/kit" "$PYTHON_IMAGE" sh -ec '
-              python -I -m venv /tmp/builder
-              /tmp/builder/bin/python -I -m pip --disable-pip-version-check install --no-index --no-cache-dir \
-                --only-binary=:all: --find-links /wheels "/wheels/$1" >&2
-              /tmp/builder/bin/python -I -m scripts.offline_bundle --all-parsers \
-                --wheelhouse /wheels --output /kit/portable
-            ' builder "$wheel" > "$work/receipt.json"
-          manifest_sha="$(python -I -S -c 'import json,sys; print(json.load(sys.stdin)["manifest_sha256"])' < "$work/receipt.json")"
-          [[ "$manifest_sha" =~ ^[0-9a-f]{64}$ ]]
-          cp -a "$work/kit/portable" "$context/"
-          echo "$manifest_sha  $context/portable/manifest.json" | sha256sum --strict -c -
-          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --network=none --pull=false \
-            --file "$context/Dockerfile.release" --iidfile "$work/image.id" \
-            --build-arg DEPREACH_VERSION="$FIXTURE_VERSION" --build-arg DEPREACH_REVISION="$GITHUB_SHA" \
-            --build-arg DEPREACH_WHEEL_SHA256="$wheel_sha" --build-arg DEPREACH_MANIFEST_SHA256="$manifest_sha" \
-            "$context"
-          image="$(cat "$work/image.id")"
-          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
-          DEPREACH_CLI_IMAGE="$image" DEPREACH_CLI_VERSION="$FIXTURE_VERSION" \
-            DEPREACH_CLI_REVISION="$GITHUB_SHA" DEPREACH_CLI_WHEEL_SHA256="$wheel_sha" \
-            python -B -m pytest -p no:cacheprovider -q -rs --junitxml="$work/smoke.xml" \
-              tests/test_container.py::test_linux_cli_smoke
-          python -I -S - "$work/smoke.xml" <<'PY'
-          import sys
-          import xml.etree.ElementTree as ET
-          case, = ET.parse(sys.argv[1]).iter("testcase")
-          if case.get("name") != "test_linux_cli_smoke" or any(case.find(k) is not None for k in ("skipped", "failure", "error")):
-              sys.exit("The release image smoke test did not pass")
-          PY
+          bash tests/containers/verify-wheel-image.sh "$work/dist/$wheel" "$wheel_sha" "$FIXTURE_VERSION" "$GITHUB_SHA"
 
   go_checker:
     runs-on: ubuntu-latest

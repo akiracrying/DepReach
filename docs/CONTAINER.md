@@ -257,10 +257,11 @@ trusted release process. The DepReach build job verifies a local image.
 It supplies no hosted image or upload receipt.
 
 1. On a trusted Linux amd64 worker, [verify the approved wheel](#verify-a-pre-built-release-wheel).
-   Use the `--receipt "$SMOKE_RECEIPT"` variant **before upload**. Keep the
-   exact passing image on that worker. Protect the receipt alongside the
-   approved release inputs and transfer it through a trusted channel if
-   the verification worker changes. Each build needs its own receipt.
+   Before upload, use `--receipt "$SMOKE_RECEIPT"` to retain local evidence
+   or [export the tested image](#export-the-smoke-tested-image-to-a-separate-publisher)
+   with `--export "$EXPORT_DIR"` for a separate publisher. Protect the
+   evidence alongside the approved release inputs. Each build needs its
+   own receipt.
 2. Have the authorized publisher upload that exact image. Independently
    authenticate its receipt through your release process. Check the
    publisher, destination registry and repository, Linux amd64 platform,
@@ -287,9 +288,11 @@ host pull only `APPROVED_PIN` for that platform. Keep the same protected
 daemon and client configuration throughout this check. In a clean DepReach
 checkout at `RELEASE_SHA` with its test environment active, run the
 [preview helper](../tests/containers/preview-gitlab-image.sh). Set
-`APP_ROOT` to the separate application's absolute directory. Both evidence
-files must have absolute paths outside both checkouts. Keep registry
+`APP_ROOT` to the separate application's absolute directory. Use absolute
+paths outside both checkouts for the evidence and manifest. Keep registry
 credentials out of the pin and application.
+
+For a flat local smoke receipt, run the seven-argument command.
 
 ```bash
 bash tests/containers/preview-gitlab-image.sh \
@@ -297,9 +300,22 @@ bash tests/containers/preview-gitlab-image.sh \
   "$SMOKE_RECEIPT" "$MANIFEST_FILE" "$APP_ROOT"
 ```
 
-All seven arguments are required. The helper takes both the image ID and
-the kit digest from the protected local receipt. It checks the release
-label against that digest during smoke and again on the final inspection.
+For a [received export](#verify-a-received-transfer-offline), supply the
+transfer directory and its independently approved receipt SHA-256.
+Keep `MANIFEST_FILE` outside the transfer directory. The registry pin
+still needs separate approval and the image must already be present.
+
+```bash
+bash tests/containers/preview-gitlab-image.sh \
+  "$APPROVED_PIN" "$RELEASE_VERSION" "$RELEASE_SHA" "$WHEEL_SHA256" \
+  --from-export "$EXPORT_DIR" "$RECEIPT_SHA256" "$MANIFEST_FILE" "$APP_ROOT"
+```
+
+This mode verifies the archive and takes the image ID and kit digest
+from a single read of the authenticated receipt. It never loads the
+archive, writes a temporary receipt or falls back to a flat receipt.
+Both modes check the release label against the kit digest during smoke
+and again on the final inspection.
 A missing label or a different kit digest stops the preview even if the
 wheel, version and commit match. This binds the kit to the inspected image.
 It does not establish independent approval of the kit or the upload.

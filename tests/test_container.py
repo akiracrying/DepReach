@@ -604,6 +604,10 @@ def _local_smoke_record(version, revision, wheel, image):
     "wrong_name", "missing", "extra", "linked", "bad_record", "changed_download", "skipped",
 ])
 def test_prebuilt_wheel_image_caller(tmp_path, case):
+    _exercise_wheel_image_caller(tmp_path, case)
+
+
+def _exercise_wheel_image_caller(tmp_path, case):
     from tests import test_release_check as artifacts
 
     folder = tmp_path / "input wheels"
@@ -788,6 +792,21 @@ python() {
             assert b"Invalid local smoke receipt destination" in result.stderr
         elif case != "wrong_head":
             assert b"Invalid DepReach release wheel" in result.stderr
+    if export_ok:
+        return transfer, expected_bytes
+
+
+@pytest.fixture(scope="module")
+def exported_image(tmp_path_factory):
+    return _exercise_wheel_image_caller(tmp_path_factory.mktemp("source"), "export")
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "wrong_approval", "tampered_archive", "tampered_receipt", "flat_input", "missing_approval",
+    "wrong_mode", "wrong_kit", "wrong_config", "overlap", "manifest_overlap", "other_pin", "changed_bytes",
+])
+def test_export_to_gitlab_preview(tmp_path, exported_image, case):
+    _exercise_preview(tmp_path, case, exported_image)
 
 
 @pytest.mark.parametrize("case", [
@@ -798,6 +817,11 @@ python() {
     "image_config_id", "extra", "substituted_kit", "missing_kit_label",
 ])
 def test_documented_wheel_to_gitlab_preview(tmp_path, case):
+    _exercise_preview(tmp_path, case)
+
+
+def _exercise_preview(tmp_path, case, exported=None):
+    import shutil
     from tests import test_verify_release_image as images
 
     guide = (ROOT / "docs/CONTAINER.md").read_text(encoding="utf-8")
@@ -807,6 +831,11 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
     names = ["APPROVED_PIN", "RELEASE_VERSION", "RELEASE_SHA", "WHEEL_SHA256",
              "SMOKE_RECEIPT", "MANIFEST_FILE", "APP_ROOT"]
     assert shlex.split(command) == ["bash", helper, *("$" + name for name in names)]
+    alternate = section.split("```bash\n")[2].split("```", 1)[0].replace("\\\n", " ")
+    assert shlex.split(alternate) == [
+        "bash", helper, *("$" + name for name in names[:4]), "--from-export",
+        "$EXPORT_DIR", "$RECEIPT_SHA256", "$MANIFEST_FILE", "$APP_ROOT",
+    ]
     script = (ROOT / helper).read_text(encoding="utf-8")
     subprocess.run([*_image_bash(), "-n"], input=script.encode(), check=True, timeout=15)
 
@@ -818,6 +847,23 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
     manifest = tmp_path / "private manifest.json"
     record = images.record.__wrapped__()
     data = images._manifest()
+    if exported:
+        source, expected = exported
+        transfer = shutil.copytree(source, tmp_path / "verified export")
+        approval = hashlib.sha256(expected).hexdigest()
+        local = json.loads(expected)["smoke"]
+        record["Id"] = data["config"]["digest"] = local["image_config_id"]
+        record["Config"]["Labels"]["org.opencontainers.image.revision"] = local["revision"]
+        if case == "tampered_archive":
+            (transfer / "image.tar").write_bytes(b"substitution")
+        elif case == "tampered_receipt":
+            (transfer / "receipt.json").write_bytes(expected + b"\n")
+        elif case == "wrong_config":
+            record["Id"] = images._ID
+        original_transfer = _snapshot(transfer)
+    else:
+        local = _local_smoke_record(images._VERSION, images._REVISION, "ef" * 32, images._ID)
+    revision, wheel, image = local["revision"], local["wheel_sha256"], local["image_config_id"]
     if case == "index":
         child = json.dumps(data).encode()
         descriptor = dict(mediaType=data["mediaType"], size=len(child), digest=images._pin(child).split("@")[1],
@@ -831,11 +877,13 @@ def test_documented_wheel_to_gitlab_preview(tmp_path, case):
     approved = pin.replace("/team/", "/other/") if case == "other_pin" else pin
 
     receipt = tmp_path / "private smoke.json"
-    local = _local_smoke_record(images._VERSION, images._REVISION, "ef" * 32, images._ID)
+    # A valid flat receipt is available even when export verification must fail.
     if case != "missing_kit_label":
         record["Config"]["Labels"][_KIT_LABEL] = local["kit_manifest_sha256"]
     if case == "substituted_kit":
         local["kit_manifest_sha256"] = "df" * 32
+    elif case == "wrong_kit":
+        record["Config"]["Labels"][_KIT_LABEL] = "df" * 32
     invalid = case in local or case in ("missing", "duplicate", "extra")
     if case in local or case == "extra":
         local[case] = {"revision": "be" * 20, "version": "1.2.4", "wheel_sha256": "ab" * 32,
@@ -908,17 +956,30 @@ python() {
   esac
 }
 """
-    args = [approved, images._VERSION, images._REVISION, "ef" * 32, receipt.as_posix(),
+    args = [approved, images._VERSION, revision, wheel, receipt.as_posix(),
             manifest.as_posix(), app.as_posix()]
     env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
     env.update(PATH="", INTERPRETER=Path(sys.executable).as_posix(), SCRATCH=tmp_path.as_posix(), CASE=case,
-               EXPECTED_PIN=approved, EXPECTED_VERSION=images._VERSION, EXPECTED_SHA=images._REVISION,
-               EXPECTED_WHEEL=args[3], EXPECTED_MANIFEST=args[5], EXPECTED_ROOT=args[6], EXPECTED_ID=images._ID,
+               EXPECTED_PIN=approved, EXPECTED_VERSION=images._VERSION, EXPECTED_SHA=revision,
+               EXPECTED_WHEEL=args[3], EXPECTED_MANIFEST=args[5], EXPECTED_ROOT=args[6], EXPECTED_ID=image,
                EXPECTED_KIT=local["kit_manifest_sha256"], DEPREACH_CLI_KIT_MANIFEST_SHA256="be" * 32,
-               INSPECTION=json.dumps([record]), HEAD_PIN="ab" * 20 if case == "head" else images._REVISION,
+               INSPECTION=json.dumps([record]), HEAD_PIN="ab" * 20 if case == "head" else revision,
                CHILD="<skipped/>" if case == "skipped" else "", PYTEST_ADDOPTS="--collect-only",
                DEPREACH_CLI_IMAGE="stale", DEPREACH_CLI_SMOKE_ID="stale", DEPREACH_CLI_PIN="stale",
                APPROVED_PIN="stale", SMOKE_ID="stale", APP_ROOT="stale")
+    if exported:
+        env.update(SMOKE_RECEIPT=receipt.as_posix(), RECEIPT_SHA256=approval, EXPORT_DIR=transfer.as_posix())
+        args[4:5] = ["--from-export", transfer.as_posix(), approval]
+        if case == "wrong_approval":
+            args[6] = "bc" * 32
+        elif case == "missing_approval":
+            args.pop(6)
+        elif case == "flat_input":
+            args[5] = receipt.as_posix()
+        elif case == "wrong_mode":
+            args[4] = "--unknown"
+        elif case == "manifest_overlap":
+            args[7] = (transfer / "image.tar").as_posix()
     if case == "ambient":
         env.update(zip(names, args))
         args.clear()
@@ -939,12 +1000,16 @@ python() {
     assert _snapshot(app) == before and not any(p.is_dir() for p in app.iterdir())
     assert manifest.read_bytes() == raw + (b"\n" if case == "changed_bytes" else b"")
     assert b"private-sentinel" not in result.stdout + result.stderr
+    if exported:
+        assert _snapshot(transfer) == original_transfer
     if case not in ("valid", "existing_ci"):
         assert result.returncode != 0 and not result.stdout
-    if case in ("ambient", "empty", "caller_id"):
+    if case in ("ambient", "empty", "caller_id", "missing_approval", "wrong_mode"):
         assert result.returncode == 2 and not events
-    elif case in ("flag", "tag", "head", "dirty", "overlap"):
+    elif case in ("flag", "tag", "head", "dirty", "overlap", "manifest_overlap"):
         assert not events
+    elif case in ("wrong_approval", "flat_input", "tampered_receipt", "tampered_archive"):
+        assert not events and b"Invalid image export" in result.stderr
     elif invalid:
         assert not events
         assert b"Invalid local smoke receipt" in result.stderr
@@ -1157,3 +1222,37 @@ def test_receive_image_export_rechecks_both_files_after_streaming(tmp_path, monk
         verify(str(folder), hashlib.sha256(payload).hexdigest(),
                smoke["version"], smoke["revision"], smoke["wheel_sha256"])
     assert not replacement.exists()
+
+
+def test_preview_reads_export_once_without_staging_evidence(tmp_path, exported_image):
+    from tests import test_verify_release_image as images
+
+    folder, expected = exported_image
+    smoke = json.loads(expected)["smoke"]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_bytes(b"{}")
+    app = tmp_path / "app"
+    app.mkdir()
+    script = (ROOT / "tests/containers/preview-gitlab-image.sh").read_text(encoding="utf-8")
+    reader = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    # Audit the actual evidence reader in an isolated child, before the smoke starts.
+    audit = """
+import os, sys
+from pathlib import Path
+opened = []
+writes = []
+def observe(event, args):
+    if event == "open" and isinstance(args[0], str):
+        if Path(args[0]).parent == Path(sys.argv[6]):
+            opened.append(Path(args[0]).name)
+        if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            writes.append(True)
+sys.addaudithook(observe)
+"""
+    check = '\nassert opened == ["receipt.json", "image.tar"] and not writes\n'
+    args = [images._PIN, smoke["version"], smoke["revision"], smoke["wheel_sha256"],
+            "--from-export", str(folder), hashlib.sha256(expected).hexdigest(), str(manifest), str(app)]
+    result = subprocess.run([sys.executable, "-I", "-B", "-", *args], input=(audit + reader + check).encode(),
+                            cwd=ROOT, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.decode().split() == [smoke["image_config_id"], smoke["kit_manifest_sha256"]]

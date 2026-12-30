@@ -2,16 +2,24 @@
 # Run from the trusted release checkout against a separately approved, pre-pulled image.
 set -euo pipefail
 umask 077
-if [[ $# != 7 || -z $1 || -z $2 || -z $3 || -z $4 || -z $5 || -z $6 || -z $7 ]]; then
-  echo 'Usage: preview-gitlab-image.sh PIN VERSION REVISION WHEEL_SHA256 SMOKE_RECEIPT MANIFEST_FILE APP_ROOT' >&2
+usage() {
+  echo 'Usage: preview-gitlab-image.sh PIN VERSION REVISION WHEEL_SHA256 (SMOKE_RECEIPT | --from-export DIRECTORY RECEIPT_SHA256) MANIFEST_FILE APP_ROOT' >&2
   exit 2
+}
+for arg in "$@"; do [[ -n "$arg" ]] || usage; done
+if [[ $# == 7 && $5 != --from-export ]]; then
+  manifest=$6
+  app=$7
+elif [[ $# == 9 && $5 == --from-export ]]; then
+  manifest=$8
+  app=$9
+else
+  usage
 fi
 pin=$1
 version=$2
 revision=$3
 wheel_sha=$4
-manifest=$6
-app=$7
 
 test "$(uname -s)" = Linux
 test "$(uname -m)" = x86_64
@@ -29,7 +37,9 @@ import sys
 sys.path.insert(0, str(Path.cwd()))
 from scripts import offline_install, release_check, verify_release_image
 
-pin, version, revision, wheel, receipt, manifest, app = sys.argv[1:]
+pin, version, revision, wheel, *source, manifest, app = sys.argv[1:]
+from_export = source[0] == "--from-export"
+receipt = source[1] if from_export else source[0]
 try:
     verify_release_image.validate_approval(pin, version, revision)
     if not offline_install._SHA.fullmatch(wheel):
@@ -44,9 +54,13 @@ try:
         if path.is_relative_to(root) or path.is_relative_to(checkout):
             raise ValueError
     offline_install._ordinary(Path(manifest))
+    if from_export and any(path.is_relative_to(Path(receipt)) for path in (root, checkout, Path(manifest))):
+        raise ValueError
 except Exception:
     sys.exit("Invalid release inputs or checkout")
-try:
+
+
+def local_evidence():
     raw = release_check._regular(Path(receipt), 4096)
     record = json.loads(raw.decode("utf-8"), object_pairs_hook=offline_install._unique)
     image = record.pop("image_config_id")
@@ -58,8 +72,19 @@ try:
     if record != expected or not offline_install._SHA.fullmatch(kit):
         raise ValueError
     verify_release_image._require_digest(image)
+    return image, kit
+
+
+try:
+    if from_export:
+        import runpy
+
+        receiver = runpy.run_path(str(checkout / "tests/containers/verify-image-export.py"))
+        image, kit = receiver["verify_evidence"](receipt, source[2], version, revision, wheel)
+    else:
+        image, kit = local_evidence()
 except Exception:
-    sys.exit("Invalid local smoke receipt")
+    sys.exit("Invalid image export" if from_export else "Invalid local smoke receipt")
 print(image, kit)
 PY
 )"

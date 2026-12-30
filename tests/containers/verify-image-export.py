@@ -89,7 +89,8 @@ def _verify_file(path, snapshot, digest, *, size=None):
     return data
 
 
-def verify(directory, receipt_sha, version, revision, wheel_sha):
+def verify_evidence(directory, receipt_sha, version, revision, wheel_sha):
+    """Return the configuration ID and kit digest from one verified receipt."""
     folder = Path(directory)
     _require(folder.is_absolute() and not directory.startswith(("//", "\\\\"))
              and ".." not in folder.parts and directory.isprintable())
@@ -111,13 +112,19 @@ def verify(directory, receipt_sha, version, revision, wheel_sha):
     _require(type(size) is int and 0 < size < 2**63 and _digest(digest))
     image = smoke.pop("image_config_id", None)
     _require(isinstance(image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image) and len(set(image[7:])) > 1)
-    _require(_digest(smoke.pop("kit_manifest_sha256", None)))
+    kit = smoke.pop("kit_manifest_sha256", None)
+    _require(_digest(kit))
     _require(smoke == {
         "schema": "depreach.local-image-smoke.v1", "smoke": "passed", "platform": "linux/amd64",
         "version": version, "revision": revision, "wheel_sha256": wheel_sha,
     })
     _verify_file(folder / "image.tar", snapshot, digest, size=size)
     _require(_snapshot(folder) == snapshot)
+    return image, kit
+
+
+def verify(directory, receipt_sha, version, revision, wheel_sha):
+    image, _ = verify_evidence(directory, receipt_sha, version, revision, wheel_sha)
     return image
 
 

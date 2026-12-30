@@ -145,8 +145,16 @@ try:
         before = offline_install._ordinary(archive)
         if not before.st_size:
             raise ValueError
+        digest = hashlib.sha256()
+        size = 0
         with archive.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            while chunk := stream.read(1024 * 1024):
+                size += len(chunk)
+                if size > before.st_size:
+                    raise ValueError
+                digest.update(chunk)
+        if size != before.st_size:
+            raise ValueError
         # Reserve the new directory exclusively, then check the actual transfer file.
         target.mkdir(mode=0o700)
         os.link(archive, target / "image.tar")
@@ -156,7 +164,7 @@ try:
                 or before.st_mtime_ns != after.st_mtime_ns):
             raise ValueError
         record = {"schema": "depreach.local-image-export.v1", "smoke": record,
-                  "archive": {"size": before.st_size, "sha256": digest}}
+                  "archive": {"size": size, "sha256": digest.hexdigest()}}
         target = target / "receipt.json"
     pending = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
     try:

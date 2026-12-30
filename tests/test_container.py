@@ -597,7 +597,7 @@ def _local_smoke_record(version, revision, wheel, image):
 
 @pytest.mark.parametrize("case", [
     "export", "export_existing", "export_race", "export_empty_race", "export_interrupted", "export_empty",
-    "export_skipped",
+    "export_exact", "export_tail", "export_skipped",
     "export_failed", "export_bad_wheel", "export_relative", "export_extra", "export_reference",
     "receipt", "existing", "occupied_during_smoke", "empty_receipt", "relative", "failed", "invalid_image",
     "valid", "digest", "uppercase", "short", "wrong_stamp", "zero_sha", "wrong_head", "version", "zero_version",
@@ -643,7 +643,16 @@ def test_prebuilt_wheel_image_caller(tmp_path, case):
         args.extend(["--receipt", path])
 
     transfer = tmp_path / "private export"
+    saved = tmp_path / "synthetic bytes"
+    export_ok = case in ("export", "export_exact", "export_tail")
     if case.startswith("export"):
+        raw = b"synthetic\x00archive\xff\n"
+        if case in ("export_exact", "export_tail"):
+            block = bytes(range(256)) * 4096
+            raw = block if case == "export_exact" else block + raw
+        elif case == "export_empty":
+            raw = b""
+        saved.write_bytes(raw)
         if case == "export_existing":
             transfer.mkdir()
             (transfer / "receipt.json").write_bytes(b"keep")
@@ -674,8 +683,7 @@ docker() {
       mkdir "$TRANSFER"
       if [[ $CASE == export_race ]]; then printf keep > "$TRANSFER/image.tar"; fi
     fi
-    if [[ $CASE == export_empty ]]; then return 0; fi
-    printf 'synthetic\000archive\377\n'
+    cat "$SAVED"
     if [[ $CASE == export_interrupted ]]; then return 130; fi
   elif [[ $1 == build ]]; then
     echo "$IMAGE_ID" > "$work/image.id"
@@ -715,21 +723,20 @@ python() {
     env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
     env.update(PATH="/usr/bin:/bin", INTERPRETER=Path(sys.executable).as_posix(), TEMP_ROOT=tmp_path.as_posix(),
                HEAD_PIN=head, EXPECTED_DIGEST=digest, CASE=case, RECEIPT_PATH=receipt.as_posix(),
-               TRANSFER=transfer.as_posix(),
+               TRANSFER=transfer.as_posix(), SAVED=saved.as_posix(),
                EXPECTED_KIT=hashlib.sha256(b"{}\n").hexdigest(), DEPREACH_CLI_KIT_MANIFEST_SHA256="ab" * 32,
                PYTEST_ADDOPTS="--collect-only",
                IMAGE_ID="invalid" if case == "invalid_image" else "sha256:" + "ab" * 32)
     # Stream the helper to avoid the Windows command-line length limit.
     result = subprocess.run([*_image_bash(), "-s", "--", *args], input=(stub + script).encode(),
                             env=env, cwd=ROOT, capture_output=True, timeout=30)
-    success = case in ("valid", "receipt", "export")
+    success = case in ("valid", "receipt") or export_ok
     assert (result.returncode == 0) is success, result.stderr
     assert (b"Verified image " in result.stdout) is success
     assert not list(tmp_path.glob(".depreach-image.*"))
-    if case == "export":
+    if export_ok:
         archive, evidence = transfer / "image.tar", transfer / "receipt.json"
         assert set(transfer.iterdir()) == {archive, evidence}
-        raw = b"synthetic\x00archive\xff\n"
         assert archive.read_bytes() == raw
         expected = {
             "schema": "depreach.local-image-export.v1",
@@ -759,7 +766,7 @@ python() {
         assert not receipt.exists()
     log = tmp_path / "events"
     events = log.read_text().splitlines() if log.exists() else []
-    if case in ("export", "export_race", "export_empty_race", "export_interrupted", "export_empty"):
+    if export_ok or case in ("export_race", "export_empty_race", "export_interrupted", "export_empty"):
         assert events == ["run", "run", "build", "smoke", "image"]
     elif case in ("valid", "receipt", "skipped", "failed", "occupied_during_smoke", "export_skipped", "export_failed"):
         assert events == ["run", "run", "build", "smoke"]
@@ -985,3 +992,32 @@ def test_wheel_smoke_checks_kit_before_any_container(tmp_path, monkeypatch, post
         with pytest.raises(ValueError, match="kit"):
             _inspect_smoke_image(*args)
     assert calls == [["docker", "image", "inspect", pin or images._ID]]
+
+
+@pytest.mark.parametrize("observed", [b"sho", b"longer"])
+def test_export_requires_exact_stream_length_even_with_stable_metadata(tmp_path, monkeypatch, observed):
+    import io
+
+    script = (ROOT / _WHEEL_HELPER).read_text(encoding="utf-8")
+    writer = script.rsplit("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    target, archive = tmp_path / "transfer", tmp_path / "image.tar"
+    archive.write_bytes(b"data")
+    original = Path.open
+    reads = []
+
+    class Stream(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    def simulate(path, *args, **kwargs):
+        return Stream(observed) if path == archive else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", simulate)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(sys, "argv", ["-", str(target), "1.2.3", "ab" * 20, "cd" * 32,
+                                     "ef" * 32, "sha256:" + "12" * 32, str(archive)])
+    with pytest.raises(SystemExit, match="Cannot create local image export"):
+        exec(compile(writer, _WHEEL_HELPER, "exec"), {})
+    assert reads and all(0 < size <= 1024 * 1024 for size in reads)
+    assert not target.exists()

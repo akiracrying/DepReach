@@ -1102,7 +1102,21 @@ outside both exports. Never authorize a retry from its own report.
 | Both pass with the approved receipt and complete comparison | `confirmed` | One simulated request |
 | Fresh report, same approval and immutable candidate revision | `existing` | Second lookup, no second request |
 
-This exception requires a resolved single root, one exact pin, matching
+The same command also runs a separate integration test with a temporary
+SQLite `DraftLedger`, scoped read-only lookup and the create adapter.
+Each attempt reopens the database and rebuilds the host callbacks. The
+test simulates a host restart within one process. With approval withdrawn,
+a new run returns `refused` before staging, even after a confirmed write.
+
+| Synthetic host evidence after one write | First result | Retry with fresh approval |
+| --- | --- | --- |
+| Matching creation record and independently observed draft | `confirmed` | `existing` |
+| Valid 201 response without independent evidence | `unknown` | `unknown` |
+
+Each case creates exactly one synthetic draft across all attempts. Without
+independent evidence, the reservation stays pending until reconciliation.
+
+The Python handoff requires a resolved single root, one exact pin, matching
 wheel and suite evidence, and a fresh advisory check of both selections.
 Use clean exports without excluded files, including Git metadata. Only
 the approved pin may change. The project still reports `partial` coverage.

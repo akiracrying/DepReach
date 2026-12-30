@@ -4936,6 +4936,86 @@ def test_python_repair_walkthrough(tmp_path, monkeypatch, capsys, offline):
     assert checks == ["check"] * 10 and lookups == [key, key] and requests == [key]
 
 
+@pytest.mark.parametrize("verified", [True, False], ids=["confirmed", "unverified"])
+def test_python_repair_walkthrough_with_durable_delivery(tmp_path, monkeypatch, offline, verified):
+    from functools import partial
+    from scripts.gitlab_create import CurrentRefs, DraftApproval, request_once
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from scripts.gitlab_lookup import lookup_for_request
+    from scripts.gitlab_sca import request_draft
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+
+    args, checks, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root = args["root"]
+    original = snapshot(root)
+    instance, pin = "gitlab.example.invalid", "b" * 40
+    identity = (approval.revision, pin, approval.receipt_sha256)
+    database = tmp_path / "drafts.sqlite"
+    DraftLedger.initialize(database)
+    path = f"/projects/{PID}/merge_requests"
+    events, drafts = [], []
+
+    def get_page(endpoint, params):
+        events.append(("lookup", endpoint, params))
+        return 200, drafts.copy(), ""
+
+    def create(host, endpoint, fields):
+        events.append(("create", host, endpoint, fields, DraftLedger(database, PID).lookup(identity)))
+        drafts.append(_row(iid=len(drafts) + 1, sha=pin))
+        return 201, drafts[-1].copy()
+
+    def observe():
+        events.append("observe")
+        if not verified:
+            return None
+        # The synthetic host correlates the creation independently of the 201 response.
+        return CreationRecord(instance, PID, identity, SRC, TGT, 1), drafts[0].copy()
+
+    def attempt(name, authorized):
+        # Reopen the same database and rebuild the host bindings on every attempt.
+        ledger = DraftLedger(database, PID)
+        approved = DraftApproval(instance, PID, SRC, TGT, identity)
+
+        def current():
+            events.append("refs")
+            return CurrentRefs(approved, authorized == approval, pin, approval.revision)
+
+        def stage(proposal):
+            assert proposal == expected
+            events.append(("stage", name))
+            return _python_stage(root, tmp_path / f"export-{name}", proposal)
+
+        lookup = partial(lookup_for_request, approved_identity=identity, ledger=ledger, get_page=get_page,
+                         project_id=PID, source_branch=SRC, target_branch=TGT)
+        send = partial(request_once, ledger=ledger, instance=instance, approved=approved,
+                       current=current, create=create, observe=observe)
+        report = tmp_path / name
+        result = request_draft(**dict(args, output=report), approval=lambda: authorized,
+                               stage=stage, lookup=lookup, request_once=send)
+        summary = read(report / "summary.json")
+        assert summary["repair_evidence"]["sha256"] == approval.receipt_sha256
+        assert summary["verification"] == "passed" and summary["coverage"] == "partial"
+        assert not summary["applied"] and snapshot(root) == original
+        return result
+
+    assert DraftLedger(database, PID).lookup(identity) is False
+    assert attempt("approved", approval) == ("confirmed" if verified else "unknown")
+    history = True if verified else None
+    assert DraftLedger(database, PID).lookup(identity) is history
+    assert attempt("revoked", None) == "refused"
+    assert attempt("retry", approval) == ("existing" if verified else "unknown")
+    assert DraftLedger(database, PID).lookup(identity) is history
+    assert checks == ["check"] * 8 and drafts == [_row(iid=1, sha=pin)]
+    assert events == [
+        ("stage", "approved"),
+        ("lookup", path, dict(scope="all", state="all", source_branch=SRC, page=1, per_page=100)),
+        "refs",
+        ("create", instance, path, dict(source_branch=SRC, target_branch=TGT,
+                                         title="Draft: Update dependencies with DepReach"), None),
+        "observe", "refs", ("stage", "retry"),
+    ]
+
+
 def _python_merge_inputs(tmp_path, monkeypatch):
     from scripts import evaluate_ci, gitlab_sca
 

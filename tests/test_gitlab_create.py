@@ -71,28 +71,34 @@ def _attempt(database, *, before=_STATE, after=_STATE, reply=None, evidence=None
     return events
 
 
-@pytest.mark.parametrize("include_description", [False, True])
-@pytest.mark.parametrize("confirmed", [False, True])
-def test_description_choice_cannot_reopen_delivery(database, include_description, confirmed):
+def _check_description_retry(database, confirmed, initial, retry):
     writes = []
 
     def create(instance, path, fields):
         writes.append((instance, path, fields))
         return 201, _draft(description="private-sentinel")
 
-    def attempt(explain):
+    def attempt(options):
         return request_once(
             KEY, ledger=DraftLedger(database, PID), instance=_INSTANCE, approved=_APPROVED,
-            current=lambda: _STATE, create=create, include_description=explain,
+            current=lambda: _STATE, create=create, **options,
             observe=lambda: (_creation(), _draft()) if confirmed else None,
         )
 
     expected = True if confirmed else None
-    assert attempt(include_description) is expected
+    assert attempt(initial) is expected
     assert DraftLedger(database, PID).lookup(KEY) is expected
     saved = database.read_bytes()
-    assert attempt(not include_description) is expected
+    assert attempt(retry) is expected
     assert database.read_bytes() == saved
+    return writes
+
+
+@pytest.mark.parametrize("include_description", [False, True])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_description_choice_cannot_reopen_delivery(database, include_description, confirmed):
+    writes = _check_description_retry(database, confirmed, {"include_description": include_description},
+                                      {"include_description": not include_description})
     fields = {"source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach"}
     if include_description:
         fields["description"] = (
@@ -103,6 +109,56 @@ def test_description_choice_cannot_reopen_delivery(database, include_description
             "Confirm compatibility and assess any remaining risk before approval."
         )
     assert writes == [(_INSTANCE, f"/projects/{PID}/merge_requests", fields)]
+
+
+@pytest.mark.parametrize("kind,other,first,second", [
+    ("npm-lock", "python-pin",
+     "Verify installed copies for both direct and nested dependencies.",
+     "Confirm parent constraints and lockfile scope are respected."),
+    ("python-pin", "python-hash-pin",
+     "Check the exact pinned version and runtime compatibility.",
+     "Check other installed copies for conflicts."),
+    ("python-hash-pin", "npm-lock",
+     "Confirm the trusted wheel origin and approved SHA-256 hash.",
+     "Check that the exact pinned version matches the approved pin."),
+], ids=["npm-lock", "python-pin", "python-hash-pin"])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_review_checklist_cannot_reopen_delivery(database, kind, other, first, second, confirmed):
+    writes = _check_description_retry(database, confirmed, {"include_description": True, "review_kind": kind},
+                                      {"include_description": True, "review_kind": other})
+    description = (
+        "This draft proposes a dependency update to address a reported vulnerability. "
+        "Human review is required.\n\n"
+        "### Review this update\n"
+        f"- [ ] {first}\n- [ ] {second}\n"
+        "- [ ] Compare baseline and candidate tests and rescan before approval."
+    )
+    assert writes == [(_INSTANCE, f"/projects/{PID}/merge_requests", {
+        "source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach",
+        "description": description,
+    })]
+
+
+class _ReviewString(str):
+    pass
+
+
+@pytest.mark.parametrize("flag,kind", [
+    (True, ""), (True, "NPM-lock"), (True, "npm_lock"), (True, "npm-lock "),
+    (True, "npm-lock\n@reviewer"), (True, "private-sentinel"), (True, _ReviewString("npm-lock")),
+    (True, 1), (True, False), (True, b"npm-lock"), (True, ["npm-lock"]), (True, {"kind": "npm-lock"}),
+    (False, "npm-lock"), (False, "python-pin"), (False, "python-hash-pin"),
+    (1, "npm-lock"), ("true", "python-pin"), (None, "python-hash-pin"),
+])
+def test_invalid_review_options_refuse_before_reservation(database, flag, kind):
+    def forbidden(*args):
+        pytest.fail("Invalid review options cannot reach host callbacks")
+
+    ledger = DraftLedger(database, PID)
+    assert request_once(KEY, ledger=ledger, instance=_INSTANCE, approved=_APPROVED,
+                        current=forbidden, create=forbidden, observe=forbidden,
+                        include_description=flag, review_kind=kind) is None
+    assert ledger.lookup(KEY) is False
 
 
 @pytest.mark.parametrize("invalid", [None, 0, 1, "true", "private-sentinel", {"description": "text"}, ["text"]])

@@ -7,13 +7,30 @@ from scripts.gitlab_ledger import CreationRecord, DraftLedger
 from scripts.gitlab_lookup import _decode_response, _valid_inputs, _valid_row
 
 
-_DESCRIPTION = (
+_REVIEW_INTRO = (
     "This draft proposes a dependency update to address a reported vulnerability. "
     "Human review is required.\n\n"
-    "Compare baseline and candidate test results for regressions. Check parent constraints and "
+)
+_DESCRIPTION = (
+    _REVIEW_INTRO
+    + "Compare baseline and candidate test results for regressions. Check parent constraints and "
     "verify the rescan covers every affected installation, including direct and transitive copies. "
     "Confirm compatibility and assess any remaining risk before approval."
 )
+_REVIEW_CHECKS = {
+    "npm-lock": (
+        "Verify installed copies for both direct and nested dependencies.",
+        "Confirm parent constraints and lockfile scope are respected.",
+    ),
+    "python-pin": (
+        "Check the exact pinned version and runtime compatibility.",
+        "Check other installed copies for conflicts.",
+    ),
+    "python-hash-pin": (
+        "Confirm the trusted wheel origin and approved SHA-256 hash.",
+        "Check that the exact pinned version matches the approved pin.",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +118,7 @@ def request_once(identity, *, ledger: DraftLedger, instance: str, approved: Draf
                  current: Callable[[], CurrentRefs | None],
                  create: Callable[[str, str, dict[str, str]], tuple[int, dict] | None],
                  observe: Callable[[], tuple[CreationRecord, dict] | None],
-                 include_description: bool = False) -> bool | None:
+                 include_description: bool = False, review_kind: str | None = None) -> bool | None:
     """Reserve one approved handoff. Only a trusted host can authenticate the callbacks.
 
     Bind this function as request_draft's request_once after a read-only lookup.
@@ -110,6 +127,12 @@ def request_once(identity, *, ledger: DraftLedger, instance: str, approved: Draf
     """
     if type(include_description) is not bool:
         return None
+    description = _DESCRIPTION if include_description else None
+    if review_kind is not None:
+        if not include_description or type(review_kind) is not str or review_kind not in _REVIEW_CHECKS:
+            return None
+        checks = (*_REVIEW_CHECKS[review_kind], "Compare baseline and candidate tests and rescan before approval.")
+        description = _REVIEW_INTRO + "### Review this update\n" + "\n".join("- [ ] " + item for item in checks)
     if type(ledger) is not DraftLedger or type(approved) is not DraftApproval or type(instance) is not str:
         return None
     host = re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::([1-9][0-9]{0,4}))?", instance)
@@ -131,8 +154,8 @@ def request_once(identity, *, ledger: DraftLedger, instance: str, approved: Draf
         if key != approved.identity or not _current(current(), approved):
             return None
         fields = {"source_branch": source, "target_branch": target, "title": "Draft: Update dependencies with DepReach"}
-        if include_description:
-            fields["description"] = _DESCRIPTION
+        if description is not None:
+            fields["description"] = description
         try:
             reply = create(instance, f"/projects/{approved.project_id}/merge_requests", fields)
             confirmed = _confirmed(reply, approved, observe)

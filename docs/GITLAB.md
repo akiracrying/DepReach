@@ -1071,7 +1071,9 @@ already installed.
 ```bash
 python -B -m pytest -p no:cacheprovider -q \
   tests/test_gitlab_sca.py::test_request_draft_with_read_only_lookup_and_ledger \
-  tests/test_gitlab_create.py::test_description_choice_cannot_reopen_delivery
+  tests/test_gitlab_create.py::test_description_choice_cannot_reopen_delivery \
+  tests/test_gitlab_create.py::test_review_checklist_cannot_reopen_delivery \
+  tests/test_gitlab_create.py::test_invalid_review_options_refuse_before_reservation
 ```
 
 The two-copy npm example uses `request_draft`, a lookup scoped to one
@@ -1164,15 +1166,34 @@ binding above in trusted host code. The adapter accepts only a Boolean.
 It rejects custom text and other values before reserving delivery. Leave
 this choice outside the scanned project and any model response.
 
-The optional `description` field contains exactly these two paragraphs.
+With `include_description=True` and the default `review_kind=None`, the
+`description` field contains exactly these two paragraphs.
 
 > This draft proposes a dependency update to address a reported vulnerability. Human review is required.
 >
 > Compare baseline and candidate test results for regressions. Check parent constraints and verify the rescan covers every affected installation, including direct and transitive copies. Confirm compatibility and assess any remaining risk before approval.
 
-Changing this option leaves the approval and ledger key unchanged.
-A pending or confirmed reservation prevents another send in either mode.
-The adapter never edits an existing draft or grants merge permission.
+For a checklist, the trusted host selects the kind from the independently
+approved change. For example, add `include_description=True, review_kind="npm-lock"`
+to the same binding for an npm lockfile update. The adapter keeps the first
+paragraph and replaces the second with three unchecked items. The first
+two depend on the kind. The last asks reviewers to compare baseline and
+candidate tests and rescan before approval.
+
+| Host selection | Review focus |
+| --- | --- |
+| `npm-lock` | Direct and nested copies, parent constraints and lockfile scope |
+| `python-pin` | Exact version, runtime compatibility and conflicts with other installed copies |
+| `python-hash-pin` | Trusted wheel origin, approved SHA-256 and exact pin |
+
+Only these exact built-in strings are accepted with `include_description=True`.
+A kind without that flag, custom text or malformed options cause the adapter
+to return `None` before any callback or reservation. No project metadata or
+model output enters the description.
+
+Neither option grants permissions or changes the approval or ledger key.
+Switching checklists cannot resend a pending or confirmed request, edit
+an existing draft or bypass the independent checks.
 
 Use a lowercase host name with an optional port for the instance.
 `ledger_instance` comes from trusted storage configuration. Use short

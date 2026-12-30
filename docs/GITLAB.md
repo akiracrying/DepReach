@@ -125,13 +125,23 @@ or publication are needed.
 | --- | --- | --- |
 | No matching advisories on the default branch or an included tag | 0 | Runs |
 | Critical transitive dependency on the default branch, AI disabled | 1 | Blocked |
-| Same finding with a simulated provider timeout or completed advice | 1 | Blocked |
+| Same finding with a timeout, malformed reply or attempted verdict override | 1 | Blocked |
+| Same finding with valid advice and a conflicting release decision in provider metadata | 1 | Blocked |
 | Same finding on an included tag, protected review skipped | 1 | Blocked |
 | Scanner returns success without producing reports | 4 | Blocked |
 
 The advisory lists no fixed version. The brief keeps fix availability
-as `unknown` until separately assessed. The test compares the retained
-report bytes before and after advice. Advice cannot clear a policy block.
+as `unknown` until separately assessed. The default-branch replay uses
+synthetic DeepSeek, OpenAI and Claude responses. With no findings, the
+review makes no request. With a Critical finding, a timeout, broken JSON
+or extra verdict fields inside the model answer yield no usable advice.
+Valid advice can still appear when the provider adds a conflicting
+release decision outside the answer. DepReach ignores that decision.
+
+The replay compares every original report byte before and after review.
+It checks that logs and artifacts exclude synthetic credentials and raw
+response markers, and that the request and advice omit project identifiers.
+The original scan reports retain their dependency evidence.
 
 The local harness checks the example YAML and chains the commands on
 success. It rejects missing or skipped scans, optional dependencies and

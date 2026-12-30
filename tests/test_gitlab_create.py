@@ -1,10 +1,11 @@
 """Synthetic draft creation, with a real temporary reservation across retries."""
 from dataclasses import replace
 from functools import partial
+import json
 
 import pytest
 
-from scripts.gitlab_create import CurrentRefs, DraftApproval, request_once
+from scripts.gitlab_create import CurrentRefs, DraftApproval, decode_creation, request_once
 from scripts.gitlab_ledger import CreationRecord, DraftLedger
 from tests.test_gitlab_ledger import KEY, database
 from tests.test_gitlab_lookup import PID, SRC, TGT, _row
@@ -228,3 +229,83 @@ def test_verified_npm_candidate_uses_the_adapter_once(database, prepared_npm_exa
     assert attempt(1) == "confirmed"
     assert attempt(2) == "existing"
     assert writes == [(_INSTANCE, f"/projects/{PID}/merge_requests")]
+
+
+@pytest.mark.parametrize("with_project_id", [False, True])
+@pytest.mark.parametrize("observed", [False, True])
+def test_decode_creation_still_requires_independent_observation(database, with_project_id, observed):
+    row = _draft(title="Ren\u00e9", authenticated=True)
+    if not with_project_id:
+        del row["project_id"]
+    body = json.dumps(row, ensure_ascii=False).encode()
+    headers = [("Content-Type", "application/json; charset=utf-8"), ("content-length", str(len(body)))]
+    reply = decode_creation(201, headers, body)
+    assert reply == (201, row)
+    events = _attempt(database, reply=reply, evidence=(_creation(), _draft()) if observed else None,
+                      confirmed=observed)
+    assert events == ["check", "write", "observe", "check"]
+
+
+def test_decode_creation_cannot_select_another_project(database):
+    other = _draft(source_project_id=99, target_project_id=99, project_id=99)
+    reply = decode_creation(201, [], json.dumps(other).encode())
+    assert reply == (201, other)
+    assert "observe" not in _attempt(database, reply=reply, evidence=(_creation(), _draft()))
+
+
+@pytest.mark.parametrize("invalid", [
+    "truncated", "array", "two", "duplicate", "nested", "wrong_project", "invalid_project", "missing_iid",
+    "closed", "utf8", "size", "header", "length", "pagination", "status", "float_status",
+])
+def test_decode_creation_uncertain_acknowledgement_recovers_read_only(database, invalid):
+    from scripts.gitlab_lookup import decode_page
+
+    raw = json.dumps(_draft()).encode()
+    body = {
+        "truncated": raw[:-1],
+        "array": b"[" + raw + b"]",
+        "two": raw + raw,
+        "duplicate": br'{"project\u005fid": 99,' + raw[1:],
+        "nested": b'{"detail":{"name":1,"name":2},' + raw[1:],
+        "wrong_project": json.dumps(_draft(project_id=99)).encode(),
+        "invalid_project": json.dumps(_draft(project_id=float(PID))).encode(),
+        "missing_iid": b"{}",
+        "closed": json.dumps(_draft(state="closed")).encode(),
+        "utf8": raw + b"\xff",
+    }.get(invalid, raw)
+    if invalid == "size":
+        body = raw.ljust((1 << 20) + 1)
+    headers = {
+        "header": [("Content-Type", "application/json"), ("content-type", "application/json")],
+        "length": [("Content-Length", str(len(raw) + 1))],
+        "pagination": [("X-Next-Page", "")],
+    }.get(invalid, [])
+    status = {"status": 200, "float_status": 201.0}.get(invalid, 201)
+    writes = []
+
+    def create(instance, path, fields):
+        writes.append((instance, path))
+        return decode_creation(status, headers, body)
+
+    def attempt():
+        return request_once(KEY, instance=_INSTANCE, ledger=DraftLedger(database, PID), approved=_APPROVED,
+                            current=lambda: _STATE, create=create,
+                            observe=lambda: pytest.fail("Ambiguous reply reached confirmation"))
+
+    assert attempt() is None
+    restarted = DraftLedger(database, PID)
+    assert restarted.lookup(KEY) is None and attempt() is None
+    assert writes == [(_INSTANCE, f"/projects/{PID}/merge_requests")]
+
+    # Reconciliation needs independently authenticated creation evidence and a complete fresh read.
+    def reconcile(project):
+        def read_page(path, params):
+            body = json.dumps([_draft(project_id=project)]).encode()
+            return decode_page(200, [("X-Page", "1"), ("X-Next-Page", "")], body, page=params["page"])
+
+        return restarted.reconcile(KEY, instance=_INSTANCE, source_branch=SRC, target_branch=TGT,
+                                   creation=_creation(), get_page=read_page)
+
+    assert reconcile(PID + 1) is None and restarted.lookup(KEY) is None
+    assert reconcile(PID) is True and DraftLedger(database, PID).lookup(KEY) is True
+    assert attempt() is True and len(writes) == 1

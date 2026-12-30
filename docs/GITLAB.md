@@ -1209,6 +1209,44 @@ Replay with synthetic observations and a temporary SQLite ledger.
 python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_create.py
 ```
 
+#### Decode one creation response offline
+
+The optional `decode_creation` helper accepts the status, original header
+pairs and complete response bytes from the trusted host. It uses the
+[same response limits and encoding checks as the page decoder](#decode-an-authenticated-page-offline).
+The host must authenticate the endpoint and check transport completeness.
+This contract has been exercised with synthetic responses only.
+
+```python
+from scripts.gitlab_create import decode_creation
+
+
+def make_create(send_once):
+    def create(instance, path, fields):
+        status, header_pairs, body = send_once(instance, path, fields)
+        return decode_creation(status, header_pairs, body)
+
+    return create
+```
+
+Use this callback only inside the protected `request_once` reservation.
+The host supplies a single attempt with redirects and retries disabled.
+Existing callbacks returning `(201, row)` directly remain supported.
+
+The decoder requires integer status `201` and one JSON object describing
+an open draft. Source and target projects must agree. If present,
+`project_id` must be the same positive integer. Pagination fields,
+arrays, conflicting IDs, duplicate header names or JSON keys, malformed
+UTF-8 and truncated responses give `None`. A syntactically valid reply
+can still belong to another project or commit. The adapter checks the
+approved identity and requires independent `observe()` evidence before
+confirmation.
+
+After an uncertain write, reopen the same ledger. A pending reservation
+blocks a second send. Use `ledger.reconcile` with an independently
+authenticated `CreationRecord` and a fresh, complete read-only lookup.
+If either is unavailable or inconsistent, keep the reservation pending.
+
 ### Retry one approved Python pin offline
 
 Run the following test from the development checkout.

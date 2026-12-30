@@ -84,14 +84,9 @@ def _unique_fields(pairs):
     return result
 
 
-def decode_page(status: int, headers: list | tuple, body: bytes, *, page: int) -> tuple[int, list, str] | None:
-    """Decode one complete, uncompressed host response for the requested page, or return None.
-
-    Only an explicitly empty X-Next-Page ends a lookup. Keep the original
-    header pairs intact. The host authenticates the request and response.
-    """
-    if (type(status) is not int or status != 200 or not _is_pos_int(page) or page > _MAX_PAGES
-            or type(body) is not bytes or not 0 < len(body) <= _MAX_BODY
+def _decode_response(headers, body):
+    """Bound and decode a complete host response without collapsing ambiguous evidence."""
+    if (type(body) is not bytes or not 0 < len(body) <= _MAX_BODY
             or type(headers) not in (list, tuple) or len(headers) > 64):
         return None
     fields = {}
@@ -108,13 +103,7 @@ def decode_page(status: int, headers: list | tuple, body: bytes, *, page: int) -
             return None
         fields[name.lower()] = value
 
-    next_page = fields.get("x-next-page")
-    previous = "" if page == 1 else str(page - 1)
-    if (fields.get("x-page") != str(page) or next_page not in ("", str(page + 1))
-            or (next_page and page == _MAX_PAGES)
-            or fields.get("x-per-page", str(_PER_PAGE)) != str(_PER_PAGE)
-            or fields.get("x-prev-page", previous) != previous
-            or fields.get("content-length", str(len(body))) != str(len(body))
+    if (fields.get("content-length", str(len(body))) != str(len(body))
             or fields.get("content-encoding", "identity").lower() != "identity"
             or {"link", "content-range", "transfer-encoding", "x-next-cursor"} & fields.keys()):
         return None
@@ -122,12 +111,34 @@ def decode_page(status: int, headers: list | tuple, body: bytes, *, page: int) -
             r'application/json(?: *; *charset=(?:utf-8|"utf-8"))?', fields["content-type"].lower()):
         return None
     try:
-        rows = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
-        if type(rows) is not list or len(rows) > _PER_PAGE or any(type(row) is not dict for row in rows):
-            return None
+        data = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
         # Reject non-finite numbers and isolated surrogate escapes even in unused fields.
-        json.dumps(rows, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        json.dumps(data, allow_nan=False, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError, OverflowError):
+        return None
+    return fields, data
+
+
+def decode_page(status: int, headers: list | tuple, body: bytes, *, page: int) -> tuple[int, list, str] | None:
+    """Decode one complete, uncompressed host response for the requested page, or return None.
+
+    Only an explicitly empty X-Next-Page ends a lookup. Keep the original
+    header pairs intact. The host authenticates the request and response.
+    """
+    if type(status) is not int or status != 200 or not _is_pos_int(page) or page > _MAX_PAGES:
+        return None
+    decoded = _decode_response(headers, body)
+    if decoded is None:
+        return None
+    fields, rows = decoded
+    if type(rows) is not list or len(rows) > _PER_PAGE or any(type(row) is not dict for row in rows):
+        return None
+    next_page = fields.get("x-next-page")
+    previous = "" if page == 1 else str(page - 1)
+    if (fields.get("x-page") != str(page) or next_page not in ("", str(page + 1))
+            or (next_page and page == _MAX_PAGES)
+            or fields.get("x-per-page", str(_PER_PAGE)) != str(_PER_PAGE)
+            or fields.get("x-prev-page", previous) != previous):
         return None
     if next_page and not rows:
         return None

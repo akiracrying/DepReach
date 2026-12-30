@@ -4,7 +4,7 @@ import re
 from typing import Callable
 
 from scripts.gitlab_ledger import CreationRecord, DraftLedger
-from scripts.gitlab_lookup import _valid_inputs, _valid_row
+from scripts.gitlab_lookup import _decode_response, _valid_inputs, _valid_row
 
 
 _DESCRIPTION = (
@@ -55,6 +55,23 @@ def _current(state, approved):
             and type(state.approval) is DraftApproval and _matches(state.approval, approved)
             and type(state.source_sha) is str and state.source_sha == approved.identity[1]
             and type(state.target_sha) is str and state.target_sha == approved.identity[0])
+
+
+def decode_creation(status: int, headers: list | tuple, body: bytes) -> tuple[int, dict] | None:
+    """Decode one synthetic or host-authenticated reply. Only request_once can bind it to a reservation."""
+    if type(status) is not int or status != 201:
+        return None
+    decoded = _decode_response(headers, body)
+    if decoded is None:
+        return None
+    fields, row = decoded
+    pagination = {"x-page", "x-next-page", "x-prev-page", "x-per-page", "x-total", "x-total-pages"}
+    if type(row) is not dict or pagination.intersection(fields):
+        return None
+    scope = (row.get("source_project_id"), row.get("source_branch"), row.get("target_branch"), row.get("sha"))
+    if not _valid_inputs(*scope) or _valid_row(row, *scope) is None:
+        return None
+    return status, row
 
 
 def _iid(row, approved):

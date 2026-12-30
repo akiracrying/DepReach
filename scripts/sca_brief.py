@@ -42,6 +42,25 @@ def _decisions(plan):
             for item in plan["actions"]]
 
 
+def _check_review_date(risk, today):
+    state = risk["mitigation_status"]
+    if state in ("active", "expired"):
+        require((mitigations._date(risk["mitigation"]["review_by"]) < today) == (state == "expired"))
+
+
+def _confirm_report(root, reader):
+    reader.confirm()
+    # Rendering or comparing reports can cross midnight after the first validation.
+    # The reader retains the validated risk lists, including entries outside the preview.
+    summary, _ = reader(root / "summary.json")
+    if "mitigations_sha256" in summary:
+        today = datetime.now(timezone.utc).date()
+        for number in range(1, len(summary["projects"]) + 1):
+            risks, _ = reader(root / f"project-{number:04d}" / "open-risks.json")
+            for risk in risks:
+                _check_review_date(risk, today)
+
+
 def _validate_risks(summary, rows, plan, risks):
     rebuilt = remediation.build_plan([r for r in rows if r["purl"].startswith(remediation.PLAN_PREFIXES)])
     reach_explain._same(_decisions(plan), _decisions(rebuilt))
@@ -56,7 +75,7 @@ def _validate_risks(summary, rows, plan, risks):
             else:
                 require(state in ("active", "expired") and _identifier(detail["advisory"])
                         in (risk["advisory"], *risk["aliases"]))
-                require((mitigations._date(detail["review_by"]) < today) == (state == "expired"))
+                _check_review_date(saved, today)
                 if state == "active":
                     require("purl" not in detail)
                     mitigations.validate_policy({"schema_version": 1,
@@ -503,7 +522,7 @@ def _comparison_run(root, revision, pin, budget, *, selection=False):
             state = source.states[path]
             require(declaration_digest(path, state[2], expected_file=state[:2]) == source(path)[1])
         saved.confirm()
-        reader.confirm()
+        _confirm_report(root, reader)
 
     return {"summary": summary, "findings": rows}, confirm, brief, baseline
 
@@ -799,7 +818,7 @@ def main(argv=None):
             page.write(_markdown(brief))
             if analysis:
                 streams[2].write(auto_report.render(brief))
-            reader.confirm()
+            _confirm_report(root, reader)
             if not analysis:
                 _require_no_html(root)
         if os.environ.get("DEPREACH_BRIEF_DIGEST") == "1":

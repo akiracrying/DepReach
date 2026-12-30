@@ -801,6 +801,121 @@ def test_review_deadline_requires_fresh_evidence(repo, monkeypatch, capsys, cand
     assert data["guidance"][current] not in page and "Private containment note" not in page
 
 
+def test_sibling_mitigation_refresh_at_utc_midnight(tmp_path, monkeypatch, capsys):
+    from tests.test_auto_evidence import _brief as application_brief
+    from tests.test_mitigations import _entry, _policy
+
+    clock = _review_clock(monkeypatch)
+    root = tmp_path / "checkout"
+    root.mkdir()
+    package = {"name": "app", "dependencies": {"left": "1.0.0", "right": "1.0.0"}}
+    packages = {"": package}
+    for parent, version in (("left", "1.2.0"), ("right", "2.0.0")):
+        path = f"node_modules/{parent}"
+        packages[path] = {"version": "1.0.0", "dependencies": {"leaf": "^" + version}}
+        packages[path + "/node_modules/leaf"] = {"version": version}
+    write(root / "package.json", package)
+    write(root / "package-lock.json", {"lockfileVersion": 3, "packages": packages})
+    record = advisory("npm", "leaf", "1.3.0")
+    record["affected"][0]["ranges"][0]["events"].append({"introduced": "2.0.0"})
+    write(tmp_path / "db.json", [record])
+    control = _entry(purl="pkg:npm/leaf@2.0.0", advisory=record["id"], review_by="2030-01-31")
+    policy = write(tmp_path / "private-policy.json", _policy(control))
+
+    def scan(name):
+        code, out, summary = run(root, "--fail-on", "high", "--mitigations", str(policy), name=name)
+        assert code == 1 and summary["policy"]["triggered"]
+        return out
+
+    def check(out, state, fix, action):
+        risks = read(out / "project-0001/open-risks.json")
+        assert {r["mitigation_status"] for r in risks} == {"none", state}
+        data = application_brief(monkeypatch, root, out)
+        assert data["schema_version"] == 1 and data["scan_exit_code"] == 1 and data["policy_triggered"]
+        assert data["counts"]["affected_instances"] == 2 and data["counts"]["verify_update"] == 1
+        left, right = sorted(data["entries"], key=lambda e: e["component_ref"])
+        assert left["advisory"] == right["advisory"]
+        assert left["component_ref"] == "npm-instance:node_modules/left/node_modules/leaf"
+        assert right["component_ref"] == "npm-instance:node_modules/right/node_modules/leaf"
+        assert (left["purl"], left["fix_status"], left["action"], left["candidate_version"]) == (
+            "pkg:npm/leaf@1.2.0", "candidate", "verify_update", "1.3.0")
+        assert (right["purl"], right["fix_status"], right["action"], right["candidate_version"]) == (
+            control["purl"], fix, action, None)
+        exports = "".join((out / f"sca-brief.{suffix}").read_text(encoding="utf-8")
+                          for suffix in ("json", "md", "html"))
+        for private in (control["owner"], control["reference"], control["measures"][0], control["review_by"],
+                        policy.name, "mitigations_sha256", sha256(policy.read_bytes()).hexdigest()):
+            assert private not in exports
+
+    check(scan("due"), "active", "no_fix_available", "contain")
+    delayed = scan("delayed")
+    saved = snapshot(delayed)
+    clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+    capsys.readouterr()
+    assert sca_brief.main([str(delayed)]) == 4 and snapshot(delayed) == saved
+    assert capsys.readouterr() == ("", "")
+    check(scan("refreshed"), "expired", "unknown", "check_upstream")
+
+
+@pytest.mark.parametrize("due", [True, False])
+def test_review_deadline_during_brief_render(repo, monkeypatch, capsys, due):
+    from tests.test_mitigations import _entry, _policy
+
+    clock = _review_clock(monkeypatch)
+    control = _entry(purl="pkg:pypi/demo@1.2.0", advisory="TEST-1",
+                     review_by="2030-01-31" if due else "2030-02-01")
+    policy = write(repo.parent / "private.json", _policy(control))
+    code, out, _ = run(repo, "--fail-on", "high", "--mitigations", str(policy))
+    assert code == 1
+    original = snapshot(out)
+    render = sca_brief._markdown
+
+    def midnight(brief):
+        assert brief["entries"][0]["action"] == "resolve_conflict"
+        clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+        return render(brief)
+
+    monkeypatch.setattr(sca_brief, "_markdown", midnight)
+    capsys.readouterr()
+    assert sca_brief.main([str(out)]) == (4 if due else 0)
+    assert capsys.readouterr() == ("", "")
+    assert clock.instant.month == 2
+    if due:
+        assert snapshot(out) == original
+    else:
+        assert read(out / "sca-brief.json")["entries"][0]["action"] == "resolve_conflict"
+
+
+def test_comparison_rechecks_active_assessment_after_utc_rollover(repo, monkeypatch, capsys):
+    from scripts import ci_diff
+    from tests.test_mitigations import _entry, _policy
+
+    clock = _review_clock(monkeypatch)
+    control = _entry(purl="pkg:pypi/demo@1.2.0", advisory="TEST-1", review_by="2030-01-31")
+    policy = write(repo.parent / "private.json", _policy(control))
+
+    def job(name, revision, *options):
+        code, out, _ = run(repo, "--fail-on", "high", *options, name=name)
+        assert code == 1
+        assert sca_brief.main([str(out), "--calls-root", str(repo), "--calls-revision", revision]) == 0
+        return _job_pins(out, revision)
+
+    previous = job("before", "a" * 40, "--mitigations", str(policy))
+    current = job("after", "b" * 40)
+    capsys.readouterr()
+    assert _root_check(capsys, previous, current, 0)["remaining_findings"] == 1
+    compare = ci_diff.compare_runs
+
+    def midnight(*args):
+        diff = compare(*args)
+        clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+        return diff
+
+    monkeypatch.setattr(ci_diff, "compare_runs", midnight)
+    assert _root_check(capsys, previous, current, 3)["reasons"] == ["observation_unverified"]
+    assert clock.instant.month == 2
+
+
 def test_limit_applies_after_priority_and_counts_all_instances(repo, monkeypatch):
     npm(repo)
     monkeypatch.setattr(sca_brief, "_LIMIT", 1)

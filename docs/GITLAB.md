@@ -1658,9 +1658,18 @@ resulting build and recheck the release policy.
 ### Refresh an expired assessment
 
 For a separate trusted scan with `--mitigations`, `review_by` includes the
-entire UTC day. A saved brief is a snapshot. If the date passes between
-the scan and brief generation, the brief rejects the stale active record
-with exit 4. Preserve that run and leave the release blocked.
+entire UTC day. A saved brief is a snapshot. If an active assessment expires
+after the scan, including during rendering, brief generation exits 4 and
+leaves the original reports intact. Comparing pinned jobs also rechecks
+the assessment at confirmation. Stale evidence yields `observation_unverified`
+and exit 3. Preserve the affected run and leave the release blocked.
+
+An assessment applies to the exact versioned PURL and advisory. For example,
+one parent may install `leaf@2.0.0` with a temporary no-fix assessment while
+another installs `leaf@1.2.0` with a candidate at `1.3.0` for the same advisory.
+After expiry, a fresh scan routes the first copy to `check_upstream` and
+keeps `verify_update` for the second. The candidate still needs testing.
+The brief omits the owner, reference, review date and policy details.
 
 Recheck the advisory and test the temporary control before renewing its
 record. Rerun the trusted scan in a new output directory with the reviewed

@@ -185,8 +185,12 @@ def _validate(parser, args):
     else:
         if args.action_sha is not None or args.new_only or args.draft_image is not None or args.python_draft or args.node_draft:
             parser.error("Action SHAs, base comparison and draft profiles require GitHub.")
-        if not _image(args.image):
-            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>.")
+        if not args.image or len(args.image) != 1:
+            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits> exactly once.")
+        args.image = args.image[0]
+        if not _image(args.image) or len(set(args.image.partition("@sha256:")[2])) == 1:
+            parser.error("GitLab requires --image registry/name@sha256:<64 lowercase hex digits>. "
+                         "Use a published manifest digest. Single-digit placeholders are invalid.")
 
 
 def _scan_inputs(args, *, gates=True):
@@ -600,6 +604,24 @@ def _existing(path):
     return True
 
 
+def _include_instructions(args, exists):
+    if args.sca:
+        if not args.write:
+            print("Preview only. No files written.", file=sys.stderr)
+            if exists:
+                print(f"{_INCLUDE} already exists. Compare the preview with the existing file.", file=sys.stderr)
+            elif not args.gitlab_layout:
+                print(f"After review, repeat with --write to create {_INCLUDE}.", file=sys.stderr)
+        print(f"{_GITLAB} was not edited and inclusion was not checked.\n"
+              "Check for a conflicting depreach-sca job. To gate deployment, keep existing needs "
+              "and require depreach-sca.\n"
+              "After reviewing the file, add this entry to the parent include list only if missing.",
+              file=sys.stderr)
+    else:
+        print(f"Merge this local entry into the include list in {_GITLAB}.", file=sys.stderr)
+    print(f"include:\n  - local: '/{_INCLUDE}'", file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="depreach init", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
@@ -619,7 +641,8 @@ def main(argv=None):
                         "Defaults to the exact commit bundled in an official build.")
     parser.add_argument("--python-version", help="Target Python version for dependency markers")
     parser.add_argument("--pypi-releases", help="Workspace-relative PyPI JSON for a GitHub read-only scan")
-    parser.add_argument("--image", help="GitLab scanner image pinned by registry digest")
+    parser.add_argument("--image", action="append", metavar="IMAGE",
+                        help="Supply one GitLab scanner image pinned by its published registry manifest digest.")
     parser.add_argument("--include-tags", action="store_true",
                         help="Also scan tag pipelines with --platform gitlab --sca. Keeps the existing job rules.")
     parser.add_argument("--fail-on", choices=("never", "any", "high", "critical"),
@@ -686,6 +709,7 @@ def main(argv=None):
     if args.source == "osv":
         print("Generated jobs send package names and versions to the OSV API at api.osv.dev.",
               file=sys.stderr)
+    included = False
     try:
         root = args.root.absolute()
         check_path(root)
@@ -708,9 +732,14 @@ def main(argv=None):
             targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES, _REACH))
         if args.autopilot:
             targets.update((_GITHUB, _WATCH, _DRAFT, _SERVICES))
+        include_exists = False
         for filename in targets:
-            if _existing(root / filename) and args.write:
+            if not _existing(root / filename):
+                continue
+            if args.write:
                 raise FileExistsError
+            if filename == _INCLUDE:
+                include_exists = True
         for number, (filename, workflow) in enumerate(workflows.items()):
             text = yaml.dump(workflow, Dumper=_WorkflowDumper, sort_keys=False, width=160)
             if args.write:
@@ -728,13 +757,16 @@ def main(argv=None):
                     print(f"# {filename}")
                 sys.stdout.write(text)
         if included:
-            print("Merge this local entry into the include list in .gitlab-ci.yml.\n"
-                  f"include:\n  - local: '/{_INCLUDE}'", file=sys.stderr)
+            _include_instructions(args, include_exists)
         return 0
     except yaml.YAMLError:
         print("DepReach init could not render workflow YAML.", file=sys.stderr)
     except FileExistsError:
-        print("DepReach init will not overwrite an existing workflow.", file=sys.stderr)
+        if included and args.sca:
+            print(f"DepReach init will not overwrite {_INCLUDE}. "
+                  "Run again without --write to compare the preview with the existing file.", file=sys.stderr)
+        else:
+            print("DepReach init will not overwrite an existing workflow.", file=sys.stderr)
     except (OSError, ValueError, RuntimeError):
         print("DepReach init requires a safe project directory and an unlinked workflow path.", file=sys.stderr)
     return 4

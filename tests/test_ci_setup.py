@@ -213,6 +213,23 @@ def test_application_calls_requires_gitlab_sca_before_path_checks(tmp_path, monk
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("image", [[], ["--image", "registry.example/org/depreach:latest"]])
+def test_gitlab_sca_requires_pin_before_include_conflict(tmp_path, capsys, monkeypatch, image):
+    parent = tmp_path / ".gitlab-ci.yml"
+    include = tmp_path / "depreach.gitlab-ci.yml"
+    parent.write_bytes(b"# private-sentinel\n")
+    include.write_bytes(b"# local edits\n")
+    monkeypatch.setattr(ci_setup, "check_path", lambda *a, **k: pytest.fail("Checked project path"))
+    for extra in ([], ["--write"]):
+        with pytest.raises(SystemExit) as exc:
+            ci_setup.main([str(tmp_path), "--platform", "gitlab", "--sca", *image, *extra])
+        output = capsys.readouterr()
+        assert exc.value.code == 2 and not output.out
+        assert "requires --image registry/name@sha256:" in output.err
+        assert "private-sentinel" not in output.err and "include:" not in output.err
+    assert parent.read_bytes() == b"# private-sentinel\n" and include.read_bytes() == b"# local edits\n"
+
+
 def test_gitlab_custom_pipeline_is_not_parsed_or_modified(tmp_path, capsys):
     original = tmp_path / ".gitlab-ci.yml"
     original.write_bytes(b"private-sentinel\xff")
@@ -243,6 +260,56 @@ def test_invalid_or_mixed_platform_inputs(tmp_path, args, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         ci_setup.main([str(tmp_path), *args, "--write"])
     assert exc.value.code == 2 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("repository", [
+    "registry.example:5000/group/subgroup/security/depreach-cli",
+    "localhost:5000/tools/depreach",
+    "127.0.0.1:5001/local/depreach",
+    "registry:5000/local/depreach",
+])
+@pytest.mark.parametrize("included", [False, True])
+def test_gitlab_manifest_reference_survives_preview_and_write(tmp_path, capsys, repository, included):
+    parent = tmp_path / ".gitlab-ci.yml"
+    target = tmp_path / "depreach.gitlab-ci.yml" if included else parent
+    if included:
+        parent.write_bytes(b"# keep this pipeline\n")
+    image = repository + "@sha256:" + "0123456789abcdef" * 4
+    options = ["--platform", "gitlab", "--sca", "--image", image]
+    workflow, result = preview(tmp_path, capsys, *options)
+    assert not target.exists() and workflow["depreach-sca"]["image"]["name"] == image
+    assert ci_setup.main([str(tmp_path), *options, "--write"]) == 0
+    assert target.read_bytes() == result.out.encode()
+    assert target.read_bytes().count(image.encode("ascii")) == 1
+    if included:
+        assert parent.read_bytes() == b"# keep this pipeline\n"
+
+
+@pytest.mark.parametrize("image", [
+    IMAGE.split("@")[1], IMAGE.split("/org")[0] + "@sha256:" + "ab" * 32,
+    IMAGE.replace("org/depreach", ""), IMAGE.replace("org/depreach", "org//depreach"),
+    IMAGE.replace("ab" * 32, "AB" * 32), IMAGE.replace("ab" * 32, "f" * 64),
+    IMAGE.replace("ab" * 32, "<manifest-digest>"), IMAGE.replace("@sha256:", "@sha512:"),
+    IMAGE + "?token=private-sentinel", IMAGE + "#private-sentinel",
+    IMAGE.replace("org", "$CI_PROJECT_PATH"), IMAGE.replace("ab" * 32, "${DIGEST}"),
+    IMAGE.replace("org", "$[[ inputs.group ]]"),
+])
+def test_gitlab_manifest_rejects_unresolved_or_invalid_references(tmp_path, capsys, image):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), "--platform", "gitlab", "--sca", "--image", image, "--write"])
+    output = capsys.readouterr()
+    assert exc.value.code == 2 and not output.out and not list(tmp_path.iterdir())
+    assert "GitLab requires --image" in output.err and "private-sentinel" not in output.err
+
+
+@pytest.mark.parametrize("first", [IMAGE, IMAGE.replace(":5000/", ":5001/"), "$CI_REGISTRY_IMAGE"])
+@pytest.mark.parametrize("options", [[], ["--sca", "--write"]])
+def test_gitlab_manifest_rejects_duplicate_image_options(tmp_path, capsys, first, options):
+    with pytest.raises(SystemExit) as exc:
+        ci_setup.main([str(tmp_path), "--image=" + first, *GL, *options])
+    output = capsys.readouterr()
+    assert exc.value.code == 2 and not output.out and not list(tmp_path.iterdir())
+    assert "exactly once" in output.err and first not in output.err and IMAGE not in output.err
 
 
 @pytest.mark.parametrize("image", [

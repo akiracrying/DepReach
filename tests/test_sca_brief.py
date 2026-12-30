@@ -801,6 +801,121 @@ def test_review_deadline_requires_fresh_evidence(repo, monkeypatch, capsys, cand
     assert data["guidance"][current] not in page and "Private containment note" not in page
 
 
+def test_sibling_mitigation_refresh_at_utc_midnight(tmp_path, monkeypatch, capsys):
+    from tests.test_auto_evidence import _brief as application_brief
+    from tests.test_mitigations import _entry, _policy
+
+    clock = _review_clock(monkeypatch)
+    root = tmp_path / "checkout"
+    root.mkdir()
+    package = {"name": "app", "dependencies": {"left": "1.0.0", "right": "1.0.0"}}
+    packages = {"": package}
+    for parent, version in (("left", "1.2.0"), ("right", "2.0.0")):
+        path = f"node_modules/{parent}"
+        packages[path] = {"version": "1.0.0", "dependencies": {"leaf": "^" + version}}
+        packages[path + "/node_modules/leaf"] = {"version": version}
+    write(root / "package.json", package)
+    write(root / "package-lock.json", {"lockfileVersion": 3, "packages": packages})
+    record = advisory("npm", "leaf", "1.3.0")
+    record["affected"][0]["ranges"][0]["events"].append({"introduced": "2.0.0"})
+    write(tmp_path / "db.json", [record])
+    control = _entry(purl="pkg:npm/leaf@2.0.0", advisory=record["id"], review_by="2030-01-31")
+    policy = write(tmp_path / "private-policy.json", _policy(control))
+
+    def scan(name):
+        code, out, summary = run(root, "--fail-on", "high", "--mitigations", str(policy), name=name)
+        assert code == 1 and summary["policy"]["triggered"]
+        return out
+
+    def check(out, state, fix, action):
+        risks = read(out / "project-0001/open-risks.json")
+        assert {r["mitigation_status"] for r in risks} == {"none", state}
+        data = application_brief(monkeypatch, root, out)
+        assert data["schema_version"] == 1 and data["scan_exit_code"] == 1 and data["policy_triggered"]
+        assert data["counts"]["affected_instances"] == 2 and data["counts"]["verify_update"] == 1
+        left, right = sorted(data["entries"], key=lambda e: e["component_ref"])
+        assert left["advisory"] == right["advisory"]
+        assert left["component_ref"] == "npm-instance:node_modules/left/node_modules/leaf"
+        assert right["component_ref"] == "npm-instance:node_modules/right/node_modules/leaf"
+        assert (left["purl"], left["fix_status"], left["action"], left["candidate_version"]) == (
+            "pkg:npm/leaf@1.2.0", "candidate", "verify_update", "1.3.0")
+        assert (right["purl"], right["fix_status"], right["action"], right["candidate_version"]) == (
+            control["purl"], fix, action, None)
+        exports = "".join((out / f"sca-brief.{suffix}").read_text(encoding="utf-8")
+                          for suffix in ("json", "md", "html"))
+        for private in (control["owner"], control["reference"], control["measures"][0], control["review_by"],
+                        policy.name, "mitigations_sha256", sha256(policy.read_bytes()).hexdigest()):
+            assert private not in exports
+
+    check(scan("due"), "active", "no_fix_available", "contain")
+    delayed = scan("delayed")
+    saved = snapshot(delayed)
+    clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+    capsys.readouterr()
+    assert sca_brief.main([str(delayed)]) == 4 and snapshot(delayed) == saved
+    assert capsys.readouterr() == ("", "")
+    check(scan("refreshed"), "expired", "unknown", "check_upstream")
+
+
+@pytest.mark.parametrize("due", [True, False])
+def test_review_deadline_during_brief_render(repo, monkeypatch, capsys, due):
+    from tests.test_mitigations import _entry, _policy
+
+    clock = _review_clock(monkeypatch)
+    control = _entry(purl="pkg:pypi/demo@1.2.0", advisory="TEST-1",
+                     review_by="2030-01-31" if due else "2030-02-01")
+    policy = write(repo.parent / "private.json", _policy(control))
+    code, out, _ = run(repo, "--fail-on", "high", "--mitigations", str(policy))
+    assert code == 1
+    original = snapshot(out)
+    render = sca_brief._markdown
+
+    def midnight(brief):
+        assert brief["entries"][0]["action"] == "resolve_conflict"
+        clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+        return render(brief)
+
+    monkeypatch.setattr(sca_brief, "_markdown", midnight)
+    capsys.readouterr()
+    assert sca_brief.main([str(out)]) == (4 if due else 0)
+    assert capsys.readouterr() == ("", "")
+    assert clock.instant.month == 2
+    if due:
+        assert snapshot(out) == original
+    else:
+        assert read(out / "sca-brief.json")["entries"][0]["action"] == "resolve_conflict"
+
+
+def test_comparison_rechecks_active_assessment_after_utc_rollover(repo, monkeypatch, capsys):
+    from scripts import ci_diff
+    from tests.test_mitigations import _entry, _policy
+
+    clock = _review_clock(monkeypatch)
+    control = _entry(purl="pkg:pypi/demo@1.2.0", advisory="TEST-1", review_by="2030-01-31")
+    policy = write(repo.parent / "private.json", _policy(control))
+
+    def job(name, revision, *options):
+        code, out, _ = run(repo, "--fail-on", "high", *options, name=name)
+        assert code == 1
+        assert sca_brief.main([str(out), "--calls-root", str(repo), "--calls-revision", revision]) == 0
+        return _job_pins(out, revision)
+
+    previous = job("before", "a" * 40, "--mitigations", str(policy))
+    current = job("after", "b" * 40)
+    capsys.readouterr()
+    assert _root_check(capsys, previous, current, 0)["remaining_findings"] == 1
+    compare = ci_diff.compare_runs
+
+    def midnight(*args):
+        diff = compare(*args)
+        clock.instant = datetime(2030, 2, 1, tzinfo=timezone.utc)
+        return diff
+
+    monkeypatch.setattr(ci_diff, "compare_runs", midnight)
+    assert _root_check(capsys, previous, current, 3)["reasons"] == ["observation_unverified"]
+    assert clock.instant.month == 2
+
+
 def test_limit_applies_after_priority_and_counts_all_instances(repo, monkeypatch):
     npm(repo)
     monkeypatch.setattr(sca_brief, "_LIMIT", 1)
@@ -2368,10 +2483,18 @@ def test_two_service_retry_score(tmp_path, monkeypatch, capsys, blocked):
         print(json.dumps(score, sort_keys=True))
 
 
-def _selection_job(tmp_path, monkeypatch, case, *, overflow=False):
+def _selection_job(tmp_path, monkeypatch, case, *, overflow=False, script=None):
     from scripts import evaluate_ci, isolated_tests
 
-    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch, blocked=case == "blocked")
+    checkout, db, node, _, checks = _repairable_services(tmp_path, monkeypatch, blocked=case in ("blocked", "attested"))
+    review = []
+    if case == "attested":
+        # The operator supplies this assessment separately. The generated job cannot infer it.
+        record = dict(purl="pkg:npm/demo@1.2.0", advisory="CVE-2000-0002", upstream="no_fix_available",
+                      owner="team-sentinel", review_by="2099-01-01", measures=["measure-sentinel"],
+                      reference="https://example.invalid/record-sentinel")
+        policy = write(tmp_path / "policy.json", dict(schema_version=1, mitigations=[record]))
+        review = ["--mitigations", str(policy)]
     records = read(db)
     if case in ("tie", "active"):
         records[0]["database_specific"]["severity"] = "CRITICAL"
@@ -2384,7 +2507,7 @@ def _selection_job(tmp_path, monkeypatch, case, *, overflow=False):
         (other / "requirements.txt").write_bytes("".join(f"{name}==1.0.0\n" for name in names).encode())
         records.extend(dict(advisory(name=name), id=f"TEST-{name}", aliases=[]) for name in names)
     write(db, records)
-    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION)
+    job = evaluate_ci._gitlab_job(checkout, db, node_version=isolated_tests.NODE_VERSION, script=script, review=review)
     assert not checks
     return job, dict(revision=node["revision"], brief_sha256=_job_pins(job, node["revision"])[-1],
                      allowed_services=("api", "web"))
@@ -2441,22 +2564,36 @@ def test_service_selection_requires_consistent_counts_even_with_a_new_digest(tmp
 @pytest.mark.parametrize("case,reply", [
     ("eligible", "accepted"), ("eligible", "denied"), ("eligible", "timeout"),
     ("eligible", "invented"), ("blocked", "accepted"), ("tie", "accepted"), ("active", "accepted"),
+    ("attested", "disabled"), ("attested", "timeout"), ("attested", "accepted"),
 ])
 def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, case, reply):
     import requests
-    from scripts import ci_explain, gitlab_sca
+    from scripts import ci_explain, evaluate_ci, gitlab_sca
     from tests.test_ai_dependencies import _anonymous
     from tests.test_ci_explain import KEY
     from tests.test_gitlab_sca import _review_transport
 
-    job, options = _selection_job(tmp_path, monkeypatch, case)
+    enabled = reply != "disabled"
+    script = evaluate_ci._gitlab_script(priority=True if enabled else None)
+    assert ("--review-dependencies" in script) == ("--prioritize-brief" in script) == enabled
+    assert script.rstrip().endswith('exit "$status"')
+    if not enabled:
+        monkeypatch.setattr(ci_explain, "_ask", lambda *_: pytest.fail("AI disabled"))
+    job, options = _selection_job(tmp_path, monkeypatch, case, script=script)
     checkout = job.parents[1]
     before = snapshot(checkout)
-    first = read(job / "sca-brief.json")["entries"][0]
+    brief = evaluate_ci._gitlab_report(job)
+    first = brief["entries"][0]
     assert first["status"] in ("unknown", "unsupported") and first["is_reachable"] is None
+    blocked = case in ("blocked", "attested")
+    if blocked:
+        assert brief["policy_triggered"] and brief["scan_exit_code"] == 1
+        assert first["severity"] == "CRITICAL" and first["candidate_version"] is None
+        assert first["fix_status"] == ("no_fix_available" if case == "attested" else "unknown")
+        assert first["action"] == ("contain" if case == "attested" else "check_upstream")
     selected = sca_brief.select_service(job, **options)
-    if case in ("blocked", "tie"):
-        reason = "priority_blocked" if case == "blocked" else "ambiguous_priority"
+    if blocked or case == "tie":
+        reason = "priority_blocked" if blocked else "ambiguous_priority"
         assert selected == dict(status="abstain", reason=reason)
     else:
         assert selected == dict(status="review", project_index=1 if case == "active" else 2,
@@ -2465,15 +2602,18 @@ def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, c
     initial = gitlab_sca.draft_prerequisites(job, **approval)
     assert set(initial.values()) == {"unknown"}
 
-    focus = "monitor_fix_hints" if case == "blocked" else "verify_registry_release"
+    focus = "monitor_fix_hints" if blocked else "verify_registry_release"
     answer = dict(focus=focus, evidence_ids=["e1", "e2", "e3"], next_steps=[])
     if reply == "invented":
         answer.update(approval="untrusted-approval", project_index=99, scan_exit_code=0)
-    calls = _review_transport(monkeypatch, "deepseek", requests.Timeout(KEY) if reply == "timeout" else answer)
-    monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", options["brief_sha256"])
+    if enabled:
+        calls = _review_transport(monkeypatch, "deepseek", requests.Timeout(KEY) if reply == "timeout" else answer)
+        monkeypatch.setenv("DEPREACH_AI_BRIEF_SHA256", options["brief_sha256"])
     args = [str(job), "1", "deepseek", "example-model", "--prioritize-brief"]
     key = io.BytesIO((KEY + "\n").encode())
-    if reply == "denied":
+    if not enabled:
+        assert not list(job.glob("ai-review.*"))
+    elif reply == "denied":
         monkeypatch.delenv("DEPREACH_AI_TRUSTED_PUSH")
         with pytest.raises(ValueError):
             gitlab_sca._review_dependencies(args, key)
@@ -2493,7 +2633,7 @@ def test_priority_ai_cannot_authorize_service_selection(tmp_path, monkeypatch, c
         assert body == ci_explain._request("deepseek", "example-model", packet, 500)
         _anonymous(json.dumps(body))
         public = json.dumps([body, data]) + (job / "ai-review.html").read_text(encoding="utf-8")
-        assert not any(token in public for token in (KEY, "untrusted-approval", "demo", "app.py", "1.2.0",
+        assert not any(token in public for token in (KEY, "untrusted-approval", "sentinel", "demo", "app.py", "1.2.0",
                                                      first["component_ref"], first["advisory"], options["brief_sha256"]))
     assert sca_brief.select_service(job, **options) == selected
     assert gitlab_sca.draft_prerequisites(job, **approval) == initial
@@ -2637,6 +2777,8 @@ def _check_pinned_priority(job, monkeypatch, *, accepted):
     if accepted:
         assert gitlab_sca._review_dependencies(args, stream) == 0
         assert len(sent) == 1 and read(job / "ai-review.json")["scan_exit_code"] == 1
+        assert all(value not in json.dumps(sent) for value in ("node_parser_unavailable", "a.jsx", "b.tsx",
+                                                              "demo.send", "wrapper.open", "private-parser-location"))
     else:
         with pytest.raises(ValueError):
             gitlab_sca._review_dependencies(args, stream)
@@ -2703,3 +2845,75 @@ def test_npm_hints_bound_omitted_counts_by_route_kind(tmp_path, monkeypatch, nes
     write(changed / "sca-brief.json", brief)
     _check_pinned_priority(job, monkeypatch, accepted=True)
     _check_pinned_priority(changed, monkeypatch, accepted=False)
+
+
+@pytest.mark.parametrize("names,fail_at,error,expected,gaps", [
+    ([], 0, None, [], ["no_application_sources"]),
+    (["a.jsx"], 1, ImportError, [], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx"], 1, RuntimeError, [], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx"], 2, ImportError, ["a.jsx"], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx"], 2, RuntimeError, ["a.jsx"], ["node_parser_unavailable"]),
+    (["a.jsx", "b.tsx", "c.js"], 3, RuntimeError, ["a.jsx", "b.tsx"], ["node_parser_unavailable"]),
+    (["computed.ts"], 0, None, [], ["node_call_unresolved"]),
+    (["computed.ts", "later.ts"], 2, RuntimeError, [], ["node_call_unresolved", "node_parser_unavailable"]),
+    (["a.jsx"], 0, None, ["a.jsx"], []),
+])
+def test_frontend_parser_failure_preserves_only_earlier_calls(
+        tmp_path, monkeypatch, names, fail_at, error, expected, gaps):
+    from scripts import auto_node, evaluate_ci
+    from tests.test_auto_evidence import _require_node_grammars
+    from tests.test_ci_risk import _project
+
+    if expected or "node_call_unresolved" in gaps:
+        _require_node_grammars()
+    root = tmp_path / "checkout"
+    root.mkdir()
+    web = root / "web"
+    _project(web, nested=True)
+    for name in names:
+        source = (b"import * as api from 'demo'; api[key]();" if name == "computed.ts" else
+                  b"import {send} from 'demo'; import {open} from 'wrapper';\nsend(); open();")
+        if fail_at == 3:
+            # Exercise the distinct-file limit across entries, not just within a site list.
+            source = b"import {send} from 'demo'; send();" if name == "a.jsx" else b"import {open} from 'wrapper'; open();"
+        (web / name).write_bytes(source)
+    parse = auto_node.parse_javascript
+    seen = []
+
+    def interrupted(path, raw):
+        seen.append(path.name)
+        if len(seen) == fail_at:
+            raise error("private-parser-location")
+        return parse(path, raw)
+
+    monkeypatch.setattr(auto_node, "parse_javascript", interrupted)
+    job = evaluate_ci._gitlab_job(root, write(tmp_path / "db.json", [advisory("npm")]))
+    brief = evaluate_ci._gitlab_report(job)
+    assert seen == names[:fail_at or len(names)]
+    capture, = brief["application_calls"]["projects"]
+    assert capture["files"] == len(names) and capture["gaps"] == gaps
+    page = (job / "sca-brief.html").read_text(encoding="utf-8")
+    assert all(gap in page for gap in gaps) and "private-parser-location" not in page + json.dumps(brief)
+    assert brief["scan_exit_code"] == 1 and brief["policy_triggered"]
+    for entry, kind in zip(brief["entries"], ("package_call", "parent_call"), strict=True):
+        files = expected
+        if fail_at == 3:
+            files = ["a.jsx"] if kind == "package_call" else ["b.tsx"]
+        assert [site["file"] for site in entry["application"]["sites"]] == files
+        assert entry["application"]["kind"] == (kind if expected else "unknown")
+        assert brief["counts"][kind] == int(bool(expected))
+        assert entry["status"] == "unsupported" and entry["is_reachable"] is None
+
+    if expected and fail_at:
+        def choose(folder):
+            return sca_brief.select_service(folder, revision="a" * 40, allowed_services=("web",),
+                                            brief_sha256=_job_pins(folder, "a" * 40)[-1])
+
+        assert choose(job)["installation_index"] == 1
+        damaged = shutil.copytree(job, tmp_path / "damaged")
+        # A file may supply both installation hints, but the failed file cannot supply either.
+        capture["files"] = len(expected)
+        write(damaged / "sca-brief.json", brief)
+        assert choose(damaged) == dict(status="abstain", reason="observation_unverified")
+        _check_pinned_priority(damaged, monkeypatch, accepted=False)
+        _check_pinned_priority(job, monkeypatch, accepted=True)

@@ -1,0 +1,12 @@
+**
+!scripts/
+scripts/**
+!scripts/offline_install.py
+!scripts/release_check.py
+!portable/
+portable/**
+!portable/install.py
+!portable/manifest.json
+!portable/wheels/
+portable/wheels/**
+!portable/wheels/*.whl

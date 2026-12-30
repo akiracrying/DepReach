@@ -342,3 +342,24 @@ def test_scope_conflicts_are_usage_errors(flags):
     with pytest.raises(SystemExit) as exc:
         shadow.main(["unused", "-o", "ignored.json", *flags])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("applied", [None, {}, False, 0, "", ["requirements.txt"], pytest.param(..., id="absent")])
+def test_repair_rank_requires_empty_applied_list_even_with_fresh_receipt(tmp_path, monkeypatch, applied):
+    saved = _scan(tmp_path / "run", monkeypatch)
+    summary = read(saved / "summary.json")
+    original = summary.pop("repair_evidence")
+    repair_rank.record(saved, summary)
+    assert summary["applied"] == [] and summary.pop("repair_evidence") == original
+    if applied is ...:
+        del summary["applied"]
+    else:
+        summary["applied"] = applied
+    repair_rank.record(saved, summary)
+    assert "repair_evidence" not in summary
+    # Rebuild the correct digest independently of the producer's admission check.
+    summary["repair_evidence"] = repair_rank._receipt(
+        saved, summary, lambda path: hashlib.sha256(path.read_bytes()).hexdigest())
+    assert summary["repair_evidence"] != original
+    write(saved / "summary.json", summary)
+    _compare(tmp_path, monkeypatch, [saved], expected=4)

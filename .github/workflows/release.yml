@@ -65,12 +65,53 @@ jobs:
           python -m twine check --strict "$RUNNER_TEMP"/dist/*
           python -I scripts/release_check.py --tag "$RELEASE_TAG" --sha "$GITHUB_SHA" \
             --main-sha "$GITHUB_SHA" --dist "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/preflight.json"
+      - name: Bind the checked wheel before provisioning
+        id: wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I -S -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, str(Path.cwd() / "scripts"))
+          import offline_install
+          import release_check
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          tag, sha = os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"]
+          try:
+              record = json.loads(release_check._regular(root / "preflight.json", 65536),
+                                  object_pairs_hook=offline_install._unique)
+              if (record["tag"] != tag or record["sha"] != sha or not release_check._TAG.fullmatch(tag)
+                      or len(tag) > 64 or tag == "v0.0.0" or not release_check._SHA.fullmatch(sha) or sha == "0" * 40):
+                  raise ValueError
+              rows = record["artifacts"]
+              base = "depreach-" + tag[1:]
+              if (type(rows) is not list or len(rows) != 2
+                      or {row["name"] for row in rows} != {base + "-py3-none-any.whl", base + ".tar.gz"}):
+                  raise ValueError
+              wheel, = (row for row in rows if row["name"].endswith(".whl"))
+              path, digest = root / "dist" / wheel["name"], wheel["sha256"]
+              if type(wheel["size"]) is not int or not offline_install._SHA.fullmatch(digest):
+                  raise ValueError
+              offline_install._verified(path, digest, size=wheel["size"], limit=release_check._MAX_ARCHIVE)
+          except Exception:
+              sys.exit("Invalid release wheel evidence")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              print(f"RELEASE_WHEEL={path}", file=output)
+              print(f"RELEASE_WHEEL_SHA256={digest}", file=output)
+          PY
       - name: Install the exact release wheel outside the checkout
         working-directory: ${{ runner.temp }}
+        shell: bash
         run: |
+          set -euo pipefail
           python -m venv release-env
           source release-env/bin/activate
-          python -m pip install dist/*.whl
+          python -m pip install "$RELEASE_WHEEL"
           python -m pip check
           python -I -c 'from scripts.vulnerability_models import load_catalog; assert load_catalog()[0]'
           depreach --help
@@ -78,9 +119,14 @@ jobs:
           python -I -m scripts.npm_inventory --help
           depreach inventory --help
           depreach init --help
-          depreach init . --daily > pinned.yml
+          # Both distributions must discover the same inputs, independent of their install directories.
+          mkdir "$RUNNER_TEMP/preview-project"
+          printf 'demo==1.0\n' > "$RUNNER_TEMP/preview-project/requirements.txt"
+          chmod 0444 "$RUNNER_TEMP/preview-project/requirements.txt"
+          chmod 0555 "$RUNNER_TEMP/preview-project"
+          depreach init "$RUNNER_TEMP/preview-project" --daily > pinned.yml
           grep -F "akiracrying/DepReach@$GITHUB_SHA" pinned.yml
-          depreach init . --sca > sca.yml
+          depreach init "$RUNNER_TEMP/preview-project" --sca > sca.yml
           grep -F "akiracrying/DepReach@$GITHUB_SHA" sca.yml
           depreach demo --output demo
           depreach explain demo/before --provider openai --model offline-preview --dry-run --output preview.json
@@ -92,18 +138,32 @@ jobs:
           python -I -c "import json; assert json.load(open('scan/summary.json'))['versions_checked'] == 1; assert not json.load(open('rescan/watch.json'))['events']"
       - name: Package the same wheel for direct npm installation
         id: npm
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir "$RUNNER_TEMP/npm"
           archive="$RUNNER_TEMP/npm/depreach-${RELEASE_TAG#v}.tgz"
-          python -m scripts.npm_bundle --wheel "$RUNNER_TEMP"/dist/*.whl --release-archive "$archive"
+          python -m scripts.npm_bundle --wheel "$RELEASE_WHEEL" --release-archive "$archive"
           cd "$RUNNER_TEMP"
           mkdir consumer && cd consumer
           npm install --offline --ignore-scripts --no-audit --no-fund "$archive"
           export DEPREACH_PYTHON="$RUNNER_TEMP/release-env/bin/python"
           ./node_modules/.bin/depreach --help
-          ./node_modules/.bin/depreach init . --sca > npm.yml
+          ./node_modules/.bin/depreach init "$RUNNER_TEMP/preview-project" --sca > npm.yml
           cmp npm.yml "$RUNNER_TEMP/sca.yml"
           echo "digest=$(sha256sum "$archive" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Verify the release image from the checked wheel
+        id: wheel-image
+        shell: bash
+        env:
+          PYTHON_IMAGE: docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/release-env/bin/activate"
+          python -I -m pip install 'pytest>=7.0'
+          docker pull --platform linux/amd64 "$PYTHON_IMAGE"
+          bash tests/containers/verify-wheel-image.sh \
+            "$RELEASE_WHEEL" "$RELEASE_WHEEL_SHA256" "${RELEASE_TAG#v}" "$GITHUB_SHA"
       - name: Verify package identity and recheck main
         id: seal
         env:
@@ -259,6 +319,33 @@ jobs:
           else:
               raise SystemExit("PyPI release verification failed")
           PY
+      - name: Link release notes to the tagged documentation
+        env:
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          python -I - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{os.environ['RELEASE_TAG']}/"
+          # Release pages have no docs/releases/ directory. Preserve code examples.
+          links = re.compile(
+              r"<!--.*?-->|~~~.*?~~~|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+              r"|(?<![!\\])(?P<label>\[[^\[\]]*\]\(\s*)"
+              r"\.\./(?P<file>\.\./README\.md|[\w.-]+\.md)(?P<anchor>#[\w.-]+)?(?=\s*\))",
+              re.S,
+          )
+
+          def resolve(match):
+              if not match["label"]:
+                  return match[0]
+              name = match["file"]
+              path = "README.md" if name == "../README.md" else "docs/" + name
+              return match["label"] + base + path + (match["anchor"] or "")
+
+          source = Path("notes.md").read_text(encoding="utf-8")
+          Path("github-notes.md").write_text(links.sub(resolve, source), encoding="utf-8")
+          PY
       - name: Create GitHub release for the verified tag
         env:
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
@@ -266,4 +353,4 @@ jobs:
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$RELEASE_TAG" dist/* "npm/depreach-${RELEASE_TAG#v}.tgz" manifest.json --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$RELEASE_TAG" --notes-file notes.md --generate-notes
+            --verify-tag --title "$RELEASE_TAG" --notes-file github-notes.md --generate-notes

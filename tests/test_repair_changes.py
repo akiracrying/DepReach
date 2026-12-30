@@ -237,6 +237,46 @@ def test_scoped_npm_dependency_changes_every_copy_and_only_those_copies(npm_repo
     _reject(records)
 
 
+@pytest.mark.parametrize("damage", ["omitted", "swapped", "shadowed"])
+def test_npm_direct_and_nested_copies_require_their_own_parents(npm_repo, damage):
+    from scripts import npm_inventory, npm_paths, remediation
+
+    # Both parents even have the same canonical name and version. The alias
+    # and its nested installation are distinguished by lock locations.
+    lock = read(npm_repo / "package-lock.json")
+    packages = lock["packages"]
+    packages[""]["dependencies"].update(sibling="npm:parent@^2", consumer="^2")
+    # This parent legitimately shares the hoisted copy with the root.
+    packages["node_modules/consumer"] = packages["node_modules/parent"]
+    packages["node_modules/sibling"] = dict(packages["node_modules/parent"], name="parent")
+    packages["node_modules/sibling/node_modules/@example/lib"] = npm.installed("1.0.0")
+    write(npm_repo / "package.json", packages[""])
+    write(npm_repo / "package-lock.json", lock)
+    records = _records(npm.scan(npm_repo)[0])
+    _, [row], proposal, plan, before, after = records
+    assert [i["relationship"] for i in plan["actions"][0]["instances"]] == ["direct", "transitive", "transitive"]
+    assert {c["version"] for c in after["components"] if c["bom-ref"] in row["component_refs"]} == {"1.1.0"}
+    _assert(records, high=0, instances=3)
+
+    inventory = npm_inventory.read_npm_inventory(npm_repo)
+    assert row["installation_paths"][0]["alternate_parents"] == ["node_modules/consumer"]
+    left, right = [e for e in inventory["edges"] if e["to"].endswith("/node_modules/@example/lib")]
+    if damage == "omitted":
+        # Drop the same copy from the finding, the plan and the proposal.
+        row["component_refs"].remove(npm_paths.instance_ref(right["to"]))
+        proposal["actions"][0]["locations"].remove(right["to"])
+    elif damage == "swapped":
+        left["to"], right["to"] = right["to"], left["to"]
+    else:
+        # The direct copy cannot also serve a parent with a nearer copy.
+        inventory["edges"].append(dict(left, to="node_modules/@example/lib"))
+    for bom in (before, after):
+        bom["dependencies"] = npm_inventory.npm_sbom(inventory)["dependencies"]
+    row["installation_paths"] = npm_paths.InstallationPaths(inventory).for_finding(row)
+    plan.update(remediation.build_plan([row]))
+    _reject(records)
+
+
 @pytest.mark.parametrize("existing", [True, False])
 def test_npm_multiple_affected_copies_do_not_include_an_existing_target(tmp_path, existing):
     records = _records(npm.scan(stable._repo(tmp_path, existing=existing))[0])

@@ -68,6 +68,7 @@ review_allowed() {
   [ "${CI_COMMIT_REF_NAME-}" = "$CI_DEFAULT_BRANCH" ] &&
   [ -z "${CI_COMMIT_TAG-}" ] &&
   [ -z "${CI_MERGE_REQUEST_IID-}${CI_MERGE_REQUEST_ID-}${CI_MERGE_REQUEST_SOURCE_PROJECT_ID-}" ] &&
+  [ -z "${CI_MERGE_REQUEST_PROJECT_ID-}${CI_MERGE_REQUEST_EVENT_TYPE-}" ] &&
   [ "${CI_DEBUG_TRACE:-false}" = false ] &&
   [ "${CI_DEBUG_SERVICES:-false}" = false ]
 }
@@ -130,14 +131,19 @@ def _script(scan, sca, preview, application_calls, review="", *, prioritize=Fals
     # output away from the runner log and emit only fixed diagnostics and codes.
     return _SETUP + f"""\
 report="$CI_PROJECT_DIR/.depreach-ci/$CI_JOB_ID"
+report_failure() {{
+  # Keep a policy block or incomplete scan visible. Missing evidence cannot pass a clean scan.
+  if [ "$status" -eq 0 ]; then exit 4; fi
+  exit "$status"
+}}
 require_reports() {{
   for file do
-    if [ ! -f "$report/$file" ] || [ ! -s "$report/$file" ] || [ -L "$report/$file" ]; then
+    if [ -L "$report/$file" ] || [ ! -f "$report/$file" ] || [ ! -r "$report/$file" ] || [ ! -s "$report/$file" ]; then
       case "$file" in
-        sca-brief.*) echo "DepReach brief missing a required artifact. Check both brief outputs in this job." >&2 ;;
-        *) echo "DepReach scan missing a required artifact. Check free space and report write permissions." >&2 ;;
+        sca-brief.*) echo "DepReach brief missing a required artifact (scan exit $status). Check the required brief outputs in this job." >&2 ;;
+        *) echo "DepReach scan missing a required artifact (scan exit $status). Check free space and report write permissions." >&2 ;;
       esac
-      exit 4
+      report_failure
     fi
   done
 }}
@@ -145,16 +151,20 @@ status=0
 {scan} >/dev/null 2>&1 || status=$?
 case "$status" in
   0|1|3) ;;
-  *) echo "DepReach scan failed (exit $status). Check for a fresh checkout and advisory source access." >&2
+  *) echo "DepReach scan failed (exit $status). Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary." >&2
      exit "$status" ;;
 esac
 require_reports summary.json findings.json results.sarif index.html summary.md
 if ! {brief_command}; then
-  echo "DepReach could not generate the local agent brief. Check this job's scan reports for missing data." >&2
-  exit 4
+  echo "DepReach could not generate the local agent brief (scan exit $status). Check this job's scan reports for missing or invalid data." >&2
+  report_failure
 fi
 require_reports sca-brief.json sca-brief.md{html}
-{_advice()}{_PREVIEW if preview else ""}{review}echo "DepReach scan exit $status. See the job artifacts for the report and local agent brief."
+{_advice()}{_PREVIEW if preview else ""}{review}case "$status" in
+  0) echo "DepReach scan exit 0. See the job artifacts for the report and local agent brief." ;;
+  1) echo "DepReach scan exit 1. Policy blocked release. Review the findings and local agent brief." ;;
+  3) echo "DepReach scan exit 3. Scan incomplete. Review inventory coverage and gaps." ;;
+esac
 exit "$status"
 """
 
@@ -183,6 +193,7 @@ def generate(args, included, inputs):
         "image": {"name": args.image, "entrypoint": [""]},
         "variables": {"GIT_STRATEGY": "clone", "FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR": "true"},
         "rules": rules,
+        **({"allow_failure": False} if args.sca else {}),
         "script": [_script(scan + args.fail_on + signals, args.sca, args.ai_preview, args.application_calls, review, prioritize=prioritize)],
         "artifacts": {"when": "always", "paths": [".depreach-ci/$CI_JOB_ID/"], "expire_in": "7 days"},
     }}
@@ -222,7 +233,100 @@ class PythonApproval(NamedTuple):
     advisories: Path
 
 
+class HashedPinApproval(NamedTuple):
+    """Independent host pins for a read-only comparison. Never a draft authorization."""
+    revision: str
+    receipt_sha256: str
+    before_sha256: str
+    after_sha256: str
+    before_wheel_sha256: str
+    after_wheel_sha256: str
+    advisories: Path
+    releases: Path
+    wheelhouse: Path
+
+
+def verify_hashed_pin(report, *, root, candidate, revision, approval):
+    """Verify one canonical LF-terminated pin update in two immutable exports.
+
+    Supply a trusted checker receipt, both file hashes and both wheel hashes
+    independently of the exports. Keep the local snapshots and wheelhouse
+    immutable throughout. True covers only this isolated selection. Project
+    coverage stays partial and no proposal bytes or delivery identity are returned.
+    """
+    if type(approval) is not HashedPinApproval or candidate is None:
+        return False
+    result = _draft_checks(report, root=root, candidate=candidate, revision=revision, approval=approval,
+                           hashed_proof=True)
+    return result.get("hashed_pin") == "verified"
+
+
+def _canonical_hashed_pin(raw, wheel_sha256):
+    from scripts.hashed_pins import parse_hashed
+    from scripts.reach_explain import _check, _hash
+
+    _hash(wheel_sha256)
+    pins = parse_hashed(raw)
+    _check(pins and len(pins) == 1)
+    (name, pin), = pins.items()
+    _check(raw == f"{name}=={pin.version} --hash=sha256:{wheel_sha256}\n".encode("ascii"))
+    return name, pin.version
+
+
+def _check_hashed_wheels(reader, report, root, candidate, inputs, summary, proposal, approval, pins, verification):
+    """Replay the release selection and hash the actual wheel files, without importing them."""
+    from packaging.version import Version
+    from scripts import checked_wheels, ci_data, discovery, evidence_bundle
+    from scripts.reach_explain import _check, _same
+
+    project, = summary["projects"]
+    _check(summary["python_version"] == "3.11" and summary["include_dev"] is True
+           and all(summary[key] is None for key in ("target_os", "target_cpu", "node_version", "libc"))
+           and summary["python_checks"]["profile"] == "unittest" and not project["lookup_issues"]
+           and proposal["strategy"] == "hashed_python_pins" and proposal["updated_sha256"] == approval.after_sha256)
+    _check(pins[0][0] == pins[1][0] and Version(pins[0][1]) < Version(pins[1][1])
+           and approval.before_wheel_sha256 != approval.after_wheel_sha256)
+    external = [root, candidate, report]
+    for path, directory in ((approval.advisories, False), (approval.releases, False), (approval.wheelhouse, True)):
+        _check(type(path) is type(Path()) and path.is_absolute() and path.name)
+        external.append(evidence_bundle._checked(evidence_bundle._absolute(path), external,
+                                                 directory=directory))
+    _, metadata, cache = external[-3:]
+    _, digest = inputs.capture(metadata)
+    releases = ci_data.Releases(snapshot=metadata)
+    _same(releases.info, summary["releases"]["pypi"])
+    _check(releases.info["sha256"] == digest)
+    folder = report / "project-0001"
+    size = 0
+    for (name, version), tree, prefix, expected in zip(
+            pins, (root, candidate), ("", "proposed-"), (approval.before_wheel_sha256, approval.after_wheel_sha256)):
+        bom, inventory, *_ = discovery.load_inventory(tree / "requirements.txt", include_dev=True,
+                                                     python_version="3.11", pin_lookup=releases.lookup)
+        _same(inventory["pin_graph"], project["pin_graph"])
+        _same(reader(folder / (prefix + "sbom.json"))[0], bom)
+        if tree == root:
+            _same(reader(folder / "inventory.json")[0], inventory)
+        component, = bom["components"]
+        _check(component["purl"] == f"pkg:pypi/{name}@{version}")
+        try:
+            wheel = checked_wheels._select(name, version, releases.lookup, False)
+            raw, actual = inputs.capture(cache / wheel.filename, limit=checked_wheels._MAX_WHEEL)
+            checked_wheels._size(wheel, len(raw), checked_wheels._MAX_WHEEL)
+        except checked_wheels._Blocked:
+            raise ValueError("Unverified wheel") from None
+        _check(actual == expected == wheel.sha256)
+        size += len(raw)
+        if tree == candidate:
+            action, = proposal["actions"]
+            _check(action["wheel_filename"] == wheel.filename and action["changes_sha256"] is True)
+    _same(verification["wheel_preparation"]["staged_bytes"], size)
+
+
 def _python_scope(summary):
+    return _python_root(summary) and "hash_mode" not in summary["projects"][0]
+
+
+def _python_root(summary):
     """A resolved root and one locked distribution are necessary but not sufficient."""
     if len(summary.get("projects", ())) != 1:
         return False
@@ -232,10 +336,10 @@ def _python_scope(summary):
             and project.get("pin_graph", {}).get("status") == "resolved"
             and project.get("inventory_reasons") == ["transitive_closure_not_established"]
             and summary.get("coverage") == project.get("completeness") == "partial"
-            and "python_checks" in summary and "migration" not in summary and "hash_mode" not in project)
+            and "python_checks" in summary and "migration" not in summary)
 
 
-def _python_rescan(reader, report, root, inputs, summary, proposal, approval, before, after):
+def _python_rescan(reader, report, root, inputs, summary, proposal, approval, before, after, *, candidate=None):
     """Rescan the entire isolated one-wheel selection. The project inventory stays partial."""
     import hashlib
     import re
@@ -245,8 +349,13 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
 
     project, = summary["projects"]
     rescan = proposal["rescan"]
-    _check(_python_scope(summary) and summary["exit_code"] == 0 and summary["verification"] == "passed"
-           and not summary["applied"] and "delivery" not in summary and "project_directory" not in summary
+    hashed = type(approval) is HashedPinApproval
+    if hashed:
+        _check(_python_root(summary) and project["hash_mode"] == "declared")
+    else:
+        _check(_python_scope(summary))
+    _check(summary["exit_code"] == 0 and summary["verification"] == "passed"
+           and summary["applied"] == [] and "delivery" not in summary and "project_directory" not in summary
            and rescan["status"] == "passed" and not rescan["remaining"] and rescan["removed"]
            and rescan["completeness"] == "partial" and proposal["apply_eligible"] is True)
     graph = dict(status="resolved", reasons=[], pins=1, roots=1, reachable=1, metadata_checked=1, edges=1)
@@ -258,13 +367,18 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
     line, = declaration.decode("ascii").splitlines()
     requirement = Requirement(line)
     _check(not requirement.extras and not requirement.url and not requirement.marker)
-    purls = []
+    purls, pins = [], []
     for raw, approved, record in ((before, approval.before_sha256, project), (after, approval.after_sha256, rescan)):
         _check(type(approved) is str and hashlib.sha256(raw).hexdigest() == approved == record["input_sha256"])
         _check(len(raw) <= 512)
-        match = re.fullmatch(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?", raw)
-        _check(match)
-        name, version = (value.decode("ascii") for value in match.groups())
+        if hashed:
+            wheel_hash = approval.before_wheel_sha256 if record is project else approval.after_wheel_sha256
+            name, version = _canonical_hashed_pin(raw, wheel_hash)
+            pins.append((name, version))
+        else:
+            match = re.fullmatch(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?", raw)
+            _check(match)
+            name, version = (value.decode("ascii") for value in match.groups())
         _check(name == requirement.name and version in requirement.specifier)
         purls.append(f"pkg:pypi/{name}@{version}")
     action, = proposal["actions"]
@@ -276,6 +390,8 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
                                       exclude=(), python_profile=summary["python_checks"]["profile"])
     _check(verified is not None)
     _same(verified, summary["verified_inputs"])
+    if hashed:
+        _check_hashed_wheels(reader, report, root, candidate, inputs, summary, proposal, approval, pins, verification)
     # The checker requires the installed set to equal the pins on each side.
     # Replay every selected advisory lookup independently of the proposal.
     path = approval.advisories
@@ -286,23 +402,28 @@ def _python_rescan(reader, report, root, inputs, summary, proposal, approval, be
     _same(provider.info, summary["advisories"])
     _check(provider.info["sha256"] == digest and not provider.info["withdrawn"])
     findings = provider.checked(purls[0])
+    if hashed:
+        _check(all(item["purl"] == purls[0] for item in rescan["removed"]))
     _same(sorted(row["cve"] for row in findings), sorted(item["advisory"] for item in rescan["removed"]))
     _check(not provider.checked(purls[1]))
 
 
-def _python_tree(tree, before, after, verification, *, staged):
-    """Match both entire exports to the isolated checks, reversing just the pin on the staged side."""
+def _verified_tree(tree, name, before, after, verification, *, staged):
+    """Replay the isolated file selection, reversing only the approved edit on the staged side."""
     from scripts import isolated_tests
     from scripts.reach_explain import _check, _same
 
-    path = tree / "requirements.txt"
-    _check(not path.lstat().st_mode & 0o111 and verification["excluded_entries"] == 0)
+    path = tree / name
+    _check(not path.lstat().st_mode & 0o111)
     update = (path, after, before) if staged else (path, before, after)
     try:
         hashes, excluded, identities = isolated_tests._snapshots(tree, [update], (None, None), set())
     except isolated_tests._Blocked:
-        raise ValueError("Unverified Python tree") from None
-    _check(not excluded)
+        raise ValueError("Unverified repair tree") from None
+    # Python approval covers the entire export. npm still relies on the host
+    # for files the isolated checker excludes, such as Git metadata.
+    if name == "requirements.txt":
+        _check(not excluded and verification["excluded_entries"] == 0)
     sides = ("after", "before") if staged else ("before", "after")
     _same(hashes, [verification[side]["snapshot_sha256"] for side in sides])
     _same(identities, dict(before=verification["verified_inputs"][sides[0]],
@@ -353,8 +474,9 @@ def candidate_delta(report, *, root, candidate, revision, candidate_revision, ap
 
     The trusted caller authenticates the original revision and its approval pair,
     pins a distinct candidate revision and supplies an unfiltered HostDelta for
-    exactly those immutable checkouts. Local files cannot prove the host supplied
-    every change. Neither return value authorizes delivery or running any job.
+    exactly those immutable checkouts. Recheck the files covered by the isolated
+    comparison on both sides. The host remains responsible for excluded paths
+    and complete history. Neither result authorizes delivery or running any job.
 
     Supply disjoint absolute Paths for the report, original and candidate trees.
     Approval is (revision, repair_evidence.sha256). Both revision pins must be
@@ -368,6 +490,21 @@ def candidate_delta(report, *, root, candidate, revision, candidate_revision, ap
     checks = _draft_checks(report, root=root, revision=revision, approval=approval, candidate=candidate,
                            host=(candidate_revision, delta))
     return checks.get("candidate_delta", "unknown")
+
+
+def hashed_pin_delta(report, *, root, candidate, revision, candidate_revision, approval, delta):
+    """Match the read-only hashed-pin proof to one complete, trusted host comparison.
+
+    Authenticate both immutable exports and supply their distinct revisions
+    independently of HostDelta. A match is evidence only, never permission to
+    stage, deliver or merge a draft. Missing evidence cannot fall back to the
+    local proof.
+    """
+    if candidate is None or type(approval) is not HashedPinApproval or type(delta) is not HostDelta:
+        return "unknown"
+    checks = _draft_checks(report, root=root, candidate=candidate, revision=revision, approval=approval,
+                           hashed_proof=True, host=(candidate_revision, delta))
+    return checks.get("hashed_pin_delta", "unknown")
 
 
 class PythonMergeInputs(NamedTuple):
@@ -433,7 +570,7 @@ def _python_merge_job(job, trusted, reader):
     return fresh, project, folder
 
 
-def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude=()):
+def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude=(), hashed_approval=None):
     """Reconstruct the declared selection. Nothing here observes a running interpreter or deployment."""
     import hashlib
     import json
@@ -461,10 +598,17 @@ def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude
     declaration, manifest = inputs.capture(merged / "requirements.in", inventory=True, limit=4096)
     _check(initial == trusted.before_sha256 and current == trusted.after_sha256 == project["input_sha256"]
            and manifest == trusted.declaration_sha256 == project["manifest_sha256"])
-    exact = re.compile(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?")
-    old, new = exact.fullmatch(before), exact.fullmatch(raw)
-    _check(old and new and old[1] == new[1] and old[2] != new[2])
-    name, version = (value.decode("ascii") for value in new.groups())
+    if hashed_approval is not None:
+        _check(project["hash_mode"] == "declared" and trusted.wheel_sha256 == hashed_approval.after_wheel_sha256
+               and all(fresh[key] is None for key in ("target_os", "target_cpu", "node_version", "libc")))
+        old_name, old_version = _canonical_hashed_pin(before, hashed_approval.before_wheel_sha256)
+        name, version = _canonical_hashed_pin(raw, trusted.wheel_sha256)
+        _check(old_name == name and old_version != version)
+    else:
+        exact = re.compile(rb"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*)\r?\n?")
+        old, new = exact.fullmatch(before), exact.fullmatch(raw)
+        _check(old and new and old[1] == new[1] and old[2] != new[2])
+        name, version = (value.decode("ascii") for value in new.groups())
     line, = declaration.decode("ascii").splitlines()
     requirement = Requirement(line)
     _check(requirement.name == name and not requirement.url and not requirement.marker and not requirement.extras
@@ -503,7 +647,8 @@ def _observe_python_merge(root, merged, job, trusted, reader, inputs, *, exclude
         raise ValueError("Unverified export") from None
     _check(not excluded and hashes[0] == trusted.export_sha256 and discovery.discover(merged) == ([pin], []))
     _check(_checkout_layout(merged) == layout)
-    evidence = ["python-merge-v1", *trusted[:-3], hashes[1], purl, wheel.filename, manifest, selection["pin_graph"]]
+    scope = ["python-merge-v1"] if hashed_approval is None else ["hashed-python-merge-v1", *hashed_approval[:-3]]
+    evidence = [*scope, *trusted[:-3], hashes[1], purl, wheel.filename, manifest, selection["pin_graph"]]
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return digest, resolved, manifest
 
@@ -524,6 +669,35 @@ def observe_python_merge(*, root, merged, job, trusted):
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,
             OverflowError):
         return None
+
+
+def observe_hashed_pin_merge(report, *, root, revision, approval, merged, job, trusted):
+    """Observe one approved hashed selection in a host-authenticated job, or return None."""
+    if (type(approval) is not HashedPinApproval or type(trusted) is not PythonMergeInputs
+            or type(revision) is not str or type(trusted.revision) is not str or trusted.revision == revision
+            or any(type(path) is not type(Path()) or not path.is_absolute() or not path.name
+                   for path in (root, report, merged, job))):
+        return None
+    checks = _draft_checks(report, root=root, revision=revision, approval=approval, candidate=merged,
+                           merge=(job, trusted.revision, trusted.brief_sha256), python_observation=trusted,
+                           hashed_proof=True)
+    return checks.get("hashed_pin_observation")
+
+
+def hashed_pin_merge(report, *, root, revision, approval, merged, merge_revision, job, brief_sha256,
+                     python_observation):
+    """Repeat an independent observation. A match covers only the approved selection."""
+    if type(python_observation) is not tuple or len(python_observation) != 2:
+        return "unknown"
+    trusted, expected = python_observation
+    if (type(trusted) is not PythonMergeInputs or type(expected) is not str
+            or type(merge_revision) is not str or type(brief_sha256) is not str
+            or type(trusted.revision) is not str or type(trusted.brief_sha256) is not str
+            or trusted.revision != merge_revision or trusted.brief_sha256 != brief_sha256):
+        return "unknown"
+    digest = observe_hashed_pin_merge(report, root=root, revision=revision, approval=approval,
+                                      merged=merged, job=job, trusted=trusted)
+    return "matched" if digest == expected else "unknown"
 
 
 def merged_candidate(report, *, root, revision, approval, merged, merge_revision, job, brief_sha256,
@@ -557,16 +731,25 @@ def merged_candidate(report, *, root, revision, approval, merged, merge_revision
 
 
 def _match_python_merge(reader, report, root, merged, merge, approved, verification, approval, observation):
-    from scripts import build_calls
+    from scripts import build_calls, evidence_bundle
     from scripts.reach_explain import _check, _same
 
-    _check(type(observation) is tuple and len(observation) == 2)
-    trusted, expected = observation
     job, revision, pin = merge
-    _check(type(trusted) is PythonMergeInputs and type(expected) is str)
+    hashed = type(approval) is HashedPinApproval
+    if hashed:
+        # The host records this digest, then hashed_pin_merge repeats the entire proof.
+        trusted = observation
+        evidence_bundle._external(job, (approval.advisories, approval.releases, approval.wheelhouse))
+    else:
+        _check(type(observation) is tuple and len(observation) == 2)
+        trusted, expected = observation
+        _check(type(expected) is str)
     inputs = build_calls.Inputs(merged, job)
-    digest, bom, manifest = _observe_python_merge(root, merged, job, trusted, reader, inputs, exclude=(report,))
-    _check(digest == expected and trusted.revision == revision and trusted.brief_sha256 == pin
+    digest, bom, manifest = _observe_python_merge(root, merged, job, trusted, reader, inputs, exclude=(report,),
+                                                 hashed_approval=approval if hashed else None)
+    if not hashed:
+        _check(digest == expected)
+    _check(trusted.revision == revision and trusted.brief_sha256 == pin
            and trusted.before_sha256 == approval.before_sha256 and trusted.after_sha256 == approval.after_sha256
            and trusted.declaration_sha256 == approved["projects"][0]["manifest_sha256"]
            and trusted.export_sha256 == verification["after"]["snapshot_sha256"]
@@ -574,7 +757,7 @@ def _match_python_merge(reader, report, root, merged, merge, approved, verificat
            and trusted.releases_sha256 == approved["releases"]["pypi"]["sha256"])
     _same(verification["wheel_preparation"]["after"], dict(wheels=1, manifest_sha256=manifest))
     _same(reader(report / "project-0001/proposed-sbom.json")[0], bom)
-    return inputs
+    return inputs, digest
 
 
 def _validate_merge_job(reader, report, root, merged, merge, approved, proposal, manifest):
@@ -751,6 +934,78 @@ def request_draft(*, root, output, revision, advisories, releases, cache, profil
         return "unknown"
 
 
+def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_revision, delta, approval,
+                             delivery, instance, ledger, current, get_page, create, observe):
+    """Request one draft with a fixed wheel checklist for an authenticated, already staged pin.
+
+    The host owns both immutable exports, the complete comparison, protected ledger,
+    live approvals and all transport. No staging, execution or credentials here.
+    """
+    import re
+    from scripts import evidence_bundle, gitlab_create, gitlab_lookup
+    from scripts.gitlab_ledger import DraftLedger
+
+    if (type(delivery) is not gitlab_create.DraftApproval or type(ledger) is not DraftLedger
+            or type(instance) is not str or not all(map(callable, (approval, current, get_page, create, observe)))
+            or any(type(path) is not type(Path()) or not path.is_absolute() for path in (root, candidate, report))):
+        return "refused"
+    try:
+        # Validate the delivery scope before exposing even a read-only lookup to the host.
+        host = re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::([1-9][0-9]{0,4}))?", instance)
+        source, target = delivery.source_branch, delivery.target_branch
+        if (not host or int(host[1] or "0") > 65535 or type(delivery.instance) is not str
+                or delivery.instance != instance or delivery.project_id != ledger.project_id
+                or not gitlab_lookup._valid_inputs(delivery.project_id, source, target, candidate_revision)
+                or not gitlab_create._branch(source) or not gitlab_create._branch(target)):
+            return "refused"
+        approved = approval()
+        if type(approved) is not HashedPinApproval:
+            return "refused"
+        identity = (revision, candidate_revision, approved.receipt_sha256)
+        if ledger._key(identity) != ledger._key(delivery.identity):
+            return "refused"
+        database = evidence_bundle._absolute(ledger.path)
+        excluded = (root, candidate, report, approved.advisories, approved.releases, approved.wheelhouse)
+        evidence_bundle._external(database, excluded)
+
+        def recheck(proof):
+            state = current()
+            if (gitlab_create._current(state, delivery) and type(proof) is HashedPinApproval
+                    and proof == approved and hashed_pin_delta(
+                        report, root=root, candidate=candidate, revision=revision,
+                        candidate_revision=candidate_revision, approval=proof, delta=delta) == "matched"):
+                return state
+            return None
+
+        if recheck(approved) is None:
+            return "refused"
+    except Exception:
+        return "refused"
+
+    try:
+        ledger = DraftLedger(evidence_bundle._checked(database, excluded), delivery.project_id)
+        exists = gitlab_lookup.lookup_for_request(
+            identity, approved_identity=delivery.identity, ledger=ledger, get_page=get_page,
+            project_id=delivery.project_id, source_branch=source, target_branch=target)
+    except Exception:
+        return "unknown"
+    if exists is not False:
+        return "existing" if exists is True else "unknown"
+    try:
+        if recheck(approval()) is None:
+            return "refused"
+    except Exception:
+        return "refused"
+    try:
+        # Recheck inside the durable reservation too. Failure now needs reconciliation.
+        sent = gitlab_create.request_once(
+            identity, ledger=ledger, instance=instance, approved=delivery, current=lambda: recheck(approval()),
+            create=create, observe=observe, include_description=True, review_kind="python-hash-pin")
+        return "confirmed" if sent is True else "unknown"
+    except Exception:
+        return "unknown"
+
+
 def _check_assessment(report, summary, reader):
     """Reuse the brief's decision and expiry checks before a trusted handoff."""
     from scripts import sca_brief
@@ -850,7 +1105,7 @@ def _checkout_layout(tree):
 
 
 def _draft_checks(report, *, root, revision, approval, candidate=None, host=None, retained=None, merge=None,
-                  python_observation=None):
+                  python_observation=None, hashed_proof=False):
     from collections import Counter
     import hashlib
     import re
@@ -859,7 +1114,13 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
 
     unknown = dict.fromkeys(("binding", "scope", "inputs", "comparison", "rescan"), "unknown")
     try:
-        python_approval = type(approval) is PythonApproval
+        if hashed_proof:
+            _check(type(approval) is HashedPinApproval and candidate is not None and retained is None)
+            if merge is not None:
+                _check(host is None and type(python_observation) is PythonMergeInputs)
+            else:
+                _check(python_observation is None)
+        python_approval = hashed_proof or type(approval) is PythonApproval
         _check(python_approval or (type(approval) is tuple and len(approval) == 2))
         original, digest = approval[:2]
         _check(type(original) is str and type(revision) is str and revision == original
@@ -881,7 +1142,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         repair_rank._candidates(report, 1, reader, Counter())
         proposal, _ = reader(report / "project-0001" / "proposal.json")
         if candidate is not None:
-            _check(candidate.is_absolute() and candidate.name and not summary["applied"] and "delivery" not in summary)
+            _check(candidate.is_absolute() and candidate.name
+                   and summary["applied"] == [] and "delivery" not in summary)
             candidate = evidence_bundle._checked(evidence_bundle._absolute(candidate), (root, report), directory=True)
         trees = (root, candidate) if candidate is not None else (root,) if retained is not None else ()
         if trees:
@@ -937,9 +1199,12 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
             if python_approval:
                 if candidate is not None:
                     evidence_bundle._external(approval.advisories, (candidate,))
-                _python_rescan(reader, report, root, inputs, summary, proposal, approval, raw, updated)
-                verification, _ = reader(report / "verification.json")
+                _python_rescan(reader, report, root, inputs, summary, proposal, approval, raw, updated,
+                               candidate=candidate)
                 result["rescan"] = "passed"
+            verify_exports = python_approval or (npm and host is not None)
+            if verify_exports:
+                verification, _ = reader(report / "verification.json")
             if retained is not None:
                 _check(result["comparison"] == result["rescan"] == "passed")
             if npm:
@@ -952,8 +1217,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                     _validate_merge_job(reader, report, root, candidate, merge, summary, proposal, manifest)
                 else:
                     _check(python_approval)
-                    observed = _match_python_merge(reader, report, root, candidate, merge, summary, verification,
-                                                    approval, python_observation)
+                    observed, observation_digest = _match_python_merge(
+                        reader, report, root, candidate, merge, summary, verification, approval, python_observation)
             if host is not None:
                 candidate_revision, delta = host
                 _validate_host_delta(delta, revision=revision, candidate_revision=candidate_revision,
@@ -971,8 +1236,8 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
         if trees:
             # One side may change while the other is being walked or confirmed.
             for tree, layout in layouts.items():
-                if python_approval:
-                    _python_tree(tree, raw, updated, verification, staged=tree == candidate)
+                if verify_exports:
+                    _verified_tree(tree, name, raw, updated, verification, staged=tree == candidate)
                 _check(_checkout_layout(tree) == layout)
             inputs.confirm()
             for tree in trees:
@@ -980,6 +1245,16 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
                     _check(not repair_rank._exists(tree / "requirements.txt"))
                 elif project["manifest_sha256"] is None:
                     _check(not repair_rank._exists(tree / "requirements.in"))
+            if merge is not None and python_approval:
+                observed.confirm()
+                reader.confirm()
+            if hashed_proof:
+                _check(result["comparison"] == result["rescan"] == "passed")
+                if merge is not None:
+                    return {"hashed_pin_observation": observation_digest}
+                if host is not None:
+                    return {"hashed_pin_delta": "matched"}
+                return {"hashed_pin": "verified"}
             if retained is not None:
                 result["selected"] = name
             else:
@@ -987,9 +1262,6 @@ def _draft_checks(report, *, root, revision, approval, candidate=None, host=None
             if host is not None:
                 result["candidate_delta"] = "matched"
             if merge is not None:
-                if python_approval:
-                    observed.confirm()
-                    reader.confirm()
                 result["merge_evidence"] = "matched"
         return result
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, RuntimeError,

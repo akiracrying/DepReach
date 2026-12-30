@@ -244,3 +244,20 @@ def test_concurrent_reconciliation_and_replay_write_once(database, monkeypatch):
     assert ledger.confirm(KEY) is True
     assert sum(changes) == 1
     assert DraftLedger(database, 1).lookup(KEY) is True
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({}, True), ({"project_id": 1}, True), ({"project_id": 2}, None),
+    ({"project_id": None}, None), ({"project_id": True}, None),
+    ({"project_id": 1.0}, None), ({"project_id": "1"}, None),
+])
+def test_reconcile_checks_optional_project_id_before_confirmation(database, fields, expected):
+    sends = []
+    ledger = DraftLedger(database, 1)
+    assert ledger.request_once(KEY, sends.append) is None
+    assert ledger.lookup(KEY) is None
+    assert ledger.reconcile(KEY, **SCOPE, creation=_creation(), get_page=lambda *_: _page(**fields)) is expected
+    reopened = DraftLedger(database, 1)
+    assert reopened.lookup(KEY) is expected
+    assert reopened.request_once(KEY, sends.append) is expected
+    assert sends == [KEY]

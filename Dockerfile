@@ -1,8 +1,11 @@
 # Docker Official Image, Debian bookworm. Use a reviewed DepReach checkout as build context.
 FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS base
+ARG DEPREACH_VERSION=0.0.0.dev0
+ARG DEPREACH_REVISION
 
 FROM base AS build
-ARG DEPREACH_VERSION=0.0.0.dev0
+RUN python -I -B -c 'import os, re, sys; rev = os.getenv("DEPREACH_REVISION"); \
+    sys.exit(0 if rev is None or (re.fullmatch("[0-9a-f]{40}", rev) and rev != "0" * 40) else "Invalid DEPREACH_REVISION")'
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE MANIFEST.in depreach.py ./
 COPY scripts/*.py scripts/npm_cli.cjs scripts/check_node.cjs scripts/check_pnpm.cjs scripts/check_go.go scripts/go_calls.go scripts/vulnerability_models.json ./scripts/
@@ -16,6 +19,9 @@ RUN python -m venv /opt/depreach \
     && /opt/depreach/bin/python -I -c 'from importlib.metadata import version; import sys; assert version("depreach") == sys.argv[1]' "$DEPREACH_VERSION"
 
 FROM base AS runtime
+LABEL org.opencontainers.image.source="https://github.com/akiracrying/DepReach" \
+      org.opencontainers.image.version="$DEPREACH_VERSION" \
+      org.opencontainers.image.revision="$DEPREACH_REVISION"
 COPY --from=build /opt/depreach /opt/depreach
 RUN mkdir /workspace /out /cache && chown 10001:10001 /out /cache
 ENV HOME=/tmp XDG_CACHE_HOME=/cache VDB_HOME=/cache/vdb VDB_CACHE=/cache/vdb-cache

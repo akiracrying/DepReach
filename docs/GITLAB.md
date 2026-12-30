@@ -30,6 +30,29 @@ advisory database. Choosing `--source osv` sends package details to OSV.
 Review [provider access](CI.md#data-providers) before scanning private
 dependencies. Neither mode installs the project's packages.
 
+### Use the published image reference
+
+For first use, follow [the wheel image to GitLab walkthrough](CONTAINER.md#from-a-verified-wheel-image-to-gitlab).
+It starts with your operator's verified local build and requires an
+independently authenticated upload receipt, the exact registry manifest
+and a passing smoke test after a clean pull. It ends with an actual YAML
+preview. No hosted image is assumed.
+
+Keep the resulting `DEPREACH_IMAGE` unchanged for the commands below.
+It must include the approved registry, repository and Linux amd64
+single-platform manifest digest. For a multi-platform release, obtain
+approval for that child manifest. An index or manifest list cannot pass
+this verification path. The offline kit digest and Docker configuration
+ID identify different objects.
+
+Pass `--image` exactly once. Expand variables in your trusted setup shell.
+Use a literal reference without credentials, tags, query strings or
+fragments. Configure private registry access separately on the runner.
+The CLI rejects unresolved templates and digests made of one repeated
+hex digit. It checks syntax offline and cannot confirm publication or
+approval. Compare the preview's `image.name` with the full approved
+reference before writing.
+
 ## Start a new pipeline
 
 In the application root, preview the YAML, review it and then create the file.
@@ -60,6 +83,17 @@ parent pipeline with a default-branch release gate.
 include:
   - local: '/depreach.gitlab-ci.yml'
 
+verify:
+  stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  needs:
+    - job: depreach-sca
+      artifacts: false
+  script:
+    - echo "Scan gate passed"
+
 release:
   stage: deploy
   rules:
@@ -71,15 +105,58 @@ release:
     - echo "Release gate passed"
 ```
 
-The included job runs in `.pre`. Replace the echo with your trusted
-release step or add the required dependency to your existing job. Keep
-the release job's other prerequisites. Ensure all release pipelines also
-select the scan. For tag releases, preview with
+The scan runs in `.pre`. GitLab needs a regular stage job in the selected
+pipeline too. Here `verify` provides one for merge requests and web runs
+without deploying. If your pipeline already selects a regular job for
+those runs, keep it instead. Use one of your defined stages if you have
+custom stages.
+
+Only the default branch selects `release`, including a web run on that
+branch. Ordinary feature branch pushes and tag pushes select none of
+these jobs. A web run on a tag selects the scan and `verify` only.
+Both regular jobs require the scan to pass. Replace only the release
+echo with your trusted release step or add the mandatory dependency to
+your existing release job. Keep its other prerequisites. Ensure all
+release pipelines also select the scan. For tag releases, preview with
 [`--include-tags`](#gate-release-tags) and check the parent permits tag
 pipelines before enabling that release path. Keep the dependency mandatory and the
 scan blocking. For a new pipeline, append the same release job without
 the include. Setup never edits the parent or overwrites an existing
 include. Compare a fresh preview with local changes before updating.
+
+### Connect an existing deployment
+
+Preview prints YAML to stdout. Read stderr for the remaining setup steps.
+With an existing parent, `--write` creates only the local file. A successful
+write does not confirm that GitLab will run the scan or block deployment.
+
+Suppose `ci/build.yml` supplies the existing `build` job. Apply just the
+added lines below to the parent after reviewing the generated file. Skip
+entries already present. Keep the existing include and the dependency
+that supplies build artifacts.
+
+```diff
+ include:
+   - local: '/ci/build.yml'  # shared build
++  - local: '/depreach.gitlab-ci.yml'
+
+ deploy:
+   stage: deploy
+   rules:
+     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+   needs:
+     - job: build  # keep build artifacts
++    - job: depreach-sca
++      artifacts: false
+   script:
+     - echo "Deployment gate passed"
+```
+
+Preview again without `--write` to compare the YAML. A second write
+returns exit code 4 even if the file is unchanged. Review any local
+differences before updating the include. A missing image or a mutable
+tag fails with exit code 2 before setup checks the destination.
+Commit the reviewed parent and include together.
 
 ### Check the combined pipeline
 
@@ -97,6 +174,91 @@ pipeline. Also check that `workflow: rules` allows each intended pipeline.
 An include cannot make a rejected pipeline run. Setup checks file paths
 and prints a fragment without reading the parent configuration. Inspect
 the merged configuration in your trusted GitLab environment.
+
+The generated `depreach-sca` explicitly sets `allow_failure: false`.
+Keep this setting in the combined job and check for rule overrides.
+`allow_failure: true` or an `allow_failure:exit_codes` exception for
+exit 1 can let a policy block pass. Keep `needs` mandatory, leave the
+release job at `when: on_success` and ensure the scan runs for each
+release ref. A missing or skipped scan provides no evidence of a pass.
+`when: always` belongs on the scan artifacts only.
+
+### Replay the release gate offline
+
+From a DepReach source checkout with its test environment installed, run
+the two echo-only release examples against the generated job.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_gitlab_sca.py -k release_gate_sentinel
+```
+
+The test runs the generated shell with a local isolated interpreter,
+a synthetic Composer project and local advisories. It invokes the real
+scan and brief commands. The dependent command can only print the
+message shown in the corresponding example. No keys, registry access
+or publication are needed.
+
+| Input | Scan job exit | Dependent echo |
+| --- | --- | --- |
+| No matching advisories on the default branch or an included tag | 0 | Runs |
+| Critical transitive dependency on the default branch, AI disabled | 1 | Blocked |
+| Same finding with a timeout, malformed reply or attempted verdict override | 1 | Blocked |
+| Same finding with valid advice and a conflicting release decision in provider metadata | 1 | Blocked |
+| Same finding on an included tag, protected review skipped | 1 | Blocked |
+| Scanner returns success without producing reports | 4 | Blocked |
+| Missing or undecodable advisory snapshot, or inventory error in a second service | 4 | Blocked |
+| Truncated findings after a passing scan | 4 | Blocked |
+| Missing SARIF or required SBOM, or empty brief Markdown after a policy block | 1 | Blocked |
+| Empty summary Markdown after an incomplete scan | 3 | Blocked |
+
+The advisory lists no fixed version. The brief keeps fix availability
+as `unknown` until separately assessed. The default-branch replay uses
+synthetic DeepSeek, OpenAI and Claude responses. With no findings, the
+review makes no request. With a Critical finding, a timeout, broken JSON
+or extra verdict fields inside the model answer yield no usable advice.
+Valid advice can still appear when the provider adds a conflicting
+release decision outside the answer. DepReach ignores that decision.
+
+The replay compares every original report byte before and after review.
+It checks that logs and artifacts exclude synthetic credentials and raw
+response markers, and that the request and advice omit project identifiers.
+The original scan reports retain their dependency evidence.
+
+The local harness checks the example YAML and chains the commands on
+success. It rejects missing or skipped scans, optional dependencies and
+failure exceptions in these examples. Run on Ubuntu for the Linux shell
+check. Windows with Git Bash can also run the replay. Use GitLab to
+validate merged rules and job selection, then a real runner with the
+pinned image to verify permissions, artifact upload on failure and
+whether the dependent echo runs. Keep publication disabled during that
+check.
+
+### Replay merge requests offline
+
+Run the fork, same-project and conflicting metadata cases with a protected
+default-branch push as the control.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_gitlab_sca.py -k 'release_gate_sentinel and (fork_mr or same_project_mr or mr_metadata or (advice and deepseek))'
+```
+
+The replay places fake job, write and provider tokens in the outer shell.
+With AI disabled or enabled, both merge requests produce reports and exit
+1 for the Critical finding. The scan and brief receive no token markers
+in their arguments or environment. Logs and artifacts contain none either.
+No provider, update or draft callback runs. Checkout files outside the
+report directory stay unchanged. Only the control makes a simulated
+review request, with the same blocking exit. A nonempty
+`CI_MERGE_REQUEST_PROJECT_ID` or `CI_MERGE_REQUEST_EVENT_TYPE` also
+suppresses advice on an otherwise eligible push.
+
+**Keep real secrets out of merge request jobs.** The generated commands
+use `env -i` to isolate child processes. The runner shell can still read
+any variables GitLab supplies. Enforce trusted CI configuration and a
+pinned image, isolate untrusted runners, restrict job token permissions
+and withhold write credentials and protected variables from both kinds
+of merge request. Validate these controls in GitLab. The synthetic replay
+cannot verify host permissions or prevent changes to the job definition.
 
 ## Preview a pinned image update
 
@@ -185,9 +347,8 @@ For an existing SCA job, add the flag to the matching
 The parent pipeline's `workflow: rules` must allow tag pipelines. The
 generator cannot override project CI settings, enable runners or
 authorize a release. Keep a required `needs` entry for `depreach-sca`
-on the release job, without `optional: true` or `allow_failure` on
-the scan. Use `artifacts: false` on the dependency when the release
-only needs the gate result.
+on the release job. Use `artifacts: false` when the release only needs
+the gate result.
 
 **Tag-only scans** require a manual override. Replace the entire
 `rules` key inside the reviewed job with this fragment. This removes
@@ -254,9 +415,25 @@ job. Both can identify source files, lines and symbols. The JSON also
 includes source hashes. Restrict artifact downloads to trusted reviewers
 and keep these files out of logs, public tickets and model prompts.
 The job requires the HTML in addition to the usual JSON and Markdown.
-A missing required file fails the job with exit 4. Adding `--ai-preview`
+A missing required file [stops the job](#troubleshoot-a-failed-job).
+Adding `--ai-preview`
 keeps the [dry run](#add-a-dependency-preview-to-the-job) limited to
 dependency evidence without application locations, symbols or source.
+
+If a JavaScript or TypeScript call is missing, find the service manifest
+in `sca-brief.html` and check its `gaps` in
+`sca-brief.json` under `application_calls.projects`.
+
+| Gap | Next check |
+| --- | --- |
+| `no_application_sources` | Check that the job includes application files under the manifest directory. |
+| `node_parser_unavailable` | Check both JavaScript and TypeScript grammars in the trusted scanner image. Rerun the same revision. |
+| `node_call_unresolved` | Inspect the import binding and how the application chooses the function, including computed property names. |
+
+A parser failure stops the walk. Earlier files can still supply calls
+for several installations. If the only file fails, there is no call site
+for that service. None of these gaps establishes that a dependency is
+unreachable.
 
 - Python uses the interpreter's parser for `.py` files with pinned
   `requirements.txt` or `requirements-*.txt` inputs. For a single
@@ -492,7 +669,7 @@ Critical finding.
 
 ```text
 DepReach next step: Resolve gaps in the scan
-DepReach scan exit 1. See the job artifacts for the report and local agent brief.
+DepReach scan exit 1. Policy blocked release. Review the findings and local agent brief.
 ```
 
 The job selects one fixed suggestion locally. Inspect the private
@@ -524,9 +701,9 @@ checkout. Never reuse a previous job's report to satisfy the gate.
 | Exit | Meaning |
 | --- | --- |
 | 0 | Policy passed. Review coverage, especially when using `never`. |
-| 1 | Findings triggered policy. The reports and brief remain available if uploaded. |
+| 1 | Findings triggered policy. Check the log for any subsequent report failure. |
 | 3 | Incomplete check, for example no versions checked or gaps under `--require-complete`. |
-| 4 | Scan error, missing required report or failed brief. Inspect available evidence. |
+| 4 | Operational failure, including a missing report or failed brief after scan exit 0. |
 | Other | Setup or execution failure. Investigate the runner and image. |
 
 For a completed scan, open `index.html` or `summary.md`, check
@@ -549,10 +726,25 @@ tokens, environment variables, package names or project paths.
 | Job message | First check |
 | --- | --- |
 | `DepReach scan exit 1` | Policy blocked the release. Review the current findings and policy before retrying. |
-| `DepReach scan failed` | Check the pinned image, a fresh checkout and advisory source access. A scanner error can leave no brief. |
+| `DepReach scan exit 3` | Check which inputs and versions were inventoried and which checks are incomplete. |
+| `DepReach scan failed` | Check the pinned image, fresh checkout and advisory source. Inspect the error stages in the current job's summary if available. |
 | `DepReach needs a checkout writable` | Give the non-root image user write access to a fresh checkout through the runner configuration. |
 | `DepReach scan missing a required artifact` | Check free space and write permissions. Retry with a new job ID and fresh checkout. |
 | `DepReach could not generate the local agent brief` or `DepReach brief missing a required artifact` | Check the required brief outputs and [recover locally](#recover-a-missing-brief-offline) only with intact scan evidence. |
+
+A scanner error stops the job before the brief or optional AI step.
+In a private `summary.json`, an `advisories` error can mean a missing or
+unreadable snapshot. A `scan` error can mean one service failed inventory
+even though another produced Critical findings. Keep those findings open.
+The error takes precedence over a triggered policy.
+
+If a mandatory artifact check or brief generation fails, the diagnostic
+includes the original scan exit. The job preserves a nonzero scanner
+status, including 1 and 3. A scan exit of 0 becomes job exit 4 in this
+case. The message about the missing or invalid evidence takes precedence
+over any suggestion to proceed. Preserve the remaining artifacts and
+retry in a fresh job. The [offline replay](#replay-the-release-gate-offline)
+exercises these failures with synthetic inputs and interrupted writes.
 
 If the job reported success but the download is missing, check artifact
 upload and retention for that job. Run a fresh scan if the evidence is
@@ -668,13 +860,18 @@ python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k prepare_c
 
 The `prepared_npm_example` fixture gets an expected receipt from a separate
 synthetic run before calling `prepare_candidate`. It simulates the checker
-and uses the returned bytes only in a disposable copy. The example verifies
-both affected installations. Its test host compares every file in these
-fixed-layout trees and calls `candidate_delta`. Only a complete match
-passes the base revision, candidate revision and approved receipt digest
-to an in-memory draft consumer. An extra source edit or an incomplete
-comparison leaves that consumer untouched. The original scan still exits 1.
-No Git operation, package execution or GitLab request takes place.
+and uses the returned bytes only in a disposable copy. The example checks
+both the direct and nested installation, calls `candidate_files`, then
+compares every file in the two synthetic trees and calls `candidate_delta`.
+Only the complete update passes the base revision, candidate revision and
+approved receipt digest to an in-memory draft consumer.
+
+The same command exercises a partial lock update, a replaced lock, an
+extra edit, an incomplete comparison and a stale candidate revision.
+It also reuses a previously valid comparison after replacing a test file
+on either side. Each case must leave the consumer untouched. The original
+scan still exits 1. No credential, Git operation, package execution or
+GitLab request is needed.
 
 The example crosses several host boundaries. The repair API returns bytes
 in memory after approval. The fixture copies the tree and applies those
@@ -764,12 +961,23 @@ per GitLab instance and a trusted numeric project ID. All processes for a
 project must share the same database. Keep it outside the checkout, runner
 artifacts and untrusted jobs. Do not initialize a new file on each attempt.
 
+Use the same trusted instance for the ledger, page reader and delivery.
+Pin both branches for the lifetime of the approval. Supply the approved
+identity independently of the callback argument and the list results.
+
 ```python
+from functools import partial
 from scripts.gitlab_ledger import DraftLedger
+from scripts.gitlab_lookup import lookup_for_request
 
 ledger = DraftLedger(path, project_id)
+expected = (approved_base_sha, pinned_candidate_sha, approved_receipt_sha256)
 callbacks = {
-    "lookup": ledger.lookup,
+    "lookup": partial(
+        lookup_for_request, approved_identity=expected, ledger=ledger,
+        project_id=project_id, source_branch=source_branch,
+        target_branch=target_branch, get_page=get_page,
+    ),
     "request_once": lambda key: ledger.request_once(key, deliver),
 }
 ```
@@ -788,6 +996,110 @@ can call `ledger.confirm(key)` to record it. Never clear a reservation on a
 timeout. Missing storage also blocks delivery. Protect backups against
 rollback and reconcile any restored state before enabling writes.
 
+The host supplies a read-only `get_page(path, params)` returning
+`(status, rows, next_page)`. Preserve the requested filters and page
+number. Use an empty string only for a verified final page. Missing
+pagination data must stay unknown. The adapter checks the ledger first.
+For a new identity it converts a single matching open draft's numeric
+`iid` (including `1`) to `True`. Only a verified empty list returns
+`False`. Ambiguous results or incomplete pagination return `None`.
+Do not use `bool(lookup_draft(...))`, which would treat uncertainty as
+absence.
+
+After a lost acknowledgement the reservation blocks another send, even
+if the list is empty. A list match alone cannot confirm delivery. For
+`ledger.reconcile`, supply a `CreationRecord` from independently
+authenticated creation evidence for the same instance, project, branch
+pair, identity and draft number. Without that evidence leave the
+reservation pending.
+
+#### Decode an authenticated page offline
+
+An optional [decoder](../scripts/gitlab_lookup.py) converts one complete
+response into the tuple above or returns `None`. This is a conservative
+host contract tested with synthetic data. Compatibility with a running
+GitLab instance or proxy has not been established.
+
+```python
+from scripts.gitlab_lookup import decode_page
+
+
+def make_get_page(read_page):
+    def get_page(path, params):
+        page = params["page"]
+        status, header_pairs, body = read_page(path, params)
+        return decode_page(status, header_pairs, body, page=page)
+
+    return get_page
+```
+
+The trusted host supplies `read_page`. Authenticate the instance, project
+and response, preserve the complete query and check that all pages belong
+to the same consistent result. Enforce time and size limits while reading.
+Reject redirects, incomplete transfers and changed filters. If the host
+cannot establish completeness, return `None` from `get_page` or raise a
+read error. A valid JSON prefix alone cannot establish completeness.
+
+- Supply integer status `200`, a list or tuple of original string pairs
+  and at most 1 MiB of uncompressed UTF-8 JSON bytes. Preserve duplicate
+  fields for rejection. Never turn headers into a dictionary, join repeated
+  values or fill in a missing header. The decoder accepts at most 64 pairs
+  and 16 KiB of ASCII names and printable ASCII values combined.
+- Require exactly one `X-Page` matching the requested page and one
+  `X-Next-Page` containing the next consecutive page number or exactly
+  `""` on the final page. Numbers use decimal digits without padding.
+  Missing, duplicate (case-insensitive) or conflicting fields give
+  `None`. The limit is five pages of at most 100 objects each.
+- Optional `X-Prev-Page`, `X-Per-Page`, `X-Total`, `X-Total-Pages` and
+  `Content-Length` must agree with the page evidence. The first page has
+  an empty previous value. An empty result has one final page. Reject
+  empty intermediate pages, duplicate JSON keys at any depth, invalid
+  JSON, non-finite numbers and truncated bodies. This format excludes
+  Link or cursor pagination, byte ranges, transfer encodings, compressed
+  data and content types other than `application/json` with optional UTF-8
+  charset.
+
+Only a complete lookup can establish absence. The decoder cannot grant
+delivery permission. Leave uncertain reservations pending and use the
+[existing creation checks](#check-a-draft-creation-response-offline).
+
+#### Offline acceptance check for an explained npm draft
+
+From the development checkout, run this command with the test dependencies
+already installed.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q \
+  tests/test_gitlab_sca.py::test_request_draft_with_read_only_lookup_and_ledger \
+  tests/test_gitlab_create.py::test_description_choice_cannot_reopen_delivery \
+  tests/test_gitlab_create.py::test_review_checklist_cannot_reopen_delivery \
+  tests/test_gitlab_create.py::test_invalid_review_options_refuse_before_reservation
+```
+
+The two-copy npm example uses `request_draft`, a lookup scoped to one
+project and branch pair, the [creation adapter](#check-a-draft-creation-response-offline)
+and a temporary SQLite ledger. The checker and GitLab transport are simulated.
+No packages run and no provider is contacted. The original checkout and
+scan reports stay unchanged.
+
+With `include_description=True`, the sender receives one draft with the
+fixed review instructions below. The description contains no branch names,
+package names, paths, prompts or provider text. The default request omits
+the field. Both modes require the approved receipt, comparable baseline
+and candidate tests and a rescan of both installations.
+
+| Scenario | Result | Host activity |
+| --- | --- | --- |
+| Direct and nested copies of `leaf` rescan at `1.1.0` and the simulated tests pass | `confirmed`, then `existing` | One write on the first attempt, none after reopening the ledger in the other mode |
+| Candidate tests fail after a passing baseline | `refused` | No staging, lookup, reservation or write |
+| The rescan omits the nested copy despite a complete lockfile | `refused` | No staging, lookup, reservation or write |
+| The approved target revision changes during staging | `refused` | No lookup, reservation or write |
+
+The command also checks the exact description and verifies that switching
+modes cannot resend a pending or confirmed request. It covers an existing
+draft numbered 1, ambiguous and incomplete results, and a lost acknowledgement
+followed by a read-only retry and reconciliation.
+
 The ledger covers one host. It cannot authorize delivery, verify a merge or
 coordinate replicas with independent disks. The GitLab transport remains a
 host responsibility. The generated job stays read-only.
@@ -795,6 +1107,166 @@ host responsibility. The generated job stays read-only.
 ```bash
 python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_ledger.py
 ```
+
+#### Isolated npm draft check on Linux
+
+The [Node smoke job](../.github/workflows/tests.yml) also runs the following
+cases. On a Linux runner with Docker and the pinned Node image already
+provisioned, set `DEPREACH_NODE_SMOKE_IMAGE` to the full local image ID
+as in that job. Run from the development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs \
+  tests/test_npm_stable_smoke.py::test_gitlab_draft_linux_smoke
+```
+
+The cases skip outside Linux or when the variable is empty. A local
+`docker image inspect` must resolve the checker's pinned digest to that ID.
+The checker runs two authored `node:test` tests against synthetic tarballs
+in isolated baseline and candidate containers with networking and pulls
+disabled. The GitLab host callbacks are simulated. No live draft is created.
+
+- With `leaf@1.1.0`, the baseline passes and the test through `exporter`
+  fails on the candidate. `request_draft` returns `refused` before approval,
+  staging, lookup or delivery, even though the rescan passes.
+- With `leaf@1.1.1`, a separate verified run supplies the expected receipt
+  for the synthetic approval. Both installations under `wrapper` and
+  `exporter` must appear in the updated lockfile and rescan. The request
+  produces one explained draft, then returns `existing` on retry with the
+  same SQLite ledger.
+
+The ordinary `test_two_copy_draft_without_docker` cases check that a missing
+checker blocks both versions before approval. They do not execute Node.
+
+### Check a draft creation response offline
+
+The optional [creation adapter](../scripts/gitlab_create.py) supplies
+`deliver(identity)` inside `DraftLedger.request_once`. It has no network
+client. Use it only in a trusted host after the candidate checks and
+[read-only lookup](#persist-delivery-across-retries). The generated
+GitLab job stays read-only.
+
+Keep the ledger and lookup from the preceding example. Replace the
+`request_once` callback with the following binding. The host supplies
+the approved scope independently of the request and all three callbacks.
+
+```python
+from scripts.gitlab_create import DraftApproval, request_once
+
+approved = DraftApproval(instance, project_id, source_branch, target_branch, expected)
+callbacks["request_once"] = partial(
+    request_once, ledger=ledger, instance=ledger_instance, approved=approved,
+    current=current, create=create, observe=observe,
+)
+```
+
+By default the host sends only the branch pair and draft title. To include
+fixed review instructions, add `include_description=True` to the `partial`
+binding above in trusted host code. The adapter accepts only a Boolean.
+It rejects custom text and other values before reserving delivery. Leave
+this choice outside the scanned project and any model response.
+
+With `include_description=True` and the default `review_kind=None`, the
+`description` field contains exactly these two paragraphs.
+
+> This draft proposes a dependency update to address a reported vulnerability. Human review is required.
+>
+> Compare baseline and candidate test results for regressions. Check parent constraints and verify the rescan covers every affected installation, including direct and transitive copies. Confirm compatibility and assess any remaining risk before approval.
+
+For a checklist, the trusted host selects the kind from the independently
+approved change. For example, add `include_description=True, review_kind="npm-lock"`
+to the same binding for an npm lockfile update. The adapter keeps the first
+paragraph and replaces the second with three unchecked items. The first
+two depend on the kind. The last asks reviewers to compare baseline and
+candidate tests and rescan before approval.
+
+| Host selection | Review focus |
+| --- | --- |
+| `npm-lock` | Direct and nested copies, parent constraints and lockfile scope |
+| `python-pin` | Exact version, runtime compatibility and conflicts with other installed copies |
+| `python-hash-pin` | Trusted wheel origin, approved SHA-256 and exact pin |
+
+Only these exact built-in strings are accepted with `include_description=True`.
+A kind without that flag, custom text or malformed options cause the adapter
+to return `None` before any callback or reservation. No project metadata or
+model output enters the description.
+
+Neither option grants permissions or changes the approval or ledger key.
+Switching checklists cannot resend a pending or confirmed request, edit
+an existing draft or bypass the independent checks.
+
+Use a lowercase host name with an optional port for the instance.
+`ledger_instance` comes from trusted storage configuration. Use short
+branch names such as `updates/service` and `main`. Keep that branch pair
+fixed for the identity's lifetime. The ledger key omits the branches.
+
+1. `current()` returns a fresh `scripts.gitlab_create.CurrentRefs` with
+   the current approval, a Boolean delivery permission, the observed
+   source SHA and the observed target SHA. Read these from trusted
+   state before delivery and again after the attempt. The source must
+   still point to the candidate and the target to the approved base.
+2. `create(instance, path, fields)` receives the approved instance,
+   `/projects/<numeric-id>/merge_requests` and the fields described above.
+   Disable retries. Return `(201, row)` for a created draft. These fields
+   carry no credentials, file bytes or receipt.
+3. `observe()` must independently authenticate this specific creation.
+   Return `(CreationRecord, row)` using the host's creation evidence and
+   an authenticated draft observation. Both rows must identify the same
+   positive integer `iid`, source and target projects, branches and
+   candidate `sha`, with `draft=True` and `state="opened"`. The record
+   must also bind the instance and all three approval pins. Never derive
+   this evidence from the create response or a list match alone.
+
+Return unknown evidence when any check is inconclusive. The adapter
+cannot authenticate a callback or make two ref reads atomic. The host
+must protect the refs during the operation. After a reservation, even
+a lost reply or a failed final check leaves delivery pending. Reopening
+the same ledger prevents a second send. Use the existing reconciliation
+procedure. A confirmed delivery grants no merge authority.
+
+Replay with synthetic observations and a temporary SQLite ledger.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_create.py
+```
+
+#### Decode one creation response offline
+
+The optional `decode_creation` helper accepts the status, original header
+pairs and complete response bytes from the trusted host. It uses the
+[same response limits and encoding checks as the page decoder](#decode-an-authenticated-page-offline).
+The host must authenticate the endpoint and check transport completeness.
+This contract has been exercised with synthetic responses only.
+
+```python
+from scripts.gitlab_create import decode_creation
+
+
+def make_create(send_once):
+    def create(instance, path, fields):
+        status, header_pairs, body = send_once(instance, path, fields)
+        return decode_creation(status, header_pairs, body)
+
+    return create
+```
+
+Use this callback only inside the protected `request_once` reservation.
+The host supplies a single attempt with redirects and retries disabled.
+Existing callbacks returning `(201, row)` directly remain supported.
+
+The decoder requires integer status `201` and one JSON object describing
+an open draft. Source and target projects must agree. If present,
+`project_id` must be the same positive integer. Pagination fields,
+arrays, conflicting IDs, duplicate header names or JSON keys, malformed
+UTF-8 and truncated responses give `None`. A syntactically valid reply
+can still belong to another project or commit. The adapter checks the
+approved identity and requires independent `observe()` evidence before
+confirmation.
+
+After an uncertain write, reopen the same ledger. A pending reservation
+blocks a second send. Use `ledger.reconcile` with an independently
+authenticated `CreationRecord` and a fresh, complete read-only lookup.
+If either is unavailable or inconsistent, keep the reservation pending.
 
 ### Retry one approved Python pin offline
 
@@ -826,11 +1298,196 @@ outside both exports. Never authorize a retry from its own report.
 | Both pass with the approved receipt and complete comparison | `confirmed` | One simulated request |
 | Fresh report, same approval and immutable candidate revision | `existing` | Second lookup, no second request |
 
-This exception requires a resolved single root, one exact pin, matching
+The same command also runs a separate integration test with a temporary
+SQLite `DraftLedger`, scoped read-only lookup and the create adapter.
+Each attempt reopens the database and rebuilds the host callbacks. The
+test simulates a host restart within one process. With approval withdrawn,
+a new run returns `refused` before staging, even after a confirmed write.
+
+| Synthetic host evidence after one write | First result | Retry with fresh approval |
+| --- | --- | --- |
+| Matching creation record and independently observed draft | `confirmed` | `existing` |
+| Valid 201 response without independent evidence | `unknown` | `unknown` |
+
+Each case creates exactly one synthetic draft across all attempts. Without
+independent evidence, the reservation stays pending until reconciliation.
+
+The Python handoff requires a resolved single root, one exact pin, matching
 wheel and suite evidence, and a fresh advisory check of both selections.
 Use clean exports without excluded files, including Git metadata. Only
 the approved pin may change. The project still reports `partial` coverage.
 A draft gives no assurance about the deployed environment or merged commit.
+
+#### Isolated Python draft check on Linux
+
+The [Python smoke job](../.github/workflows/tests.yml) includes these cases.
+On a Linux runner with Docker and the pinned Python image already present,
+set `DEPREACH_PYTHON_SMOKE_IMAGE` to its full local ID as in that job.
+Run from the development checkout.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q -rs \
+  tests/test_python_checker_smoke.py tests/test_hashed_pin_smoke.py \
+  -k gitlab_draft
+```
+
+These cases skip outside Linux or without the image ID. They check the
+local ID against the built-in digest before running the isolated
+`unittest` checker with synthetic wheels and no network. Only the host
+interactions are simulated. No live merge request is sent.
+
+The example declares `demo>=1` in `requirements.in` and proposes a change
+from `demo==1.0` to `demo==1.1` in `requirements.txt`. A separate verified
+run supplies the receipt for the synthetic approval. Both runs must match
+the expected test case identity on both sides. One explained draft is
+confirmed, and reopening the same ledger returns `existing` on retry.
+The checkout stays unchanged and coverage remains `partial`.
+
+The following cases must stop before approval or delivery.
+
+| Fixture | Reason |
+| --- | --- |
+| Candidate wheel returns the wrong value | The baseline passes and the candidate fails. |
+| A local package in the test directory shadows the wheel | The loaded version stays at 1.0 and fails the candidate's pin assertion. |
+| The baseline test is skipped | The baseline fails and the candidate does not run. |
+| Both sides pass one test with different names | The test case digests differ. |
+| The pin includes a verified `--hash` | Even with one resolved root and matching tests, the current GitLab approval contract only accepts a plain pin. |
+
+The portable `-k draft_without_docker` tests check that an unavailable
+checker blocks both plain and hash-bound pins without executing a wheel.
+
+### Compare a single hash-bound Python pin offline
+
+Use the [read-only helpers](../scripts/gitlab_sca.py) for one root
+`requirements.txt` line in the exact form
+`name==version --hash=sha256:<64 lowercase hex digits>` followed by one LF.
+The same `requirements.in` declaration must allow both versions. The proof
+covers one distribution, Python 3.11 and the same isolated `unittest` cases.
+Project coverage remains `partial`.
+
+Obtain a `HashedPinApproval` from the trusted host. Supply the authenticated
+base revision, the approved repair receipt SHA-256, independent SHA-256
+values for both raw pin files and both wheel files, and absolute paths to
+the external OSV snapshot, release snapshot and wheelhouse. Keep them,
+the report and both checkout exports immutable and disjoint. Never derive
+approval from the candidate or its report.
+
+```python
+from scripts.gitlab_sca import hashed_pin_delta, verify_hashed_pin
+
+
+def compare_hashed(report, original, proposed, base_sha, candidate_sha, approval, host_delta):
+    evidence = dict(root=original, candidate=proposed, revision=base_sha, approval=approval)
+    local_ok = verify_hashed_pin(report, **evidence)
+    host_status = hashed_pin_delta(
+        report, **evidence, candidate_revision=candidate_sha, delta=host_delta
+    )
+    return local_ok, host_status
+```
+
+- **Local proof.** `True` means the approved files and wheel bytes, checker
+  evidence, inventories and repeated OSV lookups agree. It cannot establish
+  which commit the host observed.
+- **Host comparison.** Supply two distinct, independently authenticated
+  nonzero lowercase 40-hex commit IDs from the same repository and a complete,
+  unfiltered [HostDelta](#check-a-disposable-candidate-offline) for that pair.
+  `matched` requires the full local proof and exactly one `modified` root
+  `requirements.txt` with mode `100644` on both sides. The change hashes
+  cover raw file bytes in order. Missing or partial evidence, stale revisions,
+  a mode change or another edit returns `unknown`, even if local proof passes.
+- **Authorization.** Both checks are read-only. Neither result authorizes
+  staging, delivery or merge. `request_draft` continues to refuse hashed
+  pins. The existing `PythonApproval` remains limited to plain pins.
+
+Run the portable synthetic checks without a provider or package execution.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py \
+  -k 'hashed_pin_proof or hashed_pin_delta'
+```
+
+The [Linux smoke test](#isolated-python-draft-check-on-linux) also checks
+a complete and an incomplete host comparison and a
+[post-merge observation](#observe-one-hash-bound-python-pin-after-merge)
+after real wheel verification.
+
+### Request a draft for an already staged hash-bound pin
+
+Only a trusted host can opt into this separate Python call. The generated job
+remains read-only and `request_draft` continues to refuse hashed pins.
+There is no staging callback, Git operation or credential discovery here.
+
+1. Authenticate the GitLab instance, project, branch pair, distinct commits,
+   original and candidate exports, and complete `HostDelta` independently.
+   Keep the exports, report and dependency sources immutable and separate.
+   Reuse the same staged commit and branch pair across retries.
+2. Supply `read_pin_approval()` returning the current `HashedPinApproval`
+   from a separately verified baseline. This approval covers only the
+   [single hash-bound selection](#compare-a-single-hash-bound-python-pin-offline).
+   Coverage remains `partial`. Review transitive copies separately.
+3. Obtain explicit delivery permission for this draft. Supply an independent
+   [DraftApproval](#check-a-draft-creation-response-offline) for the exact
+   instance, numeric project, source and target branches, and
+   `(base_sha, staged_sha, receipt_sha256)`. The host's `current()` must
+   return fresh `CurrentRefs` with that approval, literal `True` permission
+   and matching source and target revisions. Enforce these conditions at
+   the write boundary too.
+4. Bind the protected [ledger](#persist-delivery-across-retries) to one
+   trusted instance outside all input trees. Provide the scoped, read-only
+   `get_page` and the [creation callbacks](#check-a-draft-creation-response-offline).
+   Disable transport retries. The adapter requires independent confirmation
+   through `observe()`.
+
+`request_hashed_pin_draft` automatically selects the fixed `python-hash-pin`
+checklist for this verified change. Neither the caller nor scanned content
+can set the kind. The description contains no package names, paths, hash
+values or other project metadata. The generic sender keeps its existing
+defaults. This path sends the following text in place of the general review
+instructions.
+
+```markdown
+This draft proposes a dependency update to address a reported vulnerability. Human review is required.
+
+### Review this update
+- [ ] Confirm the trusted wheel origin and approved SHA-256 hash.
+- [ ] Check that the exact pinned version matches the approved pin.
+- [ ] Compare baseline and candidate tests and rescan before approval.
+```
+
+```python
+from scripts.gitlab_sca import request_hashed_pin_draft
+
+
+def request_staged_pin(report, original, staged, base_sha, staged_sha, full_delta,
+                       read_pin_approval, delivery, ledger_instance, ledger,
+                       current, get_page, create, observe):
+    return request_hashed_pin_draft(
+        report, root=original, candidate=staged, revision=base_sha,
+        candidate_revision=staged_sha, delta=full_delta, approval=read_pin_approval,
+        delivery=delivery, instance=ledger_instance, ledger=ledger, current=current,
+        get_page=get_page, create=create, observe=observe,
+    )
+```
+
+The gate repeats the full approval, export, assessment expiry, checker
+evidence and host comparison checks before lookup and again after verified
+absence. It checks them inside the durable reservation before sending and
+after the attempt. It never runs project code.
+
+- `refused` means the request failed a prerequisite before reservation.
+- `existing` suppresses another request on a matching lookup or confirmed
+  ledger history. A listing alone cannot confirm a pending reservation.
+- `confirmed` requires confirmed delivery for this identity.
+- `unknown` requires reconciliation. Preserve the ledger and identity.
+  A timeout, lost response or revocation inside the reservation can leave
+  it pending. Never send a second request to resolve uncertainty.
+
+Run the portable synthetic walkthrough and refusal cases offline.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py \
+  -k 'hashed_pin_draft or independent_baseline_and_refuses_request'
+```
 
 ### Prepare bytes without requesting a draft
 
@@ -942,8 +1599,8 @@ The host supplies the original and candidate revision IDs, a boolean
 values from `scripts.gitlab_sca`. Compute lowercase SHA-256 digests over
 the raw bytes on each side. Include source edits and mode changes. Leave
 `complete` false for any partial, filtered or truncated comparison. The
-helper cannot detect a host falsely asserting that a list is complete or
-a checkout that has diverged from its pinned revision.
+helper cannot establish that the host supplied the full list or that
+the checkouts correspond to the pinned revisions.
 
 - `candidate_files` checks the proposed file and its companion declaration.
   This can still match after an unrelated source edit.
@@ -951,7 +1608,12 @@ a checkout that has diverged from its pinned revision.
   `package-lock.json` or `requirements.txt`, with the same name and Git mode
   `"100644"` on both sides, exact approved bytes, a passed comparison and
   a complete rescan covering every installation with no remaining findings.
-  Missing evidence, stale revisions and additional edits give `unknown`.
+  For npm, it also recomputes the isolated checker's file fingerprints
+  for both trees. A substituted source or test file covered by those
+  fingerprints invalidates even a previously matching comparison. Keep
+  both trees immutable. The host must still cover paths outside the
+  checker snapshots, including hidden files. Missing evidence, stale
+  revisions and additional edits in the comparison give `unknown`.
 - With the approval pair alone, Python returns `unknown`. A trusted caller
   can use [the single-pin approval](#retry-one-approved-python-pin-offline)
   for the isolated wheel selection. Broader Python inventories stay partial.
@@ -1048,6 +1710,60 @@ the result `unknown`. A `matched` result covers only this declared selection.
 It does not verify installed packages, prove deployment, authorize a release
 or close a finding automatically.
 
+### Observe one hash-bound Python pin after merge
+
+Use the [original hash approval](#compare-a-single-hash-bound-python-pin-offline)
+and the [independent merge inputs](#compare-one-approved-python-pin-after-merge)
+for an externally merged change. The trusted host authenticates the repository,
+distinct base and merge revisions, fresh numeric job ID and raw brief digest.
+The generated scan alone cannot establish job origin, freshness or the actual
+wheel bytes. Supply a calls-enabled offline job with `--python-version 3.11`,
+development dependencies included and no OS, CPU, libc or Node overrides.
+Keep the job outside both exports, the approved report and dependency sources.
+
+The observer rechecks both approved manifest and wheel hashes. It requires
+the unchanged root declaration, the exact approved after-export (including
+tests), the approved release snapshot and the same selected universal wheel
+in the observer's wheelhouse. Pin the current OSV snapshot independently.
+The job and observer must use identical snapshot bytes. A newer snapshot
+requires a fresh observation even if the selected version remains clean.
+
+```python
+from scripts.gitlab_sca import hashed_pin_merge, observe_hashed_pin_merge
+
+
+def observe_hashed(report, original, base_sha, approval, merged, job, pins):
+    return observe_hashed_pin_merge(
+        report, root=original, revision=base_sha, approval=approval,
+        merged=merged, job=job, trusted=pins,
+    )
+
+
+def compare_observation(report, original, base_sha, approval, merged, job,
+                        merge_sha, brief_sha256, pins, recorded_digest):
+    return hashed_pin_merge(
+        report, root=original, revision=base_sha, approval=approval,
+        merged=merged, merge_revision=merge_sha, job=job, brief_sha256=brief_sha256,
+        python_observation=(pins, recorded_digest),
+    )
+```
+
+Record the first result outside the job, bound to the project and job ID.
+The second call repeats the proof using that record. Missing inputs, a
+swapped brief, a changed export, stale wheel bytes or a new advisory on
+the selected version give `None` at observation and `unknown` at comparison.
+A missing or mismatched recorded digest also gives `unknown`.
+
+A `matched` result confirms the scoped repair for this one declared
+selection. Project coverage stays `partial` and fresh job verification
+stays `not_run`. The host has no evidence here of a complete transitive
+inventory, post-merge test execution or deployment. These read-only calls
+grant no delivery authority. `request_draft` still refuses hashed pins.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k hashed_pin_merge
+```
+
 ### Check a draft against the merged commit
 
 The generated GitLab job only scans. If a separate trusted job produced
@@ -1107,6 +1823,33 @@ A default scan without those inputs may be inconclusive.
   other ecosystems and incompatible targets are outside this comparison.
   Neither result verifies deployment, project execution after merge or
   runtime safety.
+
+#### Replay a two-copy npm merge offline
+
+Run this control from a trusted development checkout with the test
+dependencies installed.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k merge_result_preserves_per_copy_evidence
+```
+
+The same vulnerable version appears directly and under a wrapper. The
+approved repair updates both locations. A synthetic host pins a fresh
+GitLab job for each case. The tests use local advisories, simulate the
+isolated test runner and invoke the real read-only comparison.
+
+| Fresh lock and inventory | Scan exit | Merge comparison |
+| --- | --- | --- |
+| Both copies match the approved repair | 0 | `matched` |
+| Either the direct or nested copy remains vulnerable | 1 | `unknown` |
+| The Linux target excludes the vulnerable nested copy and leaves a required dependency unresolved | 0 | `unknown` |
+| The wrapper now shares the direct copy, the lock was reordered or the parent changed | 0 | `unknown` |
+
+In the third case the inventory is partial. An empty findings list cannot
+establish that the nested copy was fixed. The test also pairs each job
+with an unchanged copy of the approved files. A clean checkout cannot
+make unrelated job evidence match. The comparison leaves the reports,
+checkouts and original release decision untouched.
 
 #### Run the read-only merge check in trusted CI
 
@@ -1325,9 +2068,18 @@ resulting build and recheck the release policy.
 ### Refresh an expired assessment
 
 For a separate trusted scan with `--mitigations`, `review_by` includes the
-entire UTC day. A saved brief is a snapshot. If the date passes between
-the scan and brief generation, the brief rejects the stale active record
-with exit 4. Preserve that run and leave the release blocked.
+entire UTC day. A saved brief is a snapshot. If an active assessment expires
+after the scan, including during rendering, brief generation exits 4 and
+leaves the original reports intact. Comparing pinned jobs also rechecks
+the assessment at confirmation. Stale evidence yields `observation_unverified`
+and exit 3. Preserve the affected run and leave the release blocked.
+
+An assessment applies to the exact versioned PURL and advisory. For example,
+one parent may install `leaf@2.0.0` with a temporary no-fix assessment while
+another installs `leaf@1.2.0` with a candidate at `1.3.0` for the same advisory.
+After expiry, a fresh scan routes the first copy to `check_upstream` and
+keeps `verify_update` for the second. The candidate still needs testing.
+The brief omits the owner, reference, review date and policy details.
 
 Recheck the advisory and test the temporary control before renewing its
 record. Rerun the trusted scan in a new output directory with the reviewed
@@ -1485,6 +2237,13 @@ other files and write permissions separately. An unknown or failed check
 requires investigation. Exit 0 means the command printed a result, even
 if checks failed. Exit 4 means the checklist was unavailable. Neither
 mode writes files, creates a merge request or changes the scan gate.
+
+For npm, one version can occupy several lockfile locations. Each affected
+copy needs a resolved installation path. The repair check uses the declared
+dependency name (including aliases) to verify which installation each
+parent selects. A missing copy, swapped parents or a path left unknown
+by a traversal limit leaves all checks `unknown`, even when
+the saved comparison and rescan report success.
 
 ## Preview a DeepSeek request locally
 

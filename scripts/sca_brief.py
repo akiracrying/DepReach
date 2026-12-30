@@ -42,6 +42,25 @@ def _decisions(plan):
             for item in plan["actions"]]
 
 
+def _check_review_date(risk, today):
+    state = risk["mitigation_status"]
+    if state in ("active", "expired"):
+        require((mitigations._date(risk["mitigation"]["review_by"]) < today) == (state == "expired"))
+
+
+def _confirm_report(root, reader):
+    reader.confirm()
+    # Rendering or comparing reports can cross midnight after the first validation.
+    # The reader retains the validated risk lists, including entries outside the preview.
+    summary, _ = reader(root / "summary.json")
+    if "mitigations_sha256" in summary:
+        today = datetime.now(timezone.utc).date()
+        for number in range(1, len(summary["projects"]) + 1):
+            risks, _ = reader(root / f"project-{number:04d}" / "open-risks.json")
+            for risk in risks:
+                _check_review_date(risk, today)
+
+
 def _validate_risks(summary, rows, plan, risks):
     rebuilt = remediation.build_plan([r for r in rows if r["purl"].startswith(remediation.PLAN_PREFIXES)])
     reach_explain._same(_decisions(plan), _decisions(rebuilt))
@@ -56,7 +75,7 @@ def _validate_risks(summary, rows, plan, risks):
             else:
                 require(state in ("active", "expired") and _identifier(detail["advisory"])
                         in (risk["advisory"], *risk["aliases"]))
-                require((mitigations._date(detail["review_by"]) < today) == (state == "expired"))
+                _check_review_date(saved, today)
                 if state == "active":
                     require("purl" not in detail)
                     mitigations.validate_policy({"schema_version": 1,
@@ -503,15 +522,23 @@ def _comparison_run(root, revision, pin, budget, *, selection=False):
             state = source.states[path]
             require(declaration_digest(path, state[2], expected_file=state[:2]) == source(path)[1])
         saved.confirm()
-        reader.confirm()
+        _confirm_report(root, reader)
 
     return {"summary": summary, "findings": rows}, confirm, brief, baseline
+
+
+def _site_file_limit(files, gaps, provider):
+    # A parser failure stops the JS/TS walk before that file supplies any calls.
+    # Earlier files can each supply sites for multiple installations.
+    if provider in ("npm", "yarn", "pnpm") and "node_parser_unavailable" in gaps:
+        return max(0, files - 1)
+    return files
 
 
 def _capture_can_supply_sites(files, gaps, provider):
     """Bound visible and omitted hints by the same project-wide failures."""
     # Per-file parser gaps and exhausted match budgets can coexist with earlier calls.
-    if not files or {
+    if not _site_file_limit(files, gaps, provider) or {
         "selection_ambiguous", "workspace_resolution", "ambiguous_python_inputs",
         "unsafe_file", "unsafe_path", "linked_entry", "directory_limit", "source_limit", "file_limit", "path_limit",
     }.intersection(gaps):
@@ -544,10 +571,11 @@ def _validate_call_sites(brief, summary):
             require(gaps and "snapshot_sha256" not in record)
         if ordinal > auto_evidence._MAX_PROJECTS:
             require(not files and gaps == ["project_limit"])
-        captures[number] = (files, set(gaps), {}, _capture_can_supply_sites(files, gaps, project["provider"]))
+        limit = _site_file_limit(files, gaps, project["provider"])
+        captures[number] = (limit, set(gaps), {}, _capture_can_supply_sites(files, gaps, project["provider"]))
 
     for entry in brief["entries"]:
-        files, gaps, sources, eligible = captures[entry["project_index"]]
+        limit, gaps, sources, eligible = captures[entry["project_index"]]
         hint = entry["application"]
         kind, sites = hint["kind"], hint["sites"]
         require(set(hint) == {"kind", "sites"} and type(sites) is list and len(sites) <= 5
@@ -562,7 +590,7 @@ def _validate_call_sites(brief, summary):
                     and all(type(site[key]) is str and site[key] for key in ("file", "package", "symbol"))
                     and type(site["line"]) is int and site["line"] > 0)
             digest = reach_explain._hash(site["source_sha256"])
-            require(sources.setdefault(site["file"], digest) == digest and len(sources) <= files)
+            require(sources.setdefault(site["file"], digest) == digest and len(sources) <= limit)
 
 
 def select_service(job, *, revision, brief_sha256, allowed_services):
@@ -790,7 +818,7 @@ def main(argv=None):
             page.write(_markdown(brief))
             if analysis:
                 streams[2].write(auto_report.render(brief))
-            reader.confirm()
+            _confirm_report(root, reader)
             if not analysis:
                 _require_no_html(root)
         if os.environ.get("DEPREACH_BRIEF_DIGEST") == "1":

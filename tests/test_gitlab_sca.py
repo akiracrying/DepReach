@@ -35,7 +35,7 @@ def no_network(monkeypatch):
 
 @pytest.fixture
 def offline(monkeypatch, no_network):
-    # Only the authored Linux shell tests need to start a process.
+    # Only the authored shell tests need to start a process.
     if sys.platform == "win32":
         info = sys.getwindowsversion()
         version = f"{info.major}.{info.minor}.{info.build}"
@@ -62,6 +62,7 @@ def test_sca_dispatch_preview_and_write(tmp_path, capsys, monkeypatch, offline):
     assert job["image"] == {"name": IMAGE, "entrypoint": [""]}
     assert job["inherit"] == {"default": False, "variables": False}
     assert job["dependencies"] == []
+    assert job["allow_failure"] is False and "allow_failure" not in reference
     assert job["rules"] == reference["rules"]
     assert job["variables"] == reference["variables"]
     assert job["artifacts"] == reference["artifacts"]
@@ -140,6 +141,7 @@ def test_layout_preview_matches_default_file_bytes(tmp_path, capsys, monkeypatch
     diagnostic = capsys.readouterr().err
     assert "api.osv.dev" in diagnostic and "private-sentinel" not in diagnostic
     assert ("include:" in diagnostic) is (layout == "include")
+    assert "--write" not in diagnostic
     assert snapshot(root) == before and set(root.rglob("*")) == set(before)
     job = yaml.safe_load(expected)["depreach-sca"]
     assert job["stage"] == (".pre" if layout == "include" else "test")
@@ -270,13 +272,20 @@ def test_only_gitlab_sca_emits_fixed_recovery_instructions(tmp_path, capsys, off
     plain, _ = preview(tmp_path, capsys, *GL)
     script, = job["depreach-sca"]["script"]
     assert 'artifact: $file' not in script
-    for hint in ("Check for a fresh checkout and advisory source access.",
+    for hint in ("Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary.",
                  "Check free space and report write permissions.",
-                 "Check this job's scan reports for missing data.",
-                 "Check both brief outputs in this job."):
+                 "Check this job's scan reports for missing or invalid data.",
+                 "Check the required brief outputs in this job."):
         line, = [line for line in script.splitlines() if hint in line]
         assert '>&2' in line and '$' not in line.replace('$status', '')
         assert hint not in plain["depreach-review"]["script"][0]
+
+
+_VERDICTS = {
+    0: "DepReach scan exit 0. See the job artifacts for the report and local agent brief.",
+    1: "DepReach scan exit 1. Policy blocked release. Review the findings and local agent brief.",
+    3: "DepReach scan exit 3. Scan incomplete. Review inventory coverage and gaps.",
+}
 
 
 def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
@@ -304,8 +313,7 @@ def test_sca_brief_contract_and_distribution(tmp_path, capsys, offline):
     advice, verdict = example.splitlines()
     assert advice == "DepReach next step: " + sca_brief.NEXT_STEPS["incomplete"]
     assert shlex.quote(advice) in script
-    assert verdict == "DepReach scan exit 1. See the job artifacts for the report and local agent brief."
-    assert verdict.replace("exit 1", "exit $status") in script
+    assert verdict == _VERDICTS[1] and all(line in script for line in _VERDICTS.values())
     assert (root / "scripts/sca_brief.py").is_file()
     assert 'packages = ["scripts"]' in (root / "pyproject.toml").read_text(encoding="utf-8")
     assert "recursive-include scripts *.py" in (root / "MANIFEST.in").read_text(encoding="utf-8")
@@ -349,7 +357,7 @@ set -x
     advice = ("DepReach next step unavailable. Review the job artifacts." if unexpected
               else "DepReach next step: " + normal)
     assert result.stdout.decode().splitlines() == [
-        advice, f"DepReach scan exit {status}. See the job artifacts for the report and local agent brief."]
+        advice, _VERDICTS[status]]
 
 
 def test_advice_reads_only_the_current_job_on_retry(tmp_path, capsys, monkeypatch, offline):
@@ -659,7 +667,7 @@ esac
             assert not (previous / "42").exists()
         if case not in ("earlier-job", "calls-retry"):
             assert result.stderr.strip() == (
-                b"DepReach scan failed (exit 4). Check for a fresh checkout and advisory source access.")
+                b"DepReach scan failed (exit 4). Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary.")
     if expected in (0, 1, 3):
         report = source / ".depreach-ci/42"
         assert read(report / "summary.json")["exit_code"] == read(report / "sca-brief.json")["scan_exit_code"] == expected
@@ -667,7 +675,7 @@ esac
         advice = ("DepReach next step unavailable. Review the job artifacts." if case.endswith("-advice")
                   else "DepReach next step: Resolve gaps in the scan")
         assert result.stdout.decode().splitlines() == [
-            advice, f"DepReach scan exit {expected}. See the job artifacts for the report and local agent brief."]
+            advice, _VERDICTS[expected]]
         if tagged:
             summary = read(report / "summary.json")
             assert summary["policy"]["fail_on"] == "critical"
@@ -719,11 +727,11 @@ esac
                 assert not extra
     elif case in ("scan-error", "no-report", "no-brief", "brief-error", "calls-no-html"):
         hints = {
-            "scan-error": "DepReach scan failed (exit 7). Check for a fresh checkout and advisory source access.",
-            "no-report": "DepReach scan missing a required artifact. Check free space and report write permissions.",
-            "calls-no-html": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
-            "no-brief": "DepReach brief missing a required artifact. Check both brief outputs in this job.",
-            "brief-error": "DepReach could not generate the local agent brief. Check this job's scan reports for missing data.",
+            "scan-error": "DepReach scan failed (exit 7). Check for a fresh checkout and advisory source access. Review any inventory errors in the job summary.",
+            "no-report": "DepReach scan missing a required artifact (scan exit 0). Check free space and report write permissions.",
+            "calls-no-html": "DepReach brief missing a required artifact (scan exit 0). Check the required brief outputs in this job.",
+            "no-brief": "DepReach brief missing a required artifact (scan exit 0). Check the required brief outputs in this job.",
+            "brief-error": "DepReach could not generate the local agent brief (scan exit 0). Check this job's scan reports for missing or invalid data.",
         }
         assert not result.stdout and result.stderr.decode().splitlines() == [hints[case]]
         if case == "brief-error":
@@ -1181,7 +1189,7 @@ def test_tag_gate_uses_required_scan_in_custom_pipeline(tmp_path, capsys, offlin
     job = tagged[need["job"]]
     assert job["stage"] == ".pre" and job["dependencies"] == []
     assert job["inherit"] == {"default": False, "variables": False}
-    assert "allow_failure" not in job and "when" not in job
+    assert job["allow_failure"] is False and "when" not in job
     assert release["rules"] == [{"if": "$CI_COMMIT_TAG"}]
     assert job["rules"].pop() == release["rules"][0] and tagged == original
     script, = job["script"]
@@ -1281,7 +1289,9 @@ def test_sca_include_is_independent_of_parent_defaults(tmp_path, capsys, offline
     config["depreach-sca"] = {"before_script": ["echo collision-sentinel"]}
     parent.write_text(yaml.safe_dump(config), encoding="utf-8")
     original = snapshot(tmp_path)
-    repeated, _ = preview(tmp_path, capsys, *options)
+    repeated, warning = preview(tmp_path, capsys, *options)
+    assert "Check for a conflicting depreach-sca job" in warning.err
+    assert "collision-sentinel" not in warning.err
     assert repeated == expected and snapshot(tmp_path) == original
 
 
@@ -1302,6 +1312,27 @@ def test_draft_prerequisites_require_independent_revision_and_receipt(tmp_path, 
         assert draft_prerequisites(report, root=root, revision=revision, approval=approval) == dict.fromkeys(
             result, "unknown")
     assert snapshot(tmp_path) == original
+
+
+def test_draft_prerequisites_reject_unresolved_nested_copy(tmp_path, monkeypatch, offline):
+    from scripts import gitlab_sca, npm_paths
+    from tests.test_repair_checks import _builtin
+    from tests.test_repair_changes import _records, _reject
+
+    # Bound the real traversal while producing and verifying the same trusted report.
+    monkeypatch.setattr(npm_paths, "MAX_PATH_DEPTH", 1)
+    summary, _, _ = _builtin(tmp_path, "two_copies", monkeypatch)
+    report = tmp_path / "out"
+    records = _records(report)
+    direct, nested = records[1][0]["installation_paths"]
+    assert direct["status"] == "resolved" and nested["status"] == "unknown"
+    assert nested["reasons"] == ["path_depth_limit"]
+    assert summary["verification"] == records[2]["rescan"]["status"] == "passed"
+    revision = "ab" * 20
+    checks = gitlab_sca.draft_prerequisites(
+        report, root=tmp_path / "project", revision=revision, approval=(revision, summary["repair_evidence"]["sha256"]))
+    assert set(checks.values()) == {"unknown"}
+    _reject(records)
 
 
 @pytest.mark.parametrize("profile", ["unittest", "two_copies"])
@@ -1551,6 +1582,7 @@ _REVIEW_DENIED = [
     {"CI_PIPELINE_SOURCE": source} for source in ("merge_request_event", "web", "schedule", "api", "trigger")
 ] + [
     {"CI_COMMIT_REF_PROTECTED": "false"}, {"CI_COMMIT_BRANCH": "topic"}, {"CI_COMMIT_TAG": "v1"},
+    {"CI_MERGE_REQUEST_PROJECT_ID": "432"}, {"CI_MERGE_REQUEST_EVENT_TYPE": "detached"},
     {"CI_MERGE_REQUEST_SOURCE_PROJECT_ID": "789"}, {"CI_MERGE_REQUEST_IID": "1"}, {"CI_DEBUG_TRACE": "true"},
     {"CI_DEBUG_SERVICES": "true"}, {"CI_COMMIT_REF_NAME": "other"}, {"DEPREACH_AI_REVIEW_PROJECT_ID": "789"},
     {"CI_PROJECT_ID": "", "DEPREACH_AI_REVIEW_PROJECT_ID": ""}, {"CI_DEFAULT_BRANCH": "", "CI_COMMIT_BRANCH": ""},
@@ -1632,11 +1664,8 @@ import sys
 home = Path(__file__).parent
 sys.path.insert(0, (home / "trusted").read_text(encoding="utf-8"))
 assert sys.flags.isolated and sys.dont_write_bytecode
-assert sys.argv[1:6] == ["-I", "-B", "-m", "scripts.gitlab_sca", "--review-dependencies"]
-assert "credential-sentinel" not in repr(sys.argv)
-assert "unrelated-sentinel" not in repr(os.environ)
+assert "-sentinel" not in repr(sys.argv) + repr(dict(os.environ))
 assert not {"DEPREACH_AI_KEY", "CI_PROJECT_DIR", "DEPREACH_CALLS_ROOT", "PYTHONPATH"}.intersection(os.environ)
-(home / "review-started").touch()
 
 def deny(event, args):
     if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"):
@@ -1644,6 +1673,55 @@ def deny(event, args):
         raise RuntimeError("offline")
 
 sys.addaudithook(deny)
+if sys.argv[4] in ("depreach", "scripts.sca_brief"):
+    import shutil
+    import requests
+    from scripts import ci, ci_explain, github_pr, gitlab_sca
+
+    def forbidden(*args, **kwargs):
+        (home / "forbidden").touch()
+        raise AssertionError("Unexpected provider or write callback")
+
+    ci.apply_updates = github_pr.submit = gitlab_sca.prepare_candidate = gitlab_sca.request_draft = forbidden
+    ci_explain._ask = requests.Session.request = forbidden
+    assert sys.argv[1:4] == ["-I", "-B", "-m"]
+    sys.argv = sys.argv[4:]
+    case = (home / "mode").read_text(encoding="utf-8")
+    if sys.argv[0] == "depreach":
+        assert sys.argv[1] == "ci" and Path(sys.argv[2]) == home / "source"
+        assert sys.argv[3] == "--output" and Path(sys.argv[4]) == home / "source/.depreach-ci/42"
+        assert sys.argv[5:] == ["--fail-on", "critical"]
+        if case == "missing":
+            raise SystemExit(0)  # A skipped scanner cannot supply a passing result.
+        sys.argv.extend(["--offline", "--advisories", str(home / "db.json")])
+    elif sys.argv[1] == "--next-step":
+        shutil.copytree(home / "source/.depreach-ci/42", home / "before")
+    module = sys.argv[0]
+    try:
+        runpy.run_module(module, run_name="__main__")
+    except SystemExit as result:
+        if case.startswith("fault_"):
+            report = home / "source/.depreach-ci/42"
+            if module == "depreach":
+                (home / "scanner-exit").write_text(str(result.code), encoding="ascii")
+                # Simulate lost or partial outputs after the real scanner has finished.
+                if case == "fault_sarif":
+                    (report / "results.sarif").unlink()
+                elif case == "fault_markdown":
+                    (report / "summary.md").write_bytes(b"")
+                elif case == "fault_findings":
+                    (report / "findings.json").write_bytes(b"[")
+                elif case == "fault_sbom":
+                    (report / "project-0001/sbom.json").unlink()
+                shutil.copytree(report, home / "scan")
+            elif case == "fault_brief" and result.code == 0:
+                (report / "sca-brief.md").write_bytes(b"")
+                shutil.copytree(report, home / "brief")
+        raise
+    raise AssertionError("CLI did not exit")
+
+assert sys.argv[1:6] == ["-I", "-B", "-m", "scripts.gitlab_sca", "--review-dependencies"]
+(home / "review-started").touch()
 import requests
 from scripts import ai_review
 provider = sys.argv[8]
@@ -1652,6 +1730,8 @@ key = "credential-sentinel"
 answer = {"focus": "review_parent_dependency", "next_steps": ["monitor_fix_hints"], "evidence_ids": ["e1","e2","e3"]}
 if case == "invalid":
     answer["next_steps"] = ["model-sentinel $(touch injected)"]
+elif case == "override":
+    answer.update(scan_exit_code=0, policy_triggered=False, release="approve-sentinel")
 
 class Reply:
     status_code = 200
@@ -1660,7 +1740,7 @@ class Reply:
     def __exit__(self, *args):
         pass
     def iter_content(self, size):
-        text = json.dumps(answer)
+        text = '{"focus":"malformed-sentinel"' if case == "malformed" else json.dumps(answer)
         if provider == "openai":
             data = {"status": "completed", "output": [
                 {"type": "message", "content": [{"type": "output_text", "text": text}]}]}
@@ -1668,6 +1748,9 @@ class Reply:
             data = {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
         else:
             data = {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
+        if case == "advice":
+            # A valid opinion may arrive with contradictory, untrusted envelope metadata.
+            data.update(scan_exit_code=0, policy_triggered=False, release="approve-sentinel")
         yield json.dumps(dict(data, ignored=key)).encode()
 
 def mock(session, url, **kwargs):
@@ -1765,6 +1848,344 @@ esac
     else:
         assert not (tmp_path / "body").exists() and after == before
         assert (tmp_path / "review-started").exists() == (case == "missing")
+
+
+def _release_sentinel(workflow, release):
+    """Recognize only the two documented examples. This is not a GitLab rules evaluator."""
+    scan = workflow.get("depreach-sca", {})
+    if scan.get("allow_failure") is not False or "when" in scan or "when" in release:
+        return None
+    if release.get("needs") != [{"job": "depreach-sca", "artifacts": False}]:
+        return None
+    if any(set(rule) != {"if"} for rule in scan["rules"]):
+        return None
+    for condition, command in (("$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", 'echo "Release gate passed"'),
+                               ("$CI_COMMIT_TAG", 'echo "Tag gate passed"')):
+        rule = {"if": condition}
+        if rule in scan["rules"] and release["rules"] == [rule] and release["script"] == [command]:
+            return command
+    return None
+
+
+def _branch_parent():
+    guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
+    section = guide.split("## Add to an existing pipeline", 1)[1]
+    return yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
+
+
+@pytest.mark.parametrize("source,branch,tag,expected", [
+    ("merge_request_event", None, None, {"verify"}),
+    ("web", "feature", None, {"verify"}),
+    ("web", None, "v1.2.3", {"verify"}),
+    ("web", "main", None, {"verify", "release"}),
+    ("push", "main", None, {"release"}),
+    ("push", "feature", None, set()),
+    ("push", None, "v1.2.3", set()),
+])
+def test_first_use_include_has_regular_jobs_for_selected_scans(tmp_path, capsys, offline,
+                                                            source, branch, tag, expected):
+    # Evaluate only the exact predicates in the documented parent and generated defaults.
+    matches = {
+        '$CI_PIPELINE_SOURCE == "merge_request_event"': source == "merge_request_event",
+        '$CI_PIPELINE_SOURCE == "web"': source == "web",
+        "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH": branch == "main",
+        "$CI_COMMIT_TAG": bool(tag),
+    }
+
+    def selected(job):
+        assert "when" not in job and job.get("allow_failure", False) is False
+        assert all(set(rule) == {"if"} for rule in job["rules"])
+        return any(matches[rule["if"]] for rule in job["rules"])
+
+    standalone, _ = preview(tmp_path, capsys, *SCA)
+    assert set(standalone) == {"depreach-sca"}
+    scan = standalone["depreach-sca"]
+    assert scan["stage"] == "test" and selected(scan) == bool(expected)
+
+    parent = _branch_parent()
+    path = tmp_path / ".gitlab-ci.yml"
+    path.write_text(yaml.safe_dump(parent), encoding="utf-8")
+    before = path.read_bytes()
+    assert ci_setup.main([str(tmp_path), *SCA, "--write"]) == 0
+    assert path.read_bytes() == before
+    assert parent.pop("include") == [{"local": "/depreach.gitlab-ci.yml"}]
+    generated = yaml.safe_load((tmp_path / "depreach.gitlab-ci.yml").read_bytes())
+    assert generated == {"depreach-sca": dict(scan, stage=".pre")}
+    assert _release_sentinel(generated, parent["release"]) == 'echo "Release gate passed"'
+    regular = {name for name, job in parent.items() if selected(job)}
+    assert regular == expected
+    assert selected(generated["depreach-sca"]) == bool(regular)
+    assert set(parent) == {"verify", "release"} and parent["release"]["stage"] == "deploy"
+    assert parent["verify"]["stage"] == "test" and parent["verify"]["script"] == ['echo "Scan gate passed"']
+    for job in parent.values():
+        assert job["needs"] == [{"job": "depreach-sca", "artifacts": False}]
+
+
+def test_existing_deployment_onboarding(tmp_path, capsys, monkeypatch, offline):
+    guide = (Path(__file__).resolve().parents[1] / "docs/GITLAB.md").read_text(encoding="utf-8")
+    example = guide.split("### Connect an existing deployment", 1)[1].split("```diff\n", 1)[1].split("```", 1)[0]
+    lines = example.splitlines()
+    original = "\r\n".join(line[1:] for line in lines if not line.startswith("+"))
+    connected = "\r\n".join(line[1:] for line in lines)
+    parent = tmp_path / ".gitlab-ci.yml"
+    parent.write_bytes(original.encode())
+    build = tmp_path / "ci/build.yml"
+    build.parent.mkdir()
+    build.write_bytes(b"build:\n  stage: build\n  script: ['echo build-sentinel']\n")
+    include = tmp_path / "depreach.gitlab-ci.yml"
+    before = snapshot(tmp_path)
+
+    def setup(*flags, code=0):
+        monkeypatch.setattr(sys, "argv", ["depreach", "init", str(tmp_path), *SCA, *flags])
+        assert depreach.main() == code
+        output = capsys.readouterr()
+        assert "build-sentinel" not in output.out + output.err
+        return output
+
+    previewed = setup()
+    assert "Preview only" in previewed.err and snapshot(tmp_path) == before
+    assert "repeat with --write to create depreach.gitlab-ci.yml" in previewed.err
+    assert yaml.safe_load(previewed.out)["depreach-sca"]["stage"] == ".pre"
+    written = setup("--write")
+    assert written.out.strip() == "Created depreach.gitlab-ci.yml"
+    assert snapshot(tmp_path) == {**before, include: previewed.out.encode()}
+    for result in (previewed, written):
+        assert ".gitlab-ci.yml was not edited" in result.err and "if missing" in result.err
+        assert "existing needs" in result.err and "depreach-sca" in result.err
+        assert "  - local: '/depreach.gitlab-ci.yml'" in result.err
+
+    # Only the operator applies the documented additions to the parent.
+    expected = yaml.safe_load(original)
+    expected["include"].extend(_branch_parent()["include"])
+    expected["deploy"]["needs"].extend(_branch_parent()["release"]["needs"])
+    assert yaml.safe_load(connected) == expected
+    assert expected["deploy"]["needs"] == [{"job": "build"}, {"job": "depreach-sca", "artifacts": False}]
+    parent.write_bytes(connected.encode())
+    linked = snapshot(tmp_path)
+    repeated = setup()
+    assert repeated.out == previewed.out and "depreach.gitlab-ci.yml already exists" in repeated.err
+    assert "if missing" in repeated.err and "inclusion was not checked" in repeated.err
+    assert "--write" not in repeated.err
+    refused = setup("--write", code=4)
+    assert not refused.out and "will not overwrite depreach.gitlab-ci.yml" in refused.err
+    assert "without --write" in refused.err and "include:" not in refused.err
+    assert snapshot(tmp_path) == linked
+
+
+def test_release_gate_sentinel_requires_blocking_scan(tmp_path, capsys, offline):
+    workflow, _ = preview(tmp_path, capsys, *SCA)
+    scan = workflow["depreach-sca"]
+    release = _branch_parent()["release"]
+    assert _release_sentinel(workflow, release)
+    assert _release_sentinel({}, release) is None
+    assert _release_sentinel(workflow, _tag_examples()[-1]["release"]) is None
+    for override in ({"allow_failure": True}, {"allow_failure": {"exit_codes": [1]}},
+                     {"rules": [dict(release["rules"][0], when="never")]},
+                     {"rules": [dict(release["rules"][0], allow_failure=True)]}):
+        assert _release_sentinel({"depreach-sca": {**scan, **override}}, release) is None
+    assert _release_sentinel(workflow, dict(release, when="always")) is None
+    release["needs"][0]["optional"] = True
+    assert _release_sentinel(workflow, release) is None
+
+
+_MR_CASES = {
+    "fork_mr": "789",
+    "same_project_mr": "432",
+}
+
+
+# Real scanner exit and the diagnostic expected after a failure in the job.
+_GATE_FAILURES = {
+    "fault_missing_snapshot": (4, "scan failed (exit 4)"),
+    "fault_invalid_snapshot": (4, "scan failed (exit 4)"),
+    "fault_inventory": (4, "scan failed (exit 4)"),
+    "fault_sarif": (1, "scan missing a required artifact (scan exit 1)"),
+    "fault_markdown": (3, "scan missing a required artifact (scan exit 3)"),
+    "fault_findings": (0, "could not generate the local agent brief (scan exit 0)"),
+    "fault_sbom": (1, "could not generate the local agent brief (scan exit 1)"),
+    "fault_brief": (1, "brief missing a required artifact (scan exit 1)"),
+}
+
+
+def _assert_gate_failure(home, case, run, report):
+    scanner, message = _GATE_FAILURES[case]
+    assert (home / "scanner-exit").read_text(encoding="ascii") == str(scanner)
+    assert not run.stdout and message.encode() in run.stderr
+    assert not any((home / name).exists() for name in ("before", "review-started", "body"))
+    saved = home / "scan"
+    after = snapshot(report)
+    for path, raw in snapshot(saved).items():
+        assert after[report / path.relative_to(saved)] == raw
+    if case == "fault_brief":
+        saved = home / "brief"
+        assert not (saved / "sca-brief.md").read_bytes()
+    assert after == {report / path.relative_to(saved): raw for path, raw in snapshot(saved).items()}
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == scanner
+    if scanner == 4:
+        error, = summary["errors"]
+        assert summary["status"] == "error" and b"inventory" in run.stderr
+        if case == "fault_inventory":
+            assert error["stage"] == "scan" and summary["policy"]["triggered"]
+            row, = read(report / "findings.json")
+            assert row["severity"] == "CRITICAL"
+        else:
+            assert error["stage"] == "advisories" and not summary["policy"]["triggered"]
+            assert error["kind"] == ("FileNotFoundError" if case == "fault_missing_snapshot" else "UnicodeDecodeError")
+
+
+@pytest.mark.parametrize("tag,case,provider", [
+    (False, case, "deepseek") for case in _GATE_FAILURES
+] + [
+    (False, case, provider) for case in _MR_CASES for provider in (None, "deepseek")
+] + [
+    (False, "mr_metadata", "deepseek"),
+    (False, "clean", None), (False, "missing", None), (False, "disabled", None),
+    (True, "clean", None), (True, "ok", "deepseek"),
+] + [
+    (False, case, provider)
+    for provider in ("deepseek", "openai", "claude")
+    for case in ("clean", "timeout", "malformed", "override", "advice")
+])
+def test_release_gate_sentinel(tmp_path, capsys, tag, case, provider):
+    from tests.test_ai_dependencies import _advisory, _anonymous, _outputs, _packet, _project
+
+    shell = ["/bin/sh"]
+    env = dict(_review_context(), CI_JOB_ID="42", DEPREACH_AI_KEY="credential-sentinel",
+               CI_JOB_TOKEN="job-sentinel", GITLAB_TOKEN="write-sentinel", OPENAI_API_KEY="openai-sentinel",
+               DEEPSEEK_API_KEY="deepseek-sentinel", ANTHROPIC_API_KEY="claude-sentinel")
+    if case in _MR_CASES:
+        env.pop("CI_COMMIT_BRANCH")
+        env.update(CI_PIPELINE_SOURCE="merge_request_event", CI_MERGE_REQUEST_IID="7",
+                   CI_MERGE_REQUEST_EVENT_TYPE="detached", CI_MERGE_REQUEST_PROJECT_ID="432",
+                   CI_MERGE_REQUEST_SOURCE_PROJECT_ID=_MR_CASES[case])
+    elif case == "mr_metadata":
+        # A conflicting MR project marker on an otherwise eligible default-branch push.
+        env["CI_MERGE_REQUEST_PROJECT_ID"] = "432"
+    if sys.platform == "win32":
+        bash = Path("C:/Program Files/Git/bin/bash.exe")
+        if not bash.is_file():
+            pytest.skip("Install Git Bash or run the generated job on Ubuntu")
+        shell = [str(bash), "--noprofile", "--norc"]
+        env.update(SystemRoot=os.environ["SystemRoot"], PATH="C:/Program Files/Git/usr/bin")
+    elif sys.platform != "linux":
+        pytest.skip("Run the generated job on Ubuntu")
+
+    root = tmp_path / "source"
+    _project(root / "private-service")
+    record = _advisory("transitive")
+    record["database_specific"]["severity"] = "CRITICAL"
+    db = tmp_path / "db.json"
+    if case == "fault_invalid_snapshot":
+        db.write_bytes(b"private-sentinel\xff")
+    elif case != "fault_missing_snapshot":
+        write(db, [] if case in ("clean", "fault_findings") else [record])
+    if case == "fault_inventory":
+        _project(root / "broken-service")
+        (root / "broken-service/composer.lock").write_bytes(b"private-sentinel\xff")
+    elif case == "fault_markdown":
+        write(root / "private-service/composer.lock", {"packages": []})
+    parent = _branch_parent()
+    flags = []
+    if tag:
+        parent.update(_tag_examples()[-1])
+        flags.append("--include-tags")
+        env.pop("CI_COMMIT_BRANCH")
+        env.update(CI_COMMIT_TAG="v1", CI_COMMIT_REF_NAME="v1")
+    if provider:
+        flags.extend(["--ai-review", "--ai-provider", provider, "--ai-model", "offline-model"])
+    (root / ".gitlab-ci.yml").write_text(yaml.safe_dump(parent), encoding="utf-8")
+    workflow, _ = preview(root, capsys, *SCA, *flags)
+    checkout = snapshot(root)
+    sentinel = _release_sentinel(workflow, parent["release"])
+    assert sentinel
+    job = workflow["depreach-sca"]
+    assert job["artifacts"]["when"] == "always" and job["artifacts"]["paths"] == [".depreach-ci/$CI_JOB_ID/"]
+    script, = job["script"]
+    (tmp_path / "mode").write_text(case, encoding="utf-8")
+    (tmp_path / "trusted").write_text(str(Path(__file__).resolve().parents[1]), encoding="utf-8")
+    probe = tmp_path / "probe.py"
+    probe.write_text(_REVIEW_PROBE, encoding="utf-8")
+    interpreter = shlex.join([Path(sys.executable).as_posix(), "-I", "-B", probe.as_posix()])
+    script = script.replace("/opt/depreach/bin/python", interpreter)
+    script = script.replace("/tmp/depreach.XXXXXXXX", shlex.quote((tmp_path / "work.XXXXXXXX").as_posix()))
+    # Keep the generated exit and set -e behavior in a separate shell. Only an allowlisted echo can follow.
+    command = 'export CI_PROJECT_DIR="$PWD"; sh -ec "$1"'
+    if case in _MR_CASES:
+        assert {"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'} in job["rules"]
+    else:
+        command += ' && sh -ec "$2"'
+    run = subprocess.run([*shell, "-c", command, "gate", script, sentinel],
+                         env=env, cwd=root, capture_output=True, timeout=90)
+    code = {"clean": 0, "missing": 4}.get(case, 1)
+    if case in _GATE_FAILURES:
+        code = _GATE_FAILURES[case][0] or 4
+    assert run.returncode == code, (run.stdout, run.stderr)
+    assert (sentinel.split('"')[1].encode() in run.stdout.splitlines()) == (code == 0)
+    logs = run.stdout + run.stderr
+    _anonymous(logs.decode("utf-8"))
+    assert b"sentinel" not in logs and not (tmp_path / "forbidden").exists()
+    if case == "missing":
+        assert b"missing a required artifact" in run.stderr
+        return
+
+    report = root / ".depreach-ci" / "42"
+    if case in _GATE_FAILURES:
+        assert str(root).encode() not in logs and b"broken-service" not in logs
+        assert snapshot(root) == {**checkout, **snapshot(report)}
+        _assert_gate_failure(tmp_path, case, run, report)
+        return
+    assert _VERDICTS[code].encode() in run.stdout
+    summary = read(report / "summary.json")
+    assert summary["exit_code"] == code and summary["applied"] == [] and "delivery" not in summary
+    project, = summary["projects"]
+    assert project["update"] == "not_requested"
+    brief = read(report / "sca-brief.json")
+    assert brief["delivery"] is None
+    assert brief["scan_exit_code"] == code and brief["policy_triggered"] == bool(code)
+    if code:
+        row, = read(report / "findings.json")
+        assert row["severity"] == "CRITICAL" and row["osv_fix_versions"] == []
+        entry, = brief["entries"]
+        assert entry["fix_status"] == "unknown" and entry["candidate_version"] is None
+    else:
+        assert read(report / "findings.json") == []
+    before = tmp_path / "before"
+    original = {report / path.relative_to(before): raw for path, raw in snapshot(before).items()}
+    for name in ("summary.json", "findings.json", "results.sarif", "index.html", "summary.md",
+                 "sca-brief.json", "sca-brief.md"):
+        assert original[report / name]
+    after = snapshot(report)
+    assert all(b"sentinel" not in raw for raw in after.values())
+    assert all(after[path] == raw for path, raw in original.items())
+    body = tmp_path / "body"
+    assert snapshot(root) == {**checkout, **after}
+    if tag or not provider or case in _MR_CASES or case == "mr_metadata":
+        assert not (tmp_path / "review-started").exists() and not body.exists() and after == original
+        return
+
+    assert set(after) - set(original) == {report / "ai-review.json", report / "ai-review.html"}
+    review = read(report / "ai-review.json")
+    page = after[report / "ai-review.html"].decode("utf-8")
+    counts = review["review_coverage"]
+    assert counts["attempted"] == int(case != "clean")
+    assert counts["usable"] == int(case == "advice")
+    if case == "clean":
+        assert not body.exists() and review["entries"] == []
+        assert review["scan_exit_code"] == 0 and review["scan_unchanged"] is True
+        _anonymous(json.dumps(review))
+        _anonymous(page)
+        return
+
+    _packet(read(body), "transitive", provider)
+    status = "completed" if case == "advice" else "partial"
+    result = _outputs(report, review, page, provider, status)
+    if status == "partial":
+        assert result["reason"] == {"timeout": "provider_unavailable", "malformed": "invalid_provider_response",
+                                    "override": "invalid_explanation"}[case]
+        assert b"dependency advice unavailable" in logs
+    else:
+        assert b"dependency advice unavailable" not in logs
 
 
 def _retained_proposals(tmp_path, monkeypatch, profile="two_copies", failure=None):
@@ -2789,6 +3210,9 @@ def prepared_npm_example(tmp_path, monkeypatch, capsys, offline):
     from scripts import gitlab_sca
     from tests.test_repair_checks import _builtin
 
+    for variable in ("CI_JOB_TOKEN", "GITLAB_TOKEN", "GITLAB_API_TOKEN", "PRIVATE_TOKEN", "DEPREACH_AI_KEY"):
+        monkeypatch.delenv(variable, raising=False)
+
     # A separate authored reference run provides an expected receipt before this request exists.
     baseline, _, [(_, proposal)] = _builtin(tmp_path, "two_copies", monkeypatch)
     approved = ("a" * 40, baseline["repair_evidence"]["sha256"])
@@ -2858,8 +3282,10 @@ def _example_handoff(root, report, candidate, base, revision, delta, approve, co
     return consume((base, revision, approval[1]))
 
 
-@pytest.mark.parametrize("case", ["matched", "extra_edit", "incomplete"])
+@pytest.mark.parametrize("case", ["matched", "extra_edit", "incomplete", "partial_lock", "stale_revision",
+                                  "replaced_lock", "replaced_source", "replaced_original"])
 def test_prepare_candidate_uses_the_completed_independently_approved_run(prepared_npm_example, case):
+    from scripts import gitlab_sca
     from tests.test_node_checker_smoke import LEAF, NEW, OLD
 
     root, report, candidate, approved = prepared_npm_example
@@ -2875,16 +3301,39 @@ def test_prepare_candidate_uses_the_completed_independently_approved_run(prepare
     summary = read(report / "summary.json")
     assert not summary["applied"] and "delivery" not in summary
     base, revision = approved[0], "b" * 40
+    lock = candidate / "package-lock.json"
+    original = read(root / lock.name)["packages"]
+    updated = read(lock)
+    assert {i["relationship"] for i in plan["instances"]} == {"direct", "transitive"}
+    for location in ("node_modules/leaf", LEAF):
+        assert original[location]["version"] == OLD and updated["packages"][location]["version"] == NEW
+
+    if case == "partial_lock":
+        updated["packages"][LEAF] = original[LEAF]
+        write(lock, updated)
     if case == "extra_edit":
         (candidate / "test/basic.test.cjs").write_bytes(b"// Unrelated candidate edit\n")
+    before = snapshot(candidate)
+    files = gitlab_sca.candidate_files(report, root=root, candidate=candidate, revision=base, approval=approved)
+    assert files == ("unknown" if case == "partial_lock" else "matched")
+    assert snapshot(candidate) == before
+
     delta = _example_delta(root, candidate, base, revision)
+    assert delta.total_changes == (2 if case == "extra_edit" else 1)
     if case == "incomplete":
         delta = delta._replace(complete=False)
-    assert delta.total_changes == (2 if case == "extra_edit" else 1)
-    for location in ("node_modules/leaf", LEAF):
-        assert read(root / "package-lock.json")["packages"][location]["version"] == OLD
-        assert read(candidate / "package-lock.json")["packages"][location]["version"] == NEW
+    elif case == "stale_revision":
+        revision = "c" * 40
+    elif case == "replaced_lock":
+        lock.write_bytes(lock.read_bytes() + b"\n")
+    elif case == "replaced_source":
+        (candidate / "test/basic.test.cjs").write_bytes(b"// Replaced after comparison\n")
+    elif case == "replaced_original":
+        root = shutil.copytree(root, report.parent / "other-base")
+        (root / "test/basic.test.cjs").write_bytes(b"// Different baseline\n")
 
+    # Exercise the final check even for an obviously partial lock. No earlier match is reusable.
+    before = snapshot(report.parent)
     drafts = []
 
     def consume(identity):
@@ -2892,6 +3341,7 @@ def test_prepare_candidate_uses_the_completed_independently_approved_run(prepare
         return "simulated"
 
     status = _example_handoff(root, report, candidate, base, revision, delta, lambda: approved, consume)
+    assert snapshot(report.parent) == before
     assert status == ("simulated" if case == "matched" else "refused")
     assert drafts == ([(base, revision, approved[1])] if case == "matched" else [])
 
@@ -3329,7 +3779,7 @@ def _merged_npm_job(checkout, revision, *, default_target=False):
     assert brief["application_calls"]["workflow_revision"] == revision
     summary = read(report / "summary.json")
     assert summary["exit_code"] == brief["scan_exit_code"] and not summary["errors"] and not summary["skipped"]
-    return summary, read(report / "project-0001/sbom.json"), read(report / "findings.json"), brief
+    return report, summary, read(report / "project-0001/sbom.json"), read(report / "findings.json"), brief
 
 
 @pytest.mark.parametrize("case", ["unchanged", "merged", "different_node"])
@@ -3349,7 +3799,7 @@ def test_merge_result_is_a_fresh_scan_of_the_pinned_npm_copies(prepared_npm_exam
     manifest = (root / "package.json").read_bytes()
     lock = (checkout / "package-lock.json").read_bytes()
     assert hashlib.sha256(lock).hexdigest() == proposal["after_sha256" if changed else "before_sha256"]
-    summary, bom, alerts, brief = _merged_npm_job(checkout, revision, default_target=case == "different_node")
+    _, summary, bom, alerts, brief = _merged_npm_job(checkout, revision, default_target=case == "different_node")
     assert (checkout / "package.json").read_bytes() == manifest and (checkout / "package-lock.json").read_bytes() == lock
 
     baseline = read(report / "summary.json")
@@ -3391,8 +3841,12 @@ def _change_npm_result(checkout, root, case):
     path = checkout / "package-lock.json"
     lock = read(path)
     packages = lock["packages"]
-    if case == "partial":
-        packages[LEAF] = read(root / path.name)["packages"][LEAF]
+    if case in ("partial", "stale_direct", "omitted"):
+        location = "node_modules/leaf" if case == "stale_direct" else LEAF
+        packages[location] = read(root / path.name)["packages"][location]
+        if case == "omitted":
+            # The required nested copy still exists in the lock, outside the Linux target.
+            packages[location]["os"] = ["darwin"]
     elif case == "hoisted":
         del packages[LEAF]
     elif case == "reordered":
@@ -3413,21 +3867,31 @@ def _change_npm_result(checkout, root, case):
     write(path, lock)
 
 
-@pytest.mark.parametrize("case", ["partial", "hoisted", "reordered", "new_parent"])
-def test_merge_result_preserves_paths_but_not_necessarily_the_approved_graph(prepared_npm_example, case):
+@pytest.mark.parametrize("case", ["approved", "partial", "stale_direct", "omitted", "hoisted", "reordered", "new_parent"])
+def test_merge_result_preserves_per_copy_evidence(prepared_npm_example, case, monkeypatch):
     import hashlib
+    from scripts import gitlab_sca
+    from tests.test_node_checker_smoke import LEAF, OLD
 
-    root, report, candidate, _ = prepared_npm_example
+    root, report, candidate, approval = prepared_npm_example
     checkout = shutil.copytree(candidate, root.parent / "merged")
-    _change_npm_result(checkout, root, case)
-    summary, bom, alerts, brief = _merged_npm_job(checkout, "c" * 40)
+    if case != "approved":
+        _change_npm_result(checkout, root, case)
+    revision = "c" * 40
+    job, summary, bom, alerts, brief = _merged_npm_job(checkout, revision)
+    pin = hashlib.sha256((job / "sca-brief.json").read_bytes()).hexdigest()
     project, = summary["projects"]
-    assert project["completeness"] == "complete" and not project["lookup_issues"]
-    assert project["versions_checked"] == (3 if case == "partial" else 2)
-    assert project["instances"] == (2 if case == "hoisted" else 3)
+    incomplete = case == "omitted"
+    vulnerable = case in ("partial", "stale_direct")
+    assert project["completeness"] == ("partial" if incomplete else "complete") and not project["lookup_issues"]
+    assert project["inventory_reasons"] == (["dependency_instance_unresolved"] if incomplete else [])
+    assert summary["coverage"] == brief["coverage"] == ("partial" if incomplete else "complete_for_inputs")
+    assert project["versions_checked"] == (3 if vulnerable else 2)
+    assert project["instances"] == (2 if case in ("hoisted", "omitted") else 3)
     proposal = read(report / "project-0001/proposal.json")
-    assert hashlib.sha256((checkout / "package-lock.json").read_bytes()).hexdigest() != proposal["after_sha256"]
-    assert project["input_sha256"] != proposal["rescan"]["input_sha256"]
+    lock_digest = hashlib.sha256((checkout / "package-lock.json").read_bytes()).hexdigest()
+    assert (lock_digest == proposal["after_sha256"]) == (case == "approved")
+    assert (project["input_sha256"] == proposal["rescan"]["input_sha256"]) == (case == "approved")
 
     direct = "npm-instance:node_modules/leaf"
     parent = "npm-instance:node_modules/wrapper"
@@ -3437,23 +3901,44 @@ def test_merge_result_preserves_paths_but_not_necessarily_the_approved_graph(pre
     original = read(report / "project-0001/sbom.json")
     inventory = {item["bom-ref"]: item["purl"] for item in bom["components"]}
     edges = {item["ref"]: item["dependsOn"] for item in bom["dependencies"]}
-    assert inventory[direct] == "pkg:npm/leaf@1.1.0"
+    assert inventory[direct] == (row["purl"] if case == "stale_direct" else "pkg:npm/leaf@1.1.0")
     assert inventory[parent] == ("pkg:npm/wrapper@2.0.1" if case == "new_parent" else "pkg:npm/wrapper@2.0.0")
-    if case == "partial":
+    if vulnerable:
         remaining, = alerts
-        assert summary["exit_code"] == 1 and remaining["component_refs"] == [nested]
-        assert remaining["purl"] == inventory[nested] == row["purl"]
+        stale = direct if case == "stale_direct" else nested
+        assert summary["exit_code"] == 1 and remaining["component_refs"] == [stale]
+        assert [entry["component_ref"] for entry in brief["entries"]] == [stale]
+        assert remaining["purl"] == inventory[stale] == row["purl"]
     else:
         assert summary["exit_code"] == 0 and not alerts and not brief["entries"]
-    if case == "hoisted":
+    if incomplete:
+        assert nested not in inventory and edges[parent] == []
+        assert read(checkout / "package-lock.json")["packages"][LEAF]["version"] == OLD
+    elif case == "hoisted":
         assert nested not in inventory and edges[parent] == [direct]
     else:
         assert original["dependencies"] == bom["dependencies"] and edges[parent] == [nested]
-        if case != "partial":
-            assert inventory[nested] == inventory[direct]
+        assert inventory[nested] == (row["purl"] if case == "partial" else "pkg:npm/leaf@1.1.0")
     if case == "reordered":
         assert read(checkout / "package.json") == read(root / "package.json")
         assert (checkout / "package.json").read_bytes() != (root / "package.json").read_bytes()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A merge comparison must not scan, apply or request delivery")
+
+    for module, name in ((ci, "main"), (ci, "apply_updates"), (gitlab_sca, "request_draft")):
+        monkeypatch.setattr(module, name, forbidden)
+    assert not summary["applied"] and "delivery" not in summary and brief["delivery"] is None
+    before = snapshot(root.parent)
+    # Pair the job with its actual checkout, then with the exact approved bytes.
+    # A mismatch in the report must still be rejected when the lock itself matches.
+    for tree in (checkout, candidate):
+        result = gitlab_sca.merged_candidate(
+            report, root=root, revision=approval[0], approval=approval, merged=tree,
+            merge_revision=revision, job=job, brief_sha256=pin,
+        )
+        assert result == ("matched" if case == "approved" else "unknown")
+        assert snapshot(root.parent) == before
 
 
 # A clean gate alone cannot authenticate a merged result.
@@ -3862,9 +4347,22 @@ def test_rejected_release_needs_a_new_hint_and_independent_approval(prepared_npm
     assert (snapshot(blocked), snapshot(failed)) == original
 
 
+def _fail_candidate_check(monkeypatch):
+    from scripts import isolated_tests
+
+    simulate = isolated_tests._invoke
+    checks = []
+
+    def regression(command, *args, stdout):
+        checks.append(command)
+        return 1 if len(checks) == 2 else simulate(command, *args, stdout=stdout)
+
+    monkeypatch.setattr(isolated_tests, "_invoke", regression)
+
+
 @pytest.mark.parametrize("case", ["confirmed", "lost", "failed", "partial", "revoked", "uncertain", "changed"])
 def test_request_draft_rechecks_the_host_before_delivery(tmp_path, monkeypatch, capsys, offline, case):
-    from scripts import gitlab_sca, isolated_tests
+    from scripts import gitlab_sca
     from tests.test_repair_checks import _builtin
 
     reference, _, _ = _builtin(tmp_path, "two_copies", monkeypatch)
@@ -3876,14 +4374,7 @@ def test_request_draft_rechecks_the_host_before_delivery(tmp_path, monkeypatch, 
     staged, lookups, requests = [], [], []
     ledger = set()
     if case == "failed":
-        simulate = isolated_tests._invoke
-        checks = []
-
-        def regression(command, *args, stdout):
-            checks.append(command)
-            return 1 if len(checks) == 2 else simulate(command, *args, stdout=stdout)
-
-        monkeypatch.setattr(isolated_tests, "_invoke", regression)
+        _fail_candidate_check(monkeypatch)
 
     def stage(proposal):
         staged.append(True)
@@ -3985,6 +4476,171 @@ def test_request_draft_lost_confirmation_is_history_not_current_authority(prepar
     assert attempt(4, "changed") == "existing" and approved != initial
     assert attempt(5, "normal") == "refused"
     assert events == [("lookup", key), ("lookup", key), ("request", key), ("lookup", key), ("lookup", key)]
+
+
+@pytest.mark.parametrize("case", ["existing", "ambiguous", "incomplete", "lost", "verified", "explained",
+                                  "failed", "missing_nested", "changed_target"])
+def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, monkeypatch, case):
+    from functools import partial
+    import re
+    from scripts import ci_proposals, gitlab_create
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from scripts.gitlab_lookup import lookup_draft, lookup_for_request
+    from scripts.gitlab_sca import request_draft
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+    from tests.test_node_checker_smoke import LEAF, NEW
+
+    root, _, candidate, approval = prepared_npm_example
+    parent, pin = root.parent, "b" * 40
+    expected = (approval[0], pin, approval[1])
+    instance = "gitlab.example.invalid"
+    approved = gitlab_create.DraftApproval(instance, PID, SRC, TGT, expected)
+    target = approval[0]
+    database = parent / "example-instance.sqlite"
+    DraftLedger.initialize(database)
+    empty = database.read_bytes()
+    observed = _row(iid=1, sha=pin)
+    explain = case in ("explained", "failed", "missing_nested", "changed_target")
+    payload = {"source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach"}
+    if explain:
+        payload["description"] = gitlab_create._DESCRIPTION
+    write_once = [(instance, f"/projects/{PID}/merge_requests", payload)]
+    pages = {
+        "existing": [(200, [observed], "")],
+        "ambiguous": [(200, [observed], "2"), (200, [_row(iid=2, sha=pin)], "")],
+        "incomplete": [(200, [], "2"), (200, [], None)],
+    }.get(case, [(200, [], "")])
+    reads, requests, deliveries, staged = [], [], [], []
+    direct, nested = "npm-instance:node_modules/leaf", f"npm-instance:{LEAF}"
+    if case == "failed":
+        _fail_candidate_check(monkeypatch)
+    if case == "missing_nested":
+        load = ci_proposals.load_inventory
+        omitted = []
+
+        def incomplete_rescan(*args, **kwargs):
+            result = load(*args, **kwargs)
+            components = result[0]["components"]
+            # Keep the approved lock bytes and the updated direct copy intact.
+            item, = (c for c in components if c["bom-ref"] == nested)
+            components.remove(item)
+            omitted.append(item["purl"])
+            return result
+
+        monkeypatch.setattr(ci_proposals, "load_inventory", incomplete_rescan)
+
+    def get_page(path, params):
+        reads.append((path, params))
+        return pages[params["page"] - 1]
+
+    def stage(proposal):
+        nonlocal target
+        name, before, after = proposal
+        assert (root / name).read_bytes() == before and (candidate / name).read_bytes() == after
+        staged.append(pin)
+        if case == "changed_target":
+            target = "c" * 40
+        return candidate, pin, _example_delta(root, candidate, approval[0], pin)
+
+    def create(host, path, fields):
+        deliveries.append((host, path, fields.copy()))
+        if case == "lost":
+            raise TimeoutError("Lost acknowledgement")
+        return 201, observed.copy()
+
+    def observe():
+        if deliveries != write_once:
+            return None
+        return CreationRecord(instance, PID, expected, SRC, TGT, 1), _row(iid=1, sha=pin)
+
+    def attempt(number, *, include_description=False):
+        ledger = DraftLedger(database, PID)
+        lookup = partial(lookup_for_request, approved_identity=expected, ledger=ledger, get_page=get_page,
+                         project_id=PID, source_branch=SRC, target_branch=TGT)
+        send = partial(gitlab_create.request_once, ledger=ledger, instance=instance, approved=approved,
+                       current=lambda: gitlab_create.CurrentRefs(approved, True, pin, target),
+                       create=create, observe=observe)
+        if include_description:
+            send = partial(send, include_description=True)
+
+        def request_once(key):
+            requests.append(key)
+            return send(key)
+
+        return request_draft(
+            root=root, output=parent / f"request-{number}", revision=approval[0],
+            approval=lambda: (target, approval[1]), profile="node:test",
+            cache=parent / "archives", advisories=parent / "advisories.json",
+            releases=parent / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
+        )
+
+    result = attempt(1, include_description=explain)
+    ledger = DraftLedger(database, PID)
+    if case in ("failed", "missing_nested", "changed_target"):
+        assert result == "refused" and not reads and not requests and not deliveries
+        assert ledger.lookup(expected) is False and database.read_bytes() == empty
+        if case == "failed":
+            assert not staged and read(parent / "request-1/summary.json")["verification_reasons"] == ["after_failed"]
+        elif case == "missing_nested":
+            assert omitted == [f"pkg:npm/leaf@{NEW}"] and not staged
+        else:
+            assert staged == [pin] and target != approval[0]
+        return
+
+    assert reads == [(f"/projects/{PID}/merge_requests", dict(scope="all", state="all", source_branch=SRC,
+                                                              page=n, per_page=100))
+                     for n in range(1, len(pages) + 1)]
+    if case not in ("lost", "verified", "explained"):
+        assert result == ("existing" if case == "existing" else "unknown")
+        assert requests == deliveries == [] and ledger.lookup(expected) is False
+        return
+
+    if case in ("verified", "explained"):
+        assert result == "confirmed" and ledger.lookup(expected) is True
+        confirmed = database.read_bytes()
+        assert attempt(2, include_description=not explain) == "existing"
+        assert database.read_bytes() == confirmed and len(reads) == 1
+        assert staged == [pin, pin] and requests == [expected] and deliveries == write_once
+        if explain:
+            description = deliveries[0][2]["description"]
+            assert "Human review is required." in description
+            words = set(re.findall(r"\w+", description.lower()))
+            assert words.isdisjoint({TGT, "app", "leaf", "wrapper", "npm", "prompt", "provider",
+                                     "openai", "claude", "deepseek"})
+            assert all(value not in description for value in (SRC, instance, *expected, str(root), str(candidate),
+                                                               "package-lock.json", "node_modules", "/", "\\", "@"))
+        for number in (1, 2):
+            report = parent / f"request-{number}"
+            assert read(report / "summary.json")["repair_evidence"]["sha256"] == approval[1]
+            checks = read(report / "verification.json")
+            assert checks["before"]["suite_sha256"] == checks["after"]["suite_sha256"]
+            assert checks["before"]["tests"] == checks["after"]["tests"] == 2
+            folder = report / "project-0001"
+            proposal = read(folder / "proposal.json")
+            assert proposal["project_tests"] == "passed" and proposal["rescan"]["status"] == "passed"
+            inventory = read(folder / "proposed-sbom.json")
+            refs = {c["bom-ref"] for c in inventory["components"] if c["purl"] == f"pkg:npm/leaf@{NEW}"}
+            assert refs == {direct, nested}
+        return
+
+    assert result == "unknown" and ledger.lookup(expected) is None
+    assert requests == [expected] and deliveries == write_once
+    reserved = database.read_bytes()
+    # A reopened ledger sees the reservation even if the remote list is still empty.
+    reads.clear()
+    assert attempt(2) == "unknown" and not reads
+    pages[:] = [(200, [observed], "")]
+    scope = dict(source_branch=SRC, target_branch=TGT)
+    iid = lookup_draft(get_page, project_id=PID, candidate_sha=pin, **scope)
+    assert type(iid) is int and iid == 1
+    assert database.read_bytes() == reserved and ledger.lookup(expected) is None
+    # The independent creation record comes from the test host, never from a list row.
+    creation, _ = observe()
+    assert ledger.reconcile(expected, instance=instance, creation=creation, get_page=get_page, **scope) is True
+    assert len(reads) == 2
+    reads.clear()
+    assert attempt(3) == "existing" and not reads
+    assert requests == [expected] and deliveries == write_once
 
 
 def test_request_draft_uses_independent_repository_ledgers(prepared_npm_example):
@@ -4418,6 +5074,86 @@ def test_python_repair_walkthrough(tmp_path, monkeypatch, capsys, offline):
         assert report["repair_evidence"]["sha256"] == approval.receipt_sha256
     key = (approval.revision, staged[0][1], approval.receipt_sha256)
     assert checks == ["check"] * 10 and lookups == [key, key] and requests == [key]
+
+
+@pytest.mark.parametrize("verified", [True, False], ids=["confirmed", "unverified"])
+def test_python_repair_walkthrough_with_durable_delivery(tmp_path, monkeypatch, offline, verified):
+    from functools import partial
+    from scripts.gitlab_create import CurrentRefs, DraftApproval, request_once
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from scripts.gitlab_lookup import lookup_for_request
+    from scripts.gitlab_sca import request_draft
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+
+    args, checks, approval, expected = _approved_python_run(tmp_path, monkeypatch)
+    root = args["root"]
+    original = snapshot(root)
+    instance, pin = "gitlab.example.invalid", "b" * 40
+    identity = (approval.revision, pin, approval.receipt_sha256)
+    database = tmp_path / "drafts.sqlite"
+    DraftLedger.initialize(database)
+    path = f"/projects/{PID}/merge_requests"
+    events, drafts = [], []
+
+    def get_page(endpoint, params):
+        events.append(("lookup", endpoint, params))
+        return 200, drafts.copy(), ""
+
+    def create(host, endpoint, fields):
+        events.append(("create", host, endpoint, fields, DraftLedger(database, PID).lookup(identity)))
+        drafts.append(_row(iid=len(drafts) + 1, sha=pin))
+        return 201, drafts[-1].copy()
+
+    def observe():
+        events.append("observe")
+        if not verified:
+            return None
+        # The synthetic host correlates the creation independently of the 201 response.
+        return CreationRecord(instance, PID, identity, SRC, TGT, 1), drafts[0].copy()
+
+    def attempt(name, authorized):
+        # Reopen the same database and rebuild the host bindings on every attempt.
+        ledger = DraftLedger(database, PID)
+        approved = DraftApproval(instance, PID, SRC, TGT, identity)
+
+        def current():
+            events.append("refs")
+            return CurrentRefs(approved, authorized == approval, pin, approval.revision)
+
+        def stage(proposal):
+            assert proposal == expected
+            events.append(("stage", name))
+            return _python_stage(root, tmp_path / f"export-{name}", proposal)
+
+        lookup = partial(lookup_for_request, approved_identity=identity, ledger=ledger, get_page=get_page,
+                         project_id=PID, source_branch=SRC, target_branch=TGT)
+        send = partial(request_once, ledger=ledger, instance=instance, approved=approved,
+                       current=current, create=create, observe=observe)
+        report = tmp_path / name
+        result = request_draft(**dict(args, output=report), approval=lambda: authorized,
+                               stage=stage, lookup=lookup, request_once=send)
+        summary = read(report / "summary.json")
+        assert summary["repair_evidence"]["sha256"] == approval.receipt_sha256
+        assert summary["verification"] == "passed" and summary["coverage"] == "partial"
+        assert not summary["applied"] and snapshot(root) == original
+        return result
+
+    assert DraftLedger(database, PID).lookup(identity) is False
+    assert attempt("approved", approval) == ("confirmed" if verified else "unknown")
+    history = True if verified else None
+    assert DraftLedger(database, PID).lookup(identity) is history
+    assert attempt("revoked", None) == "refused"
+    assert attempt("retry", approval) == ("existing" if verified else "unknown")
+    assert DraftLedger(database, PID).lookup(identity) is history
+    assert checks == ["check"] * 8 and drafts == [_row(iid=1, sha=pin)]
+    assert events == [
+        ("stage", "approved"),
+        ("lookup", path, dict(scope="all", state="all", source_branch=SRC, page=1, per_page=100)),
+        "refs",
+        ("create", instance, path, dict(source_branch=SRC, target_branch=TGT,
+                                         title="Draft: Update dependencies with DepReach"), None),
+        "observe", "refs", ("stage", "retry"),
+    ]
 
 
 def _python_merge_inputs(tmp_path, monkeypatch):
@@ -5035,7 +5771,7 @@ def test_merged_candidate_rechecks_wheel_after_export_validation(tmp_path, monke
     trusted = _merge_pins(args, job, tmp_path / "staged")
     digest = gitlab_sca.observe_python_merge(root=args["root"], merged=merged, job=job, trusted=trusted)
     assert digest
-    validate = gitlab_sca._python_tree
+    validate = gitlab_sca._verified_tree
     wheel = next(args["cache"].glob("demo-1.3.0-*.whl"))
 
     def change(*args, **kwargs):
@@ -5043,7 +5779,7 @@ def test_merged_candidate_rechecks_wheel_after_export_validation(tmp_path, monke
         if kwargs["staged"]:
             wheel.write_bytes(b"1.2.0")
 
-    monkeypatch.setattr(gitlab_sca, "_python_tree", change)
+    monkeypatch.setattr(gitlab_sca, "_verified_tree", change)
     assert gitlab_sca.merged_candidate(
         report, root=args["root"], revision=approval.revision, approval=approval, merged=merged,
         merge_revision=trusted.revision, job=job, brief_sha256=trusted.brief_sha256,
@@ -5294,7 +6030,7 @@ def test_priority_rejects_impossible_source_capture_without_fallback(tmp_path, m
     original = snapshot(report)
     args = [str(report), "1", "deepseek", "example-model"]
     answer = dict(focus="verify_registry_release", evidence_ids=["e1", "e2", "e3"], next_steps=[])
-    for damage in ("digest", "files", "project_limit", "no_application_sources"):
+    for damage in ("digest", "files", "project_limit", "no_application_sources", "node_parser_unavailable"):
         brief = json.loads(original[path])
         assert brief["omitted"] == (3 if bounded else 0)
         direct, nested = brief["entries"][:2]
@@ -5323,6 +6059,7 @@ def test_priority_rejects_impossible_source_capture_without_fallback(tmp_path, m
     entry, = data["entries"]
     assert len(sent) == 1 and entry["project_index"] == entry["finding_index"] == 1
     assert data["scan_exit_code"] == 1
+    assert all(value not in json.dumps(sent) for value in ("node_parser_unavailable", "app.ts", "wrapper", "demo"))
     assert all(p.read_bytes() == raw for p, raw in original.items() if p != path)
 
 
@@ -5394,10 +6131,12 @@ def test_priority_checks_a_wholly_omitted_service_before_one_request(tmp_path, m
                 "source_unavailable", "no_application_sources"):
         assert not review(replay, gap), gap
     assert not review(replay, "unsupported_manifest", files=0)
+    assert not review(replay, "node_parser_unavailable")
     # A gap can coexist with a valid site, or leave no hidden site at all.
-    for gap, files, total in (("node_call_unresolved", 1, 101), ("selection_ambiguous", 1, 100),
+    for gap, files, total in (("node_call_unresolved", 1, 101), ("node_parser_unavailable", 2, 101),
+                              ("node_parser_unavailable", 1, 100), ("selection_ambiguous", 1, 100),
                               ("unsupported_manifest", 0, 100)):
-        replay = shutil.copytree(job, tmp_path / gap)
+        replay = shutil.copytree(job, tmp_path / f"{gap}-{files}")
         assert review(replay, gap, files=files, total=total)
 
     _pin_review_brief(monkeypatch, job)
@@ -5482,3 +6221,591 @@ def test_priority_verification_reasons_must_agree_with_the_scan(tmp_path, monkey
                 assert choice["status"] == "review" and choice["project_index"] == 1
                 assert gitlab_sca._review_dependencies(args, stream) == 0 and len(sent) == 1
             assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+@pytest.fixture
+def simulated_hashed_checks(monkeypatch, offline):
+    from scripts import isolated_tests
+    from tests.test_hashed_pin_smoke import _SUITE
+
+    staged = []
+
+    def invoke(args, *_, stdout):
+        assert args[:2] == ["synthetic-docker", "run"] and args[-1] == "unittest"
+        staged.append(args[-1])
+        stdout.write(json.dumps({"tests": 1, "suite_sha256": _SUITE}).encode())
+        return 0
+
+    # Real offline wheel staging and inventory. Only the test process is simulated.
+    monkeypatch.setattr(isolated_tests, "_docker", lambda _: "synthetic-docker")
+    monkeypatch.setattr(isolated_tests, "_invoke", invoke)
+    return staged
+
+
+@pytest.fixture
+def hashed_pin_proof(tmp_path, simulated_hashed_checks, request):
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+
+    case = _case(tmp_path, continued=getattr(request, "param", False))
+    staged = simulated_hashed_checks
+    report = tmp_path / "report"
+    summary, checks = _refused_draft(_draft_inputs(case.root, case.wheels), report)
+    assert checks["status"] == "passed" and staged == ["unittest", "unittest"]
+    yield report, _hashed_proof_inputs(case, summary)
+    assert staged == ["unittest", "unittest"]
+
+
+@pytest.mark.parametrize("hashed_pin_proof", [True], indirect=True, ids=["continued"])
+def test_hashed_pin_proof_rejects_noncanonical_file_even_with_matching_receipt(hashed_pin_proof):
+    from scripts.gitlab_sca import verify_hashed_pin
+
+    report, args = hashed_pin_proof
+    assert not verify_hashed_pin(report, **args)
+
+
+def test_hashed_pin_proof_is_read_only_and_cannot_authorize_delivery(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+
+    report, args = hashed_pin_proof
+    trusted = args["approval"]
+    original = snapshot(report.parent)
+    assert gate.verify_hashed_pin(report, **args) is True
+    assert read(report / "summary.json")["coverage"] == "partial"
+    assert gate.candidate_files(report, **args) == "unknown"
+    delta = _host_delta("requirements.txt", trusted.before_sha256, trusted.after_sha256)
+    plain = gate.PythonApproval(*trusted[:4], trusted.advisories)
+    for approval in (trusted, plain, trusted[:2]):
+        assert gate.candidate_delta(report, **dict(args, approval=approval), candidate_revision="b" * 40,
+                                    delta=delta) == "unknown"
+    for approval in (plain, tuple(trusted), trusted[:2], None):
+        assert not gate.verify_hashed_pin(report, **dict(args, approval=approval))
+    assert snapshot(report.parent) == original
+
+
+@pytest.mark.parametrize("field", [
+    "before_sha256", "after_sha256", "before_wheel_sha256", "after_wheel_sha256",
+    "receipt_sha256", "revision", "wheelhouse", "advisories", "releases", "swapped",
+])
+def test_hashed_pin_proof_needs_independent_approvals(hashed_pin_proof, field):
+    from scripts.gitlab_sca import verify_hashed_pin
+
+    report, args = hashed_pin_proof
+    approved = args["approval"]
+    if field == "swapped":
+        args["approval"] = approved._replace(before_wheel_sha256=approved.after_wheel_sha256,
+                                            after_wheel_sha256=approved.before_wheel_sha256)
+    else:
+        stale = "e" * len(getattr(approved, field)) if isinstance(getattr(approved, field), str) else None
+        args["approval"] = approved._replace(**{field: stale})
+    assert not verify_hashed_pin(report, **args)
+
+
+@pytest.mark.parametrize("damage", [
+    "before_wheel", "after_wheel", "missing_wheel", "missing_report", "stale_lock", "new_distribution",
+    "declaration", "extra_file", "shadow", "releases", "osv", "new_finding", "missing_finding",
+    "changed_suite", "environment", "swapped_manifests", "missing_preparation", "wheel_drift",
+])
+def test_hashed_pin_proof_rechecks_both_exports_and_artifacts(hashed_pin_proof, damage, monkeypatch):
+    from scripts import ci_data, gitlab_sca, repair_rank
+
+    report, args = hashed_pin_proof
+    approval, candidate = args["approval"], args["candidate"]
+    pin = candidate / "requirements.txt"
+    if damage in ("before_wheel", "after_wheel", "missing_wheel"):
+        version = "1.0" if damage == "before_wheel" else "1.1"
+        path = approval.wheelhouse / f"demo-{version}-py3-none-any.whl"
+        if damage == "missing_wheel":
+            path.unlink()
+        else:
+            raw = path.read_bytes()
+            path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    elif damage == "missing_report":
+        (report / "verification.json").unlink()
+    elif damage == "stale_lock":
+        pin.write_bytes(pin.read_bytes().replace(approval.after_wheel_sha256.encode(),
+                                                 approval.before_wheel_sha256.encode()))
+    elif damage == "new_distribution":
+        pin.write_bytes(pin.read_bytes().replace(b"demo==", b"other=="))
+    elif damage == "declaration":
+        (candidate / "requirements.in").write_bytes(b"demo<1.1\n")
+    elif damage == "extra_file":
+        (candidate / "other.py").touch()
+    elif damage == "shadow":
+        (candidate / "demo").mkdir()
+        (candidate / "demo/__init__.py").write_bytes(b"raise AssertionError\n")
+    elif damage in ("osv", "releases"):
+        path = approval.advisories if damage == "osv" else approval.releases
+        path.write_bytes(path.read_bytes() + b"\n")
+    elif damage == "wheel_drift":
+        checked = ci_data.Advisories.checked
+        changed = []
+
+        def replace_after_read(provider, purl):
+            if purl.endswith("@1.1"):
+                wheel = approval.wheelhouse / "demo-1.0-py3-none-any.whl"
+                data = wheel.read_bytes()
+                wheel.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+                changed.append(purl)
+            return checked(provider, purl)
+
+        monkeypatch.setattr(ci_data.Advisories, "checked", replace_after_read)
+    elif damage in ("new_finding", "missing_finding"):
+        checked = ci_data.Advisories.checked
+        seen = []
+
+        def observe(provider, purl):
+            seen.append(purl)
+            if damage == "missing_finding":
+                return []
+            return [{"cve": "OTHER"}] if purl.endswith("@1.1") else checked(provider, purl)
+
+        monkeypatch.setattr(ci_data.Advisories, "checked", observe)
+    else:
+        # Even a new receipt cannot make these internally inconsistent checks valid.
+        summary = read(report / "summary.json")
+        evidence = read(report / "verification.json")
+        if damage == "changed_suite":
+            evidence["after"]["suite_sha256"] = "b" * 64
+        elif damage == "environment":
+            evidence["image"] = "sha256:" + "d" * 64
+        elif damage == "swapped_manifests":
+            prep = evidence["wheel_preparation"]
+            prep["before"], prep["after"] = prep["after"], prep["before"]
+        else:
+            del evidence["wheel_preparation"]
+        write(report / "verification.json", evidence)
+        repair_rank.record(report, summary)
+        write(report / "summary.json", summary)
+        args["approval"] = approval._replace(receipt_sha256=summary["repair_evidence"]["sha256"])
+    assert not gitlab_sca.verify_hashed_pin(report, **args)
+    if damage == "wheel_drift":
+        assert changed == ["pkg:pypi/demo@1.1"]
+    if damage in ("new_finding", "missing_finding"):
+        assert seen == (["pkg:pypi/demo@1.0"] if damage == "missing_finding" else
+                        ["pkg:pypi/demo@1.0", "pkg:pypi/demo@1.1"])
+
+
+@pytest.mark.parametrize("line", [
+    "Demo==1.0 --hash=sha256:{h}\n", "demo==1.0  --hash=sha256:{h}\n", "demo==1.0 --hash=sha256:{h}\r\n",
+    "demo==1.0 --hash=sha256:{h}", "demo==1.0 --hash=sha256:{h}\n\n", "demo==1.0 --hash=sha256:{h} # x\n",
+    "demo==1.0 --hash=sha256:{h} --hash=sha256:{h}\n", "demo==1.0 --hash=sha256:{h}\nother==2\n",
+    "demo==1.0 --hash=sha256:{h} --no-deps\n", "demo==1.0 --hash=sha256:{h}\n-r other.txt\n",
+])
+def test_hashed_pin_proof_requires_canonical_bytes(line):
+    from scripts.gitlab_sca import _canonical_hashed_pin
+
+    with pytest.raises(ValueError):
+        _canonical_hashed_pin(line.format(h="a" * 64).encode(), "a" * 64)
+
+
+def test_hashed_pin_delta_requires_independent_complete_host_evidence(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+
+    report, args = hashed_pin_proof
+    base, pin = args["revision"], "b" * 40
+    delta = _example_delta(args["root"], args["candidate"], base, pin)
+    change, = delta.changes
+    original = snapshot(report.parent)
+
+    def compare(observation, *, candidate_revision=pin, **overrides):
+        return gate.hashed_pin_delta(report, **dict(args, **overrides),
+                                     candidate_revision=candidate_revision, delta=observation)
+
+    assert gate.verify_hashed_pin(report, **args)
+    assert compare(delta) == "matched"
+    assert compare(delta, revision="c" * 40) == "unknown"
+    assert compare(delta, candidate_revision="c" * 40) == "unknown"
+    assert compare(delta, candidate_revision=None) == "unknown"
+    assert compare(delta._replace(candidate_revision=base), candidate_revision=base) == "unknown"
+    unrelated = change._replace(old_path="app.py", new_path="app.py")
+    for bad in (None, tuple(delta), delta._replace(complete=False), delta._replace(total_changes=2),
+                delta._replace(changes=()), delta._replace(original_revision="c" * 40),
+                delta._replace(candidate_revision="c" * 40), delta._replace(changes=(unrelated,)),
+                delta._replace(total_changes=2, changes=(change, unrelated))):
+        assert compare(bad) == "unknown"
+    for altered in (change._replace(old_mode="120000"), change._replace(new_mode="100755"),
+                    change._replace(before_sha256=change.after_sha256, after_sha256=change.before_sha256),
+                    change._replace(after_sha256=args["approval"].after_wheel_sha256)):
+        assert compare(delta._replace(changes=(altered,))) == "unknown"
+    trusted = args["approval"]
+    for other in (trusted[:2], gate.PythonApproval(*trusted[:4], trusted.advisories),
+                  trusted._replace(before_wheel_sha256=trusted.after_wheel_sha256)):
+        assert compare(delta, approval=other) == "unknown"
+    assert gate.candidate_delta(report, **args, candidate_revision=pin, delta=delta) == "unknown"
+    assert gate.verify_hashed_pin(report, **args) and compare(delta) == "matched"
+    assert snapshot(report.parent) == original
+
+
+@pytest.mark.parametrize("side", ["root", "candidate"])
+def test_hashed_pin_delta_rechecks_exports_after_host_match(hashed_pin_proof, monkeypatch, side):
+    from scripts import gitlab_sca as gate
+
+    report, args = hashed_pin_proof
+    pin = "b" * 40
+    delta = _example_delta(args["root"], args["candidate"], args["revision"], pin)
+    validate = gate._validate_host_delta
+    changed = []
+
+    def drift(observed, **facts):
+        validate(observed, **facts)
+        path = args[side] / "tests/test_version.py"
+        path.write_bytes(path.read_bytes() + b"# changed after host comparison\n")
+        changed.append(side)
+
+    monkeypatch.setattr(gate, "_validate_host_delta", drift)
+    assert gate.hashed_pin_delta(report, **args, candidate_revision=pin, delta=delta) == "unknown"
+    assert changed == [side]
+
+
+def test_hashed_pin_merge_observes_only_a_partial_selection(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs, _state
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    job = args["job"]
+    fresh = read(job / "summary.json")
+    assert fresh["coverage"] == "partial" and fresh["exit_code"] == 0
+    assert read(job / "sca-brief.json")["verification"] == "not_run"
+    trees = report, args["root"], args["merged"], job, trusted.wheelhouse
+    original = list(map(_state, trees))
+    digest = gate.observe_hashed_pin_merge(report, **args, trusted=trusted)
+    assert digest and len(digest) == 64
+    bound = dict(args, merge_revision=trusted.revision, brief_sha256=trusted.brief_sha256,
+                 python_observation=(trusted, digest))
+    assert gate.hashed_pin_merge(report, **bound) == "matched"
+    assert gate.merged_candidate(report, **bound) == "unknown"
+    assert gate.observe_python_merge(root=args["root"], merged=args["merged"], job=job, trusted=trusted) is None
+    for changes in (dict(merge_revision="b" * 40), dict(brief_sha256="b" * 64), dict(python_observation=None),
+                    dict(python_observation=(trusted, None)), dict(python_observation=(trusted, "b" * 64)),
+                    dict(approval=tuple(proof["approval"]))):
+        assert gate.hashed_pin_merge(report, **dict(bound, **changes)) == "unknown"
+    assert list(map(_state, trees)) == original
+
+
+def test_hashed_pin_merge_binds_both_approvals_and_fresh_inputs(hashed_pin_proof):
+    from scripts import gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    approval = args["approval"]
+    for field in ("before_sha256", "after_sha256", "before_wheel_sha256", "after_wheel_sha256"):
+        changed = dict(args, approval=approval._replace(**{field: "f" * 64}))
+        assert gate.observe_hashed_pin_merge(report, **changed, trusted=trusted) is None, field
+    for field in ("before_sha256", "after_sha256", "wheel_sha256", "declaration_sha256", "export_sha256",
+                  "releases_sha256", "advisories_sha256", "brief_sha256", "image"):
+        changed = trusted._replace(**{field: "f" * 64})
+        assert gate.observe_hashed_pin_merge(report, **args, trusted=changed) is None, field
+    for changed in (trusted._replace(job_id="43"), trusted._replace(revision=approval.revision),
+                    trusted._replace(python_version="3.11.0"), None):
+        assert gate.observe_hashed_pin_merge(report, **args, trusted=changed) is None
+
+
+@pytest.mark.parametrize("damage", ["revision", "brief", "target", "declaration", "export", "affected", "stale"])
+def test_hashed_pin_merge_checks_fresh_job_even_with_new_digest(hashed_pin_proof, tmp_path, damage):
+    from scripts import evaluate_ci, gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs, _sha
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    digest = gate.observe_hashed_pin_merge(report, **args, trusted=trusted)
+    assert digest
+    merged = args["merged"]
+    if damage == "declaration":
+        (merged / "requirements.in").write_bytes(b"demo>=1.0\n")
+    elif damage == "export":
+        (merged / "tests/test_version.py").write_bytes(b"# changed\n")
+    elif damage == "stale":
+        cache = trusted.wheelhouse
+        (cache / "demo-1.1-py3-none-any.whl").write_bytes((cache / "demo-1.0-py3-none-any.whl").read_bytes())
+    elif damage == "affected":
+        rows = read(trusted.advisories)
+        rows[0]["affected"][0]["ranges"][0]["events"][-1] = {"fixed": "1.2"}
+        database = write(tmp_path / "new.json", rows)
+        trusted = trusted._replace(advisories=database, advisories_sha256=_sha(database.read_bytes()))
+    revision = "d" * 40 if damage in ("revision", "brief") else trusted.revision
+    target = "3.11.0" if damage == "target" else trusted.python_version
+    job = evaluate_ci._gitlab_job(shutil.copytree(merged, tmp_path / "other"), trusted.advisories,
+                                   revision=revision, review=("--python-version", target))
+    if damage == "brief":
+        shutil.copyfile(job / "sca-brief.json", args["job"] / "sca-brief.json")
+    else:
+        args["job"] = job
+    assert read(job / "summary.json")["exit_code"] == int(damage == "affected")
+    trusted = trusted._replace(brief_sha256=_sha((job / "sca-brief.json").read_bytes()))
+    assert gate.observe_hashed_pin_merge(report, **args, trusted=trusted) is None
+    assert gate.hashed_pin_merge(report, **args, merge_revision=trusted.revision, brief_sha256=trusted.brief_sha256,
+                                 python_observation=(trusted, digest)) == "unknown"
+
+
+def test_hashed_pin_merge_confirms_fresh_wheel_after_export_walk(hashed_pin_proof, monkeypatch):
+    from scripts import gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    wheel = trusted.wheelhouse / "demo-1.1-py3-none-any.whl"
+    validate = gate._verified_tree
+
+    def change(*args, **kwargs):
+        validate(*args, **kwargs)
+        if kwargs["staged"]:
+            wheel.write_bytes(b"changed")
+
+    monkeypatch.setattr(gate, "_verified_tree", change)
+    assert gate.observe_hashed_pin_merge(report, **args, trusted=trusted) is None
+    assert wheel.read_bytes() == b"changed"
+
+
+def test_hashed_pin_merge_requires_a_new_observation_for_an_updated_snapshot(hashed_pin_proof, tmp_path):
+    from scripts import evaluate_ci, gitlab_sca as gate
+    from tests.test_hashed_pin_smoke import _hashed_merge_inputs, _sha
+
+    report, proof = hashed_pin_proof
+    args, trusted = _hashed_merge_inputs(proof)
+    previous = gate.observe_hashed_pin_merge(report, **args, trusted=trusted)
+    rows = read(trusted.advisories)
+    rows.append(dict(rows[0], id="TEST-2"))
+    database = write(tmp_path / "updated.json", rows)
+    job = evaluate_ci._gitlab_job(shutil.copytree(args["merged"], tmp_path / "new-runner"), database,
+                                   revision=trusted.revision, review=("--python-version", "3.11"))
+    args["job"] = job
+    pins = trusted._replace(brief_sha256=_sha((job / "sca-brief.json").read_bytes()))
+    assert gate.observe_hashed_pin_merge(report, **args, trusted=pins) is None
+    pins = pins._replace(advisories=database, advisories_sha256=_sha(database.read_bytes()))
+    current = gate.observe_hashed_pin_merge(report, **args, trusted=pins)
+    assert previous and current and current != previous
+    for digest, expected in ((previous, "unknown"), (current, "matched")):
+        assert gate.hashed_pin_merge(report, **args, merge_revision=pins.revision, brief_sha256=pins.brief_sha256,
+                                     python_observation=(pins, digest)) == expected
+
+
+def test_hashed_pin_proof_requires_empty_applied_list_with_recomputed_evidence(hashed_pin_proof):
+    from hashlib import sha256
+    from scripts import gitlab_sca, repair_rank
+
+    report, args = hashed_pin_proof
+    summary = read(report / "summary.json")
+    assert summary["applied"] == [] and gitlab_sca.verify_hashed_pin(report, **args)
+    for applied in (None, {}, False, 0, ""):
+        summary["applied"] = applied
+        evidence = repair_rank._receipt(report, summary, lambda path: sha256(path.read_bytes()).hexdigest())
+        summary["repair_evidence"] = evidence
+        write(report / "summary.json", summary)
+        approval = args["approval"]._replace(receipt_sha256=evidence["sha256"])
+        assert approval != args["approval"]
+        assert not gitlab_sca.verify_hashed_pin(report, **dict(args, approval=approval)), applied
+
+
+def test_hashed_pin_proof_checks_independent_baseline_and_refuses_request(tmp_path, simulated_hashed_checks):
+    from tests.test_hashed_pin_smoke import _check_hashed_request
+
+    _check_hashed_request(tmp_path)
+    assert simulated_hashed_checks == ["unittest"] * 4
+
+
+def _hashed_draft_host(report, proof):
+    from types import SimpleNamespace
+    from scripts import gitlab_create, gitlab_sca
+    from scripts.gitlab_ledger import CreationRecord, DraftLedger
+    from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+
+    approval = proof["approval"]
+    base, pin = approval.revision, "b" * 40
+    identity = (base, pin, approval.receipt_sha256)
+    instance = "gitlab.example.invalid"
+    delivery = gitlab_create.DraftApproval(instance, PID, SRC, TGT, identity)
+    database = report.parent / "hashed-drafts.sqlite"
+    DraftLedger.initialize(database)
+    host = SimpleNamespace(approval=approval, state=gitlab_create.CurrentRefs(delivery, True, pin, base),
+                           identity=identity, pages=[], requests=[], ledger=DraftLedger(database, PID))
+
+    def get_page(path, params):
+        host.pages.append((path, params))
+        return 200, [], ""
+
+    def create(server, path, fields):
+        assert host.ledger.lookup(identity) is None
+        host.requests.append((server, path, fields))
+        return 201, _row(sha=pin)
+
+    def observe():
+        return CreationRecord(instance, PID, identity, SRC, TGT, 7), _row(sha=pin)
+
+    delta = _example_delta(proof["root"], proof["candidate"], base, pin)
+    host.params = dict(proof, candidate_revision=pin, delta=delta, delivery=delivery, instance=instance,
+                       approval=lambda: host.approval, current=lambda: host.state,
+                       get_page=get_page, create=create, observe=observe)
+
+    def attempt(**changes):
+        args = dict(host.params, ledger=DraftLedger(database, PID))
+        return gitlab_sca.request_hashed_pin_draft(report, **dict(args, **changes))
+
+    host.attempt = attempt
+    return host
+
+
+def _check_explained_hashed_draft(report, proof):
+    from tests.test_gitlab_lookup import PID, SRC, TGT
+
+    original = snapshot(report), snapshot(proof["root"]), snapshot(proof["candidate"])
+    host = _hashed_draft_host(report, proof)
+    assert host.attempt() == "confirmed"
+    assert host.ledger.lookup(host.identity) is True
+    assert host.attempt() == "existing"
+    path = f"/projects/{PID}/merge_requests"
+    assert host.pages == [(path, dict(scope="all", state="all", source_branch=SRC, page=1, per_page=100))]
+    description = (
+        "This draft proposes a dependency update to address a reported vulnerability. "
+        "Human review is required.\n\n"
+        "### Review this update\n"
+        "- [ ] Confirm the trusted wheel origin and approved SHA-256 hash.\n"
+        "- [ ] Check that the exact pinned version matches the approved pin.\n"
+        "- [ ] Compare baseline and candidate tests and rescan before approval."
+    )
+    expected = dict(source_branch=SRC, target_branch=TGT, title="Draft: Update dependencies with DepReach",
+                    description=description)
+    assert host.requests == [("gitlab.example.invalid", path, expected)]
+    assert original == (snapshot(report), snapshot(proof["root"]), snapshot(proof["candidate"]))
+
+
+def test_hashed_pin_draft_rejects_checklist_override_and_mismatched_wheel(hashed_pin_proof):
+    host = _hashed_draft_host(*hashed_pin_proof)
+    with pytest.raises(TypeError, match="review_kind"):
+        host.attempt(review_kind="npm-lock")
+    wrong = host.approval._replace(after_wheel_sha256=host.approval.before_wheel_sha256)
+    assert host.attempt(approval=lambda: wrong) == "refused"
+    assert not host.pages and not host.requests and host.ledger.lookup(host.identity) is False
+
+
+def test_hashed_pin_draft_requires_distinct_live_authority(hashed_pin_proof):
+    from dataclasses import replace
+
+    host = _hashed_draft_host(*hashed_pin_proof)
+    delivery, state = host.state.approval, host.state
+    wrong = replace(delivery, identity=(*host.identity[:2], "c" * 64))
+    for value in (None, True, host.approval, wrong, replace(delivery, project_id=True),
+                  replace(delivery, source_branch="refs/heads/test"), replace(delivery, target_branch="main.."),
+                  replace(delivery, instance="other.invalid")):
+        assert host.attempt(delivery=value) == "refused"
+    for value in (None, True, host.approval, replace(state, authorized=1), replace(state, authorized=False),
+                  replace(state, approval=wrong), replace(state, source_sha="c" * 40),
+                  replace(state, target_sha="c" * 40)):
+        host.state = value
+        assert host.attempt() == "refused"
+    host.state = state
+    assert host.attempt(approval=host.approval) == "refused"
+    assert host.attempt(delta=host.params["delta"]._replace(complete=False)) == "refused"
+    assert host.attempt(approval=lambda: host.approval._replace(receipt_sha256="c" * 64)) == "refused"
+    assert host.ledger.lookup(host.identity) is False and not host.pages and not host.requests
+
+
+@pytest.mark.parametrize("damage", ["permission", "approval", "candidate", "root", "wheel", "checks"])
+def test_hashed_pin_draft_rechecks_after_lookup(hashed_pin_proof, damage):
+    from dataclasses import replace
+
+    report, proof = hashed_pin_proof
+    host = _hashed_draft_host(report, proof)
+
+    def lookup(*args):
+        if damage == "permission":
+            host.state = replace(host.state, authorized=False)
+        elif damage == "approval":
+            host.approval = host.approval._replace(before_wheel_sha256="c" * 64)
+        elif damage in ("candidate", "root"):
+            (proof[damage] / "tests/test_version.py").write_bytes(b"# changed")
+        elif damage == "wheel":
+            (host.approval.wheelhouse / "demo-1.1-py3-none-any.whl").write_bytes(b"stale")
+        else:
+            checks = read(report / "verification.json")
+            checks["after"]["status"] = "failed"
+            write(report / "verification.json", checks)
+        return host.params["get_page"](*args)
+
+    assert host.attempt(get_page=lookup) == "refused"
+    assert len(host.pages) == 1 and not host.requests and host.ledger.lookup(host.identity) is False
+
+
+def test_hashed_pin_draft_rechecks_assessment_expiry(tmp_path, simulated_hashed_checks, monkeypatch):
+    from datetime import timedelta
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs
+    from tests.test_mitigations import _entry, _policy
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+    from tests.test_sca_brief import _review_clock
+
+    clock = _review_clock(monkeypatch)
+    case = _case(tmp_path)
+    inputs = _draft_inputs(case.root, case.wheels)
+    review = _entry(advisory="TEST-1", upstream="fix_available", review_by="2030-01-31")
+    inputs["mitigations"] = write(tmp_path / "policy.json", _policy(review))
+    report = tmp_path / "report"
+    summary, _ = _refused_draft(inputs, report)
+    host = _hashed_draft_host(report, _hashed_proof_inputs(case, summary))
+
+    def lookup(*args):
+        clock.instant += timedelta(seconds=1)
+        return host.params["get_page"](*args)
+
+    assert host.attempt(get_page=lookup) == "refused"
+    assert len(host.pages) == 1 and not host.requests and host.ledger.lookup(host.identity) is False
+    assert host.attempt() == "refused" and len(host.pages) == 1
+
+
+@pytest.mark.parametrize("mode", ["timeout", "unconfirmed", "late_revocation"])
+def test_hashed_pin_draft_unknown_reservation_never_resends(hashed_pin_proof, mode):
+    from dataclasses import replace
+
+    host = _hashed_draft_host(*hashed_pin_proof)
+
+    def create(*args):
+        reply = host.params["create"](*args)
+        if mode == "timeout":
+            raise TimeoutError
+        return reply
+
+    def current():
+        if mode == "late_revocation" and host.ledger.lookup(host.identity) is None:
+            return replace(host.state, authorized=False)
+        return host.state
+
+    assert host.attempt(current=current, create=create, observe=lambda: None) == "unknown"
+    assert host.ledger.lookup(host.identity) is None
+    assert host.attempt() == "unknown"
+    assert len(host.pages) == 1 and len(host.requests) == int(mode != "late_revocation")
+
+
+def test_hashed_pin_draft_scoped_lookup_cannot_authorize_creation(hashed_pin_proof):
+    from tests.test_gitlab_lookup import _row
+
+    host = _hashed_draft_host(*hashed_pin_proof)
+    assert host.attempt(get_page=lambda *_: None) == "unknown"
+    assert host.attempt(get_page=lambda *_: (200, [_row(sha="d" * 40)], "")) == "unknown"
+    assert host.attempt(get_page=lambda *_: (200, [_row(sha=host.identity[1])], "")) == "existing"
+    assert not host.requests and host.ledger.lookup(host.identity) is False
+
+
+def test_hashed_pin_draft_refuses_failed_comparison_before_lookup(tmp_path, simulated_hashed_checks, monkeypatch):
+    from scripts import isolated_tests
+    from tests.test_hashed_pin_smoke import _case, _hashed_proof_inputs
+    from tests.test_python_checker_smoke import _draft_inputs, _refused_draft
+
+    case = _case(tmp_path)
+    inputs = _draft_inputs(case.root, case.wheels)
+    baseline, _ = _refused_draft(inputs, tmp_path / "baseline")
+    proof = _hashed_proof_inputs(case, baseline)
+    invoke = isolated_tests._invoke
+
+    def regression(*args, **kwargs):
+        invoke(*args, **kwargs)
+        return int(len(simulated_hashed_checks) == 4)
+
+    monkeypatch.setattr(isolated_tests, "_invoke", regression)
+    report = tmp_path / "report"
+    summary, checks = _refused_draft(inputs, report)
+    assert checks["before"]["status"] == "passed" and checks["after"]["status"] == "failed"
+    assert "repair_evidence" not in summary
+    host = _hashed_draft_host(report, proof)
+    assert host.attempt() == "refused"
+    assert not host.pages and not host.requests and host.ledger.lookup(host.identity) is False

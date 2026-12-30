@@ -564,10 +564,44 @@ jobs:
       - name: Check the CLI image with a read-only offline checkout
         if: matrix.python == '3.11'
         run: |
-          docker build --platform linux/amd64 --tag depreach-cli:local .
+          export DEPREACH_CLI_REVISION="$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg DEPREACH_REVISION="$DEPREACH_CLI_REVISION" --tag depreach-cli:local .
           export DEPREACH_CLI_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-cli:local)"
           test -n "$DEPREACH_CLI_IMAGE"
           python -m pytest tests/test_container.py::test_linux_cli_smoke -q
+      - name: Build and smoke the offline release image from a synthetic stable wheel
+        if: matrix.python == '3.11'
+        shell: bash
+        env:
+          FIXTURE_VERSION: '0.0.1'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && ! "$GITHUB_SHA" =~ ^0{40}$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/wheel-image.XXXXXXXX")"
+          mkdir -p "$work/source" "$work/dist"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$work/source"
+          # The Action stamp exists only in this disposable fixture. Never change the checkout or tag it.
+          cd "$work/source"
+          test ! -e scripts/action_commit.json
+          printf '{"repository":"akiracrying/DepReach","sha":"%s"}\n' "$GITHUB_SHA" > scripts/action_commit.json
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$FIXTURE_VERSION" \
+            python -m pip wheel --no-deps --wheel-dir "$work/dist" .
+          cd "$GITHUB_WORKSPACE"
+          wheel="depreach-$FIXTURE_VERSION-py3-none-any.whl"
+          wheel_sha="$(sha256sum "$work/dist/$wheel" | cut -d' ' -f1)"
+          transfer="$work/image-export"
+          bash tests/containers/verify-wheel-image.sh "$work/dist/$wheel" "$wheel_sha" "$FIXTURE_VERSION" "$GITHUB_SHA" \
+            --export "$transfer"
+          # Pin this build's receipt before read-back. This checks same-run consistency only.
+          receipt_sha="$(sha256sum "$transfer/receipt.json" | cut -d' ' -f1)"
+          image="$(python -I -S -B tests/containers/verify-image-export.py \
+            "$transfer" "$receipt_sha" "$FIXTURE_VERSION" "$GITHUB_SHA" "$wheel_sha")"
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          local_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          test "$local_id" = "$image"
 
   go_checker:
     runs-on: ubuntu-latest

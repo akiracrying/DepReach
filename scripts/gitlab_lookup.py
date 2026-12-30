@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _PER_PAGE = 100
 _MAX_PAGES = 5
+_MAX_BODY = 1 << 20
 
 
 def _is_pos_int(value: Any) -> bool:
@@ -71,6 +73,82 @@ def _valid_row(
     ):
         return None
     return iid
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def decode_page(status: int, headers: list | tuple, body: bytes, *, page: int) -> tuple[int, list, str] | None:
+    """Decode one complete, uncompressed host response for the requested page, or return None.
+
+    Only an explicitly empty X-Next-Page ends a lookup. Keep the original
+    header pairs intact. The host authenticates the request and response.
+    """
+    if (type(status) is not int or status != 200 or not _is_pos_int(page) or page > _MAX_PAGES
+            or type(body) is not bytes or not 0 < len(body) <= _MAX_BODY
+            or type(headers) not in (list, tuple) or len(headers) > 64):
+        return None
+    fields = {}
+    remaining = 16 * 1024
+    for pair in headers:
+        if type(pair) not in (list, tuple) or len(pair) != 2:
+            return None
+        name, value = pair
+        if type(name) is not str or type(value) is not str:
+            return None
+        remaining -= len(name) + len(value)
+        if (remaining < 0 or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                or not re.fullmatch(r"[ -~]*", value) or name.lower() in fields):
+            return None
+        fields[name.lower()] = value
+
+    next_page = fields.get("x-next-page")
+    previous = "" if page == 1 else str(page - 1)
+    if (fields.get("x-page") != str(page) or next_page not in ("", str(page + 1))
+            or (next_page and page == _MAX_PAGES)
+            or fields.get("x-per-page", str(_PER_PAGE)) != str(_PER_PAGE)
+            or fields.get("x-prev-page", previous) != previous
+            or fields.get("content-length", str(len(body))) != str(len(body))
+            or fields.get("content-encoding", "identity").lower() != "identity"
+            or {"link", "content-range", "transfer-encoding", "x-next-cursor"} & fields.keys()):
+        return None
+    if "content-type" in fields and not re.fullmatch(
+            r'application/json(?: *; *charset=(?:utf-8|"utf-8"))?', fields["content-type"].lower()):
+        return None
+    try:
+        rows = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
+        if type(rows) is not list or len(rows) > _PER_PAGE or any(type(row) is not dict for row in rows):
+            return None
+        # Reject non-finite numbers and isolated surrogate escapes even in unused fields.
+        json.dumps(rows, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError, OverflowError):
+        return None
+    if next_page and not rows:
+        return None
+    # Totals are optional. If supplied, they must agree with the requested
+    # offset, the returned rows and whether another page was advertised.
+    pages = fields.get("x-total-pages")
+    if "x-total" in fields:
+        total = fields["x-total"]
+        if not re.fullmatch(r"0|[1-9][0-9]{0,2}", total):
+            return None
+        count = int(total)
+        expected = max(1, (count + _PER_PAGE - 1) // _PER_PAGE)
+        if len(rows) != min(_PER_PAGE, count - (page - 1) * _PER_PAGE):
+            return None
+        if pages is not None and pages != str(expected):
+            return None
+        pages = str(expected)
+    if pages is not None and (not re.fullmatch(r"[1-9]", pages) or not page <= int(pages) <= _MAX_PAGES
+                              or bool(next_page) != (page < int(pages))):
+        return None
+    return status, rows, next_page
 
 
 def lookup_draft(

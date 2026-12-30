@@ -1013,6 +1013,56 @@ authenticated creation evidence for the same instance, project, branch
 pair, identity and draft number. Without that evidence leave the
 reservation pending.
 
+#### Decode an authenticated page offline
+
+An optional [decoder](../scripts/gitlab_lookup.py) converts one complete
+response into the tuple above or returns `None`. This is a conservative
+host contract tested with synthetic data. Compatibility with a running
+GitLab instance or proxy has not been established.
+
+```python
+from scripts.gitlab_lookup import decode_page
+
+
+def make_get_page(read_page):
+    def get_page(path, params):
+        page = params["page"]
+        status, header_pairs, body = read_page(path, params)
+        return decode_page(status, header_pairs, body, page=page)
+
+    return get_page
+```
+
+The trusted host supplies `read_page`. Authenticate the instance, project
+and response, preserve the complete query and check that all pages belong
+to the same consistent result. Enforce time and size limits while reading.
+Reject redirects, incomplete transfers and changed filters. If the host
+cannot establish completeness, return `None` from `get_page` or raise a
+read error. A valid JSON prefix alone cannot establish completeness.
+
+- Supply integer status `200`, a list or tuple of original string pairs
+  and at most 1 MiB of uncompressed UTF-8 JSON bytes. Preserve duplicate
+  fields for rejection. Never turn headers into a dictionary, join repeated
+  values or fill in a missing header. The decoder accepts at most 64 pairs
+  and 16 KiB of ASCII names and printable ASCII values combined.
+- Require exactly one `X-Page` matching the requested page and one
+  `X-Next-Page` containing the next consecutive page number or exactly
+  `""` on the final page. Numbers use decimal digits without padding.
+  Missing, duplicate (case-insensitive) or conflicting fields give
+  `None`. The limit is five pages of at most 100 objects each.
+- Optional `X-Prev-Page`, `X-Per-Page`, `X-Total`, `X-Total-Pages` and
+  `Content-Length` must agree with the page evidence. The first page has
+  an empty previous value. An empty result has one final page. Reject
+  empty intermediate pages, duplicate JSON keys at any depth, invalid
+  JSON, non-finite numbers and truncated bodies. This format excludes
+  Link or cursor pagination, byte ranges, transfer encodings, compressed
+  data and content types other than `application/json` with optional UTF-8
+  charset.
+
+Only a complete lookup can establish absence. The decoder cannot grant
+delivery permission. Leave uncertain reservations pending and use the
+[existing creation checks](#check-a-draft-creation-response-offline).
+
 #### Offline acceptance check for an explained npm draft
 
 From the development checkout, run this command with the test dependencies

@@ -4424,41 +4424,75 @@ def test_request_draft_lost_confirmation_is_history_not_current_authority(prepar
     assert events == [("lookup", key), ("lookup", key), ("request", key), ("lookup", key), ("lookup", key)]
 
 
-@pytest.mark.parametrize("case", ["existing", "ambiguous", "incomplete", "lost"])
-def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, case):
+@pytest.mark.parametrize("case", ["existing", "ambiguous", "incomplete", "lost", "verified",
+                                  "missing_nested", "changed_target"])
+def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, monkeypatch, case):
     from functools import partial
+    from scripts import ci_proposals, gitlab_create
     from scripts.gitlab_ledger import CreationRecord, DraftLedger
     from scripts.gitlab_lookup import lookup_draft, lookup_for_request
     from scripts.gitlab_sca import request_draft
     from tests.test_gitlab_lookup import PID, SRC, TGT, _row
+    from tests.test_node_checker_smoke import LEAF, NEW
 
     root, _, candidate, approval = prepared_npm_example
     parent, pin = root.parent, "b" * 40
     expected = (approval[0], pin, approval[1])
     instance = "gitlab.example.invalid"
+    approved = gitlab_create.DraftApproval(instance, PID, SRC, TGT, expected)
+    target = approval[0]
     database = parent / "example-instance.sqlite"
     DraftLedger.initialize(database)
+    empty = database.read_bytes()
     observed = _row(iid=1, sha=pin)
+    write_once = [(instance, f"/projects/{PID}/merge_requests", {
+        "source_branch": SRC, "target_branch": TGT, "title": "Draft: Update dependencies with DepReach",
+    })]
     pages = {
         "existing": [(200, [observed], "")],
         "ambiguous": [(200, [observed], "2"), (200, [_row(iid=2, sha=pin)], "")],
         "incomplete": [(200, [], "2"), (200, [], None)],
-        "lost": [(200, [], "")],
-    }[case]
-    reads, requests, deliveries = [], [], []
+    }.get(case, [(200, [], "")])
+    reads, requests, deliveries, staged = [], [], [], []
+    direct, nested = "npm-instance:node_modules/leaf", f"npm-instance:{LEAF}"
+    if case == "missing_nested":
+        load = ci_proposals.load_inventory
+        omitted = []
+
+        def incomplete_rescan(*args, **kwargs):
+            result = load(*args, **kwargs)
+            components = result[0]["components"]
+            # Keep the approved lock bytes and the updated direct copy intact.
+            item, = (c for c in components if c["bom-ref"] == nested)
+            components.remove(item)
+            omitted.append(item["purl"])
+            return result
+
+        monkeypatch.setattr(ci_proposals, "load_inventory", incomplete_rescan)
 
     def get_page(path, params):
         reads.append((path, params))
         return pages[params["page"] - 1]
 
     def stage(proposal):
+        nonlocal target
         name, before, after = proposal
         assert (root / name).read_bytes() == before and (candidate / name).read_bytes() == after
+        staged.append(pin)
+        if case == "changed_target":
+            target = "c" * 40
         return candidate, pin, _example_delta(root, candidate, approval[0], pin)
 
-    def deliver(key):
-        deliveries.append(key)
-        raise TimeoutError("Lost acknowledgement")
+    def create(host, path, fields):
+        deliveries.append((host, path, fields))
+        if case == "lost":
+            raise TimeoutError("Lost acknowledgement")
+        return 201, observed.copy()
+
+    def observe():
+        if deliveries != write_once:
+            return None
+        return CreationRecord(instance, PID, expected, SRC, TGT, 1), _row(iid=1, sha=pin)
 
     def attempt(number):
         ledger = DraftLedger(database, PID)
@@ -4467,26 +4501,55 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, ca
 
         def request_once(key):
             requests.append(key)
-            return ledger.request_once(key, deliver)
+            return gitlab_create.request_once(
+                key, ledger=ledger, instance=instance, approved=approved, create=create,
+                current=lambda: gitlab_create.CurrentRefs(approved, True, pin, target),
+                observe=observe,
+            )
 
         return request_draft(
-            root=root, output=parent / f"request-{number}", revision=approval[0], approval=lambda: approval,
-            profile="node:test", cache=parent / "archives", advisories=parent / "advisories.json",
+            root=root, output=parent / f"request-{number}", revision=approval[0],
+            approval=lambda: (target, approval[1]), profile="node:test",
+            cache=parent / "archives", advisories=parent / "advisories.json",
             releases=parent / "releases.json", stage=stage, lookup=lookup, request_once=request_once,
         )
 
-    assert attempt(1) == ("existing" if case == "existing" else "unknown")
+    result = attempt(1)
+    ledger = DraftLedger(database, PID)
+    if case in ("missing_nested", "changed_target"):
+        assert result == "refused" and not reads and not requests and not deliveries
+        assert ledger.lookup(expected) is False and database.read_bytes() == empty
+        if case == "missing_nested":
+            assert omitted == [f"pkg:npm/leaf@{NEW}"] and not staged
+        else:
+            assert staged == [pin] and target != approval[0]
+        return
+
     assert reads == [(f"/projects/{PID}/merge_requests", dict(scope="all", state="all", source_branch=SRC,
                                                               page=n, per_page=100))
                      for n in range(1, len(pages) + 1)]
-    ledger = DraftLedger(database, PID)
-    if case != "lost":
+    if case not in ("lost", "verified"):
+        assert result == ("existing" if case == "existing" else "unknown")
         assert requests == deliveries == [] and ledger.lookup(expected) is False
         return
 
-    assert ledger.lookup(expected) is None and requests == deliveries == [expected]
+    if case == "verified":
+        assert result == "confirmed" and ledger.lookup(expected) is True
+        assert attempt(2) == "existing" and len(reads) == 1
+        assert staged == [pin, pin] and requests == [expected] and deliveries == write_once
+        for number in (1, 2):
+            folder = parent / f"request-{number}" / "project-0001"
+            proposal = read(folder / "proposal.json")
+            assert proposal["project_tests"] == "passed" and proposal["rescan"]["status"] == "passed"
+            inventory = read(folder / "proposed-sbom.json")
+            refs = {c["bom-ref"] for c in inventory["components"] if c["purl"] == f"pkg:npm/leaf@{NEW}"}
+            assert refs == {direct, nested}
+        return
+
+    assert result == "unknown" and ledger.lookup(expected) is None
+    assert requests == [expected] and deliveries == write_once
     reserved = database.read_bytes()
-    # A fresh host process sees the reservation even if the remote list is still empty.
+    # A reopened ledger sees the reservation even if the remote list is still empty.
     reads.clear()
     assert attempt(2) == "unknown" and not reads
     pages[:] = [(200, [observed], "")]
@@ -4495,12 +4558,12 @@ def test_request_draft_with_read_only_lookup_and_ledger(prepared_npm_example, ca
     assert type(iid) is int and iid == 1
     assert database.read_bytes() == reserved and ledger.lookup(expected) is None
     # The independent creation record comes from the test host, never from a list row.
-    creation = CreationRecord(instance, PID, expected, SRC, TGT, 1)
+    creation, _ = observe()
     assert ledger.reconcile(expected, instance=instance, creation=creation, get_page=get_page, **scope) is True
     assert len(reads) == 2
     reads.clear()
     assert attempt(3) == "existing" and not reads
-    assert requests == deliveries == [expected]
+    assert requests == [expected] and deliveries == write_once
 
 
 def test_request_draft_uses_independent_repository_ledgers(prepared_npm_example):

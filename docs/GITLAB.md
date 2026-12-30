@@ -998,9 +998,20 @@ authenticated creation evidence for the same instance, project, branch
 pair, identity and draft number. Without that evidence leave the
 reservation pending.
 
-Run the npm example with synthetic pages and a disposable SQLite ledger.
-It covers an existing draft numbered 1, ambiguous and incomplete results,
-and a lost acknowledgement followed by a read-only retry and reconciliation.
+Run the two-copy npm example with synthetic host callbacks and a temporary
+SQLite ledger. It uses `request_draft`, a lookup scoped to one project and
+branch pair, and the [creation adapter](#check-a-draft-creation-response-offline).
+The original checkout and scan reports stay unchanged.
+
+| Scenario | Result | Host activity |
+| --- | --- | --- |
+| Both direct and nested copies of `leaf` rescan at `1.1.0` and the simulated tests pass | `confirmed`, then `existing` | One write across both attempts, with independent confirmation |
+| The rescan omits the nested copy despite a complete lockfile | `refused` | No staging, lookup, reservation or write |
+| The approved target revision changes during staging | `refused` | No lookup, reservation or write |
+
+The same command covers an existing draft numbered 1, ambiguous and
+incomplete results, and a lost acknowledgement followed by a read-only
+retry and reconciliation.
 
 ```bash
 python -B -m pytest -p no:cacheprovider -q tests/test_gitlab_sca.py -k request_draft_with_read_only_lookup_and_ledger

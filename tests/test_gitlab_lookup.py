@@ -43,6 +43,7 @@ def _run(pages):
 
 def test_valid_single_and_empty():
     assert _run([(200, [_row()], "")]) == 7
+    assert _run([(200, [_row(project_id=PID)], "")]) == 7
     assert _run([(200, [], "")]) is False
 
 
@@ -52,6 +53,10 @@ def test_valid_single_and_empty():
         [(200, [_row(), _row(iid=8, sha="b" * 40)], "")],
         [(200, [_row(iid=7), _row(iid=7)], "")],
         [(200, [_row(source_project_id=99)], "")],
+        [(200, [_row(project_id=PID + 1)], "")],
+        [(200, [_row(project_id=None)], "")],
+        [(200, [_row(project_id=str(PID))], "")],
+        [(200, [_row(project_id=float(PID))], "")],
         [(200, [_row(sha="b" * 40)], "")],
         [(200, [], "2"), TimeoutError("boom")],
         [(200, [], "2"), (200, [], "1")],

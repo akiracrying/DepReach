@@ -45,6 +45,8 @@ def _valid_row(
 ) -> int | None:
     if type(row) is not dict:
         return None
+    if "project_id" in row and (not _is_pos_int(row["project_id"]) or row["project_id"] != project_id):
+        return None
     iid = row.get("iid")
     src_pid = row.get("source_project_id")
     tgt_pid = row.get("target_project_id")

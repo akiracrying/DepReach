@@ -564,7 +564,8 @@ jobs:
       - name: Check the CLI image with a read-only offline checkout
         if: matrix.python == '3.11'
         run: |
-          docker build --platform linux/amd64 --tag depreach-cli:local .
+          export DEPREACH_CLI_REVISION="$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg DEPREACH_REVISION="$DEPREACH_CLI_REVISION" --tag depreach-cli:local .
           export DEPREACH_CLI_IMAGE="$(docker image inspect --format '{{.Id}}' depreach-cli:local)"
           test -n "$DEPREACH_CLI_IMAGE"
           python -m pytest tests/test_container.py::test_linux_cli_smoke -q

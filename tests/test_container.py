@@ -266,6 +266,28 @@ def _inspect_smoke_image(pin, version, revision, manifest, smoke_id):
     return metadata
 
 
+def _check_installed_wheel(image, version, revision, digest):
+    """Check local pip provenance and the installed Action pin under the image's own user."""
+    if not (re.fullmatch("[0-9a-f]{64}", digest) and version and revision):
+        pytest.fail("Wheel smoke requires a SHA-256, version and revision.")
+    command = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+               "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=128m"]
+    probe = """import json, os
+from importlib.metadata import distribution
+from scripts.action_pin import read_pin
+package = distribution("depreach")
+archive = json.loads(package.read_text("direct_url.json"))["archive_info"]
+print(json.dumps([os.getuid(), os.getgid(), package.version, read_pin(), archive["hashes"]["sha256"]]))
+"""
+    result = subprocess.run([*command, "--entrypoint", ENTRYPOINT[0], image, "-I", "-B", "-c", probe],
+                            check=True, capture_output=True, timeout=30)
+    assert json.loads(result.stdout) == [10001, 10001, version, revision, digest]
+    subprocess.run([*command, image, "ci", "--help"], check=True, capture_output=True, timeout=30)
+    subprocess.run([*command, "-i", "--entrypoint", ENTRYPOINT[0], image, "-I", "-B", "-"],
+                   input=(ROOT / "tests/check_parser_kit.py").read_bytes(), check=True,
+                   capture_output=True, timeout=30)
+
+
 def test_linux_cli_smoke(fixture):
     """Use only the immutable ID from the same inspection that passed validation."""
     manifest = os.getenv("DEPREACH_CLI_MANIFEST")
@@ -273,6 +295,8 @@ def test_linux_cli_smoke(fixture):
     try:
         _run_linux_cli_smoke(fixture, manifest, smoke_id)
     except pytest.skip.Exception:
+        if os.getenv("DEPREACH_CLI_WHEEL_SHA256") is not None:
+            pytest.fail("The requested wheel smoke test did not complete.")
         if manifest is not None or smoke_id is not None:
             pytest.fail("The requested post-pull smoke test did not complete.")
         raise
@@ -303,6 +327,9 @@ def _run_linux_cli_smoke(fixture, manifest, smoke_id):
         'from importlib.metadata import version; print(version("depreach"))',
     ], check=True, capture_output=True, timeout=30)
     _assert_image_provenance(metadata["Config"].get("Labels"), installed.stdout, version, revision)
+    wheel_sha = os.getenv("DEPREACH_CLI_WHEEL_SHA256")
+    if wheel_sha is not None:
+        _check_installed_wheel(image, version, revision, wheel_sha)
     command = [
         *sandbox, "--mount", f"type=bind,src={db},dst=/advisories.json,readonly",
         image, "ci", "/workspace", "--offline", "--advisories", "/advisories.json", "--fail-on", "high",
@@ -415,3 +442,101 @@ def test_release_image_preflight(tmp_path, monkeypatch, case):
         assert result.returncode == 0 and not result.stderr, result.stderr
     else:
         assert result.returncode == 1 and result.stderr.strip() == b"Invalid DepReach release inputs"
+
+
+def _wheel_image_step():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_bytes())
+    assert workflow["permissions"] == {"contents": "read"}
+    job = workflow["jobs"]["tests"]
+    assert job["runs-on"] == "ubuntu-latest" and "permissions" not in job
+    assert "3.11" in job["strategy"]["matrix"]["python"]
+    steps = job["steps"]
+    step, = (s for s in steps if "Dockerfile.release" in s.get("run", ""))
+    assert step["if"] == "matrix.python == '3.11'" and step["shell"] == "bash"
+    assert not step.get("continue-on-error")
+    previous = steps[:steps.index(step)]
+    assert any("depreach-cli:local" in s.get("run", "") for s in previous)
+    assert any(s.get("env", {}).get("PYTHON_IMAGE") == step["env"]["PYTHON_IMAGE"]
+               and "tests/autofix_image.py unittest" in s.get("run", "") for s in previous)
+    return step
+
+
+def test_wheel_image_job_uses_a_separate_pinned_context():
+    step = _wheel_image_step()
+    assert step["env"]["FIXTURE_VERSION"] == "0.0.1"
+    assert step["env"]["PYTHON_IMAGE"].split("@")[1] in _RELEASE_FILE.read_text(encoding="utf-8")
+    script = step["run"]
+    assert script.startswith("set -euo pipefail\n")
+    assert 'git archive "$GITHUB_SHA"' in script and 'test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"' in script
+    assert 'SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DEPREACH="$FIXTURE_VERSION"' in script
+    assert 'cp Dockerfile.release Dockerfile.release.dockerignore "$context/"' in script
+    assert 'cp scripts/offline_install.py scripts/release_check.py "$context/scripts/"' in script
+    build, smoke = script.split("DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --network=none --pull=false")
+    assert 'sha256sum "$work/dist/$wheel"' in build
+    assert '--network=none' in build and 'scripts.offline_bundle --all-parsers' in build
+    assert 'json.load(sys.stdin)["manifest_sha256"]' in build
+    assert build.index('< "$work/receipt.json"') < build.index('cp -a "$work/kit/portable"')
+    assert '--file "$context/Dockerfile.release" --iidfile "$work/image.id"' in smoke
+    assert '--build-arg DEPREACH_VERSION="$FIXTURE_VERSION" --build-arg DEPREACH_REVISION="$GITHUB_SHA"' in smoke
+    assert '--build-arg DEPREACH_WHEEL_SHA256="$wheel_sha" --build-arg DEPREACH_MANIFEST_SHA256="$manifest_sha"' in smoke
+    assert 'image="$(cat "$work/image.id")"' in smoke
+    assert 'DEPREACH_CLI_IMAGE="$image" DEPREACH_CLI_VERSION="$FIXTURE_VERSION"' in smoke
+    assert 'DEPREACH_CLI_REVISION="$GITHUB_SHA" DEPREACH_CLI_WHEEL_SHA256="$wheel_sha"' in smoke
+    assert 'tests/test_container.py::test_linux_cli_smoke' in smoke
+    assert '--junitxml="$work/smoke.xml"' in smoke
+    assert not any(token in script for token in ("docker login", "docker push", "--tag ", "git tag", "|| true"))
+
+
+@pytest.mark.parametrize("outcome", ["passed", "skipped", "failure", "error", "missing", "other", "duplicate"])
+def test_wheel_job_requires_one_completed_smoke(tmp_path, outcome):
+    script = _wheel_image_step()["run"]
+    guard = script.split('python -I -S - "$work/smoke.xml" <<\'PY\'\n')[1].split("\nPY\n")[0]
+    child = f"<{outcome}/>" if outcome in ("skipped", "failure", "error") else ""
+    name = "other" if outcome == "other" else "test_linux_cli_smoke"
+    count = {"duplicate": 2, "missing": 0}.get(outcome, 1)
+    cases = f'<testcase name="{name}">{child}</testcase>' * count
+    report = tmp_path / "smoke.xml"
+    report.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>", encoding="utf-8")
+    result = subprocess.run([sys.executable, "-I", "-S", "-B", "-", str(report)], input=guard.encode(),
+                            capture_output=True, timeout=15)
+    assert (result.returncode == 0) is (outcome == "passed")
+
+
+@pytest.mark.parametrize("wrong", [None, "uid", "gid", "version", "revision", "digest"])
+def test_installed_wheel_must_match_expected_bytes_and_default_user(monkeypatch, wrong):
+    image, version, revision, digest = "sha256:" + "ab" * 32, "0.0.1", "f" * 40, "cd" * 32
+    observed = dict(uid=10001, gid=10001, version=version, revision=revision, digest=digest)
+    if wrong:
+        observed[wrong] = {"uid": 0, "gid": 0, "version": "0.0.2", "revision": "a" * 40, "digest": "e" * 64}[wrong]
+    calls = []
+
+    def docker(command, **kwargs):
+        assert command[:2] == ["docker", "run"] and "--network=none" in command and "--pull=never" in command
+        assert "--user" not in command and "--read-only" in command and kwargs["check"]
+        args = command[command.index(image) + 1:]
+        calls.append(args)
+        if len(calls) == 1:
+            assert "read_pin()" in args[-1] and "direct_url.json" in args[-1]
+            compile(args[-1], "installed-wheel", "exec")
+        elif len(calls) == 3:
+            assert kwargs["input"] == (ROOT / "tests/check_parser_kit.py").read_bytes()
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(list(observed.values())).encode())
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    if wrong:
+        with pytest.raises(AssertionError):
+            _check_installed_wheel(image, version, revision, digest)
+        assert len(calls) == 1
+    else:
+        _check_installed_wheel(image, version, revision, digest)
+        assert calls[1:] == [["ci", "--help"], ["-I", "-B", "-"]]
+
+
+def test_wheel_smoke_cannot_skip_without_image(fixture, monkeypatch):
+    for key in ("IMAGE", "RELEASE", "PIN", "MANIFEST", "SMOKE_ID"):
+        monkeypatch.delenv("DEPREACH_CLI_" + key, raising=False)
+    monkeypatch.setenv("DEPREACH_CLI_WHEEL_SHA256", "d" * 64)
+    with pytest.raises(pytest.fail.Exception, match="wheel smoke test did not complete"):
+        test_linux_cli_smoke(fixture)

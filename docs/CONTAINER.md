@@ -72,7 +72,7 @@ SMOKE_ID="$(cat "$work/image.id")"
 [[ "$SMOKE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
 unset DEPREACH_CLI_RELEASE DEPREACH_CLI_PIN DEPREACH_CLI_MANIFEST DEPREACH_CLI_SMOKE_ID
 DEPREACH_CLI_IMAGE="$SMOKE_ID" DEPREACH_CLI_VERSION="$RELEASE_VERSION" \
-  DEPREACH_CLI_REVISION="$RELEASE_SHA" \
+  DEPREACH_CLI_REVISION="$RELEASE_SHA" DEPREACH_CLI_WHEEL_SHA256="$WHEEL_SHA256" \
   python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
 ```
 
@@ -86,6 +86,31 @@ There is no source fallback. Only the installed environment crosses into
 the runtime stage, with the same entrypoint and UID/GID 10001 as the
 development image. Retain the successful local `SMOKE_ID` separately
 from any subsequent registry digest. This step does not publish an image.
+
+### What the Ubuntu workflow verifies
+
+The [test workflow](../.github/workflows/tests.yml) keeps the development
+image check and runs a separate wheel build on the Python 3.11 matrix leg.
+It exports the tested Git commit to a temporary directory, stamps that
+revision into a disposable `0.0.1` fixture and builds a real wheel. This
+version is synthetic. The test creates no tag, upload or registry login.
+
+The Ubuntu distribution kit is tied to the host Python and libc. The
+fixture resolves binary wheels inside the pinned Linux amd64 Bookworm
+base so that the offline installer can enforce the same platform. Preparing
+the wheel and downloading its dependencies require index access. Kit
+assembly, image installation and smoke containers run with networking
+disabled. The original wheel digest and the separate kit receipt supply
+the expected hashes before the restricted build context is assembled.
+
+With `DEPREACH_CLI_WHEEL_SHA256` set, the smoke test also compares pip's
+installed archive digest, the recorded Action revision and the package
+version with the expected values. It checks UID and GID 10001, runs CLI
+help and exercises the installed parser grammars as the default image
+user. The scan and GitLab checks use the non-root runner's UID for bind
+mounts. All runs use the same local image ID. CI requires one passing
+`test_linux_cli_smoke` case in the fresh JUnit report. Missing, skipped
+or duplicate results fail the step.
 
 ## Check a release build locally
 

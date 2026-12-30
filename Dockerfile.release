@@ -1,0 +1,80 @@
+# BuildKit, Linux amd64. Only the two reviewed validators and the approved offline kit enter the build.
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS base
+ARG DEPREACH_VERSION
+ARG DEPREACH_REVISION
+
+FROM base AS build
+ARG DEPREACH_WHEEL_SHA256
+ARG DEPREACH_MANIFEST_SHA256
+WORKDIR /checks
+COPY scripts/offline_install.py scripts/release_check.py ./
+RUN --network=none --mount=type=bind,target=/inputs python -I -S -B - /inputs/portable <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+# Import only the reviewed, standard-library validators. Never run the kit's install.py.
+sys.path.insert(0, str(Path.cwd()))
+import offline_install
+import release_check
+
+def require(condition):
+    if not condition:
+        raise ValueError
+
+try:
+    version = os.environ["DEPREACH_VERSION"]
+    revision = os.environ["DEPREACH_REVISION"]
+    wheel_sha = os.environ["DEPREACH_WHEEL_SHA256"]
+    manifest_sha = os.environ["DEPREACH_MANIFEST_SHA256"]
+    require(len(version) <= 63 and release_check._TAG.fullmatch("v" + version) and version != "0.0.0")
+    require(release_check._SHA.fullmatch(revision) and revision != "0" * 40)
+    require(all(offline_install._SHA.fullmatch(value) for value in (wheel_sha, manifest_sha)))
+
+    bundle = Path(sys.argv[1])
+    rows = offline_install._verify(bundle, manifest_sha)
+    manifest = json.loads(offline_install._verified(bundle / "manifest.json", manifest_sha))
+    require(manifest["schema_version"] == 2 and manifest["extras"] == ["node", "php", "ruby", "rust"])
+    scanner, = (row for row in rows if row["name"] == "depreach")
+    name = f"depreach-{version}-py3-none-any.whl"
+    require(scanner["filename"] == name and scanner["version"] == version and scanner["sha256"] == wheel_sha)
+    raw = offline_install._verified(bundle / "wheels" / name, wheel_sha, limit=release_check._MAX_ARCHIVE)
+    sources = release_check._wheel(bytes(raw), version)
+    stamp = b'{"repository":"akiracrying/DepReach","sha":"' + revision.encode("ascii") + b'"}\n'
+    require(sources["scripts/action_commit.json"] == hashlib.sha256(stamp).hexdigest())
+    require(sources["scripts/offline_install.py"] == manifest["installer_sha256"])
+except Exception:
+    sys.exit("Invalid DepReach release inputs")
+
+# Re-hash every wheel while staging it for an offline, hash-required, wheels-only installation.
+offline_install._install(bundle, rows, Path("/opt/depreach"))
+PY
+# The offline installer creates a private directory. Allow arbitrary runtime UIDs to read and traverse it.
+RUN --network=none chmod -R a+rX /opt/depreach
+RUN --network=none /opt/depreach/bin/python -I -B - <<'PY'
+from importlib.metadata import distribution
+import os
+import sys
+
+package = distribution("depreach")
+resources = ("vulnerability_models.json", "npm_cli.cjs", "check_node.cjs", "check_pnpm.cjs",
+             "check_go.go", "action_commit.json", "go_calls.go", "gradle_capture.gradle",
+             "il_capture.cs", "il_capture.csproj.in")
+if package.version != os.environ["DEPREACH_VERSION"] or not all(
+        package.locate_file("scripts/" + name).read_bytes() for name in resources):
+    sys.exit("Invalid installed DepReach release")
+PY
+
+FROM base AS runtime
+LABEL org.opencontainers.image.source="https://github.com/akiracrying/DepReach" \
+      org.opencontainers.image.version="$DEPREACH_VERSION" \
+      org.opencontainers.image.revision="$DEPREACH_REVISION"
+COPY --from=build /opt/depreach /opt/depreach
+RUN --network=none mkdir /workspace /out /cache && chown 10001:10001 /out /cache
+ENV HOME=/tmp XDG_CACHE_HOME=/cache VDB_HOME=/cache/vdb VDB_CACHE=/cache/vdb-cache
+USER 10001:10001
+WORKDIR /out
+ENTRYPOINT ["/opt/depreach/bin/python", "-I", "-B", "-m", "depreach"]
+CMD ["ci", "/workspace"]

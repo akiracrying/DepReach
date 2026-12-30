@@ -312,3 +312,106 @@ def _run_linux_cli_smoke(fixture, manifest, smoke_id):
     _assert_scan(result, output)
     _gitlab_image_smoke(sandbox, image, output, pin)
     assert _snapshot(source) == before
+
+
+_RELEASE_FILE = ROOT / "Dockerfile.release"
+_INSTALL = 'offline_install._install(bundle, rows, Path("/opt/depreach"))'
+
+
+def test_release_image_uses_only_validators_and_offline_bundle():
+    text = _RELEASE_FILE.read_text(encoding="utf-8")
+    rules = (ROOT / "Dockerfile.release.dockerignore").read_text(encoding="utf-8").splitlines()
+    assert rules == [
+        "**", "!scripts/", "scripts/**", "!scripts/offline_install.py", "!scripts/release_check.py",
+        "!portable/", "portable/**", "!portable/install.py", "!portable/manifest.json",
+        "!portable/wheels/", "portable/wheels/**", "!portable/wheels/*.whl",
+    ]
+    dev = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.findall("^FROM .*", text, re.M) == re.findall("^FROM .*", dev, re.M)
+    assert re.findall("^ARG (.*)", text, re.M) == [
+        "DEPREACH_VERSION", "DEPREACH_REVISION", "DEPREACH_WHEEL_SHA256", "DEPREACH_MANIFEST_SHA256",
+    ]
+    build, runtime = text.split("FROM base AS runtime\n")
+    assert runtime.replace("RUN --network=none ", "RUN ") == dev.split("FROM base AS runtime\n")[1]
+    assert re.findall("^COPY .*", build, re.M) == ["COPY scripts/offline_install.py scripts/release_check.py ./"]
+    assert re.findall("^RUN .*", build, re.M) == [
+        "RUN --network=none --mount=type=bind,target=/inputs python -I -S -B - /inputs/portable <<'PY'",
+        "RUN --network=none chmod -R a+rX /opt/depreach",
+        "RUN --network=none /opt/depreach/bin/python -I -B - <<'PY'",
+    ]
+    assert "ADD " not in build and "pip install" not in build and "SETUPTOOLS_SCM" not in build
+    guard, installed = re.findall(r"<<'PY'\n(.*?)\nPY\n", build, re.S)
+    assert guard.endswith(_INSTALL) and guard.count("_install(") == 1
+    compile(guard, "release-check", "exec")
+    compile(installed, "installed-check", "exec")
+    for resource in ("vulnerability_models.json", "npm_cli.cjs", "check_node.cjs", "check_pnpm.cjs",
+                     "check_go.go", "action_commit.json", "go_calls.go", "gradle_capture.gradle",
+                     "il_capture.cs", "il_capture.csproj.in"):
+        assert f'"{resource}"' in installed
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "wrong_hash", "wrong_manifest", "wrong_revision", "wrong_version", "bad_revision",
+    "missing_version", "missing_revision", "missing_hash", "missing_manifest_hash",
+    "missing_stamp", "missing_wheel", "extra_wheel", "extra_dependency", "linked_wheel",
+    "changed_wheel", "missing_manifest", "base_profile",
+])
+def test_release_image_preflight(tmp_path, monkeypatch, case):
+    from scripts import offline_bundle
+    from tests import test_release_check as artifacts
+    from tests.test_offline_bundle_archive import _parsers
+
+    # Exercise the Dockerfile's actual guard up to the installation boundary.
+    # Only the reviewed validators are imported. The synthetic scanner raises if imported.
+    text = _RELEASE_FILE.read_text(encoding="utf-8")
+    guard = text.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    assert guard.endswith(_INSTALL)
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    for name in ("offline_install.py", "release_check.py"):
+        (checks / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    folder, bundle = tmp_path / "wheels", tmp_path / "portable"
+    folder.mkdir()
+    if case != "missing_stamp":
+        monkeypatch.setitem(artifacts.FILES, artifacts.PIN, artifacts.STAMP)
+    if case == "base_profile":
+        artifacts.wheel(folder, extra={"scripts/offline_install.py": (checks / "offline_install.py").read_bytes()})
+    else:
+        _parsers(folder)
+    digest = hashlib.sha256((folder / artifacts.WHEEL).read_bytes()).hexdigest()
+    receipt = offline_bundle.build(folder, bundle, all_parsers=case != "base_profile")
+    env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
+    env.update(DEPREACH_VERSION=artifacts.TAG[1:], DEPREACH_REVISION=artifacts.SHA,
+               DEPREACH_WHEEL_SHA256=digest, DEPREACH_MANIFEST_SHA256=receipt["manifest_sha256"])
+    wheel = bundle / "wheels" / artifacts.WHEEL
+    if case == "wrong_hash":
+        env["DEPREACH_WHEEL_SHA256"] = "b" * 64
+    elif case == "wrong_manifest":
+        env["DEPREACH_MANIFEST_SHA256"] = "c" * 64
+    elif case == "wrong_revision":
+        env["DEPREACH_REVISION"] = "d" * 40
+    elif case == "bad_revision":
+        env["DEPREACH_REVISION"] = "0" * 40
+    elif case == "wrong_version":
+        env["DEPREACH_VERSION"] = "1.2.4"
+    elif case in ("missing_version", "missing_revision", "missing_hash", "missing_manifest_hash"):
+        del env[{"missing_version": "DEPREACH_VERSION", "missing_revision": "DEPREACH_REVISION",
+                 "missing_hash": "DEPREACH_WHEEL_SHA256", "missing_manifest_hash": "DEPREACH_MANIFEST_SHA256"}[case]]
+    elif case == "missing_wheel":
+        wheel.unlink()
+    elif case == "missing_manifest":
+        (bundle / "manifest.json").unlink()
+    elif case in ("extra_wheel", "extra_dependency"):
+        name = "depreach" if case == "extra_wheel" else "unexpected"
+        wheel.with_name(f"{name}-1.2.4-py3-none-any.whl").write_bytes(wheel.read_bytes())
+    elif case == "linked_wheel":
+        os.link(wheel, tmp_path / "alias")
+    elif case == "changed_wheel":
+        wheel.write_bytes(wheel.read_bytes() + b"x")
+    result = subprocess.run([sys.executable, "-I", "-S", "-B", "-", str(bundle)], cwd=checks, env=env,
+                            input=guard.removesuffix(_INSTALL).encode(), capture_output=True, timeout=30)
+    assert result.stdout == b""
+    if case == "valid":
+        assert result.returncode == 0 and not result.stderr, result.stderr
+    else:
+        assert result.returncode == 1 and result.stderr.strip() == b"Invalid DepReach release inputs"

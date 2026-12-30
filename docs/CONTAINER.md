@@ -25,7 +25,72 @@ development builds work without Git. Python requirements use the ranges
 in [pyproject.toml](../pyproject.toml), so separate builds can resolve
 different dependency versions. Use the same image ID for repeat runs.
 
+## Build offline from one approved release wheel
+
+Use [Dockerfile.release](../Dockerfile.release) to install the exact wheel
+that passed [release checks](DELIVERY.md). The default Dockerfile builds
+from source and cannot establish this wheel's identity.
+
+Use a trusted Linux amd64 BuildKit worker with the pinned Python base
+already available locally. Block external access for the worker as well
+as for build steps. Use a disposable, reviewed DepReach checkout with
+the test environment outside it. Place the approved [offline directory](OFFLINE.md#prepare-once-with-index-access)
+at `portable/` in that checkout. Prepare this directory separately with
+`--all-parsers` for the **same Python patch version, ABI, architecture and
+libc** as the pinned base. Include exactly one DepReach wheel and the
+reviewed binary dependency closure. Keep the receipt outside the context.
+
+Supply the following values through trusted CI configuration. Never
+derive the approvals from the files being built.
+
+| Variable | Independently approved value |
+| --- | --- |
+| `RELEASE_VERSION` | Stable `X.Y.Z`, without a tag prefix or leading zeros, excluding `0.0.0` |
+| `RELEASE_SHA` | Full nonzero lowercase commit ID from the release checks |
+| `WHEEL_SHA256` | Lowercase SHA-256 of `depreach-X.Y.Z-py3-none-any.whl` from the release artifact record |
+| `MANIFEST_SHA256` | Lowercase `manifest_sha256` from the trusted all-parser directory receipt |
+
+Run this Bash step from the checkout root as a non-root runner. Use a
+fresh local daemon or builder with the base image preloaded. Require a
+passing smoke test. A skip gives no release evidence.
+
+```bash
+set -eu
+test "$(git rev-parse --verify HEAD)" = "$RELEASE_SHA"
+git diff --quiet HEAD -- Dockerfile.release Dockerfile.release.dockerignore \
+  scripts/offline_install.py scripts/release_check.py
+test -f Dockerfile.release.dockerignore
+test -d portable/wheels
+work="$(mktemp -d)"
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --pull=false --network=none \
+  --file Dockerfile.release --iidfile "$work/image.id" \
+  --build-arg DEPREACH_VERSION="$RELEASE_VERSION" \
+  --build-arg DEPREACH_REVISION="$RELEASE_SHA" \
+  --build-arg DEPREACH_WHEEL_SHA256="$WHEEL_SHA256" \
+  --build-arg DEPREACH_MANIFEST_SHA256="$MANIFEST_SHA256" .
+SMOKE_ID="$(cat "$work/image.id")"
+[[ "$SMOKE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+unset DEPREACH_CLI_RELEASE DEPREACH_CLI_PIN DEPREACH_CLI_MANIFEST DEPREACH_CLI_SMOKE_ID
+DEPREACH_CLI_IMAGE="$SMOKE_ID" DEPREACH_CLI_VERSION="$RELEASE_VERSION" \
+  DEPREACH_CLI_REVISION="$RELEASE_SHA" \
+  python -B -m pytest -p no:cacheprovider -q -rs tests/test_container.py::test_linux_cli_smoke
+```
+
+The [release allowlist](../Dockerfile.release.dockerignore) admits the
+two reviewed validators, the bundle metadata and the wheels. The build
+uses a read-only context mount. Before installation it validates the
+manifest, exact file set, parser profile, wheel hashes, package metadata,
+runtime resources and embedded Action commit. The installer checks hashes
+again while staging the wheels, uses no index and runs `pip check`.
+There is no source fallback. Only the installed environment crosses into
+the runtime stage, with the same entrypoint and UID/GID 10001 as the
+development image. Retain the successful local `SMOKE_ID` separately
+from any subsequent registry digest. This step does not publish an image.
+
 ## Check a release build locally
+
+This source-build example checks the version and revision labels. For a
+release artifact, use the [offline wheel build](#build-offline-from-one-approved-release-wheel).
 
 Use a fresh, trusted Linux amd64 checkout with test dependencies in a
 separate environment. Obtain `RELEASE_VERSION` (canonical `X.Y.Z` without
@@ -154,7 +219,7 @@ before using the pin. This check does not publish or sign an image.
 
 For a single post-pull check, use this invocation in place of the one above.
 Retain `SMOKE_ID` from the exact image that passed the
-[local release smoke test](#check-a-release-build-locally) **before upload**.
+[local release smoke test](#build-offline-from-one-approved-release-wheel) **before upload**.
 Obtain the [raw manifest file](#bind-a-single-image-manifest-to-the-smoke-test-offline)
 independently for the approved pin. Keep the same trusted Linux amd64
 environment and local image store for the entire post-pull test.

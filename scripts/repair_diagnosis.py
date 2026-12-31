@@ -28,6 +28,14 @@ _GUIDANCE = {
 }
 
 
+_REVIEW_QUESTIONS = {
+    "before_failed": "How can the baseline failure be investigated before testing the candidate?",
+    "after_failed": "What evidence could explain why the candidate failed after the baseline passed?",
+    "incomplete": "What evidence is missing for a reliable comparison of the baseline and candidate?",
+    "passed": "After both checks pass, what should a rescan of every affected installation verify?",
+}
+
+
 def _comparison(before, after):
     if (before, after) == ("failed", "not_run"):
         return "before_failed"
@@ -69,7 +77,12 @@ def diagnose(run):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("run", type=Path, help="Local directory containing a saved DepReach CI preview")
-    result = diagnose(parser.parse_args(argv).run)
+    parser.add_argument("--review-brief", action="store_true",
+                        help="Include a fixed question for optional AI review of a validated proposal")
+    args = parser.parse_args(argv)
+    result = diagnose(args.run)
+    if args.review_brief and result["diagnosis"] in _REVIEW_QUESTIONS:
+        result["review_brief"] = _REVIEW_QUESTIONS[result["diagnosis"]]
     print(json.dumps(result, indent=2))
     return 4 if result["diagnosis"] == "invalid_evidence" else 0
 

@@ -47,9 +47,29 @@ file and 64 MiB per run). Supply trusted artifacts because these checks establis
 internal consistency only. The command never executes the candidate, contacts
 a provider, edits the report, changes scanner verdicts or grants approval.
 
-For optional AI-assisted review, use the bounded JSON as context. It includes
-at most two fixed suggestions and omits paths, identifiers, commands, source
-and logs. Keep the original artifacts private. No model response is consumed.
+## Optional AI review question
+
+~~~sh
+python -m scripts.repair_diagnosis reports/preview --review-brief
+~~~
+
+For the failing candidate above, the flag adds a `review_brief` string to the
+same JSON object.
+
+> What evidence could explain why the candidate failed after the baseline passed?
+
+The question depends only on the validated diagnosis. A baseline failure
+prompts investigation before testing the candidate. Incomplete checks prompt
+a request for comparable evidence. Passing checks still require a rescan of
+every affected installation. The field is absent for `no_proposal`,
+`invalid_evidence` and all runs without the flag. Exit codes stay the same.
+
+The command reads no extra files and accepts no custom prompt or model
+response. If you choose to share the JSON with an AI reviewer, keep the
+original artifacts private. The JSON omits paths, identifiers, commands,
+source and logs.
+
+## Offline example
 
 To reproduce the comparisons offline with authored data and a mock runner,
 run the following test from the checkout.

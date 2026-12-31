@@ -121,8 +121,7 @@ async def profile(account: Annotated[str, Depends(user)]): pass
 python -I -m scripts.fastapi_entries project --source src/accounts.py --app app --handler accounts.profile --depends
 ~~~
 
-Use `--depends` with exactly one discovered handler. It cannot be combined
-with `--target`. This adds an `injection_review` object to the discovery report.
+Use `--depends` with exactly one discovered handler. This adds an `injection_review` object to the discovery report.
 The command uses the same bounded source snapshot as path review to match
 the handler and providers by qualified name, file and definition line.
 
@@ -164,6 +163,55 @@ The review cannot establish runtime injection or account for overrides.
   declarations were found. Dynamic arguments, shadowing, identity mismatches
   or more than 128 declarations produce `unknown` or `partial` with reasons
   and exit 3. An unsupported selection also exits 3.
+
+## Trace a selected provider to a local function
+
+For a separate example, save this as `project/src/api.py` and put
+`def parse(): pass` in `project/src/helper.py`.
+
+~~~python
+from fastapi import Depends, FastAPI
+from helper import parse
+app = FastAPI()
+
+async def validate(): parse()
+def audit(): pass
+
+@app.post("/submit", dependencies=[Depends(audit)])
+def submit(key=Depends(validate)): pass
+~~~
+
+List the immediate registrations first. After reviewing them, name one
+provider explicitly and supply a distinct local target.
+
+~~~sh
+python -I -m scripts.fastapi_entries project --source src/api.py --app app --handler api.submit --depends
+python -I -m scripts.fastapi_entries project --source src/api.py --app app --handler api.submit --depends --provider api.validate --target helper.parse
+~~~
+
+The second command checks the handler and provider identities again using
+one graph snapshot. Read the registration in `injection_review` and the
+static path in `provider_path_review`. Only the provider starts this path.
+
+~~~json
+{
+  "provider": "api.validate",
+  "target": "helper.parse",
+  "status": "path_found",
+  "path": ["api.validate", "helper.parse"],
+  "reasons": [],
+  "runtime_proven": false
+}
+~~~
+
+Selecting `api.audit` instead gives `no_path_found` in this example.
+Both outcomes exit 0 with a complete provider review. Partial registration
+evidence keeps exit 3 even when the selected provider has a known path.
+An unrelated or nested-only provider, ambiguous identity or speculative
+path alone yields an empty path and exit 3. Missing or repeated selection
+flags exit 2. The review never picks a provider automatically or follows
+nested injections. Registration does not establish a direct handler call,
+runtime impact or a policy verdict.
 
 ## Check a reviewed function in the explicit graph
 

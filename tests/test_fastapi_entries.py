@@ -531,3 +531,94 @@ def items(key=Depends(token)): pass
 """)
     review = _injection_cli(tmp_path, capsys, expected=0)
     assert review["status"] == "providers_found" and not review["reasons"]
+
+
+PROVIDER_APP = APP + """from fastapi import Depends
+from helper import parse
+def nested(): parse()
+async def validate(value=Depends(nested)): parse()
+def unrelated(): parse()
+def audit(): pass
+@app.post("/submit", dependencies=[Depends(audit)])
+def submit(key=Depends(validate)): pass
+@app.get("/other")
+def other(key=Depends(unrelated)): pass
+"""
+
+
+def _provider_cli(root, capsys, provider="api.validate", expected=3, source=PROVIDER_APP):
+    (root / "api.py").write_text(source, encoding="utf-8")
+    (root / "helper.py").write_text("def parse(): pass\nraise AssertionError('never import')\n")
+    args = [str(root), "--source", "api.py", "--app", "app", "--handler", "api.submit",
+            "--depends", "--provider", provider, "--target", "helper.parse"]
+    assert fastapi_entries.main(args) == expected
+    output = capsys.readouterr()
+    assert not output.err and str(root) not in output.out
+    report = json.loads(output.out)
+    assert "path_review" not in report
+    review = report["provider_path_review"]
+    assert review["runtime_proven"] is False and review["provider"] == provider
+    assert "handler" not in review and review["target"] == "helper.parse"
+    return report["injection_review"], review
+
+
+def test_provider_path_uses_one_snapshot_and_separates_registration(tmp_path, capsys, monkeypatch):
+    capture = fastapi_entries._capture
+    snapshots = []
+
+    def record(*args):
+        snapshots.append(capture(*args))
+        return snapshots[-1]
+
+    monkeypatch.setattr(fastapi_entries, "_capture", record)
+    injection, review = _provider_cli(tmp_path, capsys, expected=0)
+    assert len(snapshots) == 1
+    assert injection["handler"] == "api.submit" and injection["status"] == "providers_found"
+    assert injection["providers"][0] == dict(function="api.validate", line=6, depends_line=10,
+                                             origin="parameter", parameter="key")
+    assert review["status"] == "path_found" and review["path"] == ["api.validate", "helper.parse"]
+    _, audit = _provider_cli(tmp_path, capsys, "api.audit", expected=0)
+    assert audit["status"] == "no_path_found" and not audit["path"]
+
+
+@pytest.mark.parametrize("provider", ["api.unrelated", "api.nested", "api.missing"])
+def test_provider_path_requires_immediate_registration_on_this_handler(tmp_path, capsys, provider):
+    _, review = _provider_cli(tmp_path, capsys, provider)
+    assert review["status"] == "unsupported" and review["reasons"] == ["provider_not_registered"]
+    assert not review["path"]
+
+
+@pytest.mark.parametrize("field", ["file", "line"])
+def test_provider_path_refuses_changed_identity(tmp_path, capsys, monkeypatch, field):
+    def changed(*args, **kwargs):
+        graph = build_python_graph(*args, **kwargs)
+        graph.symbols["api.validate"][field] = 60 if field == "line" else str(tmp_path / "other.py")
+        return graph
+
+    monkeypatch.setattr(fastapi_entries, "build_python_graph", changed)
+    injection, review = _provider_cli(tmp_path, capsys)
+    assert injection["status"] == "partial" and review["reasons"] == ["provider_source_mismatch"]
+    assert review["status"] == "unknown" and not review["path"]
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("def validate(): pass\n", "ambiguous_provider"),
+    ("", "speculative_path_only"),
+])
+def test_provider_path_refuses_ambiguous_or_speculative_evidence(tmp_path, capsys, change, reason):
+    source = PROVIDER_APP + change if change else PROVIDER_APP.replace(")): parse()", ")): register(parse)")
+    _, review = _provider_cli(tmp_path, capsys, source=source)
+    assert review["status"] == "unknown" and reason in review["reasons"] and not review["path"]
+
+
+@pytest.mark.parametrize("flags", [
+    "--depends --provider api.validate",
+    "--provider api.validate --target helper.parse",
+    "--depends --provider api.validate --provider api.audit --target helper.parse",
+    "--depends --provider api.validate --target helper.parse --target api.audit",
+])
+def test_provider_path_requires_exactly_one_selection(tmp_path, flags):
+    with pytest.raises(SystemExit) as exc:
+        fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app",
+                              "--handler", "api.submit", *flags.split()])
+    assert exc.value.code == 2

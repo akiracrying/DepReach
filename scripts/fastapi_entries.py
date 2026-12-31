@@ -275,8 +275,8 @@ def _qualified(name):
             and all(_identifier(part) for part in name.split(".")))
 
 
-def _review(handler, target, status, reasons, path=()):
-    return dict(handler=handler if _qualified(handler) else None,
+def _review(name, target, status, reasons, path=(), *, key="handler"):
+    return dict({key: name if _qualified(name) else None},
                 target=target if _qualified(target) else None,
                 status=status, path=list(path), reasons=sorted(set(reasons)), runtime_proven=False)
 
@@ -448,22 +448,22 @@ def _review_injections(root, source, text, tree, scan, report, handler):
     review = dict(handler=handler if _qualified(handler) else None, status="unknown", providers=[],
                   reasons=report["reasons"], runtime_proven=False)
     if not report["entries"]:
-        return review
+        return review, None
     lines = {entry["line"] for entry in report["entries"] if entry["function"] == handler}
     if not _qualified(handler) or len(lines) != 1:
-        return dict(review, status="unsupported", reasons=["handler_not_discovered"])
+        return dict(review, status="unsupported", reasons=["handler_not_discovered"]), None
     try:
         graph, _, reasons = _bound_handler(root, source, text, lines, handler)
         if reasons:
-            return dict(review, reasons=reasons)
+            return dict(review, reasons=reasons), None
         providers, reasons = _local_providers(tree, scan, graph, handler, next(iter(lines)))
     except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
-        return dict(review, reasons=["graph_input_unavailable"])
+        return dict(review, reasons=["graph_input_unavailable"]), None
     if reasons:
         status = "partial" if providers else "unknown"
     else:
         status = "providers_found" if providers else "none_found"
-    return dict(review, providers=providers, reasons=reasons, status=status)
+    return dict(review, providers=providers, reasons=reasons, status=status), graph
 
 
 def _review_path(root, source, text, entries, handler, target):
@@ -478,32 +478,64 @@ def _review_path(root, source, text, entries, handler, target):
         if reasons:
             return _review(handler, target, "unknown", reasons)
 
-        # Check the target as an exact first-party function without adding it
-        # to the root set. An unresolved external call is not a local target.
-        error = _entrypoint_error(graph, target)
-        if error == "entrypoint_ambiguous":
-            return _review(handler, target, "unknown", ["ambiguous_target"])
-        if error:
-            if error == "entrypoint_not_found" and "parse_error" in selected.gaps():
-                return _review(handler, target, "unknown", ["parse_error"])
-            return _review(handler, target, "unsupported", [error.replace("entrypoint_", "target_")])
-
-        path = selected.path([target], include_speculative=False)
-        gaps = selected.gaps([target])
-        if path:
-            if any(name in graph.ambiguous_symbols for name in path):
-                return _review(handler, target, "unknown", ["ambiguous_path"])
-            if len(path) > 128 or not all(_qualified(name) for name in path):
-                return _review(handler, target, "unknown", ["unsupported_path"])
-            return _review(handler, target, "path_found", gaps, path)
-        if selected.path([target]):
-            gaps.append("speculative_path_only")
-        return _review(handler, target, "unknown" if gaps else "no_path_found", gaps)
+        return _graph_path(graph, selected, handler, target)
     except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
         return _review(handler, target, "unknown", ["graph_input_unavailable"])
 
 
-def discover(root, source, app, *, handler=None, target=None, depends=False):
+def _provider_path(graph, injection, provider, target):
+    def refuse(status, reasons):
+        return _review(provider, target, status, reasons, key="provider")
+
+    if (not _qualified(provider) or not _qualified(target)
+            or provider in (injection["handler"], target)):
+        return refuse("unsupported", ["invalid_selection"])
+    # Only the immediate sites already matched to a unique definition in this graph qualify.
+    lines = {site["line"] for site in injection["providers"] if site["function"] == provider}
+    if not lines:
+        if injection["status"] in {"unknown", "partial", "unsupported"}:
+            return refuse("unknown" if injection["status"] == "partial" else injection["status"],
+                          injection["reasons"])
+        return refuse("unsupported", ["provider_not_registered"])
+    if len(lines) != 1:
+        return refuse("unknown", ["ambiguous_provider"])
+    try:
+        selected, info = select_entrypoints(graph, [provider])
+        if info["resolved"] != [provider]:
+            return refuse("unknown", info["reasons"])
+        return _graph_path(graph, selected, provider, target, key="provider")
+    except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
+        return refuse("unknown", ["graph_input_unavailable"])
+
+
+def _graph_path(graph, selected, name, target, *, key="handler"):
+    def review(status, reasons, path=()):
+        return _review(name, target, status, reasons, path, key=key)
+
+    # Check the target as an exact first-party function without adding it
+    # to the root set. An unresolved external call is not a local target.
+    error = _entrypoint_error(graph, target)
+    if error == "entrypoint_ambiguous":
+        return review("unknown", ["ambiguous_target"])
+    if error:
+        if error == "entrypoint_not_found" and "parse_error" in selected.gaps():
+            return review("unknown", ["parse_error"])
+        return review("unsupported", [error.replace("entrypoint_", "target_")])
+
+    path = selected.path([target], include_speculative=False)
+    gaps = selected.gaps([target])
+    if path:
+        if any(name in graph.ambiguous_symbols for name in path):
+            return review("unknown", ["ambiguous_path"])
+        if len(path) > 128 or not all(_qualified(name) for name in path):
+            return review("unknown", ["unsupported_path"])
+        return review("path_found", gaps, path)
+    if selected.path([target]):
+        gaps.append("speculative_path_only")
+    return review("unknown" if gaps else "no_path_found", gaps)
+
+
+def discover(root, source, app, *, handler=None, target=None, depends=False, provider=None):
     """Return bounded candidate evidence. Unknown or invalid input never selects graph roots."""
     try:
         if not _identifier(app):
@@ -518,8 +550,13 @@ def discover(root, source, app, *, handler=None, target=None, depends=False):
         gaps = gaps or ["no_supported_routes"]
     status = ("partial" if gaps else "candidates") if entries else "unknown"
     report = dict(status=status, entries=entries, reasons=gaps, limitations=_LIMITATIONS.copy())
+    if provider is not None and (not depends or handler is None or target is None):
+        raise ValueError("Provider review requires a handler, Depends review and a target")
     if depends:
-        report["injection_review"] = _review_injections(root, source, text, tree, scan, report, handler)
+        injection, graph = _review_injections(root, source, text, tree, scan, report, handler)
+        report["injection_review"] = injection
+        if provider is not None:
+            report["provider_path_review"] = _provider_path(graph, injection, provider, target)
     elif handler is not None or target is not None:
         report["path_review"] = (_review_path(root, source, text, entries, handler, target)
                                  if entries else _review(handler, target, "unknown", gaps))
@@ -535,19 +572,27 @@ def main(argv=None):
     parser.add_argument("--target", action="append", default=[], help="Local qualified Python function to look for")
     parser.add_argument("--depends", action="count", default=0,
                         help="Review immediate FastAPI Depends providers of the selected handler")
+    parser.add_argument("--provider", action="append", default=[],
+                        help="Immediate qualified Depends provider to review with --target")
     args = parser.parse_args(argv)
     if len(args.source) != 1 or len(args.app) != 1:
         parser.error("Select exactly one source file and one app binding")
-    if len(args.handler) != len(args.target) + args.depends or len(args.handler) > 1:
-        parser.error("Supply one --handler with either --target or --depends")
+    selection = len(args.handler), args.depends, len(args.provider), len(args.target)
+    if selection not in {(0, 0, 0, 0), (1, 0, 0, 1), (1, 1, 0, 0), (1, 1, 1, 1)}:
+        parser.error("Use --handler with --target, --depends, or --depends --provider NAME --target NAME")
     result = discover(args.root, args.source[0], args.app[0], depends=bool(args.depends),
+                      provider=args.provider[0] if args.provider else None,
                       handler=args.handler[0] if args.handler else None,
                       target=args.target[0] if args.target else None)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
+    conclusive = {"path_found", "no_path_found"}
+    if args.provider:
+        complete = result["injection_review"]["status"] == "providers_found"
+        return 0 if complete and result["provider_path_review"]["status"] in conclusive else 3
     if args.depends:
         return 0 if result["injection_review"]["status"] in {"providers_found", "none_found"} else 3
     if args.target:
-        return 0 if result["path_review"]["status"] in {"path_found", "no_path_found"} else 3
+        return 0 if result["path_review"]["status"] in conclusive else 3
     return 0 if result["entries"] else 3
 
 

@@ -354,3 +354,134 @@ def submit(): pass
     result = _scan(tmp_path, source)
     assert ("ambiguous_route" in result["reasons"]) == mounted
     assert [entry["function"] for entry in result["entries"]] == ([] if mounted else ["api.submit"])
+
+
+INJECTED = APP + """from fastapi import Depends as D
+import fastapi as fa
+from typing import Annotated as A
+def nested(): pass
+def token(value=D(nested)): pass
+async def session(): pass
+def check(): pass
+@app.get("/items", dependencies=[fa.Depends(check)])
+async def items(user: A[str, D(token)], *, db=fa.Depends(dependency=session)): pass
+@app.post("/items")
+def create(db=D(session)): pass
+""" + ROUTE
+
+
+def _injection_cli(root, capsys, handler="api.items", expected=3):
+    args = [str(root), "--source", "api.py", "--app", "app", "--handler", handler, "--depends"]
+    assert fastapi_entries.main(args) == expected
+    output = capsys.readouterr()
+    assert not output.err and str(root) not in output.out
+    report = json.loads(output.out)
+    assert "path_review" not in report
+    review = report.pop("injection_review")
+    assert report == fastapi_entries.discover(root, "api.py", "app")
+    assert review["runtime_proven"] is False and review["handler"] == handler
+    return review
+
+
+def test_injection_review_stops_at_immediate_providers(tmp_path, capsys):
+    _scan(tmp_path, INJECTED + "raise AssertionError('never import')\n")
+    review = _injection_cli(tmp_path, capsys, expected=0)
+    assert review["status"] == "providers_found" and not review["reasons"]
+    assert review["providers"] == [
+        dict(function="api.token", line=7, depends_line=11, origin="annotation", parameter="user"),
+        dict(function="api.session", line=8, depends_line=11, origin="parameter", parameter="db"),
+        dict(function="api.check", line=9, depends_line=10, origin="decorator", parameter=None),
+    ]
+    sync = _injection_cli(tmp_path, capsys, "api.create", expected=0)
+    assert sync["providers"] == [dict(function="api.session", line=8, depends_line=13, origin="parameter", parameter="db")]
+    peer = _injection_cli(tmp_path, capsys, "api.status", expected=0)
+    assert peer["status"] == "none_found" and not peer["providers"]
+    assert _review_cli(tmp_path, capsys, "api.create", "api.session", expected=0)["status"] == "no_path_found"
+    assert _injection_cli(tmp_path, capsys, "api.token")["status"] == "unsupported"
+
+
+@pytest.mark.parametrize("imports,expression,extra,reason", [
+    ("from foreign import Depends", "Depends(token)", "", "unverified_depends"),
+    ("import foreign as f", "f.Depends(token)", "", "unverified_depends"),
+    ("from fastapi import Depends as D", "D(token)", "D = other", "unverified_depends"),
+    ("from fastapi import Depends", "Depends(token)", "token = other", "ambiguous_provider"),
+    ("from fastapi import Depends", "Depends(factory())", "", "dynamic_provider"),
+    ("from fastapi import Depends", "Depends(token, use_cache=flag)", "", "dynamic_provider"),
+    ("from fastapi import Depends as D\nfrom other import f as D", "D(token)", "", "unverified_depends"),
+    ("from fastapi import Depends", "Depends(**options)", "", "dynamic_provider"),
+    ("from fastapi import Depends", "Depends(late)", "def late(): pass", "unsupported_provider"),
+    ("from fastapi import Depends", "Depends(external)", "from other import external", "unsupported_provider"),
+])
+def test_unverified_injections_stay_unknown(tmp_path, capsys, imports, expression, extra, reason):
+    _scan(tmp_path, APP + f"""{imports}
+def token(): pass
+@app.get("/items")
+def items(user={expression}): pass
+{extra}
+""")
+    review = _injection_cli(tmp_path, capsys)
+    assert review["status"] == "unknown" and not review["providers"]
+    assert reason in review["reasons"]
+
+
+@pytest.mark.parametrize("field", ["file", "line"])
+def test_provider_requires_matching_identity_and_retains_independent_evidence(tmp_path, capsys, monkeypatch, field):
+    _scan(tmp_path, INJECTED)
+
+    def wrong_provider(*args, **kwargs):
+        graph = build_python_graph(*args, **kwargs)
+        graph.symbols["api.token"][field] = 60 if field == "line" else str(tmp_path / "other.py")
+        return graph
+
+    monkeypatch.setattr(fastapi_entries, "build_python_graph", wrong_provider)
+    review = _injection_cli(tmp_path, capsys)
+    assert review["status"] == "partial" and review["reasons"] == ["provider_source_mismatch"]
+    assert [row["function"] for row in review["providers"]] == ["api.session", "api.check"]
+
+
+@pytest.mark.parametrize("flags", [[], ["--handler", "api.items", "--target", "api.token"],
+                                   ["--handler", "api.items", "--depends"]])
+def test_depends_requires_one_handler_and_no_target(tmp_path, flags):
+    with pytest.raises(SystemExit) as exc:
+        fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app", "--depends", *flags])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("collision", [True, False])
+def test_route_dependencies_are_never_combined_across_registrations(tmp_path, capsys, collision):
+    other = "/items" if collision else "/other"
+    _scan(tmp_path, APP + f"""from fastapi import Depends
+def restricted(): pass
+def current(): pass
+@app.get("/items", dependencies=[Depends(restricted)])
+@app.post("{other}")
+def items(user=Depends(current, use_cache=False)): pass
+""")
+    review = _injection_cli(tmp_path, capsys)
+    assert review["status"] == "partial" and review["reasons"] == ["ambiguous_registration"]
+    assert [row["function"] for row in review["providers"]] == ["api.current"]
+
+
+def test_conflicting_depends_for_one_parameter_are_ambiguous(tmp_path, capsys):
+    _scan(tmp_path, APP + """from fastapi import Depends
+from typing import Annotated
+def current(): pass
+def other(): pass
+@app.get("/items")
+def items(user: Annotated[str, Depends(current)] = Depends(other)): pass
+""")
+    review = _injection_cli(tmp_path, capsys)
+    assert review["reasons"] == ["ambiguous_parameter"] and not review["providers"]
+
+
+def test_dependencies_are_bounded_and_duplicate_modules_refused(tmp_path, capsys):
+    source = APP + """from fastapi import Depends
+def current(): pass
+@app.get("/items", dependencies=[""" + "Depends(current)," * 129 + "])\ndef items(): pass\n"
+    _scan(tmp_path, source)
+    review = _injection_cli(tmp_path, capsys)
+    assert review["reasons"] == ["dependency_limit"] and len(review["providers"]) == 128
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/api.py").write_text(source)
+    duplicate = _injection_cli(tmp_path, capsys)
+    assert duplicate["reasons"] == ["entrypoint_ambiguous"] and not duplicate["providers"]

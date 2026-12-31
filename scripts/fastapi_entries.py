@@ -281,6 +281,153 @@ def _review(handler, target, status, reasons, path=()):
                 status=status, path=list(path), reasons=sorted(set(reasons)), runtime_proven=False)
 
 
+def _bound_handler(root, source, text, lines, handler):
+    # Both reviews require the same captured definition, even when another
+    # module supplies an identical name and line.
+    root = _root(root).resolve()
+    file = root / source
+    snapshot = _capture(root, None)
+    raw = dict(snapshot.files).get(file)
+    if raw is None or raw.decode("utf-8-sig") != text:
+        return None, None, ["source_mismatch"]
+    graph = build_python_graph(root, source_snapshots=[snapshot])
+    selected, info = select_entrypoints(graph, [handler])
+    if info["resolved"] != [handler]:
+        return None, None, info["reasons"]
+    symbol = graph.symbols[handler]
+    if Path(symbol["file"]) != file or symbol["line"] not in lines:
+        return None, None, ["source_mismatch"]
+    return graph, selected, []
+
+
+def _injection_sites(node, imports, counts, gaps):
+    """Inspect only declarations attached directly to the selected function."""
+    def imported(expr, symbol, modules):
+        if isinstance(expr, ast.Name):
+            name = expr.id
+            module, member = imports.get(name, (None, None))
+            if member != symbol and name != symbol:
+                return False
+            valid = member == symbol and module in modules
+        elif isinstance(expr, ast.Attribute) and expr.attr == symbol and isinstance(expr.value, ast.Name):
+            name = expr.value.id
+            module, member = imports.get(name, (None, None))
+            valid = module in modules and member is None
+        else:
+            return False
+        if not valid or counts[name] != 1:
+            gaps.add("unverified_" + symbol.lower())
+            return False
+        return True
+
+    def depends(expr):
+        return isinstance(expr, ast.Call) and imported(expr.func, "Depends", {"fastapi"})
+
+    args = node.args
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + args.defaults
+    for arg, default in zip(positional + args.kwonlyargs, defaults + args.kw_defaults):
+        annotation = arg.annotation
+        sites = [(default, "parameter")] if depends(default) else []
+        if isinstance(annotation, ast.Subscript) and imported(
+                annotation.value, "Annotated", {"typing", "typing_extensions"}):
+            if not isinstance(annotation.slice, ast.Tuple):
+                gaps.add("unsupported_annotation")
+                continue
+            sites.extend((item, "annotation") for item in annotation.slice.elts[1:] if depends(item))
+        if len(sites) > 1:
+            gaps.add("ambiguous_parameter")
+        elif sites:
+            call, origin = sites[0]
+            yield call, origin, arg.arg
+
+    for decorator in node.decorator_list:
+        dependencies = _options(decorator).get("dependencies")
+        if dependencies is not None and len(node.decorator_list) != 1:
+            gaps.add("ambiguous_registration")
+        elif isinstance(dependencies, (ast.List, ast.Tuple)):
+            for expr in dependencies.elts:
+                if depends(expr):
+                    yield expr, "decorator", None
+                else:
+                    gaps.add("unsupported_dependency")
+        elif dependencies is not None:
+            gaps.add("dynamic_dependencies")
+
+
+def _local_providers(tree, scan, graph, handler, line):
+    imports, functions = {}, {}
+    for node in tree.body:
+        if isinstance(node, _FUNCTIONS):
+            if node.lineno == line:
+                break
+            functions[node.name] = node
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in {"fastapi", "typing", "typing_extensions"}:
+                    imports[alias.asname or alias.name] = (alias.name, None)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in {"Depends", "Annotated"}:
+                    imports[alias.asname or alias.name] = (None if node.level else node.module, alias.name)
+    else:
+        return [], ["source_mismatch"]
+
+    gaps, providers = set(), []
+    for index, (call, origin, parameter) in enumerate(_injection_sites(node, imports, scan.counts, gaps)):
+        if index >= 128:
+            gaps.add("dependency_limit")
+            break
+        try:
+            options = _options(call)
+            provider = _argument(call, options, "dependency")
+            cache = options.get("use_cache")
+            if (not isinstance(provider, ast.Name) or options.keys() - {"dependency", "use_cache"}
+                    or cache is not None and not (isinstance(cache, ast.Constant) and type(cache.value) is bool)):
+                raise ValueError
+        except ValueError:
+            gaps.add("dynamic_provider")
+            continue
+        name = provider.id
+        definition = functions.get(name)
+        qualified = f"{scan.module}.{name}"
+        if scan.counts[name] > 1:
+            gaps.add("ambiguous_provider")
+        elif (not definition or definition.decorator_list or not _qualified(qualified)
+              or _entrypoint_error(graph, qualified)):
+            gaps.add("unsupported_provider")
+        else:
+            symbol = graph.symbols[qualified]
+            if symbol["file"] != graph.symbols[handler]["file"] or symbol["line"] != definition.lineno:
+                gaps.add("provider_source_mismatch")
+                continue
+            providers.append(dict(function=qualified, line=definition.lineno, depends_line=call.lineno,
+                                  origin=origin, parameter=parameter))
+    return providers, sorted(gaps)
+
+
+def _review_injections(root, source, text, tree, scan, report, handler):
+    review = dict(handler=handler if _qualified(handler) else None, status="unknown", providers=[],
+                  reasons=report["reasons"], runtime_proven=False)
+    if not report["entries"]:
+        return review
+    lines = {entry["line"] for entry in report["entries"] if entry["function"] == handler}
+    if not _qualified(handler) or len(lines) != 1:
+        return dict(review, status="unsupported", reasons=["handler_not_discovered"])
+    try:
+        graph, _, reasons = _bound_handler(root, source, text, lines, handler)
+        if reasons:
+            return dict(review, reasons=reasons)
+        providers, reasons = _local_providers(tree, scan, graph, handler, next(iter(lines)))
+    except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
+        return dict(review, reasons=["graph_input_unavailable"])
+    if reasons:
+        status = "partial" if providers else "unknown"
+    else:
+        status = "providers_found" if providers else "none_found"
+    return dict(review, providers=providers, reasons=reasons, status=status)
+
+
 def _review_path(root, source, text, entries, handler, target):
     if not _qualified(handler) or not _qualified(target) or handler == target:
         return _review(handler, target, "unsupported", ["invalid_selection"])
@@ -289,21 +436,9 @@ def _review_path(root, source, text, entries, handler, target):
         return _review(handler, target, "unsupported", ["handler_not_discovered"])
 
     try:
-        # Bind the graph to the same source used by discovery. Never let a graph
-        # rescan substitute a different definition at the same line.
-        root = _root(root).resolve()
-        file = root / source
-        snapshot = _capture(root, None)
-        raw = dict(snapshot.files).get(file)
-        if raw is None or raw.decode("utf-8-sig") != text:
-            return _review(handler, target, "unknown", ["source_mismatch"])
-        graph = build_python_graph(root, source_snapshots=[snapshot])
-        selected, info = select_entrypoints(graph, [handler])
-        if info["resolved"] != [handler]:
-            return _review(handler, target, "unknown", info["reasons"])
-        symbol = graph.symbols[handler]
-        if Path(symbol["file"]) != file or symbol["line"] not in lines:
-            return _review(handler, target, "unknown", ["source_mismatch"])
+        graph, selected, reasons = _bound_handler(root, source, text, lines, handler)
+        if reasons:
+            return _review(handler, target, "unknown", reasons)
 
         # Check the target as an exact first-party function without adding it
         # to the root set. An unresolved external call is not a local target.
@@ -330,7 +465,7 @@ def _review_path(root, source, text, entries, handler, target):
         return _review(handler, target, "unknown", ["graph_input_unavailable"])
 
 
-def discover(root, source, app, *, handler=None, target=None):
+def discover(root, source, app, *, handler=None, target=None, depends=False):
     """Return bounded candidate evidence. Unknown or invalid input never selects graph roots."""
     try:
         if not _identifier(app):
@@ -340,12 +475,14 @@ def discover(root, source, app, *, handler=None, target=None):
         entries = scan.collect(tree)
         gaps = sorted(scan.gaps)
     except (OSError, ValueError, SyntaxError, OverflowError, RecursionError):
-        entries, gaps, text = [], ["invalid_or_limited_input"], None
+        entries, gaps, text, tree, scan = [], ["invalid_or_limited_input"], None, None, None
     if not entries:
         gaps = gaps or ["no_supported_routes"]
     status = ("partial" if gaps else "candidates") if entries else "unknown"
     report = dict(status=status, entries=entries, reasons=gaps, limitations=_LIMITATIONS.copy())
-    if handler is not None or target is not None:
+    if depends:
+        report["injection_review"] = _review_injections(root, source, text, tree, scan, report, handler)
+    elif handler is not None or target is not None:
         report["path_review"] = (_review_path(root, source, text, entries, handler, target)
                                  if entries else _review(handler, target, "unknown", gaps))
     return report
@@ -358,15 +495,20 @@ def main(argv=None):
     parser.add_argument("--app", required=True, action="append", help="Top-level FastAPI binding name")
     parser.add_argument("--handler", action="append", default=[], help="Discovered qualified handler to review")
     parser.add_argument("--target", action="append", default=[], help="Local qualified Python function to look for")
+    parser.add_argument("--depends", action="count", default=0,
+                        help="Review immediate FastAPI Depends providers of the selected handler")
     args = parser.parse_args(argv)
     if len(args.source) != 1 or len(args.app) != 1:
         parser.error("Select exactly one source file and one app binding")
-    if len(args.handler) != len(args.target) or len(args.handler) > 1:
-        parser.error("Supply --handler and --target together, once each")
-    selection = dict(handler=args.handler[0], target=args.target[0]) if args.handler else {}
-    result = discover(args.root, args.source[0], args.app[0], **selection)
+    if len(args.handler) != len(args.target) + args.depends or len(args.handler) > 1:
+        parser.error("Supply one --handler with either --target or --depends")
+    result = discover(args.root, args.source[0], args.app[0], depends=bool(args.depends),
+                      handler=args.handler[0] if args.handler else None,
+                      target=args.target[0] if args.target else None)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
-    if selection:
+    if args.depends:
+        return 0 if result["injection_review"]["status"] in {"providers_found", "none_found"} else 3
+    if args.target:
         return 0 if result["path_review"]["status"] in {"path_found", "no_path_found"} else 3
     return 0 if result["entries"] else 3
 

@@ -3,7 +3,7 @@
 Run discovery from a trusted environment with DepReach installed. Select a
 project root, one relative Python file and one top-level application binding.
 Discovery reads only that file. It does not import FastAPI or install dependencies.
-The optional path review reads local Python sources. Both modes leave normal
+Optional path and dependency reviews read local Python sources. All modes leave normal
 scans and graph roots unchanged.
 
 For example, save this file as `project/src/api.py`.
@@ -100,6 +100,65 @@ directories such as tests are omitted. Use a stable checkout. Capture is not
 atomic. Imported third-party packages are outside this review. A static path
 does not demonstrate runtime execution. No CI policy is applied.
 
+## Review one handler's immediate Depends providers
+
+Save this independent example as `project/src/accounts.py`.
+
+~~~python
+from fastapi import Depends, FastAPI
+from typing import Annotated
+app = FastAPI()
+
+def token(): pass
+async def user(key=Depends(token)): pass
+def audit(): pass
+
+@app.get("/me", dependencies=[Depends(audit)])
+async def profile(account: Annotated[str, Depends(user)]): pass
+~~~
+
+~~~sh
+python -I -m scripts.fastapi_entries project --source src/accounts.py --app app --handler accounts.profile --depends
+~~~
+
+Use `--depends` with exactly one discovered handler. It cannot be combined
+with `--target`. This adds an `injection_review` object to the discovery report.
+The command uses the same bounded source snapshot as path review to match
+the handler and providers by qualified name, file and definition line.
+
+~~~json
+{
+  "handler": "accounts.profile",
+  "status": "providers_found",
+  "providers": [
+    {"function": "accounts.user", "line": 6, "depends_line": 10, "origin": "annotation", "parameter": "account"},
+    {"function": "accounts.audit", "line": 7, "depends_line": 9, "origin": "decorator", "parameter": null}
+  ],
+  "reasons": [],
+  "runtime_proven": false
+}
+~~~
+
+The review stops after one hop. Only `accounts.user` requests `accounts.token`,
+so the latter is omitted. These declarations add no direct calls or graph roots.
+The review cannot establish runtime injection or account for overrides.
+
+- Use a direct `from fastapi import Depends` or `import fastapi`, including
+  aliases. Providers must be earlier, undecorated module-level functions in
+  the same file. Both synchronous and asynchronous functions are supported.
+- Supported sites are parameter defaults, `Annotated` metadata from `typing`
+  or `typing_extensions`, and literal lists or tuples in one route decorator's
+  `dependencies` option. Use a simple name as the positional provider or
+  `dependency=` argument. An optional `use_cache` must be a literal boolean.
+- Stacked route decorators can represent different registrations. Their
+  decorator dependencies are withheld with `ambiguous_registration`.
+  Unambiguous parameter evidence is retained. Application and router
+  dependencies, string annotations and indirect aliases are outside scope.
+- `providers_found` and `none_found` exit 0. The latter means no supported
+  declarations were found. Dynamic arguments, shadowing, identity mismatches
+  or more than 128 declarations produce `unknown` or `partial` with reasons
+  and exit 3. An unsupported selection also exits 3.
+
 ## Check a reviewed function in the explicit graph
 
 For this separate example, start with only the original API file in the project.
@@ -154,7 +213,7 @@ functions. Do not pipe discovered names directly to that workflow.
 - A shared verb and exact route is ambiguous. Rebindings, wildcard imports,
   wrappers, dynamic route expressions and unsupported registration styles
   can cause omissions. The syntax pass cannot resolve factories, arbitrary
-  side effects, nested routers, route precedence or dependency injection.
+  side effects, nested routers, route precedence or runtime injection.
   Other decorator options are not evaluated.
 - One regular unlinked UTF-8 Python file up to 256 KiB, 20,000 AST nodes and
   512 expanded registrations. Each route literal or prefix is limited to 512

@@ -485,3 +485,49 @@ def current(): pass
     (tmp_path / "src/api.py").write_text(source)
     duplicate = _injection_cli(tmp_path, capsys)
     assert duplicate["reasons"] == ["entrypoint_ambiguous"] and not duplicate["providers"]
+
+
+@pytest.mark.parametrize("writer,change,reader,parameter,reason", [
+    ("import fastapi", "fastapi.Depends = lambda fn: None", "from fastapi import Depends",
+     "key=Depends(token)", "modified_depends"),
+    ("import fastapi as a", "del a.Depends", "import fastapi as b",
+     "key=b.Depends(token)", "modified_depends"),
+    ("import fastapi as a\nb = a", "b.Depends = other", "from fastapi import Depends as D",
+     "key=D(token)", "modified_depends"),
+    ("import typing as t", "t.Annotated = other", "from typing import Annotated\nfrom fastapi import Depends",
+     "key: Annotated[str, Depends(token)]", "modified_annotated"),
+    ("import typing_extensions as t", "setattr(t, 'Annotated', other)",
+     "import typing_extensions as u\nfrom fastapi import Depends", "key: u.Annotated[str, Depends(token)]",
+     "modified_annotated"),
+])
+def test_shared_import_mutation_invalidates_other_aliases(tmp_path, capsys, writer, change, reader, parameter, reason):
+    source = APP + f"""{writer}
+{change}
+{reader}
+def token(): pass
+@app.get("/items")
+def items({parameter}): pass
+"""
+    _scan(tmp_path, source)
+    review = _injection_cli(tmp_path, capsys)
+    assert review["status"] == "unknown" and not review["providers"]
+    assert review["reasons"] == [reason]
+
+    _scan(tmp_path, source.replace(change, ""))
+    control = _injection_cli(tmp_path, capsys, expected=0)
+    assert control["status"] == "providers_found" and not control["reasons"]
+    assert [row["function"] for row in control["providers"]] == ["api.token"]
+
+
+def test_unrelated_writes_do_not_hide_provider(tmp_path, capsys):
+    _scan(tmp_path, APP + """import foreign
+import fastapi as fa
+foreign.Depends = other
+fa.unrelated = other
+from fastapi import Depends
+def token(): pass
+@app.get("/items")
+def items(key=Depends(token)): pass
+""")
+    review = _injection_cli(tmp_path, capsys, expected=0)
+    assert review["status"] == "providers_found" and not review["reasons"]

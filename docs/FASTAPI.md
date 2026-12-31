@@ -146,6 +146,12 @@ The review cannot establish runtime injection or account for overrides.
 - Use a direct `from fastapi import Depends` or `import fastapi`, including
   aliases. Providers must be earlier, undecorated module-level functions in
   the same file. Both synchronous and asynchronous functions are supported.
+- A possible write to `fastapi.Depends`, `typing.Annotated` or
+  `typing_extensions.Annotated` in the selected file makes that attribute
+  uncertain across imports. Look for `modified_depends` or `modified_annotated`.
+  This conservative check follows module imports and simple name assignments,
+  including writes in branches or later scopes. It cannot track arbitrary
+  runtime changes or writes from other files.
 - Supported sites are parameter defaults, `Annotated` metadata from `typing`
   or `typing_extensions`, and literal lists or tuples in one route decorator's
   `dependencies` option. Use a simple name as the positional provider or

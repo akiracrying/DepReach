@@ -300,7 +300,41 @@ def _bound_handler(root, source, text, lines, handler):
     return graph, selected, []
 
 
-def _injection_sites(node, imports, counts, gaps):
+def _changed_injection_imports(tree):
+    """Treat possible writes anywhere in the file as affecting every alias of the shared module."""
+    members = {"fastapi": "Depends", "typing": "Annotated", "typing_extensions": "Annotated"}
+    aliases, writes = defaultdict(set), defaultdict(set)
+    pending = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                module = item.name if item.asname else item.name.split(".")[0]
+                if module in members:
+                    pending.append((module, item.asname or module))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            aliases[node.value.id].update(target.id for target in targets if isinstance(target, ast.Name))
+        elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
+              and isinstance(node.value, ast.Name)):
+            writes[node.value.id].add(node.attr)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)):
+            attr = node.args[1]
+            writes[node.args[0].id].add(attr.value if isinstance(attr, ast.Constant) else None)
+
+    seen, changed = set(), set()
+    while pending:
+        module, name = pending.pop()
+        if (module, name) in seen:
+            continue
+        seen.add((module, name))
+        if members[module] in writes[name] or None in writes[name]:
+            changed.add((module, members[module]))
+        pending.extend((module, alias) for alias in aliases[name])
+    return changed
+
+
+def _injection_sites(node, imports, counts, changed, gaps):
     """Inspect only declarations attached directly to the selected function."""
     def imported(expr, symbol, modules):
         if isinstance(expr, ast.Name):
@@ -314,6 +348,9 @@ def _injection_sites(node, imports, counts, gaps):
             module, member = imports.get(name, (None, None))
             valid = module in modules and member is None
         else:
+            return False
+        if (module, symbol) in changed:
+            gaps.add("modified_" + symbol.lower())
             return False
         if not valid or counts[name] != 1:
             gaps.add("unverified_" + symbol.lower())
@@ -374,7 +411,8 @@ def _local_providers(tree, scan, graph, handler, line):
         return [], ["source_mismatch"]
 
     gaps, providers = set(), []
-    for index, (call, origin, parameter) in enumerate(_injection_sites(node, imports, scan.counts, gaps)):
+    sites = _injection_sites(node, imports, scan.counts, _changed_injection_imports(tree), gaps)
+    for index, (call, origin, parameter) in enumerate(sites):
         if index >= 128:
             gaps.add("dependency_limit")
             break

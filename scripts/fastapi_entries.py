@@ -146,6 +146,7 @@ class _Discovery:
         self.prefixes = {}
         self.pending = defaultdict(list)
         self.registered = set()
+        self.ambiguous_handlers = set()
         self.routes = defaultdict(list)
         self.gaps = set()
         self.remaining = 512
@@ -191,8 +192,9 @@ class _Discovery:
         if not node.decorator_list:
             return
         if self.counts[node.name] != 1 or not _identifier(node.name):
+            # Rebinding a name does not undo its decorator's route registration.
+            self.ambiguous_handlers.add(node.name)
             self.gaps.add("ambiguous_handler")
-            return
         declarations = []
         for call in node.decorator_list:
             owner, method = _attribute(call)
@@ -262,6 +264,8 @@ class _Discovery:
                 self.gaps.add("ambiguous_route")
                 continue
             node, = nodes
+            if node.name in self.ambiguous_handlers:
+                continue
             entries.append(dict(function=f"{self.module}.{node.name}", line=node.lineno, route=route, verb=verb))
         return entries
 

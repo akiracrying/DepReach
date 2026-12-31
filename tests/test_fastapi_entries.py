@@ -320,3 +320,37 @@ def test_unreadable_helper_cannot_support_a_negative_conclusion(tmp_path, capsys
     (tmp_path / "helper.py").write_text(source)
     review = _review_cli(tmp_path, capsys)
     assert review["status"] == "unknown" and review["reasons"] == [reason]
+
+
+@pytest.mark.parametrize("rebind_between", [True, False])
+def test_rebound_handler_still_conflicts_with_another_registration(tmp_path, capsys, rebind_between):
+    first = '@app.get("/items")\ndef first(): pass\n'
+    submit = '@app.get("/items")\ndef submit(): parse()\n'
+    rebind = "first = lambda: None\n"
+    unique = '@app.post("/items")\nasync def create(): parse()\n'
+    registrations = first + (rebind + submit if rebind_between else submit + rebind)
+    (tmp_path / "helper.py").write_text("def parse(): pass\n")
+    result = _scan(tmp_path, APP + "from helper import parse\n" + registrations + unique)
+
+    rejected = _review_cli(tmp_path, capsys)
+    assert rejected["reasons"] == ["handler_not_discovered"]
+    assert result["reasons"] == ["ambiguous_handler", "ambiguous_route"]
+    assert [(e["verb"], e["function"]) for e in result["entries"]] == [("POST", "api.create")]
+    accepted = _review_cli(tmp_path, capsys, handler="api.create", expected=0)
+    assert accepted["path"] == ["api.create", "helper.parse"]
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+def test_rebound_router_handler_counts_only_when_mounted(tmp_path, mounted):
+    source = APP + """router = APIRouter()
+@router.get("/items")
+def first(): pass
+first = lambda: None
+@app.get("/v1/items")
+def submit(): pass
+"""
+    if mounted:
+        source += 'app.include_router(router, prefix="/v1")\n'
+    result = _scan(tmp_path, source)
+    assert ("ambiguous_route" in result["reasons"]) == mounted
+    assert [entry["function"] for entry in result["entries"]] == ([] if mounted else ["api.submit"])

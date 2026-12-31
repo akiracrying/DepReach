@@ -2,8 +2,9 @@
 
 Run discovery from a trusted environment with DepReach installed. Select a
 project root, one relative Python file and one top-level application binding.
-There is no automatic project scan, dependency installation or FastAPI import.
-This optional command leaves normal scans and graph roots unchanged.
+Discovery reads only that file. It does not import FastAPI or install dependencies.
+The optional path review reads local Python sources. Both modes leave normal
+scans and graph roots unchanged.
 
 For example, save this file as `project/src/api.py`.
 
@@ -51,9 +52,58 @@ Invalid CLI arguments exit 2. Every report has `limitations`. An empty result
 does not establish the absence of routes. Never use these exit codes as a
 vulnerability policy gate.
 
+## Review one path across local files
+
+For the CLI example, add `project/src/lib.py` with the following content.
+
+```python
+def parse(value): pass
+```
+
+Select a discovered handler by its exact qualified name and a distinct local
+function. Supply each flag once. Missing or repeated flags exit 2 when
+requesting a review. For a trusted installation, run both commands below.
+
+```bash
+python -I -m scripts.fastapi_entries project --source src/api.py --app app --handler api.submit --target lib.parse
+python -I -m scripts.fastapi_entries project --source src/api.py --app app --handler api.status --target lib.parse
+```
+
+The discovery report retains its own status. With these flags, read the
+additional `path_review` object for the result. For the first command it contains the following fields.
+
+```json
+{
+  "handler": "api.submit",
+  "target": "lib.parse",
+  "status": "path_found",
+  "path": ["api.submit", "lib.parse"],
+  "reasons": [],
+  "runtime_proven": false
+}
+```
+
+The second command selects only `api.status` and returns `no_path_found` with
+an empty path. The review exit code reflects the evidence available.
+
+| Review status | Exit | Interpretation |
+| --- | --- | --- |
+| `path_found` | 0 | A static path exists without speculative edges. Check any other gaps in `reasons`. |
+| `no_path_found` | 0 | No path found in this scoped graph and no reported gap affecting the target. |
+| `unknown` | 3 | Inconclusive evidence, such as a speculative path alone, ambiguous module, changed file or incomplete input. |
+| `unsupported` | 3 | Invalid selection, undiscovered handler or missing or unsupported local function. |
+
+The review binds the handler to its captured source text, file and definition
+line. It uses a bounded first-party snapshot under the project root (up to
+1,024 Python files, 2 MiB per file, 16 MiB total). Hidden paths and excluded
+directories such as tests are omitted. Use a stable checkout. Capture is not
+atomic. Imported third-party packages are outside this review. A static path
+does not demonstrate runtime execution. No CI policy is applied.
+
 ## Check a reviewed function in the explicit graph
 
-For this example, put `def parse(value): pass` in `dependency/lib.py` outside
+For this separate example, start with only the original API file in the project.
+Put `def parse(value): pass` in `dependency/lib.py` outside
 the project. With the same reviewed, unchanged files, run the following in a
 trusted Python session. Only use source directories you have prepared for
 graph analysis. Building the graph reads the whole source trees and has a

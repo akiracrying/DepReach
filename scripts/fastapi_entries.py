@@ -9,7 +9,8 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from scripts.python_graph import _module_name
+from scripts.python_graph import _entrypoint_error, _module_name, build_python_graph, select_entrypoints
+from scripts.python_reviewed import _capture
 from scripts.reach_entrypoints import _config, _root
 
 
@@ -45,7 +46,7 @@ def _source(root, source):
     tree = ast.parse(text)
     if sum(1 for _ in ast.walk(tree)) > 20_000:
         raise ValueError
-    return module, tree
+    return module, tree, text
 
 
 def _bindings(tree):
@@ -265,21 +266,85 @@ class _Discovery:
         return entries
 
 
-def discover(root, source, app):
+def _qualified(name):
+    return (isinstance(name, str) and len(name) <= 768 and "." in name
+            and all(_identifier(part) for part in name.split(".")))
+
+
+def _review(handler, target, status, reasons, path=()):
+    return dict(handler=handler if _qualified(handler) else None,
+                target=target if _qualified(target) else None,
+                status=status, path=list(path), reasons=sorted(set(reasons)), runtime_proven=False)
+
+
+def _review_path(root, source, text, entries, handler, target):
+    if not _qualified(handler) or not _qualified(target) or handler == target:
+        return _review(handler, target, "unsupported", ["invalid_selection"])
+    lines = {entry["line"] for entry in entries if entry["function"] == handler}
+    if len(lines) != 1:
+        return _review(handler, target, "unsupported", ["handler_not_discovered"])
+
+    try:
+        # Bind the graph to the same source used by discovery. Never let a graph
+        # rescan substitute a different definition at the same line.
+        root = _root(root).resolve()
+        file = root / source
+        snapshot = _capture(root, None)
+        raw = dict(snapshot.files).get(file)
+        if raw is None or raw.decode("utf-8-sig") != text:
+            return _review(handler, target, "unknown", ["source_mismatch"])
+        graph = build_python_graph(root, source_snapshots=[snapshot])
+        selected, info = select_entrypoints(graph, [handler])
+        if info["resolved"] != [handler]:
+            return _review(handler, target, "unknown", info["reasons"])
+        symbol = graph.symbols[handler]
+        if Path(symbol["file"]) != file or symbol["line"] not in lines:
+            return _review(handler, target, "unknown", ["source_mismatch"])
+
+        # Check the target as an exact first-party function without adding it
+        # to the root set. An unresolved external call is not a local target.
+        error = _entrypoint_error(graph, target)
+        if error == "entrypoint_ambiguous":
+            return _review(handler, target, "unknown", ["ambiguous_target"])
+        if error:
+            if error == "entrypoint_not_found" and "parse_error" in selected.gaps():
+                return _review(handler, target, "unknown", ["parse_error"])
+            return _review(handler, target, "unsupported", [error.replace("entrypoint_", "target_")])
+
+        path = selected.path([target], include_speculative=False)
+        gaps = selected.gaps([target])
+        if path:
+            if any(name in graph.ambiguous_symbols for name in path):
+                return _review(handler, target, "unknown", ["ambiguous_path"])
+            if len(path) > 128 or not all(_qualified(name) for name in path):
+                return _review(handler, target, "unknown", ["unsupported_path"])
+            return _review(handler, target, "path_found", gaps, path)
+        if selected.path([target]):
+            gaps.append("speculative_path_only")
+        return _review(handler, target, "unknown" if gaps else "no_path_found", gaps)
+    except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
+        return _review(handler, target, "unknown", ["graph_input_unavailable"])
+
+
+def discover(root, source, app, *, handler=None, target=None):
     """Return bounded candidate evidence. Unknown or invalid input never selects graph roots."""
     try:
         if not _identifier(app):
             raise ValueError
-        module, tree = _source(root, source)
+        module, tree, text = _source(root, source)
         scan = _Discovery(module, app, tree)
         entries = scan.collect(tree)
         gaps = sorted(scan.gaps)
     except (OSError, ValueError, SyntaxError, OverflowError, RecursionError):
-        entries, gaps = [], ["invalid_or_limited_input"]
+        entries, gaps, text = [], ["invalid_or_limited_input"], None
     if not entries:
         gaps = gaps or ["no_supported_routes"]
     status = ("partial" if gaps else "candidates") if entries else "unknown"
-    return dict(status=status, entries=entries, reasons=gaps, limitations=_LIMITATIONS.copy())
+    report = dict(status=status, entries=entries, reasons=gaps, limitations=_LIMITATIONS.copy())
+    if handler is not None or target is not None:
+        report["path_review"] = (_review_path(root, source, text, entries, handler, target)
+                                 if entries else _review(handler, target, "unknown", gaps))
+    return report
 
 
 def main(argv=None):
@@ -287,11 +352,18 @@ def main(argv=None):
     parser.add_argument("root", type=Path)
     parser.add_argument("--source", required=True, action="append", help="Python file relative to the project root")
     parser.add_argument("--app", required=True, action="append", help="Top-level FastAPI binding name")
+    parser.add_argument("--handler", action="append", default=[], help="Discovered qualified handler to review")
+    parser.add_argument("--target", action="append", default=[], help="Local qualified Python function to look for")
     args = parser.parse_args(argv)
     if len(args.source) != 1 or len(args.app) != 1:
         parser.error("Select exactly one source file and one app binding")
-    result = discover(args.root, args.source[0], args.app[0])
+    if len(args.handler) != len(args.target) or len(args.handler) > 1:
+        parser.error("Supply --handler and --target together, once each")
+    selection = dict(handler=args.handler[0], target=args.target[0]) if args.handler else {}
+    result = discover(args.root, args.source[0], args.app[0], **selection)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
+    if selection:
+        return 0 if result["path_review"]["status"] in {"path_found", "no_path_found"} else 3
     return 0 if result["entries"] else 3
 
 

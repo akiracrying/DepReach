@@ -45,6 +45,7 @@ app.include_router(router, prefix="/v1")
     assert fastapi_entries.main(args) == 0
     assert capsys.readouterr().out == raw
     report = json.loads(raw)
+    assert "path_review" not in report
     assert report["status"] == "candidates" and report["reasons"] == []
     assert report["limitations"] and str(root) not in raw
     assert report["entries"] == [
@@ -199,3 +200,123 @@ def test_require_one_selection(tmp_path, flag):
     with pytest.raises(SystemExit) as exc:
         fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app", flag, "other"])
     assert exc.value.code == 2
+
+
+REVIEW_APP = APP + """from helper import parse
+router = APIRouter()
+@router.post("/{key}")
+async def submit(key): parse(key)
+app.include_router(router, prefix="/items")
+""" + ROUTE
+
+
+def _review_cli(root, capsys, handler="api.submit", target="helper.parse", expected=3):
+    args = [str(root), "--source", "api.py", "--app", "app", "--handler", handler, "--target", target]
+    assert fastapi_entries.main(args) == expected
+    output = capsys.readouterr()
+    assert not output.err and str(root) not in output.out
+    review = json.loads(output.out)["path_review"]
+    assert review["runtime_proven"] is False
+    if expected == 3:
+        assert review["status"] in {"unknown", "unsupported"}
+        assert review["reasons"] and not review["path"]
+    return review
+
+
+def test_cli_reviews_only_one_discovered_handler_against_a_local_function(tmp_path, capsys):
+    (tmp_path / "api.py").write_text(REVIEW_APP, encoding="utf-8")
+    (tmp_path / "helper.py").write_text("raise RuntimeError('never import')\ndef parse(value): pass\n")
+    result = _review_cli(tmp_path, capsys, expected=0)
+    assert result == dict(handler="api.submit", target="helper.parse", status="path_found",
+                          path=["api.submit", "helper.parse"], runtime_proven=False, reasons=[])
+    peer = _review_cli(tmp_path, capsys, handler="api.status", expected=0)
+    assert peer["status"] == "no_path_found" and not peer["path"] and not peer["reasons"]
+
+
+@pytest.mark.parametrize("handler,target,reason", [
+    ("api.spare", "helper.parse", "handler_not_discovered"),
+    ("api.status", "helper.missing", "target_not_found"),
+    ("api.status", "helper.data", "target_unsupported"),
+    ("api.status", "api.status", "invalid_selection"),
+    ("api.status", "../helper.parse", "invalid_selection"),
+])
+def test_review_requires_discovery_and_a_supported_target(tmp_path, capsys, handler, target, reason):
+    (tmp_path / "api.py").write_text(REVIEW_APP + "def spare(): pass\n")
+    (tmp_path / "helper.py").write_text("data = 42\ndef parse(value): pass\n")
+    review = _review_cli(tmp_path, capsys, handler, target)
+    assert review["status"] == "unsupported" and review["reasons"] == [reason]
+
+
+@pytest.mark.parametrize("body,reason", [
+    ("getattr(obj, key)()", "dynamic_dispatch"),
+    ("register(parse)", "speculative_path_only"),
+])
+def test_uncertain_calls_do_not_become_a_positive_or_negative_path(tmp_path, capsys, body, reason):
+    (tmp_path / "api.py").write_text(REVIEW_APP.replace("parse(key)", body))
+    (tmp_path / "helper.py").write_text("def parse(value): pass\n")
+    review = _review_cli(tmp_path, capsys)
+    assert review["status"] == "unknown" and reason in review["reasons"]
+
+
+@pytest.mark.parametrize("name,reason", [("api", "entrypoint_ambiguous"), ("helper", "ambiguous_target")])
+def test_duplicate_module_refuses_a_matching_name_and_line(tmp_path, capsys, name, reason):
+    (tmp_path / "api.py").write_text(REVIEW_APP)
+    (tmp_path / "helper.py").write_text("def parse(value): pass\n")
+    (tmp_path / "src").mkdir()
+    file = name + ".py"
+    (tmp_path / "src" / file).write_bytes((tmp_path / file).read_bytes())
+    review = _review_cli(tmp_path, capsys)
+    assert review["status"] == "unknown" and review["reasons"] == [reason]
+
+
+@pytest.mark.parametrize("change", ["line", "file", "content"])
+def test_verify_selected_identity_before_exposing_a_path(tmp_path, capsys, monkeypatch, change):
+    (tmp_path / "api.py").write_text(REVIEW_APP)
+    (tmp_path / "helper.py").write_text("def parse(value): pass\n")
+    capture = fastapi_entries._capture
+
+    def change_file(root, exclude):
+        (root / "api.py").write_text(REVIEW_APP.replace("parse(key)", "parse(1)"))
+        return capture(root, exclude)
+
+    def wrong_symbol(*args, **kwargs):
+        graph = build_python_graph(*args, **kwargs)
+        graph.symbols["api.submit"][change] = 100 if change == "line" else str(tmp_path / "other.py")
+        return graph
+
+    if change == "content":
+        monkeypatch.setattr(fastapi_entries, "_capture", change_file)
+    else:
+        monkeypatch.setattr(fastapi_entries, "build_python_graph", wrong_symbol)
+    assert _review_cli(tmp_path, capsys)["reasons"] == ["source_mismatch"]
+
+
+def test_default_discovery_does_not_read_graph_sources(tmp_path, capsys):
+    (tmp_path / "api.py").write_text(REVIEW_APP)
+    (tmp_path / "helper.py").write_bytes(b"#" * (2 * 1024 * 1024 + 1))
+    assert fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app"]) == 0
+    assert "path_review" not in json.loads(capsys.readouterr().out)
+    assert _review_cli(tmp_path, capsys)["reasons"] == ["graph_input_unavailable"]
+
+
+@pytest.mark.parametrize("args", [
+    ["--target", "helper.parse"],
+    ["--handler", "api.status"],
+    ["--handler", "api.status", "--target", "helper.parse", "--handler", "api.submit"],
+    ["--target", "helper.parse", "--handler", "api.status", "--target", "helper.other"],
+])
+def test_cli_needs_exactly_one_pair_for_review(tmp_path, args):
+    with pytest.raises(SystemExit) as exc:
+        fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app", *args])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("source,reason", [
+    ("# coding: hex\ndef parse(value): pass\n", "graph_input_unavailable"),
+    ("def parse(:\n", "parse_error"),
+])
+def test_unreadable_helper_cannot_support_a_negative_conclusion(tmp_path, capsys, source, reason):
+    (tmp_path / "api.py").write_text(REVIEW_APP)
+    (tmp_path / "helper.py").write_text(source)
+    review = _review_cli(tmp_path, capsys)
+    assert review["status"] == "unknown" and review["reasons"] == [reason]

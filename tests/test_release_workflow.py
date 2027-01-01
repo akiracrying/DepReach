@@ -249,19 +249,63 @@ def test_release_image_binds_only_valid_preflight_wheel(dist, monkeypatch, damag
             f"RELEASE_WHEEL={dist / WHEEL}", f'RELEASE_WHEEL_SHA256={wheel["sha256"]}']
 
 
+def test_release_image_transfer_is_separate_from_sealed_packages():
+    build = JOBS["build"]
+    assert build["outputs"]["image-receipt-sha256"] == "${{ steps.wheel-image.outputs.receipt }}"
+    assert build["outputs"]["image-artifact-id"] == "${{ steps.image-transfer.outputs.artifact-id }}"
+    steps = build["steps"]
+    packages, transfer = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert packages["with"]["name"] == "release-artifacts"
+    assert packages["with"]["path"].splitlines() == [
+        "${{ runner.temp }}/" + name for name in ("dist", "npm", "notes.md", "manifest.json")]
+    assert steps.index(_build_step("seal")) < steps.index(transfer)
+    assert transfer == _build_step("image-transfer")
+    assert transfer["uses"] == packages["uses"]
+    assert "if" not in transfer and "continue-on-error" not in transfer
+    assert transfer["with"] == {
+        "name": "release-linux-amd64-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/image-export", "if-no-files-found": "error",
+        "retention-days": 2, "compression-level": 0,
+    }
+    for job in ("publish-token", "publish-oidc", "github-release"):
+        assert JOBS[job]["steps"][0]["with"] == {"name": "release-artifacts"}
+        assert "image-export" not in str(JOBS[job])
+
+
 @pytest.mark.parametrize("failure,events", [
     ("", ["tools", "base", "helper", "seal"]), ("tools", ["tools"]),
+    ("missing", ["tools", "base", "helper"]), ("skip", ["tools", "base", "helper"]),
+    ("archive", ["tools", "base", "helper"]), ("receipt", ["tools", "base", "helper"]),
     ("base", ["tools", "base"]), ("helper", ["tools", "base", "helper"]),
 ])
 def test_release_image_failure_stops_before_seal(tmp_path, failure, events):
-    from tests.test_container import _image_bash
+    from tests.test_container import _image_bash, _local_smoke_record
 
     step = _build_step("wheel-image")
+    wheel = "d" * 64
+    smoke = _local_smoke_record(TAG[1:], SHA, wheel, "sha256:" + "ab" * 32)
+    if failure == "skip":
+        smoke["smoke"] = "skipped"
+    receipt = json.dumps({
+        "schema": "depreach.local-image-export.v1", "smoke": smoke,
+        "archive": {"size": 6, "sha256": hashlib.sha256(b"opaque").hexdigest()},
+    }).encode()
+    scratch = tmp_path / "scratch dir"
+    scratch.mkdir()
+    (scratch / "fixture.json").write_bytes(receipt)
     for code in (_build_step("wheel")["run"], step["run"]):
         subprocess.run([*_image_bash(), "-n"], input=code.encode(), check=True, timeout=15)
     stub = r"""
+RUNNER_TEMP="$(cd "$TEMP_ROOT" && pwd)"
+GITHUB_OUTPUT="$RUNNER_TEMP/output"
+GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"
 source() { test "$1" = "$RUNNER_TEMP/release-env/bin/activate"; }
 python() {
+  if [[ $2 == -S ]]; then
+    test "$1 $2 $3 $4" = "-I -S -B tests/containers/verify-image-export.py"
+    "$INTERPRETER" "$@" > /dev/null
+    return
+  fi
   test "$*" = "-I -m pip install pytest>=7.0"
   echo tools
   test "$FAILURE" != tools
@@ -272,23 +316,37 @@ docker() {
   test "$FAILURE" != base
 }
 bash() {
-  test "$#" = 5
+  test "$#" = 7
   test "$1" = tests/containers/verify-wheel-image.sh
   test "$2" = "$RELEASE_WHEEL"
   test "$3" = "$RELEASE_WHEEL_SHA256"
   test "$4" = 1.2.3
   test "$5" = "$GITHUB_SHA"
   echo helper
+  test "$6" = --export
+  test "$7" = "$RUNNER_TEMP/image-export"
   test "$FAILURE" != helper
+  if [[ $FAILURE == missing ]]; then return 0; fi
+  mkdir "$7"
+  if [[ $FAILURE != receipt ]]; then cp "$RUNNER_TEMP/fixture.json" "$7/receipt.json"; fi
+  if [[ $FAILURE != archive ]]; then printf opaque > "$7/image.tar"; fi
 }
 """
     env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
-    env.update(step["env"], FAILURE=failure, RUNNER_TEMP="scratch dir", RELEASE_TAG=TAG, GITHUB_SHA=SHA,
-               RELEASE_WHEEL="scratch dir/dist/" + WHEEL, RELEASE_WHEEL_SHA256="d" * 64)
+    env.update(step["env"], FAILURE=failure, TEMP_ROOT=scratch.as_posix(), RELEASE_TAG=TAG, GITHUB_SHA=SHA,
+               INTERPRETER=Path(sys.executable).as_posix(), PATH="/usr/bin:/bin",
+               RELEASE_WHEEL="scratch dir/dist/" + WHEEL, RELEASE_WHEEL_SHA256=wheel)
     result = subprocess.run([*_image_bash(), "-c", stub + step["run"] + "\necho seal\n"],
-                            cwd=tmp_path, env=env, capture_output=True, timeout=15)
+                            cwd=WORKFLOW.parents[2], env=env, capture_output=True, timeout=15)
     assert (result.returncode == 0) is (not failure), result.stderr
     assert result.stdout.decode().splitlines() == events
+    if failure:
+        assert not (scratch / "output").exists() and not (scratch / "summary").exists()
+    else:
+        digest = hashlib.sha256(receipt).hexdigest()
+        assert (scratch / "output").read_text().splitlines() == [f"receipt={digest}"]
+        summary = (scratch / "summary").read_text()
+        assert all(value in summary for value in (TAG, SHA, wheel, digest))
 
 
 @pytest.mark.parametrize("case", ["match", "extra_newline", "wrong_pin"])

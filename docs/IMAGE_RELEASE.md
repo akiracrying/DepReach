@@ -5,6 +5,39 @@ manual GHCR workflow for `linux/amd64`. It runs separately from
 [Release](../.github/workflows/release.yml). A tag push, a Python release
 or a passing local build cannot start it.
 
+## Retain the exact Release build
+
+Release exports the same Linux amd64 image that passed the checked wheel
+smoke test. The build verifies the archive and receipt before sealing the
+packages. A missing export or skipped smoke blocks the build. The separate
+Actions artifact `release-linux-amd64-<attempt>` contains only `image.tar`
+and `receipt.json` and requests two days of retention. It is absent from
+`release-artifacts`, PyPI and GitHub Release assets.
+
+**Wait for the entire Release workflow to succeed**, including registry
+verification and GitHub Release creation. A build artifact can exist even
+if later jobs fail. Authenticate the repository, workflow revision, run ID,
+build attempt, tag and commit. Record the artifact ID and receipt SHA-256
+from the trusted build (`image-artifact-id` and `image-receipt-sha256`).
+The build summary also records the receipt hash alongside the wheel hash.
+Check the wheel hash against the independently authenticated sealed manifest.
+Never use a checksum taken only from the downloaded transfer.
+
+Download that artifact by ID into a fresh private directory. Use the
+trusted release checkout and independently recorded values before loading
+or handing off either file. Set `EXPORT_DIR` to the absolute directory path.
+
+```bash
+python -I -S -B tests/containers/verify-image-export.py "$EXPORT_DIR" \
+  "$RECEIPT_SHA256" "${RELEASE_TAG#v}" "$RELEASE_SHA" "$WHEEL_SHA256"
+```
+
+Withhold delivery on missing evidence, expiry, failure or mismatch. Preserve
+the verified pair and authenticated run record separately if needed for
+later registry delivery. The printed image ID and receipt hash are not
+registry pins. This transfer grants no publication authority. The manual
+GHCR workflow below continues to build and verify its own image.
+
 ## Before dispatch
 
 1. Confirm the GitHub Release and PyPI publication from the successful
@@ -39,9 +72,8 @@ Python distribution.
 
 The [wheel image helper](CONTAINER.md#verify-a-pre-built-release-wheel)
 provisions dependencies, builds once and requires the Linux CLI smoke
-test to pass. The original Python release job only tested a local
-image. This new build resolves its own dependencies and gets a new
-receipt. The [export](CONTAINER.md#export-the-smoke-tested-image-to-a-separate-publisher)
+test to pass. This manual build resolves its own dependencies and gets a
+new receipt. The [export](CONTAINER.md#export-the-smoke-tested-image-to-a-separate-publisher)
 contains `image.tar` and `receipt.json`. Its requested retention is two
 days. Review the run, release SHA, wheel checksum, receipt checksum and
 smoke evidence before approving the `ghcr` job. Archive the authenticated
@@ -76,7 +108,7 @@ A successful push alone does not establish GitLab runner access.
 Run the following from the scanner checkout with the test environment active.
 
 ```bash
-python -B -m pytest -p no:cacheprovider -q -rs tests/test_publish_image.py
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_workflow.py tests/test_publish_image.py
 git diff --check
 ```
 

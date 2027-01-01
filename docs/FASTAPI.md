@@ -52,6 +52,41 @@ Invalid CLI arguments exit 2. Every report has `limitations`. An empty result
 does not establish the absence of routes. Never use these exit codes as a
 vulnerability policy gate.
 
+## Use the DepReach CLI
+
+With a DepReach installation that includes `routes`, run these commands
+from a trusted directory outside the example project. Use the API file
+above and save `def parse(value): pass` in `project/src/lib.py`.
+
+```bash
+depreach routes project --source src/api.py --app app
+depreach routes project --source src/api.py --app app --target lib.parse
+depreach routes project --source src/api.py --app app --target lib.parse --json
+```
+
+Discovery reads the selected file. Adding one local `--target` reviews
+all discovered handlers against the same graph snapshot. For this example,
+the terminal shows the following results.
+
+```text
+GET /status | api.status (line 7)
+  no_path_found
+POST /v1/items/{key} | api.submit (line 10)
+  path_found | api.submit -> lib.parse
+```
+
+Text output escapes control and non-ASCII characters. Add `--json` in either
+mode for the full discovery report, including limitations, original route
+values and, when requested, `handler_reviews`. Review top-level `reasons`
+for discovery gaps and each handler's `reasons` for path-specific gaps.
+The command neither follows dependency injection nor changes scan policy.
+It cannot establish runtime dispatch, exposure or exploitability.
+
+Exit 0 requires complete discovery and, if requested, conclusive reviews
+without gaps. Invalid arguments exit 2. Missing files, partial discovery,
+no candidates and incomplete reviews exit 3. Available evidence is retained.
+The lower-level discovery command above keeps its original exit behavior.
+
 ## Review one path across local files
 
 For the CLI example, add `project/src/lib.py` with the following content.

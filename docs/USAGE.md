@@ -40,6 +40,22 @@ A recheck uses previously recorded versions. Rescan the checkout after a
 dependency change. For an example that needs no project, registry or AI key,
 try the [offline demo](START.md#try-an-offline-example).
 
+## Inspect FastAPI routes offline
+
+Use a version of DepReach that includes `routes`. Run from a trusted directory
+outside the application. Supply a source path relative to the project root
+and the top-level FastAPI binding.
+
+```bash
+depreach routes project --source src/api.py --app app
+depreach routes project --source src/api.py --app app --target lib.parse --json
+```
+
+Adding `--target` checks each discovered handler for a static call path to
+the named local function. Exit 3 indicates incomplete evidence. A path
+does not establish runtime impact. See the [reproducible FastAPI example](FASTAPI.md#use-the-depreach-cli)
+for the source files, text output and limitations.
+
 ## Analyze a Python application
 
 The dedicated Python scanner maps fix patches to possible static call paths.

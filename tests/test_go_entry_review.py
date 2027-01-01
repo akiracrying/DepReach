@@ -1,10 +1,13 @@
 """Exercise conditional entries without a checkout, Go toolchain or network."""
 from copy import deepcopy
 
+import hashlib
+import json
+
 import pytest
 
 from scripts import ci
-from scripts.go_entry_review import review
+from scripts.go_entry_review import main, review
 from tests.test_ci import read
 from tests.test_ci_go_calls import _save
 from tests.test_ci_go_list import _APP, _CODEC, _HELPER, offline
@@ -80,3 +83,58 @@ def test_reject_mismatched_entry_target_or_finding(tmp_path, case):
         args["finding"][case] = [] if case == "component_refs" else "other"
     with pytest.raises(ValueError, match="Invalid Go entry review"):
         review(**args)
+
+
+def _argv(args):
+    return [str(args["path"]), "--report", str(args["output"]), "--go-calls", str(args["calls"]),
+            "--go-reviewed-targets", str(args["catalog"]), "--fingerprint", args["finding"]["fingerprint"],
+            "--package", args["package"], "--symbol", args["symbol"], "--file", args["file"],
+            "--line", str(args["line"]), "--sha256", args["sha256"]]
+
+
+def test_local_cli_keeps_main_report_intact(tmp_path, capsys):
+    args = _case(tmp_path)
+    files = [args["output"] / name for name in ("summary.json", "findings.json")]
+    before = [path.read_bytes() for path in files]
+    capsys.readouterr()
+    assert main(_argv(args)) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == review(**args)
+    assert result["status"] == "path_found" and result["registration_proven"] is False
+    assert [path.read_bytes() for path in files] == before
+
+
+@pytest.mark.parametrize("case", [
+    "provider", "input_sha256", "entry", "goarch", "tags", "cgo", "wrong_target",
+    "wrong_fingerprint", "duplicate_finding", "duplicate_project", "missing_binding",
+])
+def test_local_cli_rejects_unbound_evidence(tmp_path, case, capsys):
+    args = _case(tmp_path)
+    argv = _argv(args)
+    report = args["output"]
+    summary = read(report / "summary.json")
+    project, = summary["projects"]
+    if case in {"provider", "input_sha256"}:
+        project[case] = "unrelated"
+    elif case == "missing_binding":
+        del project["input_sha256"]
+    elif case == "entry":
+        project["go_calls"]["entry"] = _HELPER
+    elif case in {"goarch", "tags", "cgo"}:
+        project["go_calls"]["build"][case] = {"goarch": "arm64", "tags": [], "cgo": 0}[case]
+    elif case == "wrong_target":
+        catalog = read(args["catalog"])
+        catalog["targets"][0]["advisory"] = "OTHER"
+        args["catalog"].write_text(json.dumps(catalog), encoding="utf-8")
+        project["go_calls"]["review_sha256"] = hashlib.sha256(args["catalog"].read_bytes()).hexdigest()
+    elif case == "wrong_fingerprint":
+        argv[argv.index("--fingerprint") + 1] = "a" * 64
+    elif case == "duplicate_finding":
+        (report / "findings.json").write_text(json.dumps([args["finding"]] * 2), encoding="utf-8")
+    elif case == "duplicate_project":
+        summary["projects"].append(project)
+    (report / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    capsys.readouterr()
+    assert main(argv) == 4
+    out, err = capsys.readouterr()
+    assert not out and err.strip() == "Invalid Go entry review"

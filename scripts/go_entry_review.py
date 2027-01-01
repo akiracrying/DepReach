@@ -1,20 +1,30 @@
 """Conditional Go paths from an explicitly selected application function."""
 
+import argparse
+import json
+from pathlib import Path
+import sys
+
 from packageurl import PackageURL
 
 from scripts import build_calls, go_scope
 from scripts.build_calls import require
+from scripts.ci_data import _unique
 from scripts.ci_diff import fingerprint
 from scripts.discovery import load_inventory
 from scripts.go_call_review import Review
 
 
 def _bind(path, capture, project, finding):
-    require(path.name == "go-deps.json" and finding["manifest"] == project["manifest"]
+    require(project["provider"] == "go-list" and project["status"] == "scanned"
+            and project["completeness"] == "complete" and project["input_sha256"] == capture.input_sha256
+            and finding["manifest"] == project["manifest"]
             and finding["manifest"].split("/")[-1] == path.name
             and finding["fingerprint"] == fingerprint(finding))
     summary = project["go_calls"]
     require(summary["scope"] == "go_main_static_v1"
+            and summary["entry"] == capture.graph["entry"]
+            and summary["build"] == capture.graph["build"] and summary["build"]["cgo"] is False
             and summary["calls_sha256"] == capture.calls_sha256
             and summary["review_sha256"] == capture.review_sha256)
     bom, inventory, paths, _ = load_inventory(path, include_dev=True, python_version=None)
@@ -66,3 +76,48 @@ def review(path, calls, catalog, output, *, project, finding, package, symbol, f
         "witnesses": data["witnesses"], "reasons": data["reasons"],
         "registration_proven": False, "runtime_proven": False, "is_reachable": None,
     }
+
+
+class _Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"Specify {option_string} only once")
+        setattr(namespace, self.dest, values)
+
+
+def _selected(args):
+    inputs = build_calls.Inputs(args.inventory.parent, args.report)
+    summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)
+    raw, _ = inputs.capture(args.report / "findings.json", inventory=True)
+    rows = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                      parse_constant=build_calls._invalid, parse_float=build_calls._finite)
+    require(type(rows) is list and type(summary["projects"]) is list)
+    finding, = (row for row in rows if row["fingerprint"] == args.fingerprint)
+    project, = (item for item in summary["projects"] if item["manifest"] == finding["manifest"])
+    result = review(args.inventory, args.go_calls, args.go_reviewed_targets, args.report,
+                    project=project, finding=finding, package=args.package, symbol=args.symbol,
+                    file=args.file, line=args.line, sha256=args.sha256)
+    inputs.confirm()
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("inventory", type=Path, help="Original go-deps.json")
+    for option in ("report", "go-calls", "go-reviewed-targets"):
+        parser.add_argument("--" + option, type=Path, required=True, action=_Once)
+    for option in ("fingerprint", "package", "symbol", "file", "sha256"):
+        parser.add_argument("--" + option, required=True, action=_Once)
+    parser.add_argument("--line", type=int, required=True, action=_Once)
+    args = parser.parse_args(argv)
+    try:
+        result = _selected(args)
+    except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError):
+        print("Invalid Go entry review", file=sys.stderr)
+        return 4
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

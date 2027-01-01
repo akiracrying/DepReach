@@ -151,3 +151,26 @@ and a complete traversal gives `no_path_found` within this model. Selection
 cannot establish HTTP registration, runtime reachability or exploitability.
 The result leaves `is_reachable` null and never changes the main analysis,
 policy decision or risk status.
+
+### Run the local entry review
+
+From the pinned DepReach checkout, set `FINGERPRINT` to the exact finding
+fingerprint in the trusted report and `FILE_SHA256` to the independently
+approved digest of the handler file. Replace the sample declaration with
+the one in your capture. No Go installation or application checkout is needed.
+
+~~~bash
+python -m scripts.go_entry_review "$WORK/inventory/go-deps.json" \
+  --report "$WORK/report" --go-calls "$WORK/calls.json" \
+  --go-reviewed-targets "$WORK/approved.json" --fingerprint "$FINGERPRINT" \
+  --package example.org/application --symbol Handle --file main.go \
+  --line 10 --sha256 "$FILE_SHA256"
+~~~
+
+The CLI reads `summary.json` and `findings.json` from the report directory
+(up to 16 MiB each). It requires a unique finding and project, the same
+Go inventory provider and digest, executable package, build profile, call
+capture and target review. Exit 0 emits a conditional JSON result on stdout,
+including for `unknown`. Invalid evidence exits 4 and syntax errors exit 2.
+Keep the output private because it includes captured filenames. The command
+does not rewrite the report or affect the CI exit code.

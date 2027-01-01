@@ -460,6 +460,44 @@ is loaded or executed.
 python -B -m pytest -p no:cacheprovider -q tests/test_protection_checks.py
 ```
 
+### Prepare a forward review packet for the owner
+
+Call [owner_packet](../scripts/protection_review.py) with the same trusted
+inputs as the four-result forward comparison. The host authenticates the
+selection, rule, evidence and result pins and keeps every input immutable.
+The function runs the comparison itself and rechecks the export, scan
+and both snapshots before returning a fresh dictionary.
+
+```python
+from scripts.protection_review import owner_packet
+
+packet = owner_packet(
+    base / "app", source="web/audio.py", rule_path=base / "rule.json",
+    risk_report=base / "report", risk_scope=base / "scope.json",
+    candidate_dir=base / "selected", revision=commit_sha, environment_sha256=environment_pin,
+    suite_sha256=suite_pin, tests=test_count, regression_sha256=regression_pin,
+    before_suite=original_suite, before_regression=original_regression,
+    after_suite=guarded_suite, after_regression=guarded_regression,
+)
+```
+
+The `depreach.protection-review.v1` packet selects one installation by
+its one-based project number within the pinned scan, versioned PURL and
+component reference. Another project can share the same reference.
+The packet includes the advisory, rule owner, inclusive UTC review date,
+byte limit, revision and SHA-256 digests of the rule, scope, original,
+candidate, review and four individual results. It omits paths, source,
+diff text and prompts. Inspect the matching diff separately before deciding.
+
+The recommendation remains `recommend_owner_review`, the risk stays
+`open` and approval remains `outstanding`. The packet cannot authorize
+application or alter CI policy. Missing results, ambiguous evidence, drift
+or an expired review date raise `ValueError`. Repeat the checks at review
+time. A saved packet cannot establish current validity.
+
+Run the [offline rehearsal](../tests/test_protection_review.py) with
+`python -B -m pytest -p no:cacheprovider -q tests/test_protection_review.py`.
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline

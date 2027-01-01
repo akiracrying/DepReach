@@ -216,8 +216,11 @@ so the latter is omitted. These declarations add no direct calls or graph roots.
 The review cannot establish runtime injection or account for overrides.
 
 - Use a direct `from fastapi import Depends` or `import fastapi`, including
-  aliases. Providers must be earlier, undecorated module-level functions in
-  the same file. Both synchronous and asynchronous functions are supported.
+  aliases. Use an earlier undecorated module-level function in the same
+  file or [import a provider from a sibling module](FASTAPI_OVERVIEW.md#review-a-provider-from-a-sibling-module).
+  Both synchronous and asynchronous functions are supported. For imported
+  providers, `line` refers to the definition in the sibling file and
+  `depends_line` refers to the declaration in the selected file.
 - A possible write to `fastapi.Depends`, `typing.Annotated` or
   `typing_extensions.Annotated` in the selected file makes that attribute
   uncertain across imports. Look for `modified_depends` or `modified_annotated`.

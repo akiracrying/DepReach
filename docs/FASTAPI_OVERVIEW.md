@@ -77,6 +77,46 @@ separate from the call path. The example contains no direct call from
 `api.items` to `api.validate`. Missing provider evidence never establishes
 the absence of a path.
 
+## Review a provider from a sibling module
+
+For a separate example, save this as `project/src/api.py`.
+
+```python
+from fastapi import Depends, FastAPI
+from helpers import validate as check
+app = FastAPI()
+
+@app.post("/submit")
+def submit(key=Depends(check)): pass
+```
+
+Save the provider as `project/src/helpers.py` and put
+`def parse(): pass` in `project/src/lib.py`.
+
+```python
+from lib import parse
+async def validate(): parse()
+```
+
+Run either the full overview or a selected provider review.
+
+```bash
+depreach routes project --source src/api.py --app app --depends --target lib.parse --json
+depreach routes project --source src/api.py --app app --handler api.submit --depends --provider helpers.validate --target lib.parse --json
+```
+
+Both reports identify `helpers.validate` at line 2 in `helpers.py`
+and its registration at line 6 in `api.py`. Use the defining name for
+`--provider`, even though the handler uses `check`. The provider path is
+`helpers.validate -> lib.parse`. The handler itself has no such call.
+
+The absolute import must precede the handler and resolve to one sibling
+`.py` file in the same captured graph. Direct imports without an alias also
+work. The provider must be an undecorated top-level function. The sibling
+source is limited to 256 KiB and 20,000 AST nodes. Relative or dynamic
+imports, re-exports, external packages, shadowed names and ambiguous modules
+remain unresolved. The review does not consult the runtime import path.
+
 ## Limits and exit codes
 
 The review shares one bounded source snapshot and graph. It covers up to

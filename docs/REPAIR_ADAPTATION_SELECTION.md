@@ -38,3 +38,16 @@ the trusted catalog. Use a private, stable host directory. The host must
 authenticate approvals, serialize attempts, prevent reuse across moved
 or deleted directories and perform testing in isolation. The command
 never runs supplied code.
+
+## Compare the attempt
+
+`scripts.repair_adaptation_report.compare(selected=..., verification=...)`
+accepts the selection command options and the [review command options](REPAIR_ADAPTATION_REVIEW.md)
+as dictionaries. Replace option dashes with underscores, omit leading
+dashes and supply `recipe` as a list for selection only. Both commands
+must use the same local attempt and approved inputs.
+
+Omit verification to inspect `no_change` (no candidate directory) or
+`pending_verification` (an intact candidate). Only a replay of the pinned
+manifest, isolated results and fresh scan returns `comparison_passed`.
+Invalid evidence raises `ValueError`. Operator approval remains pending.

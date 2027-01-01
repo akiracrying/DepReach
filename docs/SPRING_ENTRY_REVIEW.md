@@ -134,3 +134,70 @@ guidance grouped by installation and target. The text shows up to two
 conditional paths per finding and shortens long chains. Use the default
 JSON for full returned paths and individual gaps. The summary omits
 route strings, source text and raw diagnostics.
+
+## Operator walkthrough without manual selection
+
+Use a pinned DepReach checkout and a fresh absolute `WORK` directory for
+each build. Run the commands from that checkout with the same Python
+environment as the installed CLI. Pick the Maven or Gradle pair below.
+
+The trusted build job supplies the ordinary application and dependency
+JARs under `jars/`, the approved JVM catalog `review.json` and an offline
+OSV snapshot `osv.json`. The catalog must already associate advisories with
+reviewed JVM targets and pin the ordered archives. Obtain `INPUT_SHA256`
+and `REVIEW_SHA256` independently from that job. They cover the raw Maven
+export or Gradle lock and the catalog respectively. Do not generate these
+approval values from untrusted report contents.
+
+### Maven batch
+
+Place the original `maven-deps.json` alone in `maven/`. Run the scan with
+automatic discovery, then inspect its saved evidence.
+
+~~~bash
+depreach ci "$WORK/maven" --offline --advisories "$WORK/osv.json" \
+  --jvm-jars "$WORK/jars" --jvm-reviewed-targets "$WORK/review.json" \
+  --spring-auto --fail-on any -o "$WORK/maven-report"
+~~~
+
+~~~bash
+python -m scripts.spring_auto_review "$WORK/maven/maven-deps.json" \
+  --report "$WORK/maven-report" --jvm-jars "$WORK/jars" \
+  --jvm-reviewed-targets "$WORK/review.json" --input-sha256 "$INPUT_SHA256" \
+  --review-sha256 "$REVIEW_SHA256" --summary
+~~~
+
+### Gradle batch
+
+Place the original lock and matching build declarations in `source/`.
+Use the protected runtime graph and its build receipt outside that directory.
+
+~~~bash
+depreach ci "$WORK/source" --offline --advisories "$WORK/osv.json" \
+  --gradle-graph "$WORK/graph.json" --gradle-build "$WORK/build.json" \
+  --jvm-jars "$WORK/jars" --jvm-reviewed-targets "$WORK/review.json" \
+  --spring-auto --fail-on any -o "$WORK/gradle-report"
+~~~
+
+~~~bash
+python -m scripts.spring_auto_review "$WORK/source/gradle.lockfile" \
+  --gradle-graph "$WORK/graph.json" --gradle-build "$WORK/build.json" \
+  --report "$WORK/gradle-report" --jvm-jars "$WORK/jars" \
+  --jvm-reviewed-targets "$WORK/review.json" --input-sha256 "$INPUT_SHA256" \
+  --review-sha256 "$REVIEW_SHA256" --summary
+~~~
+
+### Interpret the result
+
+With `--fail-on any`, an affected installation can produce exit 1 and
+still leave a report. Run the inspection as a separate reporting step
+that preserves the scan exit code. Check `summary.json` for scan errors,
+then inspect `spring_auto_review.status`, `totals`, `reasons` and
+`truncated`. For each conditional path, verify the installation and
+registration before assessing exposure. Obtain missing target evidence
+or resolve ambiguity before retrying. Keep outstanding findings open.
+
+In the authored mixed example, three findings yield two eligible targets
+and one uncovered advisory. The same handler reaches both reviewed methods.
+The example exercises shared traversal on one classpath and makes no
+performance claim for other applications.

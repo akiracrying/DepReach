@@ -71,6 +71,48 @@ unchanged Python result. Selecting
 an untrusted catalog exit 2. A cache miss never triggers a download.
 This command has no effect on scan findings or policy.
 
+## Bind the call to an offline CI finding
+
+Continue the routes CLI example in the same shell. Create a synthetic OSV
+snapshot for the two locked copies and run the scanner with a fresh output
+directory.
+
+```bash
+python -B - <<'PY'
+from pathlib import Path
+import json
+from tests.test_ci import advisory
+
+with Path("express-npm-example/osv.json").open("x", encoding="utf-8") as stream:
+    json.dump([advisory("npm", "demo")], stream)
+PY
+python -B -m depreach ci express-npm-example/app --offline \
+  --advisories express-npm-example/osv.json --output express-npm-example/report \
+  --routes express api.js app \
+  --route-package submit npm-instance:node_modules/demo \
+  express-npm-example/targets.json "$CATALOG_SHA" 1 "$SOURCE_SHA" "$INVENTORY_SHA" \
+  express-npm-example/cache
+```
+
+Supply one `--route-package` group with eight ordered values. Pass the
+handler, exact component
+reference, external catalog, catalog SHA-256, one-based target number,
+handler file SHA-256, inventory input SHA-256 and external archive cache.
+Use an offline, read-only scan with a local OSV snapshot and the npm
+project at the scan root. Select a handler within that package boundary.
+Sibling reviews, updates and comparisons require separate invocations.
+
+The example produces one finding covering two installations.
+`summary.json` contains a separate `express_package_review` with the
+Python evidence plus `manifest` and `finding_fingerprint` for the
+matched row. Only the selected root copy has a static call witness.
+The reviewed advisory must identify a matched OSV source record directly.
+An alias alone, a different installation, stale pins or an ambiguous
+finding yield `unknown` without a linked path. An unsupported review
+retains its status. The review leaves findings and policy unchanged.
+Adding `--fail-on high` to this example still blocks the scan with exit 1.
+Omit the group to keep the original summary format.
+
 ## Trusted inputs
 
 For a real review supply all arguments explicitly. Keep the checkout and

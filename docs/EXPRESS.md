@@ -200,6 +200,34 @@ candidates share the 512-registration limit and duplicate check. An
 unmounted router contributes no routes. Ambiguous writes or aliases can
 suppress mounted candidates while independent app routes remain visible.
 
+## Named arrow handlers
+
+Save this TypeScript example as `project/arrow.ts`.
+
+```ts
+import express from "express";
+const app = express();
+const router = express.Router();
+const submit = async (req: Request) => parse(req);
+function parse(req: Request) {}
+router.post("/items", submit);
+app.use("/v1", router);
+```
+
+```bash
+depreach routes project --framework express --source arrow.ts --app app --target parse --json
+```
+
+The review for `POST /v1/items` starts at the arrow expression on line 4.
+The call on that line leads to the declaration of `parse` on line 5.
+The registration and mount appear separately on lines 6 and 7.
+
+Use a top-level `const` initialized with an arrow before registering its
+name on the app or router. Both expression and block bodies work in JS
+and TS. Helpers and targets must still be named function declarations.
+A call only inside a nested callback or through a shadowed name leaves
+the path unknown. Inline route callbacks remain unsupported.
+
 ## Supported subset
 
 - Select one application using `--app`. Use a direct default import from
@@ -209,7 +237,8 @@ suppress mounted candidates while independent app routes remain visible.
 - Use standalone top-level calls to `get`, `post`, `put`, `patch`, `delete`,
   `head`, `options` or `trace` after initialization. Supply a quoted,
   unescaped, slash-prefixed path of at most 512 printable characters and
-  one top-level named function declaration, including async functions.
+  one named top-level handler (a function declaration or a const-bound arrow,
+  including async forms).
   Duplicate literal method and path pairs are withheld.
 - Dynamic paths, inline callbacks, middleware chains, imported callbacks,
   nested routers, wrappers and conditional registrations are outside this subset.

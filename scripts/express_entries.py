@@ -1,9 +1,10 @@
 """Discover direct Express route registrations in one local JS or TS file without running it."""
 import argparse
 import json
-from collections import Counter
+from collections import ChainMap, Counter
 from pathlib import Path
 
+from scripts import express_paths
 from scripts.express_paths import trace_path, trace_paths
 from scripts.javascript_bindings import JavaScriptBindings
 from scripts.javascript_syntax import _identifier_text, _literal, parse_javascript
@@ -98,6 +99,9 @@ def _declarations(bindings, app):
                     continue
                 name = _name(decl.child_by_field_name("name"), raw)
                 value = decl.child_by_field_name("value")
+                if name and value is not None and value.type == "arrow_function":
+                    functions[name] = value
+                    continue
                 if name and _require(value, bindings):
                     factories[name] = decl.child_by_field_name("name").start_byte
                 factory, args = _call(value)
@@ -231,7 +235,8 @@ def _registrations(bindings, app, declaration, functions, routers, factories):
         problem = None
         if not handler or len(handler) > 128 or handler not in functions:
             problem = "unsupported_callback"
-        elif not _stable(bindings, handler):
+        elif (not _stable(bindings, handler)
+              or (functions[handler].type == "arrow_function" and call.start_byte < functions[handler].end_byte)):
             problem = "ambiguous_handler"
         for prefix, mount_line in mounts.get(owner, [("", None)]):
             if not remaining:
@@ -288,6 +293,34 @@ def _discover(bindings, app):
     return entries, gaps, functions
 
 
+def _trace_registered(bindings, functions, handlers, target, *, overview):
+    """Allow a verified arrow only as a search root, keeping the helper subset unchanged."""
+    offsets = {name: functions[name].start_byte for name in handlers}
+    if not any(functions[name].type == "arrow_function" for name in offsets):
+        if overview:
+            return trace_paths(bindings, handlers=offsets, target=target)
+        name, = offsets
+        return {name: trace_path(bindings, handler=name, definition_start_byte=offsets[name], target=target)}
+
+    error = express_paths._binding_error(bindings)
+    if error:
+        return {name: express_paths._unknown(error) for name in offsets}
+    helpers = express_paths._definitions(bindings)
+    budget = iter(range(express_paths.MAX_CALLS))
+    limit = "overview_call_limit" if overview else "call_limit"
+    sites, results = {}, {}
+    for name, offset in offsets.items():
+        if not express_paths._valid_name(name) or not express_paths._valid_name(target) or name == target:
+            results[name] = express_paths._unknown("invalid_selection")
+            continue
+        definitions = helpers
+        if functions[name].type == "arrow_function":
+            definitions = ChainMap({name: functions[name]}, helpers)
+        results[name] = express_paths._search(bindings, definitions, name, offset, target,
+                                              express_paths.MAX_DEPTH, budget, sites, limit)
+    return results
+
+
 def _review(bindings, functions, entries, handler, target):
     routes = [row for row in entries if row["handler"] == handler]
     selection = dict(handler=handler if isinstance(handler, str) and len(handler) <= 128 else None,
@@ -296,10 +329,7 @@ def _review(bindings, functions, entries, handler, target):
     if not routes:
         return dict(selection, status="unknown", path=[], calls=[], reasons=["handler_not_discovered"],
                     runtime_proven=False)
-    # Registration already checked uniqueness. Keep the exact declaration node,
-    # including when two declarations start on the same line.
-    definition = functions[handler]
-    evidence = trace_path(bindings, handler=handler, definition_start_byte=definition.start_byte, target=target)
+    evidence = _trace_registered(bindings, functions, [handler], target, overview=False)[handler]
     return dict(selection, **evidence)
 
 
@@ -330,8 +360,7 @@ def discover(root, source, app, *, handler=None, target=None):
         grouped = {}
         for row in entries:
             grouped.setdefault(row["handler"], []).append(row)
-        offsets = {name: functions[name].start_byte for name in grouped}
-        paths = trace_paths(bindings, handlers=offsets, target=target) if offsets else {}
+        paths = _trace_registered(bindings, functions, grouped, target, overview=True) if grouped else {}
         label = target if isinstance(target, str) and len(target) <= 128 else None
         report["handler_reviews"] = [
             dict(handler=name, target=label, routes=routes, **paths[name]) for name, routes in grouped.items()

@@ -72,3 +72,32 @@ def test_changed_candidate_or_suite(results):
         path.write_bytes(raw)
     (folder / "candidate/extra.py").write_bytes(b"pass")
     refuse(results)
+
+
+def test_placeholder_revision_even_with_matching_receipt(failed):
+    from tests.test_repair_adaptation import attest
+
+    for size in (40, 64):
+        revision = "0" * size
+        assert not repair_adaptation.eligible(**attest(dict(failed, revision=revision), revision=revision))
+
+
+def test_consistent_but_unusable_host_identities(results):
+    regression = json.loads(results["original_regression"][0])["regression_sha256"]
+
+    def repin(**changes):
+        args = dict(results, **changes)
+        for side in ("original", "adapted"):
+            for kind in ("suite", "regression"):
+                key = side + "_" + kind
+                row = json.loads(results[key][0])
+                row.update(environment_sha256=args["environment_sha256"], build_sha256=args[side + "_build_sha256"])
+                if kind == "suite":
+                    row.update(suite_sha256=args["suite_sha256"], tests=args["tests"])
+                args[key] = pair(row)
+        return args
+
+    assert api.compare_results(**repin(tests=1)) == "recommend_human_review_and_fresh_rescan"
+    refuse(repin(tests=1, suite_sha256=regression))
+    for name in ("environment_sha256", "suite_sha256", "original_build_sha256", "adapted_build_sha256"):
+        refuse(repin(**{name: "0" * 64}))

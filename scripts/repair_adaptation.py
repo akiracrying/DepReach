@@ -12,7 +12,7 @@ def _bound(*, root, run, upgraded, recipe, rule_sha256, revision, failure, failu
     upgraded, recipe = _local(upgraded), _local(recipe)
     _require(not root.is_relative_to(run) and not run.is_relative_to(root))
     _require(all(not p.is_relative_to(d) for d in (root, run) for p in (upgraded, recipe)))
-    _require(type(revision) is str and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision))
+    _require(type(revision) is str and revision.strip("0") and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision))
     attested = _authenticated((failure, failure_sha256))
     rule, pin = migration.load_rule(recipe, [root, run])
     _require(pin == rule_sha256)

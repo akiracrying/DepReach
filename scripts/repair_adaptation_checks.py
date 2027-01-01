@@ -21,13 +21,14 @@ def compare_results(*, inputs, destination, attempt_id, environment_sha256, suit
         _require(type(attempt_id) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", attempt_id))
         _require(type(tests) is int and 1 <= tests <= 10_000_000)
         for pin in (environment_sha256, suite_sha256, original_build_sha256, adapted_build_sha256):
-            _require(type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin))
+            _require(type(pin) is str and pin != "0" * 64 and re.fullmatch(r"[a-f0-9]{64}", pin))
         _require(original_build_sha256 != adapted_build_sha256)
         directory = _root(_local(destination))
         for key in ("root", "run"):
             other = _root(_local(inputs[key])).resolve()
             _require(not directory.resolve().is_relative_to(other) and not other.is_relative_to(directory.resolve()))
         review = adaptation._verify(directory, inputs)
+        _require(suite_sha256 != review["regression_sha256"])
         evidence = review["evidence"]
         for side, snapshot, build, suite, regression in (
             ("original", evidence["baseline_sha256"], original_build_sha256, original_suite, original_regression),

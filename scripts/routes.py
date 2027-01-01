@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 
 from scripts.fastapi_entries import discover
 
@@ -105,6 +106,43 @@ def _express_summary(report):
     print("Static evidence only. Runtime dispatch and exploitability are unverified.")
 
 
+def _express_import(parser, args):
+    from scripts import express_imports, express_paths
+
+    source, sibling = args.source[0], args.target_source[0]
+    offset = args.target_start_byte[0]
+    try:
+        siblings = express_imports._siblings(source, sibling)
+    except ValueError:
+        siblings = False
+    if not siblings or any(name.lower().endswith((".d.ts", ".d.mts")) for name in (source, sibling)):
+        parser.error("Select distinct sibling Express files with the same supported extension")
+    if not all(express_paths._valid_name(name) for name in (args.app[0], args.handler[0], args.target[0])):
+        parser.error("Select one application, handler and exported function by name")
+    if not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in (args.source_sha256[0], args.target_sha256[0])):
+        parser.error("Supply both SHA-256 values as 64 lowercase hexadecimal digits")
+    if not re.fullmatch("0|[1-9][0-9]{0,5}", offset) or int(offset) >= express_paths.MAX_BYTES:
+        parser.error("Supply a zero-based decimal declaration byte offset within the file limit")
+
+    report = express_imports.review(
+        args.root, source=source, app=args.app[0], handler=args.handler[0], target=args.target[0],
+        target_source=sibling, target_start_byte=int(offset),
+        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0])
+    if args.json:
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+    else:
+        print("Express import | " + report["status"])
+        _express_routes(report["routes"])
+        for call in report["calls"]:
+            print(f"  {_text(call['source'])}:{call['line']} | {_text(call['caller'])} "
+                  f"-> {_text(call['target_source'])}:{report['path'][1]['line']} "
+                  f"{_text(call['callee'])} via {_text(call['local'])}")
+        if report["reasons"]:
+            print("Review gaps | " + ", ".join(report["reasons"]))
+        print(" ".join(report["limitations"]))
+    return 0 if report["status"] == "path_found" else 3
+
+
 def _express(args, target):
     from scripts.express_entries import discover as discover_express
 
@@ -133,13 +171,24 @@ def main(argv=None):
                         help="Review immediate providers for --handler or all handlers with --target")
     parser.add_argument("--provider", action="append", default=[], help="Review one listed provider with --target")
     parser.add_argument("--target", action="append", default=[], help="Local function, e.g. lib.parse for FastAPI or parse for Express")
-    parser.add_argument("--json", action="store_true", help="Print the full structured evidence")
+    parser.add_argument("--target-source", action="append", default=[], help="Express sibling file exporting --target")
+    parser.add_argument("--source-sha256", action="append", default=[], help="Expected SHA-256 of the handler file")
+    parser.add_argument("--target-sha256", action="append", default=[], help="Expected SHA-256 of the sibling file")
+    parser.add_argument("--target-start-byte", action="append", default=[], help="Start of the exported declaration in bytes")
+    parser.add_argument("--json", action="count", default=0, help="Print the full structured evidence")
     args = parser.parse_args(argv)
     if len(args.source) != 1 or len(args.app) != 1 or len(args.target) > 1:
         parser.error("Select one source, one app and at most one target")
     target = args.target[0] if args.target else None
     if len(args.framework) > 1:
         parser.error("Select at most one framework")
+    pins = (args.target_source, args.source_sha256, args.target_sha256, args.target_start_byte)
+    if any(pins):
+        if (args.framework != ["express"] or len(args.handler) != 1 or target is None
+                or args.depends or args.provider or args.json > 1 or any(len(values) != 1 for values in pins)):
+            parser.error("Express import review requires --framework express, --handler, --target, "
+                         "--target-source, --source-sha256, --target-sha256 and --target-start-byte once each")
+        return _express_import(parser, args)
     if args.framework == ["express"]:
         if args.depends or args.provider or len(args.handler) > len(args.target):
             parser.error("Express accepts --target with an optional --handler and no injection flags")

@@ -27,6 +27,8 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       npm-sha256: ${{ steps.npm.outputs.digest }}
       manifest-sha256: ${{ steps.seal.outputs.digest }}
+      image-receipt-sha256: ${{ steps.wheel-image.outputs.receipt }}
+      image-artifact-id: ${{ steps.image-transfer.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -163,7 +165,13 @@ jobs:
           python -I -m pip install 'pytest>=7.0'
           docker pull --platform linux/amd64 "$PYTHON_IMAGE"
           bash tests/containers/verify-wheel-image.sh \
-            "$RELEASE_WHEEL" "$RELEASE_WHEEL_SHA256" "${RELEASE_TAG#v}" "$GITHUB_SHA"
+            "$RELEASE_WHEEL" "$RELEASE_WHEEL_SHA256" "${RELEASE_TAG#v}" "$GITHUB_SHA" \
+            --export "$RUNNER_TEMP/image-export"
+          receipt="$(sha256sum "$RUNNER_TEMP/image-export/receipt.json" | cut -d ' ' -f1)"
+          python -I -S -B tests/containers/verify-image-export.py "$RUNNER_TEMP/image-export" \
+            "$receipt" "${RELEASE_TAG#v}" "$GITHUB_SHA" "$RELEASE_WHEEL_SHA256"
+          echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
+          echo "Linux amd64 $RELEASE_TAG ($GITHUB_SHA), wheel $RELEASE_WHEEL_SHA256, export receipt SHA-256 $receipt" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify package identity and recheck main
         id: seal
         env:
@@ -187,6 +195,15 @@ jobs:
             ${{ runner.temp }}/npm
             ${{ runner.temp }}/notes.md
             ${{ runner.temp }}/manifest.json
+      - name: Transfer the tested image separately for two days
+        id: image-transfer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-linux-amd64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image-export
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
 
   tag:
     needs: build

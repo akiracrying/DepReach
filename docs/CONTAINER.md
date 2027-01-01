@@ -4,6 +4,12 @@ This checkout builds a local Linux amd64 image. No registry login is needed
 to run it. The default command is `depreach ci /workspace`. It discovers the
 project inputs and writes a new report directory for each run.
 
+For a first GitLab job, [preview the public Linux amd64 image](GITLAB.md#preview-your-first-gitlab-job)
+with CLI 0.3.26. The verified Docker Hub manifest pin is
+`docker.io/akiracry/depreach@sha256:285dc0c032c36ce9b83ab506ce928d623c4f9162024e86e48afbf194d91000b4`.
+Use the following build instructions for your own image or for features
+that require a newer scanner.
+
 ## Build once from a trusted scanner checkout
 
 Use the DepReach repository as the build context. Keep the application being
@@ -261,9 +267,9 @@ or duplicate results fail the step.
 
 ## From a verified wheel image to GitLab
 
-This walkthrough assumes an operator manages a registry and a
-trusted release process. The DepReach build job verifies a local image.
-It supplies no hosted image or upload receipt.
+This optional walkthrough covers an operator-managed registry and a
+trusted release process. The local build verifies the image. Your
+publisher supplies the registry reference and upload receipt.
 
 1. On a trusted Linux amd64 worker, [verify the approved wheel](#verify-a-pre-built-release-wheel).
    Before upload, use `--receipt "$SMOKE_RECEIPT"` to retain local evidence

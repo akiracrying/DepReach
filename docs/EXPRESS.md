@@ -75,6 +75,53 @@ module commands. Without `--framework express`, the CLI selects FastAPI.
 It never infers the framework from the extension. A missing or incompatible
 optional parser yields `parser_unavailable` and exit 3.
 
+## Include route candidates in a CI summary
+
+Use the `project/server.js` example above with a supported dependency
+input in `project`. For an offline smoke test, put `demo==1.2.0` in
+`project/requirements.txt` and `[]` in a separate `advisories.json`.
+This empty fixture provides no real advisory coverage. Use a new output
+directory for each run.
+
+```bash
+depreach ci project --offline --advisories advisories.json --routes express server.js app -o express-report
+```
+
+Supply `--routes FRAMEWORK SOURCE APP` once. The source is relative to
+the current scan root. With `--scan-directory`, use a path relative to
+the selected service. Discovery reads the file again on each run without
+executing it or selecting graph roots. Omit the option to skip discovery.
+
+Inspect `route_discovery` in `express-report/summary.json`. Check
+`status`, `entries` and `reasons` for partial or unknown results.
+Missing optional parsers produce an explicit `parser_unavailable` gap.
+These local candidates do not change findings, policy or the scan exit
+code. DepReach does not send them to providers. Restrict artifact access
+because the summary can contain private routes, file paths and names.
+
+### Review a local target in CI
+
+Use `project/routes.js` from the single-handler example below. Select a
+named function in that file. The two registrations share one review of
+`submit` with the path `submit` to `validate` to `parse`. The `calls`
+array includes source positions. All handlers share one parse and call
+budget.
+Keep the same offline dependency and advisory fixtures.
+
+```bash
+depreach ci project --offline --advisories advisories.json --routes express routes.js app --route-target parse -o express-paths
+```
+
+Supply `--route-target` once with `--routes`. In `summary.json`,
+`route_discovery.entries` keeps the registrations. Inspect each
+`handler_reviews` row for its own status, path and reasons. A partial
+discovery retains supported handlers. A missing target leaves their
+reviews unknown even when discovery reports `candidates`.
+
+Paths are local static evidence. They do not prove execution or
+exploitability, select vulnerability scan roots, or affect CI policy.
+Keep handler names and target details private with the route summary.
+
 ## Trace a registered handler to a local target
 
 Save this independent example as `project/routes.js`.

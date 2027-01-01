@@ -51,3 +51,63 @@ def eligible(**inputs):
         return True
     except Exception:
         return False
+
+
+def _plan(inputs, candidate=None):
+    from scripts.python_migrate import rename_calls
+
+    identity, rule, raw, changes = _bound(**inputs)
+    updated, edits = rename_calls(raw, **{k: rule[k] for k in ("module", "old", "new", "wrapper")})
+    _require(len(edits) == 1 and updated != raw)
+    wrapper = changes[0][0].parent / rule["file"]
+    snapshots, excluded, _ = isolated_tests._snapshots(
+        wrapper.parent, changes + [(wrapper, raw, updated)], (None, candidate), set())
+    _require(not excluded and snapshots[0] == identity["baseline_sha256"])
+    review = dict(schema="depreach.rename-preview.v1", failure_sha256=inputs["failure_sha256"],
+                  adapted_sha256=snapshots[1], wrapper_sha256=_digest(updated),
+                  regression_sha256=_digest(migration.regression_case(rule)), edits=edits,
+                  file=rule["file"], status="requires_isolated_checks", evidence=identity)
+    return review, raw, updated
+
+
+def _payload(review):
+    import json
+    return (json.dumps(review, sort_keys=True) + "\n").encode()
+
+
+def _verify(folder, inputs):
+    review, raw, updated = _plan(inputs)
+    _require({p.name for p in folder.iterdir()} == {"candidate", "review.json"})
+    _require(_read(folder / "review.json", 16384) == _payload(review))
+    candidate = _root(folder / "candidate")
+    snapshots, excluded, _ = isolated_tests._snapshots(
+        candidate, [(candidate / review["file"], updated, raw)], (None, None), set())
+    _require(not excluded and snapshots == [review["adapted_sha256"], review["evidence"]["failed_sha256"]])
+    return review
+
+
+def export(*, destination, **inputs):
+    """Stage a separate project and exact edit record without running either snapshot."""
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from scripts.temporary_protection_demo import _publish
+
+    try:
+        target = _local(destination)
+        parent = _root(target.parent)
+        _require(not os.path.lexists(target))
+        for key in ("root", "run"):
+            _require(not parent.resolve().is_relative_to(_root(_local(inputs[key])).resolve()))
+        with TemporaryDirectory(prefix=".adapt-", dir=parent) as work:
+            folder = Path(work) / "export"
+            folder.mkdir(mode=0o700)
+            review, _, _ = _plan(inputs, folder / "candidate")
+            with (folder / "review.json").open("xb") as stream:
+                stream.write(_payload(review))
+            _require(_verify(folder, inputs) == review)
+            _publish(folder, target)
+            return review
+    except Exception:
+        pass
+    raise ValueError("Adaptation withheld")

@@ -73,3 +73,48 @@ def test_bind_only_one_failed_upgrade(failed, tmp_path):
 @pytest.mark.parametrize("failed", [(SOURCE, codes) for codes in ([1], [0, 125], [0, 0])], indirect=True)
 def test_not_a_candidate_failure(failed):
     assert not api.eligible(**failed)
+
+
+def refused(inputs, destination):
+    with pytest.raises(ValueError, match="^Adaptation withheld$") as exc:
+        api.export(destination=destination, **inputs)
+    assert exc.value.__context__ is None and not destination.exists()
+
+
+def test_single_edit_on_separate_candidate(failed, tmp_path):
+    root, target = failed["root"], tmp_path / "output"
+    before = snapshot(root)
+    review = api.export(destination=target, **failed)
+    assert snapshot(root) == before
+    assert review == read(target / "review.json")
+    assert review["status"] == "requires_isolated_checks"
+    edit, = review["edits"]
+    assert edit["start_byte"] == SOURCE.index(b"old")
+    expected = {target / "candidate" / p.relative_to(root): data for p, data in before.items()}
+    expected[target / "candidate/app.py"] = SOURCE.replace(b".old(", b".new(")
+    expected[target / "candidate/requirements.txt"] = failed["upgraded"].read_bytes()
+    assert snapshot(target / "candidate") == expected
+    refused(failed, root / "inside")
+    (root / "extra.py").write_bytes(b"pass")
+    refused(failed, tmp_path / "extra")
+
+
+@pytest.mark.parametrize("failed", [(src, [0, 1]) for src in (
+    SOURCE.replace(b"(text):", b"(demo):"), SOURCE.replace(b"demo.old(text)", b"demo.old(demo.old(text))"),
+    SOURCE + b"\nother = demo.old\n")], indirect=True)
+def test_refuse_ambiguous_or_alternate_bindings(failed, tmp_path):
+    assert api.eligible(**failed)
+    refused(failed, tmp_path / "output")
+
+
+def test_drift_while_staging(failed, tmp_path, monkeypatch):
+    plan = api._plan
+
+    def change(inputs, candidate=None):
+        result = plan(inputs, candidate)
+        if candidate:
+            (candidate / "test_app.py").write_bytes(b"pass")
+        return result
+
+    monkeypatch.setattr(api, "_plan", change)
+    refused(failed, tmp_path / "output")

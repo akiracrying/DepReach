@@ -18,3 +18,13 @@ Only one root pinned requirements proposal is supported. A passing baseline
 and failed upgrade allow evaluating a reviewed rename. They do not establish
 the cause. Missing or inconclusive evidence returns false. Never infer a
 rule from logs or trust pins supplied by the scanned project.
+
+## Stage one adaptation
+
+Call `export(destination=fresh_path, **inputs)` with the same evidence.
+Use a trusted private parent outside both input trees. The new directory
+contains a separate upgraded `candidate/` and a sensitive `review.json`
+with the exact byte range and replacement. Reversing the single edit
+must reproduce the failed snapshot, including the original test suite.
+Multiple calls, ambiguous bindings and excluded entries are unsupported.
+A refusal raises `ValueError`. Nothing is executed, applied or approved.

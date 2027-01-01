@@ -929,3 +929,19 @@ and review deadline. Use opaque run IDs. No paths, source or diff are
 included. Owner approval and merge remain pending. A rejected request
 raises `ValueError`. Revalidate before review because a saved summary
 cannot establish that the evidence is still current.
+
+### Reproduce the offline lifecycle
+
+From the checkout root with the development environment active, run
+`python -B -m tests.test_protection_lifecycle`. The example creates two
+disposable services, replays a recorded `limit_bytes` choice, holds
+cleanup while one installation remains affected, then checks the exact
+inverse after both upgrades. It runs the retained normal and oversized
+input checks on authored doubles and scans the restored copy offline.
+It never imports or executes the scanned application.
+
+The example generates its own pins to simulate host authentication.
+Real reviewers need independently authenticated evidence. While no fix
+is available, the guard covers only the modeled input and risk remains
+open. A clean rescan does not prove runtime safety or authorize removal.
+Owner approval and merge are separate steps.

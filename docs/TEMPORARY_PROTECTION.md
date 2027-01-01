@@ -320,3 +320,106 @@ python -B -m scripts.temporary_protection risk-example/app --source web/audio.py
 Expect a diff that adds the 4,096-byte guard. Changing only the selection
 to `project-0002` or the version to `1.1.0` must yield exit 1 without a diff.
 Neither service changes.
+
+### Request inverse bytes for isolated tests after an upgrade
+
+The trusted host can call `scripts.protection_cleanup.propose`. This offline
+Python API returns only the exact unprotected source bytes for a separate
+test environment. It never writes the candidate, runs project code, launches
+tests, approves removal or closes a finding. A failed check raises
+`ValueError` without returning bytes.
+
+The host must authenticate the prior affected and fresh current CI runs,
+the rule and their SHA-256 digests independently. Pass today's UTC scan
+date from trusted CI and the exact OSV snapshot used for the current scan.
+Never derive trust from a directory supplied by the scanned project.
+The API checks consistency against the host pins. It cannot authenticate
+who issued them or when the scan actually ran.
+
+Supply a tuple of 1 to 16 reviewed `Installation` records covering all
+projects in both runs. Each record names the artifact directory, lock path,
+old PURL and component reference, and the independently reviewed fixed PURL
+and reference. Review the fix for the exact advisory and version in **each**
+service. The source must have exactly one owning project. This narrow profile
+requires one registry copy of the same PyPI package per service, complete
+`uv.lock` inventories, unchanged project identities, and a clean current
+report. The current snapshot must be an OSV array of at most 4,096 records
+and 8 MiB. It must still match the old version and advisory and have no
+matches or lookup gaps for the selected new versions. Every version must
+increase. No finding disappearing on its own qualifies a release.
+
+#### Rehearse two upgrades
+
+Start with the unmodified [two-service example](#offline-example-with-two-services)
+above. In this disposable fixture only, prepare a separate protected checkout,
+update both lockfiles and create the new advisory snapshot. The first
+report stays unchanged. These commands create test inputs and call the
+actual offline CI scanner.
+
+```bash
+python -B - <<'PY'
+from pathlib import Path
+import json
+from scripts import temporary_protection_demo as fixture
+
+base = Path("risk-example")
+app = base / "upgraded"
+app.mkdir()
+for name, version in (("web", "1.1.0"), ("worker", "1.2.0")):
+    service = app / name
+    service.mkdir()
+    (service / "pyproject.toml").write_bytes(fixture.PROJECT)
+    (service / "uv.lock").write_bytes(fixture._lock(version))
+(app / "web/audio.py").write_bytes(
+    b"from imaginary_audio import waveform\n\n\ndef thumbnail(clip: bytes):\n"
+    b"    if len(clip) > 4096:\n        return None\n    return waveform(clip)\n")
+records = json.loads(fixture.SNAPSHOT)
+records[0]["affected"][0] = {
+    "package": {"ecosystem": "PyPI", "name": "fictional-preview"},
+    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.1.0"}]}],
+}
+(base / "updated.json").write_text(json.dumps(records), encoding="utf-8")
+PY
+python -B -m depreach ci risk-example/upgraded --offline --advisories risk-example/updated.json -o risk-example/current
+```
+
+For this authored example, use the earlier scope and the digest from the
+run just created. The two fixed versions are explicit host inputs.
+
+```bash
+python -B - <<'PY'
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+from scripts.protection_cleanup import Installation, propose
+
+base = Path("risk-example")
+scope = json.loads((base / "scope.json").read_bytes())
+copies = tuple(
+    Installation(project, manifest,
+                 "pkg:pypi/fictional-preview@1.0.0", "python:fictional-preview@1.0.0#1",
+                 "pkg:pypi/fictional-preview@" + version, "python:fictional-preview@" + version + "#1")
+    for project, manifest, version in (
+        ("project-0001", "web/uv.lock", "1.1.0"),
+        ("project-0002", "worker/uv.lock", "1.2.0"),
+    )
+)
+candidate = propose(
+    base / "upgraded", source="web/audio.py", rule_path=base / "rule.json",
+    rule_sha256=scope["rule_sha256"], prior_report=base / "report",
+    prior_sha256=scope["summary_sha256"], current_report=base / "current",
+    current_sha256=sha256((base / "current/summary.json").read_bytes()).hexdigest(),
+    scanned_on=datetime.now(timezone.utc).date().isoformat(),
+    snapshot=base / "updated.json", installations=copies,
+)
+assert candidate == (base / "app/web/audio.py").read_bytes()
+assert b"return None" in (base / "upgraded/web/audio.py").read_bytes()
+print("Exact inverse candidate available in memory for testing.")
+PY
+```
+
+Omitting the worker record, changing either current lock or moving the
+guard withholds the candidate. A lockfile describes the selected inventory.
+Deployment state, upstream review and the regression suite remain separate
+host responsibilities.

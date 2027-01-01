@@ -79,3 +79,79 @@ review choice and owner are fictional. Coverage applies only to these two
 inputs and this advisory. The exercise cannot establish production safety,
 runtime reachability or exploitability. The local hashes are consistency
 checks and provide no independent authentication.
+
+## Preview a limit on a selected local wrapper
+
+This separate command reads one explicit Python file and a trusted JSON rule
+outside the checkout. It writes one JSON object to stdout with `diff`,
+`original_sha256` and `candidate_sha256`. It never writes the candidate,
+imports the application, runs tests, downloads packages or contacts a model.
+A preview does not authorize an edit, resolve an advisory or change CI policy.
+
+### Offline audio example
+
+Use a trusted DepReach checkout and interpreter. Create an empty directory
+named `audio-example` alongside a separate `audio-rule.json` in the current
+working directory. Save the following as `audio-example/audio.py` with
+LF endings, both blank lines and one final newline. The fictional audio
+library need not exist.
+
+```python
+from imaginary_audio import waveform
+
+
+def thumbnail(clip: bytes):
+    return waveform(clip)
+```
+
+Save this fixture as `audio-rule.json`. Its deliberately distant review date
+is for replay only. For a real preview, the host reviewer must inspect the
+exact original bytes, approve the bound and confirm that callers can handle
+`None` instead of a waveform. Keep the approved rule outside the scanned
+project and under host control. Never generate approval from unreviewed
+checkout contents.
+
+```json
+{
+  "source": "audio.py",
+  "original_sha256": "930bd1f7f087f55bba2b954008d7b3f4afbd79c3151a01a42f47c4f4f6a38f95",
+  "function": "thumbnail",
+  "parameter": "clip",
+  "module": "imaginary_audio",
+  "callee": "waveform",
+  "advisory": "DEMO-AUDIO-7",
+  "owner": "media-team",
+  "review_by": "2099-01-31",
+  "max_bytes": 4096,
+  "fallback": null
+}
+```
+
+```bash
+python -B -m scripts.temporary_protection audio-example --source audio.py --rule audio-rule.json --choice limit_bytes
+```
+
+The proposed guard returns `None` for clips larger than 4,096 bytes.
+The exact boundary still delegates to `waveform`. The diff may include
+private source context. Keep it local. Only the exact token `limit_bytes`
+may come from an untrusted suggestion. Pass it as one argument without shell
+interpolation. The host supplies all paths, identifiers and rule fields.
+
+### Preview limits
+
+- Select a relative `.py` path using forward slashes. Use local regular
+  files without links or redirected parents. The source limit is 16 KiB
+  and the strict UTF-8 JSON rule limit is 8 KiB. Every shown field is
+  required. Duplicate keys and additional fields are rejected.
+- The module must contain only one direct import and one plain top-level
+  function matching the example. Use a single `bytes` parameter, no return
+  annotation, one four-space-indented return line and a direct call with
+  that parameter. Use printable ASCII without comments or tabs and consistent
+  LF or CRLF endings including a final newline.
+- The host may approve an integer bound from 1 to 16,777,216 bytes.
+  The only fallback is JSON `null`. The review date is inclusive in UTC.
+  The annotation and imported implementation are not verified at runtime.
+  The rule binds a reviewed file by digest and relative path. It is not
+  a signature or evidence of an installed package.
+- Exit 0 means a preview was generated. Exit 1 withholds the preview on
+  invalid evidence or unsupported input. Invalid CLI usage exits 2.

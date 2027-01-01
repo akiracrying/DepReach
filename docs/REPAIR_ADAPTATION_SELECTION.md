@@ -51,3 +51,11 @@ Omit verification to inspect `no_change` (no candidate directory) or
 `pending_verification` (an intact candidate). Only a replay of the pinned
 manifest, isolated results and fresh scan returns `comparison_passed`.
 Invalid evidence raises `ValueError`. Operator approval remains pending.
+
+## Markdown review
+
+`scripts.repair_adaptation_report.markdown(selected=..., verification=...)`
+returns a short English Markdown string for a verified comparison. It
+rereads the evidence on every call. Incomplete or stale input raises
+`ValueError`. The caller controls where to display the review. The
+function writes no files and grants no approval.

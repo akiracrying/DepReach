@@ -58,3 +58,30 @@ def test_mixed_attempts_and_missing_pins(comparison, tmp_path):
 def test_independent_suite_cannot_replace_recorded_baseline(comparison):
     with pytest.raises(ValueError):
         api.compare(**comparison)
+
+
+def test_minimal_markdown(comparison, tmp_path):
+    before = snapshot(tmp_path)
+    report = api.markdown(**comparison)
+    assert report.startswith("# Python upgrade review\n")
+    assert "`demo` from `1.2.0` to `1.3.0`" in report and "one Python call" in report
+    assert "2 tests per build" in report and "1 per build" in report
+    assert "Transitive coverage remains unproven" in report and "Operator approval is pending" in report
+    assert len(report) < 700 and all(k not in report for k in (
+        str(tmp_path), "app.py", "private comment", "demo.old", "trial-1", "requirements.txt"))
+    assert snapshot(tmp_path) == before
+
+
+def test_withhold_stale_output_or_missing_run(comparison):
+    from pathlib import Path
+
+    options = comparison["verification"]
+    for change in (dict(run=None), dict(report=None)):
+        with pytest.raises(ValueError, match="^Comparison withheld$"):
+            api.markdown(selected=comparison["selected"], verification=options | change)
+    with pytest.raises(ValueError, match="^Comparison withheld$"):
+        api.markdown(selected=comparison["selected"], verification=None)
+    path = Path(options["destination"]) / "review.json"
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="^Comparison withheld$"):
+        api.markdown(**comparison)

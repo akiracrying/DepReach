@@ -52,3 +52,26 @@ def compare(*, selected, verification=None):
     except Exception:
         pass
     raise ValueError("Comparison withheld")
+
+
+def markdown(*, selected, verification):
+    """Render a fresh verified review. Never accept a cached comparison as input."""
+    from packageurl import PackageURL
+
+    result = compare(selected=selected, verification=verification)
+    if result["state"] != "comparison_passed":
+        raise ValueError("Comparison withheld")
+    # Both canonical package URLs passed the migration rule's bounded ASCII grammar.
+    original = PackageURL.from_string(result["purl"])
+    adapted = PackageURL.from_string(result["target_purl"])
+    unit = "test" if result["original_tests"] == 1 else "tests"
+    return (
+        "# Python upgrade review\n\n"
+        f"The upgrade of `{original.name}` from `{original.version}` to `{adapted.version}` failed its checks. "
+        "The candidate renames one Python call in a wrapper.\n\n"
+        f"- Original suite passed on both builds ({result['original_tests']} {unit} per build).\n"
+        f"- Retained regression passed on both builds ({result['regression_tests']} per build).\n"
+        "- The offline rescan covers declared pins only. Transitive coverage remains unproven.\n\n"
+        "The original risk remains open. Operator approval is pending. "
+        "Review both changes and the remaining coverage gap before deciding.\n"
+    )

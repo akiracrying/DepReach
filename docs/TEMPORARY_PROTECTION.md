@@ -529,8 +529,11 @@ Set `CHECKS` to the trusted evidence directory. Exit 0 prints one JSON
 packet on standard output. Exit 1 withholds the packet on invalid or
 changed evidence. Invalid arguments exit 2. Both failures leave standard
 output empty and print a generic diagnostic on standard error. The command
-writes no artifact and runs no tests. The original CI decision stands
-regardless of the review command's exit code.
+writes no artifact and runs no tests. On Windows, CPython may use a fixed
+system command to probe the OS version during packaging platform detection.
+The review command accepts no executable or command from the project or
+evidence. The original CI decision stands regardless of the review
+command's exit code.
 
 ### Request inverse bytes for isolated tests after an upgrade
 
@@ -731,6 +734,49 @@ The [offline rehearsal](../tests/test_protection_cleanup_checks.py) uses
 fixed authored functions and a local double for the upgraded dependency.
 It never imports or executes the scanned or exported module.
 
+### Link the removal review to the original owner packet
+
+Keep the exact forward packet bytes and an independently authenticated
+SHA-256 pin. Archive the original selection JSON and all four forward
+result files with it. Keep the prior CI report available. The host must
+authenticate the history and retain the same normal suite and safety
+regression across the upgrade. For example, check that a 4097-byte clip
+returns no preview even when rejection moves into the fixed dependency.
+
+Pass the same trusted arguments as the inverse comparison above in
+`inverse_inputs`, including the upgraded root and four fresh result pairs.
+The archived inputs below are bytes. The keys in `forward_results` match
+the four names in the original packet's `results_sha256`.
+
+```python
+from scripts.protection_cleanup_review import owner_packet
+
+removal = owner_packet(
+    **inverse_inputs,
+    forward_packet=archived_packet_bytes, forward_sha256=authenticated_packet_pin,
+    forward_scope=original_scope_bytes,
+    forward_results=dict(before_suite=original_suite_bytes,
+                         before_regression=original_regression_bytes,
+                         after_suite=guarded_suite_bytes,
+                         after_regression=guarded_regression_bytes),
+)
+```
+
+The [review helper](../scripts/protection_cleanup_review.py) checks the
+archived fingerprints, original diff, selected service and rule against
+the inverse export and both reports. It relies on the authenticated
+historical packet for the old checkout snapshots. It recomputes both
+upgraded snapshots and checks every reviewed installation. Missing or
+changed evidence raises `ValueError`.
+
+The `depreach.protection-cleanup-review.v1` packet identifies the original
+project by number and lists the affected and fixed package references for
+each copy. Its original digest identifies the guarded file and its candidate
+digest identifies the restoration. Approval remains outstanding. This
+recommendation neither removes the guard nor establishes deployment.
+
+Run the isolated comparison and [two-service rehearsal](../tests/test_protection_cleanup_review.py) together.
+
 ```bash
-python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py
+python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py tests/test_protection_cleanup_review.py
 ```

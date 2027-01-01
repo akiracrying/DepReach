@@ -14,3 +14,15 @@ Duplicate class or method identities invalidate the capture.
 
 Discovery does not establish Spring registration, external exposure,
 runtime reachability or exploitability. Missing candidates are inconclusive.
+
+## Review a finding
+
+Call `scripts.spring_entry_review.review(path, jars, catalog, output,
+project=project, findings=findings, finding_id=fingerprint)` with the
+original CI project, all findings and one exact fingerprint. No handler
+name or method selection file is required. Main evidence is rechecked
+before traversal. Each method retains its own witnesses and gaps.
+
+At most 16 handlers are traversed. A 1 MiB JSON budget bounds the returned
+handler records. Inspect `truncated` and `reasons` before using the results.
+No supported mapping yields an incomplete review, never a negative path.

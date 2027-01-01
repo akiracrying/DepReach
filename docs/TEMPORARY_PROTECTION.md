@@ -383,6 +383,51 @@ Invalid arguments exit 2. The command accepts no prompt or model command.
 It leaves the checkout, blocked CI result and open risk unchanged.
 Review and approval remain separate from this offline selection.
 
+### Compare isolated checks for owner review
+
+The trusted host can compare the forward export with a saved receipt from
+its isolated runner. Authenticate the runner, checkout revision, environment
+(image, dependencies and checker), unchanged suite, test count, retained
+regression and receipt digest independently. Never derive trusted pins from
+the submitted receipt. A digest alone cannot authenticate its producer.
+Keep the checkout, evidence and export immutable throughout the comparison.
+
+```python
+from scripts.protection_checks import compare
+
+recommendation = compare(
+    base / "app", source="web/audio.py", rule_path=base / "rule.json",
+    risk_report=base / "report", risk_scope=base / "scope.json",
+    candidate_dir=base / "selected", receipt=verified_receipt_bytes,
+    receipt_sha256=receipt_pin, revision=commit_sha, environment_sha256=environment_pin,
+    suite_sha256=suite_pin, tests=test_count, regression_sha256=regression_pin,
+)
+```
+
+Use a 40-character lowercase commit SHA and lowercase SHA-256 pins.
+The strict UTF-8 JSON receipt (at most 8192 bytes) follows the
+[authored example](../tests/test_protection_checks.py) with schema
+`depreach.protection-checks.v1`. Its four hashes cover the original,
+candidate, exact exported review including the diff, and risk scope.
+Each side binds the same identities to its own isolated snapshot.
+Use a clean source tree without excluded entries such as `.git`.
+Only the selected module changes between snapshots.
+
+The unchanged suite must pass on both sides with zero skips and the
+expected positive test count. The separately retained regression must
+fail before with `oversize_forwarded` and pass after with a null reason.
+Any discrepancy raises `ValueError`. The only recommendation is
+`recommend_owner_review`. It grants no permission to apply the change
+and leaves the risk open and the CI decision intact.
+
+Replay the two-service offline fixture with recorded synthetic outcomes.
+This exercises the export and comparison without running the scanned code
+or claiming that an external test runner executed it.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_protection_checks.py
+```
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline

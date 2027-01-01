@@ -17,6 +17,7 @@ from scripts.reach_entrypoints import _config, _root
 _VERBS = {"get", "put", "post", "patch", "delete", "head", "options", "trace"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _MAX_PROVIDER_PATHS = 128
+_MAX_WRITE_WORK = 500_000
 _LIMITATIONS = [
     "Static candidates from one file. Imports, registration and HTTP traffic are not verified at runtime.",
     "Review the binding and graph selection before use. No reachability or vulnerability verdict is changed.",
@@ -142,6 +143,7 @@ class _Discovery:
     def __init__(self, module, app, tree):
         self.module = module
         self.app = app
+        self.siblings = None
         self.counts = _bindings(tree)
         self.imports = {}
         self.prefixes = {}
@@ -282,7 +284,91 @@ def _review(name, target, status, reasons, path=(), *, key="handler"):
                 status=status, path=list(path), reasons=sorted(set(reasons)), runtime_proven=False)
 
 
-def _capture_graph(root, source, text):
+class _SiblingProviders:
+    """Resolve explicit imports only from the same bounded first-party capture."""
+
+    def __init__(self, snapshot, source):
+        self.parent = source.parent
+        self.files = defaultdict(list)
+        self.definitions = {}
+        self.writes = None
+        self.write_limit = False
+        for path, raw in snapshot.files:
+            module = _module_name(path, snapshot.root, snapshot.root_is_package)
+            self.files[module].append((path, raw))
+
+    def _index_writes(self, graph):
+        # One lazy pass for the entire overview. Never load a module or reopen a file.
+        self.writes = set()
+        try:
+            self.writes = _module_writes(self._write_trees(graph), self.files)
+        except (ValueError, SyntaxError, OverflowError, RecursionError):
+            self.write_limit = True
+
+    def _write_trees(self, graph):
+        for module, files in self.files.items():
+            meta = graph.modules.get(module)
+            for path, raw in files:
+                # A duplicate module can contain a write even when the graph
+                # indexed only its peer. Inspect the captured bytes in that case.
+                if meta and meta["file"] == str(path):
+                    source = meta["source"]
+                elif len(files) > 1 and b"import" in raw:
+                    source = raw.decode("utf-8-sig")
+                else:
+                    continue
+                if "import" not in source:
+                    continue
+                yield module, ast.parse(source)
+
+    def resolve(self, graph, module, member):
+        qualified = f"{module}.{member}"
+        candidates = self.files.get(module, ())
+        if len(candidates) > 1:
+            return None, "ambiguous_provider"
+        if not candidates or not _qualified(qualified) or module not in graph.modules:
+            return None, "unsupported_provider"
+        path, raw = candidates[0]
+        if path.parent != self.parent or path.name != module + ".py" or len(raw) > 256 * 1024:
+            return None, "unsupported_provider"
+        meta = graph.modules[module]
+        if not meta["first_party"] or meta["file"] != str(path):
+            return None, "provider_source_mismatch"
+        if module not in self.definitions:
+            self.definitions[module] = self._definitions(raw, meta["source"])
+        lines, counts = self.definitions[module]
+        if counts["*"] or counts[member] > 1:
+            return None, "ambiguous_provider"
+        if member not in lines or _entrypoint_error(graph, qualified):
+            return None, "unsupported_provider"
+        symbol = graph.symbols[qualified]
+        if (symbol["module"] != module or symbol["file"] != str(path)
+                or symbol["line"] != lines[member]):
+            return None, "provider_source_mismatch"
+        if self.writes is None:
+            self._index_writes(graph)
+        if (module, member) in self.writes or (module, None) in self.writes:
+            return None, "modified_provider"
+        if self.write_limit:
+            return None, "provider_write_limit"
+        return lines[member], None
+
+    @staticmethod
+    def _definitions(raw, source):
+        try:
+            text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            if text == source:
+                tree = ast.parse(text)
+                if sum(1 for _ in ast.walk(tree)) <= 20_000:
+                    lines = {node.name: node.lineno for node in tree.body
+                             if isinstance(node, _FUNCTIONS) and not node.decorator_list}
+                    return lines, _bindings(tree)
+        except (ValueError, SyntaxError, OverflowError, RecursionError):
+            pass
+        return {}, Counter()
+
+
+def _capture_graph(root, source, text, *, scan=None):
     # Both reviews require the same captured definition, even when another
     # module supplies an identical name and line.
     root = _root(root).resolve()
@@ -292,6 +378,8 @@ def _capture_graph(root, source, text):
     if raw is None or raw.decode("utf-8-sig") != text:
         return None, None, ["source_mismatch"]
     graph = build_python_graph(root, source_snapshots=[snapshot])
+    if scan is not None:
+        scan.siblings = _SiblingProviders(snapshot, file)
     return graph, file, []
 
 
@@ -309,26 +397,43 @@ def _bound_handler(captured, lines, handler):
 
 
 def _changed_injection_imports(tree):
-    """Treat possible writes anywhere in the file as affecting every alias of the shared module."""
     members = {"fastapi": "Depends", "typing": "Annotated", "typing_extensions": "Annotated"}
+    changes = _module_writes([(None, tree)], members)
+    return {(module, member) for module, member in members.items()
+            if (module, member) in changes or (module, None) in changes}
+
+
+def _module_writes(trees, modules):
+    """Follow explicit aliases across captured modules without assuming import order."""
+    remaining = _MAX_WRITE_WORK
     aliases, writes = defaultdict(set), defaultdict(set)
     pending = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for item in node.names:
-                module = item.name if item.asname else item.name.split(".")[0]
-                if module in members:
-                    pending.append((module, item.asname or module))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            aliases[node.value.id].update(target.id for target in targets if isinstance(target, ast.Name))
-        elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
-              and isinstance(node.value, ast.Name)):
-            writes[node.value.id].add(node.attr)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-              and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)):
-            attr = node.args[1]
-            writes[node.args[0].id].add(attr.value if isinstance(attr, ast.Constant) else None)
+    for owner, tree in trees:
+        for node in ast.walk(tree):
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("Module write review limit")
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    module = item.name if item.asname else item.name.split(".")[0]
+                    if module in modules:
+                        pending.append((module, (owner, item.asname or module)))
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module in modules:
+                for item in node.names:
+                    if item.name != "*":
+                        aliases[node.module, item.name].add((owner, item.asname or item.name))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                aliases[owner, node.value.id].update(
+                    (owner, target.id) for target in targets if isinstance(target, ast.Name)
+                )
+            elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
+                  and isinstance(node.value, ast.Name)):
+                writes[owner, node.value.id].add(node.attr)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)):
+                attr = node.args[1]
+                writes[owner, node.args[0].id].add(attr.value if isinstance(attr, ast.Constant) else None)
 
     seen, changed = set(), set()
     while pending:
@@ -336,8 +441,10 @@ def _changed_injection_imports(tree):
         if (module, name) in seen:
             continue
         seen.add((module, name))
-        if members[module] in writes[name] or None in writes[name]:
-            changed.add((module, members[module]))
+        remaining -= len(writes[name]) + len(aliases[name])
+        if remaining < 0:
+            raise ValueError("Module write review limit")
+        changed.update((module, member) for member in writes[name])
         pending.extend((module, alias) for alias in aliases[name])
     return changed
 
@@ -401,7 +508,7 @@ def _injection_sites(node, imports, counts, changed, gaps):
 
 
 def _local_providers(tree, scan, graph, handler, line, changed):
-    imports, functions = {}, {}
+    imports, functions, siblings = {}, {}, {}
     for node in tree.body:
         if isinstance(node, _FUNCTIONS):
             if node.lineno == line:
@@ -413,6 +520,8 @@ def _local_providers(tree, scan, graph, handler, line, changed):
                     imports[alias.asname or alias.name] = (alias.name, None)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
+                if not node.level and _identifier(node.module) and node.module != scan.module:
+                    siblings[alias.asname or alias.name] = (node.module, alias.name)
                 if alias.name in {"Depends", "Annotated"}:
                     imports[alias.asname or alias.name] = (None if node.level else node.module, alias.name)
     else:
@@ -439,16 +548,33 @@ def _local_providers(tree, scan, graph, handler, line, changed):
         qualified = f"{scan.module}.{name}"
         if scan.counts[name] > 1:
             gaps.add("ambiguous_provider")
-        elif (not definition or definition.decorator_list or not _qualified(qualified)
-              or _entrypoint_error(graph, qualified)):
-            gaps.add("unsupported_provider")
+            continue
+        if name in siblings:
+            module, member = siblings[name]
+            canonical = f"{module}.{member}"
+            if not _qualified(qualified):
+                gaps.add("unsupported_provider")
+                continue
+            if graph.aliases.get(qualified) != canonical:
+                gaps.add("ambiguous_provider")
+                continue
+            qualified = canonical
+            definition_line, reason = scan.siblings.resolve(graph, module, member)
+            if reason:
+                gaps.add(reason)
+                continue
         else:
+            if (not definition or definition.decorator_list or not _qualified(qualified)
+                    or _entrypoint_error(graph, qualified)):
+                gaps.add("unsupported_provider")
+                continue
             symbol = graph.symbols[qualified]
-            if symbol["file"] != graph.symbols[handler]["file"] or symbol["line"] != definition.lineno:
+            definition_line = definition.lineno
+            if symbol["file"] != graph.symbols[handler]["file"] or symbol["line"] != definition_line:
                 gaps.add("provider_source_mismatch")
                 continue
-            providers.append(dict(function=qualified, line=definition.lineno, depends_line=call.lineno,
-                                  origin=origin, parameter=parameter))
+        providers.append(dict(function=qualified, line=definition_line, depends_line=call.lineno,
+                              origin=origin, parameter=parameter))
     return providers, sorted(gaps)
 
 
@@ -462,7 +588,7 @@ def _review_injections(root, source, text, tree, scan, report, handler, *, captu
         return dict(review, status="unsupported", reasons=["handler_not_discovered"]), None
     try:
         if captured is None:
-            captured = _capture_graph(root, source, text)
+            captured = _capture_graph(root, source, text, scan=scan)
         graph, reasons = _bound_handler(captured, lines, handler)
         if reasons:
             return dict(review, reasons=reasons), None
@@ -565,7 +691,7 @@ def _all_paths(root, source, text, report, target, *, tree, scan, depends):
     captured = None, None, ["invalid_selection"]
     if _qualified(target):
         try:
-            captured = _capture_graph(root, source, text)
+            captured = _capture_graph(root, source, text, scan=scan if depends else None)
         except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
             captured = None, None, ["graph_input_unavailable"]
 

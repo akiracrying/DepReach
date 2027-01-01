@@ -1,4 +1,4 @@
-"""Discover FastAPI routes and optionally review paths to one local Python function offline."""
+"""Discover FastAPI or Express routes and review static call paths offline."""
 import argparse
 import json
 from pathlib import Path
@@ -74,21 +74,76 @@ def _summary(report, target):
     print("Static evidence only. Runtime dispatch and exploitability are unverified.")
 
 
+def _express_routes(entries):
+    for row in entries:
+        print(f"{row['verb']} {_text(row['route'])} (line {row['registration_line']}) | "
+              f"{_text(row['handler'])} (definition line {row['definition_line']})")
+
+
+def _express_summary(report):
+    entries = report["entries"]
+    label = "route" if len(entries) == 1 else "routes"
+    print(f"Express discovery | {report['status']} | {len(entries)} {label}")
+    if report["reasons"]:
+        print("Discovery gaps | " + ", ".join(report["reasons"]))
+    if "parser_unavailable" in report["reasons"]:
+        print("Check the optional depreach[node] parser installation.")
+    if "handler_reviews" not in report:
+        _express_routes(entries)
+    reviews = [report["path_review"]] if "path_review" in report else report.get("handler_reviews", [])
+    for review in reviews:
+        if "handler_reviews" in report:
+            _express_routes(review["routes"])
+        handler = _text(review["handler"] or "<invalid>")
+        target = _text(review["target"] or "<invalid>")
+        print(f"Static review | {handler} | target {target} | {review['status']}")
+        for call in review["calls"]:
+            print(f"  {_text(call['caller'])} -> {_text(call['callee'])} "
+                  f"(line {call['line']}, byte column {call['column']})")
+        if review["reasons"]:
+            print("Review gaps | " + ", ".join(review["reasons"]))
+    print("Static evidence only. Runtime dispatch and exploitability are unverified.")
+
+
+def _express(args, target):
+    from scripts.express_entries import discover as discover_express
+
+    report = discover_express(args.root, args.source[0], args.app[0],
+                              handler=args.handler[0] if args.handler else None, target=target)
+    if args.json:
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+    else:
+        _express_summary(report)
+    if target is not None:
+        reviews = [report["path_review"]] if args.handler else report["handler_reviews"]
+        if not reviews or any(row["status"] != "path_found" or row["reasons"] for row in reviews):
+            return 3
+    return 0 if report["status"] == "candidates" else 3
+
+
 def main(argv=None):
     parser = _Parser(prog="depreach routes", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, metavar="ROOT")
-    parser.add_argument("--source", action="append", required=True, help="Python file relative to ROOT")
-    parser.add_argument("--app", action="append", required=True, help="Top-level FastAPI binding name")
-    parser.add_argument("--handler", action="append", default=[], help="Qualified handler for --depends")
+    parser.add_argument("--framework", action="append", default=[], choices=("fastapi", "express"),
+                        help="Route framework (default fastapi)")
+    parser.add_argument("--source", action="append", required=True, help="Python, JS or TS file relative to ROOT")
+    parser.add_argument("--app", action="append", required=True, help="Top-level application binding name")
+    parser.add_argument("--handler", action="append", default=[], help="FastAPI handler for --depends or Express handler for --target")
     parser.add_argument("--depends", action="count", default=0,
                         help="Review immediate providers for --handler or all handlers with --target")
     parser.add_argument("--provider", action="append", default=[], help="Review one listed provider with --target")
-    parser.add_argument("--target", action="append", default=[], help="Qualified local function, e.g. lib.parse")
+    parser.add_argument("--target", action="append", default=[], help="Local function, e.g. lib.parse for FastAPI or parse for Express")
     parser.add_argument("--json", action="store_true", help="Print the full structured evidence")
     args = parser.parse_args(argv)
     if len(args.source) != 1 or len(args.app) != 1 or len(args.target) > 1:
         parser.error("Select one source, one app and at most one target")
     target = args.target[0] if args.target else None
+    if len(args.framework) > 1:
+        parser.error("Select at most one framework")
+    if args.framework == ["express"]:
+        if args.depends or args.provider or len(args.handler) > len(args.target):
+            parser.error("Express accepts --target with an optional --handler and no injection flags")
+        return _express(args, target)
     if args.handler or args.provider:
         if len(args.handler) != 1 or args.depends != 1 or len(args.provider) != len(args.target):
             parser.error("Use --handler with --depends and optionally one --provider with one --target")

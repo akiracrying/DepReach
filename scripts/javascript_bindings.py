@@ -190,8 +190,11 @@ class JavaScriptBindings:
                 target = node.child_by_field_name("function")
                 # Parentheses preserve direct eval. Anything else (e.g. comma)
                 # is indirect eval and cannot replace the wrapper's locals.
-                while target is not None and target.type == "parenthesized_expression" and len(target.named_children) == 1:
-                    target = target.named_children[0]
+                while target is not None and target.type == "parenthesized_expression":
+                    expressions = [child for child in target.named_children if child.type != "comment"]
+                    if len(expressions) != 1:
+                        break
+                    target = expressions[0]
                 if target is not None and target.type == "identifier" and self._name(target) == "eval":
                     self.dynamic_reasons.add("direct_eval_may_change_bindings")
             stack.extend((child, scope) for child in reversed(node.named_children))

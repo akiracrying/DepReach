@@ -77,6 +77,63 @@ separate from the call path. The example contains no direct call from
 `api.items` to `api.validate`. Missing provider evidence never establishes
 the absence of a path.
 
+## Review a provider from a sibling module
+
+For a separate example, save this as `project/src/api.py`.
+
+```python
+from fastapi import Depends, FastAPI
+from helpers import validate as check
+app = FastAPI()
+
+@app.post("/submit")
+def submit(key=Depends(check)): pass
+```
+
+Save the provider as `project/src/helpers.py` and put
+`def parse(): pass` in `project/src/lib.py`.
+
+```python
+from lib import parse
+async def validate(): parse()
+```
+
+Run either the full overview or a selected provider review.
+
+```bash
+depreach routes project --source src/api.py --app app --depends --target lib.parse --json
+depreach routes project --source src/api.py --app app --handler api.submit --depends --provider helpers.validate --target lib.parse --json
+```
+
+Both reports identify `helpers.validate` at line 2 in `helpers.py`
+and its registration at line 6 in `api.py`. Use the defining name for
+`--provider`, even though the handler uses `check`. The provider path is
+`helpers.validate -> lib.parse`. The handler itself has no such call.
+
+The absolute import must precede the handler and resolve to one sibling
+`.py` file in the same captured graph. Direct imports without an alias also
+work. The provider must be an undecorated top-level function. The sibling
+source is limited to 256 KiB and 20,000 AST nodes. Relative or dynamic
+imports, provider re-exports, external packages, shadowed names and ambiguous modules
+remain unresolved. The review does not consult the runtime import path.
+
+A captured module can replace a provider before the application imports
+it. For example, `import helpers as h` followed by `h.validate = other`
+makes `helpers.validate` uncertain. The review reports `modified_provider`
+and withholds that registration and path. Other verified providers remain
+available. The check covers explicit attribute assignment and deletion,
+simple module aliases and direct `setattr` or `delattr` calls. It follows
+explicit absolute re-exports of module aliases across captured files.
+For example, if `bridge.py` imports `helpers`, then `from bridge import
+helpers as h` followed by `h.validate = other` also triggers this check.
+This does not enable selecting a re-exported provider. An unknown
+attribute name affects the whole module. The check is conservative across
+branches and import order. It cannot model arbitrary runtime changes.
+
+The write check uses the existing capture once per review, with a shared
+budget of 500,000 syntax nodes, alias edges and attribute checks. If it
+cannot finish, `provider_write_limit` marks unresolved imported providers.
+
 ## Limits and exit codes
 
 The review shares one bounded source snapshot and graph. It covers up to

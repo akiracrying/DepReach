@@ -142,3 +142,24 @@ def test_missing_or_substituted_no_change_record(comparison, name):
     refused_everywhere(comparison)
     path.write_bytes(original)
     assert api.compare(**comparison)["state"] == "comparison_passed"
+
+
+@pytest.mark.parametrize("kind", ["candidate", "review", "summary", "catalog"])
+def test_drift_at_handoff(comparison, monkeypatch, kind):
+    from pathlib import Path
+
+    options = comparison["verification"]
+    folder = Path(options["destination"])
+    path = dict(candidate=folder / "candidate/app.py", review=folder / "review.json",
+                summary=Path(options["report"]) / "summary.json",
+                catalog=Path(comparison["selected"]["catalog"]))[kind]
+    original = api.preview.review.handoff
+
+    def change(**inputs):
+        result = original(**inputs)
+        path.write_bytes(path.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(api.preview.review, "handoff", change)
+    with pytest.raises(ValueError, match="^Comparison withheld$"):
+        api.markdown(**comparison)

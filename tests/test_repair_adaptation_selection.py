@@ -135,3 +135,21 @@ def test_revalidate_selection_before_staging(tmp_path, approved, capsys, monkeyp
     assert api.main(command + ["--destination", str(target)]) == 1
     assert capsys.readouterr() == ("", "Selection withheld.\n")
     assert not target.exists()
+
+
+def test_catalog_changed_after_candidate_generation(tmp_path, approved, capsys, monkeypatch):
+    command = selection_command(tmp_path, approved)
+    export = api.adaptation.export
+
+    def change(**inputs):
+        result = export(**inputs)
+        path = tmp_path / "approved.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(api.adaptation, "export", change)
+    target = tmp_path / "attempt-trial-1"
+    capsys.readouterr()
+    assert api.main(command + ["--destination", str(target)]) == 1
+    assert capsys.readouterr() == ("", "Selection withheld.\n")
+    assert not target.exists() and not list(tmp_path.glob(".selection-*"))

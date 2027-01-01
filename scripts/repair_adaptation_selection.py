@@ -102,13 +102,25 @@ def main(argv=None):
     try:
         inputs = _inputs(options)
         result = select(**inputs)
+        _require(_inputs(options) == inputs)
         if "destination" in options:
             target = _destination(options["catalog"], inputs["attempt_id"])
             _require(_local(options["destination"]) == target)
             _require(_inputs(options) == inputs)
             selected = _select(**inputs)
             _require(selected["rule_sha256"] == result["rule_sha256"])
-            adaptation.export(destination=target, **selected)
+            import os
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from scripts.temporary_protection_demo import _publish
+
+            _require(not os.path.lexists(target))
+            with TemporaryDirectory(prefix=".selection-", dir=target.parent) as work:
+                staged = Path(work) / "candidate-output"
+                plan = adaptation.export(destination=staged, **selected)
+                _require(_select(**inputs) == selected and adaptation._verify(staged, selected) == plan)
+                _require(_inputs(options) == inputs)
+                _publish(staged, target)
             result.update(next_action="run_isolated_checks", staged=True)
     except Exception:
         print("Selection withheld.", file=sys.stderr)

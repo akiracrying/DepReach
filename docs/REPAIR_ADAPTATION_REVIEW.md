@@ -82,3 +82,8 @@ project inventory and policy fields. Additional verification, migration
 or supply-chain modes are unsupported, even with a renewed host receipt.
 The fresh plan and proposal must match the recomputed no-change CI
 artifacts, including the original JSON formatting (LF or CRLF).
+
+Keep the original, candidate, trusted catalog and scan artifacts immutable
+throughout review and staging. Final checks detect observed drift but do
+not provide an atomic snapshot across files. The trusted host must prevent
+concurrent edits, directory replacement and changes after validation.

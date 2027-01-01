@@ -38,6 +38,10 @@ def _compare(selected, verification):
     _require(all(result[k] == handoff[k] for k in ("failure_sha256", "review_sha256", "adapted_sha256")))
     _require(preview._inputs(verification) == evidence and selection._inputs(selected) == options
              and selection._select(**options) == inputs)
+    _require(adaptation._verify(_root(folder), inputs) == plan)
+    summary = _root(_local(verification["report"])) / "summary.json"
+    _require(_digest(adaptation._read(summary, 16 << 20)) == handoff["rescan_sha256"])
+    _require(selection._inputs(selected) == options)
     return dict(result, state="comparison_passed", next_action="operator_review",
                 manifest_sha256=verification["manifest_sha256"], rescan_sha256=handoff["rescan_sha256"],
                 original_tests=checks["tests"], adapted_tests=checks["tests"], regression_tests=1,

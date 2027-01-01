@@ -117,6 +117,9 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
              and _digest(_read(metadata, 8 << 20)) == source.info["sha256"])
     read.confirm()
     _require(repair_adaptation_checks.compare_results(**checks) == "recommend_human_review_and_fresh_rescan")
+    read.confirm()
+    _require(_digest(_read(report / "summary.json", 16 << 20)) == pin)
+    _require(_digest(_read(folder / "review.json", 16384)) == review_pin)
     return host, review
 
 

@@ -144,3 +144,96 @@ def test_comments_preserve_eval_binding_semantics(tmp_path, filename, app, sourc
     else:
         assert report["status"] == "candidates"
         assert [row["handler"] for row in report["entries"]] == [handler]
+
+
+CHAIN_JS = '''const express = require("express");
+const app = express();
+function submit() { validate(); }
+function validate() { parse(); }
+function parse() {}
+app.post("/items", submit);
+app.put("/items", submit);
+'''
+CHAIN_TS = '''import express from "express";
+const app = express();
+export async function submit(req: Request) { validate(req); }
+function validate(req: Request) { parse(req); }
+function parse(req: Request) {}
+app.post("/items", submit);
+app.put("/items", submit);
+'''
+
+
+def _path_cli(root, text, *, filename="api.js", handler="submit", target="parse", code=3):
+    (root / filename).write_text(text, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "scripts.express_entries", str(root), "--source", filename,
+         "--app", "app", "--handler", handler, "--target", target],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == code, (result.stderr, result.stdout)
+    assert not result.stderr and str(root) not in result.stdout
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("filename,source", [("api.js", CHAIN_JS), ("api.ts", CHAIN_TS)])
+def test_cli_reviews_one_registered_definition_for_two_routes(tmp_path, filename, source):
+    report = _path_cli(tmp_path, source + "throw Error('never run');", filename=filename, code=0)
+    review = report["path_review"]
+    assert report["status"] == "candidates" and review["status"] == "path_found"
+    assert review["runtime_proven"] is False and review["routes"] == report["entries"]
+    assert [(row["verb"], row["route"]) for row in review["routes"]] == [("POST", "/items"), ("PUT", "/items")]
+    assert [row["name"] for row in review["path"]] == ["submit", "validate", "parse"]
+    assert [row["line"] for row in review["calls"]] == [3, 4]
+    raw = (tmp_path / filename).read_bytes()
+    assert review["path"][0]["start_byte"] == raw.index(b"async" if filename == "api.ts" else b"function submit")
+
+
+@pytest.mark.parametrize("source,handler,reason", [
+    (CHAIN_JS + "function spare() { parse(); }", "spare", "handler_not_discovered"),
+    (CHAIN_JS + "submit = other;", "submit", "handler_not_discovered"),
+    (CHAIN_JS.replace("submit()", "submit(validate)"), "submit", "shadowed_call"),
+    (CHAIN_JS.replace("validate();", "register(validate);"), "submit", "no_direct_path_observed"),
+])
+def test_cli_uncertain_selection_never_produces_a_negative_verdict(tmp_path, source, handler, reason):
+    report = _path_cli(tmp_path, source, handler=handler)
+    review = report["path_review"]
+    assert review["status"] == "unknown" and reason in review["reasons"]
+    assert not review["path"] and not review["calls"]
+    if reason == "handler_not_discovered":
+        assert not review["routes"]
+
+
+def test_partial_discovery_preserves_path_but_exits_three(tmp_path):
+    report = _path_cli(tmp_path, CHAIN_JS + "app.get(path, submit);")
+    assert report["status"] == "partial" and report["reasons"] == ["unsupported_route"]
+    assert report["path_review"]["status"] == "path_found"
+
+
+def test_same_line_selection_reuses_one_capture_and_parse(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    source = CHAIN_JS.replace("function submit", "/* \u96ea */ function spare() {} function submit")
+    (tmp_path / "api.js").write_text(source, encoding="utf-8")
+    plain = api.discover(tmp_path, "api.js", "app")
+    assert "path_review" not in plain
+    for name in ("_config", "parse_javascript", "JavaScriptBindings", "trace_path"):
+        monkeypatch.setattr(api, name, Mock(wraps=getattr(api, name)))
+    report = api.discover(tmp_path, "api.js", "app", handler="submit", target="parse")
+    for name in ("_config", "parse_javascript", "JavaScriptBindings", "trace_path"):
+        getattr(api, name).assert_called_once()
+    assert report["entries"] == plain["entries"]
+    raw = (tmp_path / "api.js").read_bytes()
+    assert report["path_review"]["path"][0]["start_byte"] == raw.index(b"function submit")
+    assert api.trace_path.call_args.args[0].syntax.raw == raw
+
+
+@pytest.mark.parametrize("selectors", [
+    ["--target", "parse"], ["--handler", "submit"],
+    ["--handler", "submit", "--handler", "other", "--target", "parse"],
+    ["--handler", "submit", "--target", "parse", "--target", "other"],
+])
+def test_path_selectors_must_be_paired_once(tmp_path, selectors):
+    with pytest.raises(SystemExit) as exc:
+        api.main([str(tmp_path), "--source", "api.js", "--app", "app", *selectors])
+    assert exc.value.code == 2

@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from scripts.express_paths import trace_path
 from scripts.javascript_bindings import JavaScriptBindings
 from scripts.javascript_syntax import _identifier_text, _literal, parse_javascript
 from scripts.node_entrypoints import validate_entry_files
@@ -153,7 +154,7 @@ def _registrations(bindings, app, declaration, functions):
     return entries, gaps
 
 
-def _discover(root, source, app):
+def _capture(root, source, app):
     source, = validate_entry_files([source])
     if (not app or len(app) > 128 or not app.replace("$", "_").isidentifier()
             or Path(source).suffix not in {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}
@@ -164,27 +165,50 @@ def _discover(root, source, app):
         raise ValueError
     syntax = parse_javascript(source, text.encode("utf-8"))
     _check_tree(syntax.tree.root_node)
-    bindings = JavaScriptBindings(syntax)
+    return JavaScriptBindings(syntax)
+
+
+def _discover(bindings, app):
     if not bindings.complete or bindings.dynamic_reasons or not _stable(bindings, app):
-        return [], {"ambiguous_binding"}
+        return [], {"ambiguous_binding"}, {}
     # TypeScript can introduce value bindings beyond ordinary JS declarations.
     if any(node.type in {"internal_module", "enum_declaration", "import_require_clause", "import_alias",
                          "ambient_declaration", "with_statement"} for node in bindings.nodes.values()):
-        return [], {"unsupported_binding"}
+        return [], {"unsupported_binding"}, {}
     for _, target in bindings.writes:
         if target is None or target.type not in {"identifier", "member_expression", "subscript_expression",
                                                 "object_pattern", "array_pattern"}:
-            return [], {"unsupported_write"}
+            return [], {"unsupported_write"}, {}
     declaration, functions = _declarations(bindings, app)
     if declaration is None:
-        return [], {"unverified_app"}
-    return _registrations(bindings, app, declaration, functions)
+        return [], {"unverified_app"}, {}
+    entries, gaps = _registrations(bindings, app, declaration, functions)
+    return entries, gaps, functions
 
 
-def discover(root, source, app):
+def _review(bindings, functions, entries, handler, target):
+    routes = [row for row in entries if row["handler"] == handler]
+    selection = dict(handler=handler if isinstance(handler, str) and len(handler) <= 128 else None,
+                     target=target if isinstance(target, str) and len(target) <= 128 else None,
+                     routes=routes)
+    if not routes:
+        return dict(selection, status="unknown", path=[], calls=[], reasons=["handler_not_discovered"],
+                    runtime_proven=False)
+    # Registration already checked uniqueness. Keep the exact declaration node,
+    # including when two declarations start on the same line.
+    definition = functions[handler]
+    evidence = trace_path(bindings, handler=handler, definition_start_byte=definition.start_byte, target=target)
+    return dict(selection, **evidence)
+
+
+def discover(root, source, app, *, handler=None, target=None):
     """Return bounded file-relative evidence with one-based source lines."""
+    if (handler is None) != (target is None):
+        raise ValueError("Select both a handler and a target")
+    bindings, functions = None, {}
     try:
-        entries, gaps = _discover(root, source, app)
+        bindings = _capture(root, source, app)
+        entries, gaps, functions = _discover(bindings, app)
     except RecursionError:
         entries, gaps = [], {"syntax_limit"}
     except RuntimeError:
@@ -194,8 +218,12 @@ def discover(root, source, app):
     if not entries:
         gaps = gaps or {"no_supported_routes"}
     status = ("partial" if gaps else "candidates") if entries else "unknown"
-    return dict(status=status, entries=entries, reasons=sorted(gaps), limitations=_LIMITATIONS.copy(),
-                runtime_proven=False)
+    report = dict(status=status, entries=entries, reasons=sorted(gaps), limitations=_LIMITATIONS.copy(),
+                  runtime_proven=False)
+    if handler is not None:
+        report["limitations"][-1] = "Same-file direct calls only. A path does not establish runtime impact."
+        report["path_review"] = _review(bindings, functions, entries, handler, target)
+    return report
 
 
 def main(argv=None):
@@ -203,11 +231,19 @@ def main(argv=None):
     parser.add_argument("root", type=Path)
     parser.add_argument("--source", required=True, action="append", help="Project-relative JS or TS file")
     parser.add_argument("--app", required=True, action="append", help="Top-level Express application name")
+    parser.add_argument("--handler", action="append", default=[], help="Registered function to review")
+    parser.add_argument("--target", action="append", default=[], help="Distinct named function in the same file")
     args = parser.parse_args(argv)
     if len(args.source) != 1 or len(args.app) != 1:
         parser.error("Select exactly one source file and one app binding")
-    report = discover(args.root, args.source[0], args.app[0])
+    if len(args.handler) != len(args.target) or len(args.handler) > 1:
+        parser.error("Supply exactly one --handler and one --target together")
+    report = discover(args.root, args.source[0], args.app[0],
+                      handler=args.handler[0] if args.handler else None,
+                      target=args.target[0] if args.target else None)
     print(json.dumps(report, sort_keys=True, allow_nan=False))
+    if args.handler and report["path_review"]["status"] != "path_found":
+        return 3
     return 0 if report["status"] == "candidates" else 3
 
 

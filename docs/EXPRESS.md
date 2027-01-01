@@ -59,6 +59,48 @@ original row remains, with status `partial` and reason `unsupported_route`.
 Invalid CLI arguments exit 2. Treat route strings and names as untrusted.
 Every report includes `limitations` and `runtime_proven: false`.
 
+## Trace a registered handler to a local target
+
+Save this independent example as `project/routes.js`.
+
+```js
+const express = require("express");
+const app = express();
+function submit() { validate(); }
+function validate() { parse(); }
+function parse() {}
+app.post("/items", submit);
+app.put("/items", submit);
+```
+
+```bash
+python -B -m scripts.express_entries project --source routes.js --app app --handler submit --target parse
+```
+
+Supply both selectors once, using distinct names. With neither selector,
+the discovery report is unchanged. For the equivalent Python API, call
+`discover("project", "routes.js", "app", handler="submit", target="parse")`
+from `scripts.express_entries`.
+
+The report keeps its discovery status and adds `path_review`. In this
+example `routes` contains both `POST /items` and `PUT /items`. They share
+one definition of `submit` and one static path, `submit -> validate -> parse`.
+The ordered `path` lists function identities. The `calls` list points to
+the calls on lines 3 and 4. Both use one-based lines and zero-based UTF-8
+byte columns and offsets in the parsed source, after removal of any UTF-8
+BOM. The same parse and lexical bindings supply all of this evidence.
+
+Exit 0 requires complete discovery and a `path_found` review. Exit 3 keeps
+a witness if discovery is partial. An unregistered handler, an unstable
+binding or an inconclusive search yields `unknown`, empty path evidence
+and explicit reasons. Check both the top-level and review reasons.
+Missing or repeated selectors exit 2 when requesting a review.
+
+The [same-file path API](EXPRESS_PATHS.md) follows direct calls between
+named function declarations in JS or TS. It skips callbacks and dynamic
+targets. Absence of a witness leaves reachability unresolved. A witness
+does not establish runtime execution or change policy.
+
 ## Supported subset
 
 - Select one application using `--app`. Use a direct default import from

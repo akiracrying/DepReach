@@ -64,3 +64,12 @@ including gaps and one conditional status (`path_found`, `no_path_found`
 or `unknown`). Exit 4 rejects invalid evidence and exit 2 indicates incorrect
 arguments. Keep the output private because it contains assembly and method
 identifiers.
+
+## Offline corpus
+
+Run `python -m scripts.evaluate_dotnet_entries` in the repository. The
+version 1 corpus uses JSON only. It covers a transitive path, an unsupported
+overload and unresolved virtual dispatch. A rejected overload counts as
+unsupported only when the original control succeeds. The denominator
+includes all three cases. Errors, unexpected abstentions and skips cause
+exit 1. Expected uncertainty remains a separate outcome.

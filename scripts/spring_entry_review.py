@@ -12,6 +12,15 @@ from scripts.ci_data import _unique
 from scripts.build_calls import require
 
 
+def _matched_source(row, advisory):
+    """A grouped alias does not identify which version-specific OSV record matched."""
+    records = row.get("source_records")
+    if row.get("source") != "osv" or not isinstance(records, list):
+        return False
+    matches = [r for r in records if isinstance(r, dict) and r.get("id") == advisory]
+    return len(matches) == 1 and matches[0].get("matched") is True
+
+
 def _handler(pin, data):
     return dict(pin, status="path_found" if data["witnesses"] else data["status"],
                 witnesses=data["witnesses"], reasons=data["reasons"],
@@ -23,6 +32,7 @@ def review(path, jars, catalog, output, *, project, findings, finding_id, gradle
     try:
         capture, row, installations, key, target = jvm_entry_review._bind(
             path, jars, catalog, output, project, findings, finding_id, gradle_graph, gradle_build)
+        require(_matched_source(row, key[1]))
         package = PackageURL.from_string(row["purl"])
         require(row["package"] == f"{package.namespace}:{package.name}"
                 and row["installed_version"] == package.version)

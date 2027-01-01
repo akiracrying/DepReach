@@ -65,6 +65,8 @@ def _matches(capture, rows, installations):
             item.update(status="unavailable", reason="no_runtime_installation")
         elif key is None:
             item.update(status="unavailable", reason="no_reviewed_jvm_target")
+        elif not spring_entry_review._matched_source(row, key[1]):
+            item.update(status="unavailable", reason="no_matched_source_record")
         elif len(capture.targets[key]) != 1:
             item.update(status="ambiguous", reason="ambiguous_reviewed_target")
         else:

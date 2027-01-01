@@ -128,3 +128,34 @@ def test_count_handlers_beyond_traversal_limit(tmp_path):
     assert result["truncated"] and result["totals"]["handlers"] == 19
     assert result["totals"]["handler_reviews"] == 32
     assert result["totals"]["handler_reviews_omitted"] == 6
+
+
+@pytest.mark.parametrize("gradle", [False, True])
+@pytest.mark.parametrize("target,available", [("TEST-JAVA", False), ("OTHER-MATCH", True), ("CVE-2001-2345", False)])
+def test_mixed_aliases_require_the_exact_applicable_source(tmp_path, gradle, target, available):
+    args, argv = _mixed(tmp_path, gradle=gradle)
+    db = tmp_path / "osv.json"
+    first, bridge, _ = read(db)
+    first["aliases"] = ["CVE-2001-2345"]
+    other = dict(deepcopy(first), id="OTHER-MATCH")
+    first["affected"][0]["versions"] = ["9.9.9"]
+    write(db, [first, bridge, other])
+    catalog = read(args["catalog"])
+    catalog["targets"][0]["advisory"] = target
+    write(args["catalog"], catalog)
+    args["output"] = tmp_path / "mixed"
+    assert ci.main([*argv[:-1], str(args["output"])]) == 1
+    args["project"], = read(args["output"] / "summary.json")["projects"]
+    args["findings"] = read(args["output"] / "findings.json")
+    row, = (r for r in args["findings"] if r["cve"] == "CVE-2001-2345")
+    assert {r["id"]: r["matched"] for r in row["source_records"]} == {"TEST-JAVA": False, "OTHER-MATCH": True}
+    result = auto.review(**args)
+    items = {item["advisory"]: item for item in result["findings"]}
+    assert items["TEST-BRIDGE"]["handlers"][0]["status"] == "path_found"
+    if available:
+        manual = auto.spring_entry_review.review(**args, finding_id=row["fingerprint"])
+        assert manual["handlers"] == items[target]["handlers"]
+    else:
+        assert items[target]["status"] == "unavailable" and "handlers" not in items[target]
+        with pytest.raises(ValueError):
+            auto.spring_entry_review.review(**args, finding_id=row["fingerprint"])

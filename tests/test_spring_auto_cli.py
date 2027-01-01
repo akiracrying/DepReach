@@ -52,3 +52,26 @@ def test_stale_auto_report(tmp_path, capsys, case):
     assert auto.main(argv) == 4
     out, err = capsys.readouterr()
     assert not out and err.strip() == "Invalid Spring entry review"
+
+
+def test_summary_is_opt_in_and_excludes_untrusted_text(tmp_path, capsys):
+    args, _ = _mixed(tmp_path)
+    argv = _argv(args)
+    capsys.readouterr()
+    assert auto.main([*argv, "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert "eligible 2" in text and "unavailable 1" in text
+    assert "client/Handler.handle()V -> client/Gateway.forward()V -> sample/Codec.encode(I)V" in text
+    assert "supply an exact reviewed target" in text and "depreach:maven-tree:" in text
+    assert "Verify registration" in text and "private-route" not in text
+    result = auto.review(**args)
+    result["truncated"] = True
+    result["totals"]["omitted"] = 9
+    result["findings"][0].update(advisory="other\n::warning::message", description="private-source")
+    result["findings"][0]["target"]["owner"] = "\x1b[31munsafe"
+    result["findings"][0]["handlers"][0]["reasons"] = ["private-message"]
+    text = auto.summary(result)
+    assert "omitted findings 9" in text and "Results truncated" in text
+    assert "dispatch gaps" in text
+    assert not any(word in text for word in ("message", "private", "unsafe", "::warning", "\x1b"))
+    assert auto.main(argv) == 0 and json.loads(capsys.readouterr().out)["totals"]["total"] == 3

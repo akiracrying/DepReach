@@ -87,12 +87,14 @@ def _selected(args, automatic):
     return result
 
 
-def _cli(argv, *, automatic=None):
+def _cli(argv, *, automatic=None, render=None):
     description = "Review all eligible Spring findings offline." if automatic else __doc__
     parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("inventory", type=Path)
     for name in ("report", "jvm-jars", "jvm-reviewed-targets"):
         parser.add_argument("--" + name, action="append", type=Path, required=True)
+    if render:
+        parser.add_argument("--summary", action="store_true", help="Print compact English guidance instead of JSON")
     if not automatic:
         parser.add_argument("--fingerprint", action="append", required=True)
     for name in ("review-sha256", "input-sha256"):
@@ -112,7 +114,7 @@ def _cli(argv, *, automatic=None):
     except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError, RuntimeError):
         print("Invalid Spring entry review", file=sys.stderr)
         return 4
-    print(json.dumps(result, sort_keys=True))
+    print(render(result) if render and args.summary else json.dumps(result, sort_keys=True))
     return 0
 
 

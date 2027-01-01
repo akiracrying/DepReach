@@ -125,3 +125,9 @@ section of `summary.json` contains the batch. A failed optional review
 returns `unknown` with `spring_auto_review_unavailable` and no witnesses.
 Required build inputs still follow normal CI validation. Policy, findings
 and exit code remain independent of this review.
+
+Add `--summary` to the automatic operator command for compact English
+guidance grouped by installation and target. The text shows up to two
+conditional paths per finding and shortens long chains. Use the default
+JSON for full returned paths and individual gaps. The summary omits
+route strings, source text and raw diagnostics.

@@ -1,6 +1,7 @@
 """Match Spring reviews to original JVM findings and exact runtime installations."""
 from collections import Counter, defaultdict
 import json
+import re
 import zipfile
 
 from packageurl import PackageURL
@@ -172,8 +173,58 @@ def ci_review(root, output, report, rows, args):
                 "registration_proven": False, "runtime_proven": False, "is_reachable": None}
 
 
+def _identifier(value):
+    # Avoid terminal controls, workflow command syntax and arbitrary diagnostic text.
+    if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_$][a-zA-Z0-9_$./:@()+;\[~-]{0,159}", value):
+        if "::" not in value:
+            return value
+    return "[see JSON]"
+
+
+def _method(step):
+    return _identifier(step["owner"] + "." + step["name"] + step["descriptor"])
+
+
+def summary(report):
+    """Render bounded operator guidance using only validated identities and fixed messages."""
+    totals = report["totals"]
+    lines = [
+        "Spring MVC conditional paths",
+        f"Findings {totals['total']} | eligible {totals['eligible']} | ambiguous {totals['ambiguous']} | "
+        f"unavailable {totals['unavailable']}",
+        f"Handlers {totals['handlers']} | reviews {totals['handler_reviews']} | "
+        f"omitted findings {totals['omitted']} | omitted handler reviews {totals['handler_reviews_omitted']}",
+        "Paths assume handler invocation. Verify registration and runtime exposure separately.",
+    ]
+    for item in report["findings"]:
+        ref = _identifier(item["component_ref"]) if item["component_ref"] else "[no runtime copy]"
+        lines.append(f"- {_identifier(item['advisory'])} | {_identifier(item['purl'])} | {ref}")
+        if item["status"] == "ambiguous":
+            lines.append("  Resolve duplicate finding or target identities before review.")
+        elif item["status"] == "unavailable":
+            lines.append("  Check the selected runtime installation and supply an exact reviewed target.")
+        else:
+            lines.append(f"  Reviewed target {_method(item['target'])}")
+            paths = [h for h in item["handlers"] if h["status"] == "path_found"]
+            for handler in paths[:2]:
+                steps = handler["witnesses"][0]["steps"]
+                names = [_method(s) for s in steps[:3]]
+                if len(steps) > 3:
+                    names += (["..."] if len(steps) > 4 else []) + [_method(steps[-1])]
+                lines.append("  Conditional path " + " -> ".join(names))
+            if len(paths) > 2:
+                lines.append(f"  See JSON for {len(paths) - 2} more conditional paths.")
+            if not paths:
+                lines.append("  No witness in returned records. Keep the finding open.")
+            if item["reasons"] or any(h["reasons"] for h in item["handlers"]):
+                lines.append("  Review missing mappings, dispatch gaps or limits in JSON.")
+    if report["truncated"]:
+        lines.append("Results truncated. Review omitted findings or handlers individually.")
+    return "\n".join(lines)
+
+
 def main(argv=None):
-    return spring_entry_review._cli(argv, automatic=review)
+    return spring_entry_review._cli(argv, automatic=review, render=summary)
 
 
 if __name__ == "__main__":

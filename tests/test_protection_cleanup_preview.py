@@ -1,13 +1,17 @@
 """Review the exact authored inverse after a real offline scan of both services."""
 from difflib import unified_diff
+import json
+from pathlib import Path
+from subprocess import PIPE, Popen
+import sys
 
 import pytest
 
 from scripts import protection_cleanup_preview as api
 from tests.test_protection_advice import snapshot
 from tests.test_protection_checks import measured, rehearsal
-from tests.test_protection_cleanup_review import linked
-from tests.test_protection_evidence import _read
+from tests.test_protection_cleanup_review import _command, linked
+from tests.test_protection_evidence import _digest, _read, _write
 from tests.test_protection_rescan import _attest, _scan, rescan
 from tests.test_temporary_protection import PROTECTED, SOURCE
 
@@ -51,3 +55,42 @@ def test_drift_after_rescan_withholds_diff(clean, monkeypatch):
         path.write_bytes(raw + b" ")
         refused(clean)
         path.write_bytes(raw)
+
+
+def test_offline_preview_command(clean, tmp_path):
+    options = _command(tmp_path, clean["review_inputs"])
+    for key in ("packet", "receipt"):
+        path = tmp_path / (key + ".json")
+        path.write_bytes(clean[key])
+        options.extend(["--" + key, str(path), "--" + key + "-sha256", _digest(path)])
+    options.extend(["--candidate-root", str(clean["candidate_root"]), "--rescan-report", str(clean["report"]),
+                    "--advisories", str(clean["advisories"]), "--advisories-sha256", _digest(clean["advisories"]),
+                    "--run-id", clean["run_id"]])
+
+    def invoke(args):
+        before = snapshot(tmp_path)
+        with Popen([sys.executable, "-B", "-m", "scripts.protection_cleanup_preview", *args],
+                   cwd=Path(__file__).resolve().parents[1], stdout=PIPE, stderr=PIPE) as process:
+            out, err = process.communicate(timeout=60)
+        assert snapshot(tmp_path) == before
+        return process.returncode, out, err
+
+    code, out, err = invoke(options)
+    assert code == 0 and not err
+    assert json.loads(out) == dict(recommendation="recommend_owner_review", approval="outstanding")
+    requested = options + ["--show-diff"]
+    expected = _read(clean["review_inputs"]["candidate_dir"] / "review.json")["diff"]
+    assert invoke(requested) == (0, expected.encode(), b"")
+    for option in ("--run-id", "--receipt-sha256", "--packet-sha256", "--manifest-sha256",
+                   "--forward-sha256", "--advisories-sha256", "--before-suite"):
+        invalid = requested.copy()
+        invalid[invalid.index(option) + 1] = "private-sentinel"
+        code, out, err = invoke(invalid)
+        assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]
+    code, out, err = invoke(requested + ["--show-diff"])
+    assert code == 2 and not out and err.splitlines() == [b"Invalid protection review arguments."]
+    receipt = tmp_path / "receipt.json"
+    _write(receipt, dict(_read(receipt), scanned_on="2000-01-01"))
+    requested[requested.index("--receipt-sha256") + 1] = _digest(receipt)
+    code, out, err = invoke(requested)
+    assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]

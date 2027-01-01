@@ -895,3 +895,26 @@ and restored snapshot again before returning `diff`, `recommendation` and
 `approval`. A failed check raises `ValueError` without returning a patch.
 Keep the diff out of shared logs. Approval remains outstanding. The
 function accepts no patch input and writes no files.
+
+#### Request a local preview from the command line
+
+Use all the arguments of the removal packet command above with
+`python -B -m scripts.protection_cleanup_preview`. Add the options below
+for the separate restored tree, rescan, advisory snapshot, saved removal
+packet and authenticated run receipt. Supply the expected run ID and
+independent SHA-256 pins from the trusted host. Keep each evidence file
+outside both checkouts, all reports and the candidate export.
+
+```bash
+--candidate-root risk-example/restored --rescan-report risk-example/rescan \
+--advisories risk-example/updated.json --advisories-sha256 "$ADVISORIES_SHA256" \
+--packet "$CHECKS/removal.json" --packet-sha256 "$PACKET_SHA256" \
+--receipt "$CHECKS/rescan.json" --receipt-sha256 "$RECEIPT_SHA256" --run-id "$RUN_ID"
+```
+
+By default exit 0 prints only the recommendation and outstanding approval
+as JSON. Append `--show-diff` once for a trusted local reviewer to receive
+only the exact UTF-8 diff on standard output. Do not send that output to
+shared CI logs. Invalid evidence exits 1 and invalid arguments exit 2
+with empty standard output and a generic diagnostic. No mode applies the
+change, grants approval or writes an output file.

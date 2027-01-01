@@ -438,6 +438,25 @@ def _summarize(report, rows, args, *, diff=None):
         report.update(status="observed" if gaps or rows else "scanned", exit_code=0)
 
 
+def _express_package_summary(review):
+    """Select fixed prose only. Detailed source and advisory evidence stays in JSON."""
+    unknown = "The static call path is unknown."
+    if not isinstance(review, dict):
+        return unknown
+    if review.get("status") == "unsupported":
+        return "This static call review is unsupported."
+    calls, path = review.get("calls"), review.get("path")
+    fingerprint = review.get("finding_fingerprint")
+    if (review.get("status") != "path_found" or review.get("runtime_proven") is not False
+            or not isinstance(fingerprint, str) or not re.fullmatch("[0-9a-f]{64}", fingerprint)
+            or not isinstance(calls, list) or len(calls) not in (1, 2)
+            or not isinstance(path, list) or len(path) != len(calls) + 1):
+        return unknown
+    if len(calls) == 1:
+        return "Found a direct static call to the reported npm installation."
+    return "Found a static path through one local helper to the reported npm installation (2 calls)."
+
+
 def _markdown(report):
     # No user-controlled Markdown, terminal sequences, advisory descriptions or URLs.
     lines = ["## DepReach", "", f"**{report['status']}** · {report['coverage'].replace('_', ' ')}",
@@ -600,6 +619,10 @@ def _markdown(report):
         lines += ["", f"Compared with base · {diff['new']} new · {diff['added_instances']} additional copies · "
                   f"{diff['resolved']} resolved · "
                   f"{diff['uncertain']} uncertain · {diff['coverage_regressions']} coverage regressions"]
+    if "express_package_review" in report:
+        lines += ["", "### Express npm review", "", _express_package_summary(report["express_package_review"]),
+                  "Runtime execution and exploitability remain unverified. "
+                  "See `express_package_review` in `summary.json` for evidence and limitations."]
     return "\n".join(lines + risk.markdown(report)) + "\n"
 
 

@@ -126,6 +126,12 @@ review stays `unknown`. To choose explicitly, replace the second `auto`
 with a one-based index (`1` for this example). The routes CLI still
 requires a numeric index.
 
+Open `summary.md` and look for **Express npm review**. The section appears
+only with `--route-package`. It distinguishes a direct static call, two
+calls through one local helper, an unknown path and an unsupported review.
+The section uses fixed text and omits route names, source paths, advisory
+text and commands. Runtime execution and exploitability remain unverified.
+
 The example produces one finding covering two installations.
 `summary.json` contains a separate `express_package_review` with the
 Python evidence plus `manifest` and `finding_fingerprint` for the

@@ -16,6 +16,27 @@ def selection(inputs, path, digest):
     return data
 
 
+def ci_entry(root, output, report, rows, args):
+    """Keep optional review failures separate from the completed CI decision."""
+    try:
+        require(not report["errors"])
+        path, digest = args.go_entry[0]
+        inputs = build_calls.Inputs(root, output)
+        data = selection(inputs, Path(path), digest)
+        require(type(data["entries"]) is list and len(data["entries"]) == 1)
+        project, = report["projects"]
+        finding, = (row for row in rows if row["fingerprint"] == data["fingerprint"])
+        require(data["calls_sha256"] == project["go_calls"]["calls_sha256"]
+                and data["review_sha256"] == project["go_calls"]["review_sha256"])
+        result, = go_entry_review.compare(root / "go-deps.json", args.go_calls, args.go_reviewed_targets,
+                                         output, project=project, finding=finding, entries=data["entries"])
+        inputs.confirm()
+        return dict(result, selection_sha256=digest)
+    except Exception:
+        return {"status": "unknown", "reasons": ["go_entry_review_unavailable"], "witnesses": [],
+                "registration_proven": False, "runtime_proven": False, "is_reachable": None}
+
+
 def evaluate(args):
     inputs = build_calls.Inputs(args.inventory.parent, args.report)
     data = selection(inputs, args.selection, args.selection_sha256)

@@ -228,3 +228,21 @@ gaps. The denominator includes expected uncertainty, abstentions, incorrect
 conclusions and skips alongside correct decisions. The last three failure
 categories (abstentions, incorrect conclusions and skips) trigger exit 1.
 This small regression corpus does not measure real-world detection accuracy.
+
+### Include one conditional entry in offline CI
+
+Use the approved selection format above with exactly one entry and the
+fingerprint of a finding already identified for this build. Approve the
+digest of that single-entry file separately. Use a fresh output directory.
+
+~~~bash
+depreach ci "$WORK/inventory" --offline --advisories "$WORK/osv.json" \
+  --go-calls "$WORK/calls.json" --go-reviewed-targets "$WORK/approved.json" \
+  --go-entry "$WORK/entry.json" "$ENTRY_SHA256" --fail-on high -o "$WORK/with-entry"
+~~~
+
+The optional top-level `go_entry_review` in `summary.json` contains the
+conditional result. Missing or mismatched evidence produces `unknown`
+with `go_entry_review_unavailable` and no witness. The main review,
+findings, policy and exit code remain independent. Omit the option to
+leave the field absent. Keep the summary private as it includes file names.

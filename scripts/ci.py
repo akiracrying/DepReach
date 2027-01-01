@@ -1438,6 +1438,9 @@ def _run(args, root, output, *, candidate_request=None):
     if any(p.get("update") == "proposed" for p in report["projects"]):
         from scripts.repair_rank import record
         record(output, report)
+    if args.go_entry:
+        from scripts.go_entry_compare import ci_entry
+        report["go_entry_review"] = ci_entry(root, output, report, rows, args)
     write_json(output / "summary.json", report)
     with atomic_output(output / "summary.md") as tmp:
         tmp.write_text(_markdown(report), encoding="utf-8")
@@ -1513,7 +1516,7 @@ def _build_review(parser, args, pair):
     allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", *pair}
     if pair == ("go_calls", "go_reviewed_targets"):
-        allowed.add("mitigations")
+        allowed.update({"mitigations", "go_entry"})
     names = " and ".join("--" + key.replace("_", "-") for key in pair)
     if (any(len(getattr(args, name) or []) != 1 for name in pair)
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
@@ -1814,6 +1817,8 @@ def _main(argv, *, candidate_request=None):
                         help="External approval of Dart entry, capture and exact hosted function targets")
     parser.add_argument("--cargo-build", type=Path, action="append",
                         help="External approval binding the Cargo.lock and metadata digests to one target")
+    parser.add_argument("--go-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
+                        help="Review one pinned Go application entry separately in the offline CI summary")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
     parser.add_argument("--go-reviewed-targets", type=Path, action="append",
                         help="External Go review with approved capture digest and exact function targets")
@@ -1929,6 +1934,9 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.go_entry and (len(args.go_entry) != 1 or not args.offline
+                          or not args.go_calls or not args.go_reviewed_targets):
+        parser.error("Use --go-entry once with --offline, --go-calls and --go-reviewed-targets")
     if args.routes and (len(args.routes) != 1 or args.routes[0][0] not in {"fastapi", "express"}):
         parser.error("Use --routes once with fastapi or express, a relative source file and an app name")
     if args.route_package:

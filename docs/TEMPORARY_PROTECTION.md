@@ -11,7 +11,12 @@ The command creates a disposable Python app and two service inventories.
 It accepts no project, response, test command or source input. Only the
 evidence directory remains. Exit 0 means the rehearsal matched all expected
 outcomes, including the initial policy failures. Exit 1 withholds removal.
-Use a fresh directory after a failure. Never interpret a partial run as approval.
+The demo builds the entire report privately on the destination filesystem.
+It publishes the directory in one exclusive rename after all writes and checks
+succeed. A failed scan or write leaves no new final report. An existing
+destination is preserved, even if it appears during the run. The demo
+withholds publication if the platform lacks exclusive directory rename
+support. Use Windows, Linux with renameat2 or macOS with renamex_np.
 
 ## What happens
 
@@ -48,6 +53,12 @@ automatic removal. The final `result.json` includes the intermediate refusal,
 clean rescan, restored digest and regression results. Identify a copy by its
 manifest, package URL and component reference together. Identical versions
 in separate services can share the same component reference.
+
+The demo hashes the validated summary, findings and both SBOMs as it
+reads each phase, then records all phase files before advancing. The
+`evidence_sha256` map covers the four scan directories, advisory snapshot,
+protection record and initial diff. The final check also covers the result
+and removal diff before publication.
 
 Each scan runs DepReach CI with `--offline --advisories`, `--fail-on any`
 and `--require-complete`. Inspect the actual `summary.json`, `findings.json`

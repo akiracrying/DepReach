@@ -1,6 +1,7 @@
 """Construct bytecode and archives in memory. Never invoke a JVM."""
 from copy import deepcopy
 import hashlib
+import json
 from pathlib import Path
 import zipfile
 
@@ -73,3 +74,50 @@ def test_wrong_entry_rejected(tmp_path, field):
         args["pin"][field] = "(J)V" if field == "descriptor" else "0" * 64
     with pytest.raises(ValueError, match="Invalid JVM entry review"):
         jvm_entry_review.review(**args)
+
+
+def _argv(root, args):
+    path = write(root / "selection.json", {"schema_version": 1, "entry": args["pin"]})
+    return [str(args["path"]), "--report", str(args["output"]), "--jvm-jars", str(args["jars"]),
+            "--jvm-reviewed-targets", str(args["catalog"]), "--jvm-entry", str(path), _digest(path)]
+
+
+@pytest.mark.parametrize("case", ["valid", "stale", "inventory", "java", "jar", "catalog", "digest", "extra",
+                                  "duplicate", "oversize", "ambiguous", "missing"])
+def test_offline_cli(tmp_path, case, capsys):
+    args, _ = _fixture(tmp_path)
+    argv = _argv(tmp_path, args)
+    selection = Path(argv[-2])
+    report = args["output"] / "summary.json"
+    summary = read(report)
+    project, = summary["projects"]
+    findings = args["output"] / "findings.json"
+    if case == "stale":
+        findings.write_bytes(findings.read_bytes() + b" ")
+    elif case == "inventory":
+        project["input_sha256"] = "0" * 64
+    elif case == "java":
+        project["jvm_calls"]["java"] = 11
+    elif case == "jar":
+        (args["jars"] / "gateway.jar").write_bytes(b"other")
+    elif case == "catalog":
+        args["catalog"].write_bytes(args["catalog"].read_bytes() + b" ")
+    elif case == "digest":
+        argv[-1] = "0" * 64
+    elif case in {"extra", "duplicate", "oversize"}:
+        prefix = {"extra": b'{"x":0,', "duplicate": b'{"schema_version":1,', "oversize": b" " * 16384 + b"{"}
+        selection.write_bytes(prefix[case] + selection.read_bytes()[1:])
+        argv[-1] = _digest(selection)
+    elif case == "ambiguous":
+        summary["projects"].append(project)
+    elif case == "missing":
+        del summary["findings_sha256"]
+    if case != "valid":
+        write(report, summary)
+    capsys.readouterr()
+    code = jvm_entry_review.main(argv)
+    out, err = capsys.readouterr()
+    if case == "valid":
+        assert code == 0 and json.loads(out) == dict(jvm_entry_review.review(**args), selection_sha256=argv[-1])
+    else:
+        assert code == 4 and not out and err.strip() == "Invalid JVM entry review"

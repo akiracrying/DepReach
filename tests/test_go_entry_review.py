@@ -16,7 +16,7 @@ from tests.test_go_capture import _fixture
 pytestmark = pytest.mark.usefixtures("offline")
 
 
-def _case(root, *, connected=True, gaps=(), ambiguous=False):
+def _case(root, *, connected=True, gaps=(), ambiguous=False, peers=False):
     records, calls, catalog = _fixture()
     main, _, _, codec = calls["functions"]
     source = next(item for item in calls["files"] if item["package"] == _APP)
@@ -24,6 +24,9 @@ def _case(root, *, connected=True, gaps=(), ambiguous=False):
                    calls=[dict(main["calls"][0], line=11)] if connected else [])
     main["calls"] = []
     calls["functions"].append(handler)
+    if peers:
+        calls["functions"].extend([dict(main, symbol="Idle", line=20),
+                                   dict(main, symbol="Dynamic", line=30, gaps=["reflection"])])
     if ambiguous:
         calls["functions"].append(dict(codec, symbol="Other", line=20))
         catalog["targets"].append(dict(catalog["targets"][0], symbol="Other", line=20))

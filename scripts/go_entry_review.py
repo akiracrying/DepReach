@@ -47,25 +47,43 @@ def _bind(path, capture, project, finding):
 
 def review(path, calls, catalog, output, *, project, finding, package, symbol, file, line, sha256):
     """Inspect one possible entry using a trusted CI project and its original finding."""
-    try:
-        require(path.name == "go-deps.json")
-        capture = Review(path, calls, catalog, output)
-        graph = capture.graph
-        require(package == graph["entry"] and type(symbol) is str
-                and symbol not in {"main", "_"} and "." not in symbol)
-        entry = package, symbol
-        node = graph["functions"][entry]
-        require(type(line) is int and line == node["line"] and file == node["file"]
-                and sha256 == graph["sources"][package, file])
-        target = _bind(path, capture, project, finding)
+    entry = dict(package=package, symbol=symbol, file=file, line=line, sha256=sha256)
+    return compare(path, calls, catalog, output, project=project, finding=finding, entries=[entry])[0]
 
-        capture.used.clear()
-        capture.previous, capture.gaps = build_calls.walk(entry, capture._outgoing)
-        data = capture._assess(finding)
+
+MAX_ENTRIES = 16
+
+
+def compare(path, calls, catalog, output, *, project, finding, entries):
+    """Review up to sixteen distinct entries in request order against one validated graph."""
+    try:
+        require(path.name == "go-deps.json" and type(entries) is list and 1 <= len(entries) <= MAX_ENTRIES)
+        seen = set()
+        for pin in entries:
+            require(type(pin) is dict and set(pin) == {"package", "symbol", "file", "line", "sha256"})
+            require(pin["symbol"] not in seen)
+            seen.add(pin["symbol"])
+        capture = Review(path, calls, catalog, output)
+        target = _bind(path, capture, project, finding)
+        results = [_inspect(capture, target, finding, **pin) for pin in entries]
         capture.confirm()
+        return results
     except (KeyError, TypeError, ValueError, AttributeError, OSError, IndexError):
         raise ValueError("Invalid Go entry review") from None
 
+
+def _inspect(capture, target, finding, *, package, symbol, file, line, sha256):
+    graph = capture.graph
+    require(package == graph["entry"] and type(symbol) is str
+            and symbol not in {"main", "_"} and "." not in symbol)
+    entry = package, symbol
+    node = graph["functions"][entry]
+    require(type(line) is int and line == node["line"] and file == node["file"]
+            and sha256 == graph["sources"][package, file])
+
+    capture.used.clear()
+    capture.previous, capture.gaps = build_calls.walk(entry, capture._outgoing)
+    data = capture._assess(finding)
     return {
         "scope": "go_selected_entry_static_v1",
         "entry": {"package": package, "symbol": symbol, "file": file, "line": line, "sha256": sha256},

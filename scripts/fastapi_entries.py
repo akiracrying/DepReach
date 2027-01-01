@@ -300,25 +300,26 @@ class _SiblingProviders:
     def _index_writes(self, graph):
         # One lazy pass for the entire overview. Never load a module or reopen a file.
         self.writes = set()
-        remaining = _MAX_WRITE_WORK
         try:
-            for module, files in self.files.items():
-                meta = graph.modules.get(module)
-                for path, raw in files:
-                    # A duplicate module can contain a write even when the graph
-                    # indexed only its peer. Inspect the captured bytes in that case.
-                    if meta and meta["file"] == str(path):
-                        source = meta["source"]
-                    elif len(files) > 1 and b"import" in raw:
-                        source = raw.decode("utf-8-sig")
-                    else:
-                        continue
-                    if "import" not in source:
-                        continue
-                    changes, remaining = _module_writes(ast.parse(source), self.files, remaining)
-                    self.writes.update(changes)
+            self.writes = _module_writes(self._write_trees(graph), self.files)
         except (ValueError, SyntaxError, OverflowError, RecursionError):
             self.write_limit = True
+
+    def _write_trees(self, graph):
+        for module, files in self.files.items():
+            meta = graph.modules.get(module)
+            for path, raw in files:
+                # A duplicate module can contain a write even when the graph
+                # indexed only its peer. Inspect the captured bytes in that case.
+                if meta and meta["file"] == str(path):
+                    source = meta["source"]
+                elif len(files) > 1 and b"import" in raw:
+                    source = raw.decode("utf-8-sig")
+                else:
+                    continue
+                if "import" not in source:
+                    continue
+                yield module, ast.parse(source)
 
     def resolve(self, graph, module, member):
         qualified = f"{module}.{member}"
@@ -397,34 +398,42 @@ def _bound_handler(captured, lines, handler):
 
 def _changed_injection_imports(tree):
     members = {"fastapi": "Depends", "typing": "Annotated", "typing_extensions": "Annotated"}
-    changes, _ = _module_writes(tree, members, _MAX_WRITE_WORK)
+    changes = _module_writes([(None, tree)], members)
     return {(module, member) for module, member in members.items()
             if (module, member) in changes or (module, None) in changes}
 
 
-def _module_writes(tree, modules, remaining):
-    """Track explicit attribute writes through imports and simple aliases within one file."""
+def _module_writes(trees, modules):
+    """Follow explicit aliases across captured modules without assuming import order."""
+    remaining = _MAX_WRITE_WORK
     aliases, writes = defaultdict(set), defaultdict(set)
     pending = []
-    for node in ast.walk(tree):
-        remaining -= 1
-        if remaining < 0:
-            raise ValueError("Module write review limit")
-        if isinstance(node, ast.Import):
-            for item in node.names:
-                module = item.name if item.asname else item.name.split(".")[0]
-                if module in modules:
-                    pending.append((module, item.asname or module))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            aliases[node.value.id].update(target.id for target in targets if isinstance(target, ast.Name))
-        elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
-              and isinstance(node.value, ast.Name)):
-            writes[node.value.id].add(node.attr)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-              and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)):
-            attr = node.args[1]
-            writes[node.args[0].id].add(attr.value if isinstance(attr, ast.Constant) else None)
+    for owner, tree in trees:
+        for node in ast.walk(tree):
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("Module write review limit")
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    module = item.name if item.asname else item.name.split(".")[0]
+                    if module in modules:
+                        pending.append((module, (owner, item.asname or module)))
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module in modules:
+                for item in node.names:
+                    if item.name != "*":
+                        aliases[node.module, item.name].add((owner, item.asname or item.name))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                aliases[owner, node.value.id].update(
+                    (owner, target.id) for target in targets if isinstance(target, ast.Name)
+                )
+            elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
+                  and isinstance(node.value, ast.Name)):
+                writes[owner, node.value.id].add(node.attr)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)):
+                attr = node.args[1]
+                writes[owner, node.args[0].id].add(attr.value if isinstance(attr, ast.Constant) else None)
 
     seen, changed = set(), set()
     while pending:
@@ -437,7 +446,7 @@ def _module_writes(tree, modules, remaining):
             raise ValueError("Module write review limit")
         changed.update((module, member) for member in writes[name])
         pending.extend((module, alias) for alias in aliases[name])
-    return changed, remaining
+    return changed
 
 
 def _injection_sites(node, imports, counts, changed, gaps):

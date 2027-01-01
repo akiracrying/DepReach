@@ -224,3 +224,36 @@ def test_modified_provider_cli_has_no_stale_path(tmp_path):
     report = _cli(tmp_path, OVERVIEW, code=3)
     assert report["injection_reviews"][0]["reasons"] == ["modified_provider"]
     assert not report["provider_path_reviews"]
+
+
+def test_reexported_module_write_cli_preserves_unaffected_provider(tmp_path):
+    app = "import patch\n" + APP.replace("from helpers", "from helpers import audit\nfrom helpers").replace(
+        "key=Depends(check)", "key=Depends(check), log=Depends(audit)"
+    )
+    src = _project(tmp_path, app, HELPERS + "def audit(): parse()\n")
+    (src / "bridge.py").write_text("import helpers\n")
+    (src / "patch.py").write_text("""from bridge import helpers as h
+def replacement(): pass
+h.validate = replacement
+""")
+    selected = _cli(tmp_path, [*OVERVIEW, "--handler", "api.submit", "--provider", "helpers.validate"], code=3)
+    review = selected["provider_path_review"]
+    assert review["status"] == "unknown" and review["reasons"] == ["modified_provider"]
+    assert not review["path"]
+
+    report = _cli(tmp_path, OVERVIEW, code=3)
+    registration, = report["injection_reviews"]
+    assert registration["status"] == "partial" and registration["reasons"] == ["modified_provider"]
+    path, = report["provider_path_reviews"]
+    assert path["path"] == ["helpers.audit", "lib.parse"]
+
+
+def test_reexport_chain_only_tracks_captured_aliases(tmp_path):
+    src = _project(tmp_path, "import patch\n" + APP)
+    (src / "bridge.py").write_text("import helpers as origin\nshared = origin\n")
+    (src / "relay.py").write_text("from bridge import shared as alias\n")
+    patch = src / "patch.py"
+    patch.write_text("from relay import alias\nalias.audit = other\n")
+    assert _review(tmp_path)["provider_path_reviews"][0]["path"] == ["helpers.validate", "lib.parse"]
+    patch.write_text("from relay import alias\nsetattr(alias, field, other)\n")
+    _assert_unknown(tmp_path)

@@ -114,7 +114,7 @@ The absolute import must precede the handler and resolve to one sibling
 `.py` file in the same captured graph. Direct imports without an alias also
 work. The provider must be an undecorated top-level function. The sibling
 source is limited to 256 KiB and 20,000 AST nodes. Relative or dynamic
-imports, re-exports, external packages, shadowed names and ambiguous modules
+imports, provider re-exports, external packages, shadowed names and ambiguous modules
 remain unresolved. The review does not consult the runtime import path.
 
 A captured module can replace a provider before the application imports
@@ -122,7 +122,11 @@ it. For example, `import helpers as h` followed by `h.validate = other`
 makes `helpers.validate` uncertain. The review reports `modified_provider`
 and withholds that registration and path. Other verified providers remain
 available. The check covers explicit attribute assignment and deletion,
-simple module aliases and direct `setattr` or `delattr` calls. An unknown
+simple module aliases and direct `setattr` or `delattr` calls. It follows
+explicit absolute re-exports of module aliases across captured files.
+For example, if `bridge.py` imports `helpers`, then `from bridge import
+helpers as h` followed by `h.validate = other` also triggers this check.
+This does not enable selecting a re-exported provider. An unknown
 attribute name affects the whole module. The check is conservative across
 branches and import order. It cannot model arbitrary runtime changes.
 

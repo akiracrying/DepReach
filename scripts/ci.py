@@ -1438,6 +1438,9 @@ def _run(args, root, output, *, candidate_request=None):
     if any(p.get("update") == "proposed" for p in report["projects"]):
         from scripts.repair_rank import record
         record(output, report)
+    if args.jvm_entry:
+        from scripts.jvm_entry_review import ci_entry
+        report["jvm_entry_review"] = ci_entry(root, output, report, rows, args)
     if args.go_entry:
         from scripts.go_entry_compare import ci_entry
         report["go_entry_review"] = ci_entry(root, output, report, rows, args)
@@ -1515,6 +1518,8 @@ def _scope_root(parser, args):
 def _build_review(parser, args, pair):
     allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", *pair}
+    if "jvm_jars" in pair:
+        allowed.add("jvm_entry")
     if pair == ("go_calls", "go_reviewed_targets"):
         allowed.update({"mitigations", "go_entry"})
     names = " and ".join("--" + key.replace("_", "-") for key in pair)
@@ -1822,6 +1827,8 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
     parser.add_argument("--go-reviewed-targets", type=Path, action="append",
                         help="External Go review with approved capture digest and exact function targets")
+    parser.add_argument("--jvm-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
+                        help="Review one pinned JVM application method separately in the offline CI summary")
     parser.add_argument("--jvm-jars", type=Path, action="append", help="External directory of selected JVM archives")
     parser.add_argument("--jvm-reviewed-targets", type=Path, action="append",
                         help="External JVM review with Maven export and JAR digests, entry and target descriptors")
@@ -1934,6 +1941,9 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.jvm_entry and (len(args.jvm_entry) != 1 or not args.offline
+                           or not args.jvm_jars or not args.jvm_reviewed_targets):
+        parser.error("Use --jvm-entry once with --offline, --jvm-jars and --jvm-reviewed-targets")
     if args.go_entry and (len(args.go_entry) != 1 or not args.offline
                           or not args.go_calls or not args.go_reviewed_targets):
         parser.error("Use --go-entry once with --offline, --go-calls and --go-reviewed-targets")

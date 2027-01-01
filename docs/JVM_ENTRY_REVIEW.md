@@ -76,3 +76,21 @@ starting a JVM. The JSON denominator includes every case. The command
 returns 1 on errors, unexpected abstentions or skips. Expected uncertainty
 is counted separately. These three cases test evidence binding and do not
 estimate coverage across applications.
+
+## Include a single method in offline CI
+
+Use the approved entry file and digest from the same build. Choose a new
+report directory. For example, replay the Maven scan with one selection.
+
+~~~bash
+depreach ci "$WORK/maven" --offline --advisories "$WORK/osv.json" \
+  --jvm-jars "$WORK/jars" --jvm-reviewed-targets "$WORK/review.json" \
+  --jvm-entry "$WORK/entry.json" "$ENTRY_SHA256" --fail-on any -o "$WORK/selected"
+~~~
+
+For Gradle replace the inventory directory with the one containing
+`gradle.lockfile` and add the same graph and build options as above.
+The optional `jvm_entry_review` in `summary.json` is separate from main.
+A mismatched pin gives `unknown` with `jvm_entry_review_unavailable` and
+no witness. The entry cannot change findings, policy or exit code.
+Without the option the summary has no such field.

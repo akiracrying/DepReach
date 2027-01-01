@@ -99,6 +99,24 @@ def selection(inputs, file, digest):
     return doc["entry"]
 
 
+def ci_entry(root, output, report, rows, args):
+    """Attach a separate conditional result only after the CI decision."""
+    try:
+        require(not report["errors"] and not report["skipped"])
+        project, = report["projects"]
+        path = root / ("gradle.lockfile" if args.gradle_graph else "maven-deps.json")
+        inputs = build_calls.Inputs(root, output)
+        file, digest = args.jvm_entry[0]
+        pin = selection(inputs, file, digest)
+        result = review(path, args.jvm_jars, args.jvm_reviewed_targets, output, project=project,
+                        findings=rows, pin=pin, gradle_graph=args.gradle_graph, gradle_build=args.gradle_build)
+        inputs.confirm()
+        return dict(result, selection_sha256=digest)
+    except Exception:
+        return {"status": "unknown", "reasons": ["jvm_entry_review_unavailable"], "witnesses": [],
+                "registration_proven": False, "runtime_proven": False, "is_reachable": None}
+
+
 def _selected(args):
     inputs = build_calls.Inputs(args.inventory.parent, args.report)
     pin = selection(inputs, *args.jvm_entry[0])

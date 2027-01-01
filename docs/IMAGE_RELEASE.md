@@ -83,8 +83,8 @@ independent verification of the remote manifest before distributing a pin.
 
 A trusted release host can call [publish](../scripts/docker_hub_publish.py)
 explicitly after authenticating the successful release and pins above.
-No workflow invokes this API. This checkout supplies no live transport,
-credentials or default approval.
+No workflow invokes this API. The host supplies credentials and approval
+explicitly when opting in to the HTTPS adapter below.
 
 ```python
 from scripts.docker_hub_publish import publish
@@ -120,6 +120,47 @@ must match the verified child exactly before the host receives
 a tag behind. Reconcile or retry the same verified release without deleting
 anything. The offline double proves the contract only. Live permissions,
 immutability and anonymous access still need independent verification.
+
+### Opt in to the fixed Docker Hub transport
+
+The [HTTPS adapter](../scripts/docker_hub_transport.py) supplies the writer
+and public reader for the API above. Use it only from a separately authorized
+trusted host after the successful release and transfer checks.
+
+```python
+from scripts.docker_hub_transport import publish
+
+pin = publish(directory, receipt_sha256, version, revision, wheel_sha256,
+              approve=approve, immutable=immutable,
+              repository_bearer=repository_bearer,
+              anonymous_bearer=anonymous_bearer)
+```
+
+The host supplies short-lived bearer values in memory. Scope the writer to
+pull and push for `akiracry/depreach` only. Obtain a distinct pull-only
+bearer from an anonymous session with no account credentials. The host
+must establish scope, independence and expiry. The adapter does not obtain
+or refresh credentials. Protect audit hooks and disable request logging.
+
+Provide a trusted `immutable(repository, tag)` capability. It must attest
+that Docker Hub already enforces atomic immutability for this exact
+repository and version tag through completion of the write. It must
+return exactly `True` on the connected manifest PUT boundary. A tag lookup,
+local lock or release approval cannot establish this guarantee. Withhold
+the capability if enforcement is uncertain. No setting changes occur.
+
+Requests use verified HTTPS on `registry-1.docker.io` under
+`/v2/akiracry/depreach/`. Only an explicit `MANIFEST_UNKNOWN` permits blob
+uploads. The adapter starts each upload and streams its verified bytes in
+a chunked PUT to a same-origin upload location. It rejects redirects,
+unexpected locations and conflicting responses. There is no retry or
+mutable alias update. Allow for a 30-second socket timeout and enforce an
+independent total deadline. Reconcile interrupted attempts before proceeding.
+Blobs can remain if enforcement is revoked before manifest creation.
+
+Offline HTTP doubles exercise the wire format and both public reads.
+Live registry support for these request and response forms, tag enforcement
+and public visibility require independent confirmation.
 
 ## Before dispatch
 
@@ -193,6 +234,7 @@ Run the following from the scanner checkout with the test environment active.
 ```bash
 python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_workflow.py tests/test_publish_image.py
 python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_image_transfer.py tests/test_oci_export.py tests/test_docker_hub_publish.py
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_docker_hub_transport.py tests/test_docker_hub_publish.py
 git diff --check
 ```
 

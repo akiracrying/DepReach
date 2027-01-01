@@ -60,6 +60,7 @@ def test_two_upgrades_one_review_no_approval(linked, tmp_path):
     forward = json.loads(linked["forward_packet"])
     assert result["schema"] == "depreach.protection-cleanup-review.v1"
     assert result["forward_sha256"] == linked["forward_sha256"]
+    assert result["revision"] == linked["revision"] != forward["revision"]
     assert result["recommendation"] == "recommend_owner_review" and result["approval"] == "outstanding"
     assert result["project_number"] == 1
     assert result["original_sha256"] == forward["candidate_sha256"]
@@ -75,6 +76,18 @@ def test_two_upgrades_one_review_no_approval(linked, tmp_path):
     assert not any(word in json.dumps(result) for word in ("uv.lock", "audio.py", "waveform", "diff", "manifest"))
     assert snapshot(tmp_path) == before
     assert (linked["root"] / linked["source"]).read_bytes() == PROTECTED
+
+
+def test_same_revision_with_four_repinned_inverse_results_is_withheld(linked, tmp_path):
+    before = snapshot(tmp_path)
+    revision = json.loads(linked["forward_packet"])["revision"]
+    changed = dict(linked, revision=revision)
+    for key in ("before_suite", "before_regression", "after_suite", "after_regression"):
+        raw, pin = linked[key]
+        changed[key] = _pair(dict(json.loads(raw), revision=revision))
+        assert changed[key][1] != pin
+    refused(changed)
+    assert snapshot(tmp_path) == before
 
 
 def test_packet_must_match_history_even_if_repinned(linked):

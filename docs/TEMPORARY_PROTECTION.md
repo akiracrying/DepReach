@@ -740,7 +740,9 @@ Keep the exact forward packet bytes and an independently authenticated
 SHA-256 pin. Archive the original selection JSON and all four forward
 result files with it. Keep the prior CI report available. The host must
 authenticate the history and retain the same normal suite and safety
-regression across the upgrade. For example, check that a 4097-byte clip
+regression across the upgrade. The upgraded checkout must have a different
+commit SHA from the original checkout because the dependency locks and
+protected source have changed. For example, check that a 4097-byte clip
 returns no preview even when rejection moves into the fixed dependency.
 
 Pass the same trusted arguments as the inverse comparison above in

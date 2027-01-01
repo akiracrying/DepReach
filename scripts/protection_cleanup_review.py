@@ -45,6 +45,7 @@ def owner_packet(root, *, forward_packet, forward_sha256, forward_scope, forward
     try:
         forward = checks._authenticated((forward_packet, forward_sha256))
         artifacts, revision = _history(forward, forward_results, inputs)
+        _require(revision != inputs["revision"])
         selected = checks._authenticated((forward_scope, artifacts["scope_sha256"]))
         _require(selected.keys() == evidence._FIELDS)
         inverse = checks._authenticated(inputs["before_suite"])

@@ -26,3 +26,63 @@ def test_read_only_preview(failed, tmp_path):
                          indirect=True)
 def test_no_eligible_rename(failed):
     assert api.preview(**failed)["eligible"] is False
+
+
+def selection(inputs, attempt="trial-1"):
+    from tests.test_repair_adaptation_checks import pair
+
+    row = dict(project_id="demo", attempt_id=attempt, approved=True, failure_sha256=inputs["failure_sha256"],
+               rule_sha256=inputs["rule_sha256"])
+    raw, pin = pair(dict(schema="depreach.rename-approvals.v1", rules=[row]))
+    return dict(project_id="demo", attempt_id=attempt, catalog=raw, catalog_sha256=pin, recipes=[inputs["recipe"]],
+                failure_inputs={k: v for k, v in inputs.items() if k not in ("recipe", "rule_sha256")})
+
+
+def catalog(args, rows, recipes):
+    from tests.test_repair_adaptation_checks import pair
+
+    raw, pin = pair(dict(schema="depreach.rename-approvals.v1", rules=rows))
+    return dict(args, catalog=raw, catalog_sha256=pin, recipes=recipes)
+
+
+@pytest.fixture
+def approved(failed):
+    return selection(failed)
+
+
+def test_two_distinct_upgrades(failed, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from tests.test_ci import advisory, read, release, write
+    from tests.test_repair_adaptation import failed as produce, attest, digest
+
+    base = tmp_path / "second"
+    base.mkdir()
+    root = repo.__wrapped__(base)
+    write(base / "db.json", [advisory(fix="1.4.0")])
+    write(base / "releases.json", [release("1.4.0")])
+    second = produce.__wrapped__(root, base, monkeypatch, SimpleNamespace())
+    path = second["recipe"]
+    target = "pkg:pypi/demo@1.4.0"
+    write(path, dict(read(path), target_purl=target, new="replacement"))
+    second["upgraded"].write_bytes((root / "requirements.txt").read_bytes().replace(b"1.2.0", b"1.4.0"))
+    second = attest(dict(second, rule_sha256=digest(path)), target_purl=target, rule_sha256=digest(path))
+    cases = [selection(failed), selection(second, "trial-2")]
+    rows = [json.loads(case["catalog"])["rules"][0] for case in cases]
+    recipes = [case["recipes"][0] for case in cases]
+    for case, row in zip(cases, rows):
+        result = api.select(**catalog(case, rows, recipes))
+        assert result["rule_sha256"] == row["rule_sha256"] and result["eligible"]
+
+
+def test_ambiguous_or_unauthorized(approved):
+    import json
+
+    row, = json.loads(approved["catalog"])["rules"]
+    recipes = approved["recipes"]
+    for bad in (dict(approved, project_id="other"), dict(approved, attempt_id="trial-2"),
+                dict(approved, catalog_sha256="b" * 64), catalog(approved, [row] * 2, recipes * 2),
+                catalog(approved, [row] * 13, recipes * 13), catalog(approved, [dict(row, approved=1)], recipes),
+                catalog(approved, [dict(row, failure_sha256="b" * 64)], recipes)):
+        with pytest.raises(ValueError, match="^Selection withheld$"):
+            api.select(**bad)

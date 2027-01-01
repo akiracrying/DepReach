@@ -55,7 +55,7 @@ def _candidates(cls, digest, reasons):
                    mapping=label, verb=_MAPPINGS[label])
 
 
-def _discover(capture):
+def _discover(capture, *, count_all=False):
     # Reopen only the exact archive already checked by the bounded JAR reader.
     digest = capture.digests[capture.entry[0]]
     path, = (p for p, value in capture.inputs.digests.items() if value == digest)
@@ -63,22 +63,26 @@ def _discover(capture):
     require(hashlib.sha256(raw).hexdigest() == digest)
     owners = sorted(owner for owner, package in capture.packages.items() if package is None)
     candidates, reasons = [], set()
+    total = 0
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         for owner in owners:
             body = archive.read(owner + ".class")
             cls = jvm_class.parse(body, java=capture.java, annotations=True)
             require(cls.owner == owner and capture.digests[owner] == digest)
             for item in _candidates(cls, hashlib.sha256(body).hexdigest(), reasons):
+                total += 1
                 if len(candidates) >= _MAX_HANDLERS:
                     reasons.add("handler_limit")
+                    if count_all:
+                        continue
                     break
                 candidates.append(item)
-            if "handler_limit" in reasons:
+            if not count_all and "handler_limit" in reasons:
                 break
     capture.confirm()
     if not candidates:
         reasons.add("no_supported_mapping")
-    return dict(candidates=candidates, reasons=sorted(reasons), truncated="handler_limit" in reasons,
+    return dict(**({"total": total} if count_all else {}), candidates=candidates, reasons=sorted(reasons), truncated="handler_limit" in reasons,
                 entry_sha256=digest, review_sha256=capture.catalog_sha256, input_sha256=capture.input_sha256,
                 registration_proven=False, runtime_proven=False, is_reachable=None)
 

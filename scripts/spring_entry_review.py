@@ -12,6 +12,12 @@ from scripts.ci_data import _unique
 from scripts.build_calls import require
 
 
+def _handler(pin, data):
+    return dict(pin, status="path_found" if data["witnesses"] else data["status"],
+                witnesses=data["witnesses"], reasons=data["reasons"],
+                runtime_proven=False, registration_proven=False, is_reachable=None)
+
+
 def review(path, jars, catalog, output, *, project, findings, finding_id, gradle_graph=None, gradle_build=None):
     """Return conditional handler paths without changing the saved Main analysis."""
     try:
@@ -27,9 +33,7 @@ def review(path, jars, catalog, output, *, project, findings, finding_id, gradle
         for pin in discovery["candidates"]:
             entry = pin["owner"], pin["name"], pin["descriptor"]
             data = jvm_entry_review._walk(capture, row, installations, entry)
-            result = dict(pin, status="path_found" if data["witnesses"] else data["status"],
-                          witnesses=data["witnesses"], reasons=data["reasons"],
-                          runtime_proven=False, registration_proven=False, is_reachable=None)
+            result = _handler(pin, data)
             budget -= len(json.dumps(result))
             if budget < 0:
                 reasons.add("handler_output_limit")

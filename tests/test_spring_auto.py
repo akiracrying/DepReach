@@ -74,3 +74,57 @@ def test_substituted_row_rejected(tmp_path, field):
     args["findings"][0][field] = "other"
     with pytest.raises(ValueError):
         auto.applicable(**args)
+
+
+@pytest.mark.parametrize("gradle", [False, True])
+def test_shared_handler_preserves_independent_targets(tmp_path, gradle):
+    classes = {"client/Handler": _bytes(), "client/Other": _bytes(owner="client/Other", mode="gap")}
+    args, _ = _mixed(tmp_path, gradle=gradle, classes=classes)
+    before = deepcopy(args)
+    report = auto.review(**args)
+    assert args == before
+    assert report["totals"] == dict(total=3, eligible=2, ambiguous=0, unavailable=1, returned=3, omitted=0,
+                                    eligible_omitted=0, handlers=2, handler_reviews=4, handler_reviews_omitted=0)
+    assert not report["truncated"] and report["status"] == "incomplete"
+    for item in report["findings"]:
+        if item["status"] == "eligible":
+            manual = auto.spring_entry_review.review(**args, finding_id=item["fingerprint"])
+            assert item["handlers"] == manual["handlers"]
+            assert item["handlers"][0]["witnesses"][0]["component_ref"] == item["component_ref"]
+            assert item["handlers"][1]["reasons"] == ["unresolved_call"]
+        else:
+            assert item["advisory"] == "TEST-UNCOVERED" and "handlers" not in item
+
+
+def test_ambiguous_does_not_hide_independent_result(tmp_path):
+    args, _ = _mixed(tmp_path, ambiguous=True)
+    report = auto.review(**args)
+    assert report["totals"]["ambiguous"] == 1
+    assert report["findings"][0]["handlers"][0]["status"] == "path_found"
+
+
+def test_deterministic_truncation_and_denominator(tmp_path):
+    args, _ = _mixed(tmp_path, extra=35)
+    result = auto.review(**args)
+    assert auto.review(**args) == result
+    assert result["truncated"] and "finding_limit" in result["reasons"]
+    totals = result["totals"]
+    assert totals["total"] == 38 and totals["omitted"] == 6 and totals["eligible_omitted"] == 5
+    assert totals["handler_reviews"] == 32 and totals["handler_reviews_omitted"] == 5
+
+
+def test_output_limit_is_explicit(tmp_path, monkeypatch):
+    args, _ = _mixed(tmp_path)
+    monkeypatch.setattr(auto, "_RESULT_BYTES", 1)
+    result = auto.review(**args)
+    assert result["truncated"] and "result_byte_limit" in result["reasons"]
+    assert result["totals"]["omitted"] == 3 and not result["findings"]
+
+
+def test_count_handlers_beyond_traversal_limit(tmp_path):
+    classes = {f"client/H{i}": _bytes(owner=f"client/H{i}") for i in range(19)}
+    args, _ = _mixed(tmp_path, classes=classes)
+    result = auto.review(**args)
+    assert result["truncated"] and result["totals"]["handlers"] == 19
+    assert result["totals"]["handler_reviews"] == 32
+    assert result["totals"]["handler_reviews_omitted"] == 6

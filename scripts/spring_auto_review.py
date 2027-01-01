@@ -1,10 +1,11 @@
 """Match Spring reviews to original JVM findings and exact runtime installations."""
 from collections import Counter, defaultdict
+import json
 import zipfile
 
 from packageurl import PackageURL
 
-from scripts import build_calls, jvm_review
+from scripts import build_calls, jvm_review, spring_entries, spring_entry_review
 from scripts.build_calls import require
 from scripts.ci_diff import fingerprint
 from scripts.discovery import load_inventory
@@ -79,5 +80,80 @@ def applicable(path, jars, catalog, output, *, project, findings, gradle_graph=N
         result = list(_matches(capture, rows, refs))
         capture.confirm()
         return result
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, zipfile.BadZipFile):
+        raise ValueError("Invalid Spring auto review") from None
+
+
+_MAX_FINDINGS = 32
+_RESULT_BYTES = 2 * 1024 * 1024
+
+
+def _batch(capture, rows, installations, project):
+    items = list(_matches(capture, rows, installations))
+    counts = Counter(item["status"] for item in items)
+    totals = dict(total=len(items), eligible=counts["eligible"], unavailable=counts["unavailable"],
+                  ambiguous=counts["ambiguous"])
+    # Reserve the first slots for evidence. Uncovered advisories cannot crowd out reviewed ones.
+    order = sorted(range(len(items)), key=lambda i: (items[i]["status"] != "eligible", items[i]["fingerprint"]))
+    chosen = order[:_MAX_FINDINGS]
+    discovery = spring_entries._discover(capture, count_all=True)
+    reasons = set(discovery["reasons"])
+    if len(items) > len(chosen):
+        reasons.add("finding_limit")
+    if counts["ambiguous"] or counts["unavailable"]:
+        reasons.add("incomplete_target_coverage")
+    budget = _RESULT_BYTES
+    results, eligible = [], []
+    for i in chosen:
+        item = items[i]
+        if item["status"] == "eligible":
+            item.update(handlers=[], reasons=discovery["reasons"])
+        budget -= len(json.dumps(item)) + 2
+        if budget < 0:
+            reasons.add("result_byte_limit")
+            break
+        results.append(item)
+        if item["status"] == "eligible":
+            eligible.append((item, rows[i]))
+
+    # Walk each handler once, then look up every eligible target in its predecessor map.
+    pins = discovery["candidates"]
+    for pin in pins:
+        if not eligible or budget < 0:
+            break
+        capture.traverse((pin["owner"], pin["name"], pin["descriptor"]))
+        capture.used.clear()
+        for item, row in eligible:
+            data = capture._assess(row, installations)
+            handler = spring_entry_review._handler(pin, data)
+            budget -= len(json.dumps(handler)) + 2
+            if budget < 0:
+                reasons.add("result_byte_limit")
+                break
+            item["handlers"].append(handler)
+            reasons.update(data["reasons"])
+    for item, _ in eligible:
+        if len(item["handlers"]) != len(pins):
+            item["reasons"] = sorted(set(item["reasons"]) | {"result_byte_limit"})
+    reviewed = sum(len(item["handlers"]) for item, _ in eligible)
+    totals.update(returned=len(results), omitted=len(items) - len(results),
+                  eligible_omitted=counts["eligible"] - len(eligible), handlers=discovery["total"],
+                  handler_reviews=reviewed, handler_reviews_omitted=counts["eligible"] * discovery["total"] - reviewed)
+    capture.confirm()
+    return dict(scope="spring_mvc_auto_v1", totals=totals, findings=results,
+                status="incomplete" if reasons else "analyzed", reasons=sorted(reasons),
+                truncated=discovery["truncated"] or bool({"result_byte_limit", "finding_limit"} & reasons),
+                input_sha256=capture.input_sha256, review_sha256=capture.catalog_sha256,
+                entry_sha256=discovery["entry_sha256"], java=capture.java,
+                **({"configuration": capture.gradle.build["configuration"], "gradle_build_sha256": capture.build_sha256,
+                    "classpath_sha256": project["jvm_calls"]["classpath_sha256"]} if capture.gradle else {}),
+                registration_proven=False, runtime_proven=False, is_reachable=None)
+
+
+def review(path, jars, catalog, output, *, project, findings, gradle_graph=None, gradle_build=None):
+    """Review eligible findings in one bounded pass over the approved application."""
+    try:
+        capture, rows, refs = _validated(path, jars, catalog, output, project, findings, gradle_graph, gradle_build)
+        return _batch(capture, rows, refs, project)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, zipfile.BadZipFile):
         raise ValueError("Invalid Spring auto review") from None

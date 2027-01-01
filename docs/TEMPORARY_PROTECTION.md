@@ -615,3 +615,50 @@ invalid evidence, partial upgrades, changed service identity or an occupied
 destination. Invalid arguments exit 2. Unlike the standalone `--inverse`
 preview, this command always checks upgrade evidence. Neither command
 executes tests or authorizes removal.
+
+### Compare isolated checks before removing the guard
+
+Keep the upgraded checkout, both reports, advisory snapshot, reviewed rule,
+cleanup scope and inverse export immutable. Authenticate these inputs and
+the isolated runner independently. Run the same normal suite and retained
+safety regression on two upgraded copies. The first retains the guard.
+The second substitutes only the exact restored module from the export.
+
+```python
+from pathlib import Path
+from scripts.protection_cleanup_checks import compare_results
+
+base = Path("risk-example")
+recommendation = compare_results(
+    base / "upgraded", source="web/audio.py", rule_path=base / "rule.json",
+    prior_report=base / "report", current_report=base / "current",
+    snapshot=base / "updated.json", scope=base / "cleanup.json",
+    candidate_dir=base / "inverse", revision=upgraded_commit_sha,
+    environment_sha256=upgraded_environment_pin, suite_sha256=suite_pin,
+    tests=test_count, regression_sha256=retained_regression_pin,
+    before_suite=protected_suite, before_regression=protected_regression,
+    after_suite=restored_suite, after_regression=restored_regression,
+)
+```
+
+Use the four independently authenticated result pairs described above.
+For removal, `original_sha256` identifies the guarded module and
+`candidate_sha256` identifies its exact restoration. Bind `review_sha256`
+to the inverse review bytes and `scope_sha256` to the exact cleanup JSON.
+The host must attest that the retained test covers the affected behavior
+on the upgraded environment. Both suites must pass without skips.
+Both regression results must be `passed` with a null reason.
+
+The [comparison](../scripts/protection_cleanup_checks.py) rechecks every
+reviewed installation against both reports and recomputes both isolated
+snapshots. Missing results, partial upgrades or changed evidence raise
+`ValueError`. Only `recommend_owner_review` can be returned. The guard stays
+in place until a separate owner decision and removal process.
+
+The [offline rehearsal](../tests/test_protection_cleanup_checks.py) uses
+fixed authored functions and a local double for the upgraded dependency.
+It never imports or executes the scanned or exported module.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py
+```

@@ -918,3 +918,14 @@ only the exact UTF-8 diff on standard output. Do not send that output to
 shared CI logs. Invalid evidence exits 1 and invalid arguments exit 2
 with empty standard output and a generic diagnostic. No mode applies the
 change, grants approval or writes an output file.
+
+### Pending review handoff
+
+Call `scripts.protection_handoff.handoff(**inputs)` with the same trusted
+inputs as the local preview. It rechecks eligibility and returns the
+forward and cleanup packet hashes, current report and scope hashes,
+project numbers, rescan run ID, UTC date, summary and snapshot hashes,
+and review deadline. Use opaque run IDs. No paths, source or diff are
+included. Owner approval and merge remain pending. A rejected request
+raises `ValueError`. Revalidate before review because a saved summary
+cannot establish that the evidence is still current.

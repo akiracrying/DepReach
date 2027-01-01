@@ -69,9 +69,14 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
     for scan in (original, summary):
         _same(scan["advisories"], provider.info)
         _same(scan["releases"]["pypi"], source.info)
-    old, old_inventory, _ = _inventory(root, prior, original, read, source)
+    old, old_inventory, old_paths = _inventory(root, prior, original, read, source)
     bom, inventory, paths = _inventory(folder / "candidate", report, summary, read, source)
     _same(old_inventory["environment"], inventory["environment"])
+    rows, prior_checked, prior_gaps = ci._matches(old, old_paths, provider, "requirements.txt")
+    _require(not prior_gaps and prior_checked == len(old["components"]))
+    _same(rows, read(prior / "findings.json")[0])
+    proposed = read(prior / "project-0001/proposed-sbom.json")[0]
+    _transition(old, proposed, bom, review["evidence"], rows)
     findings, checked, gaps = ci._matches(bom, paths, provider, "requirements.txt")
     project, = summary["projects"]
     _require(not gaps and not findings and checked == len(bom["components"]) == project["versions_checked"]
@@ -92,3 +97,35 @@ def eligible(**inputs):
         return True
     except Exception:
         return False
+
+
+def _transition(old, proposed, current, evidence, rows):
+    from collections import Counter
+    from packageurl import PackageURL
+
+    start, target = evidence["purl"], evidence["target_purl"]
+    name = PackageURL.from_string(start).name
+    _same(current, proposed)
+    original = Counter(c["purl"] for c in old["components"])
+    affected = {c["bom-ref"] for c in old["components"] if c["purl"] == start}
+    _require(original[start] == len(affected) > 0 and rows)
+    _require(all(r["purl"] == start and set(r["component_refs"]) == affected for r in rows))
+    original[target] += original.pop(start)
+    _require(Counter(c["purl"] for c in current["components"]) == original)
+    for c in current["components"]:
+        package = PackageURL.from_string(c["purl"])
+        if package.name == name:
+            _require(c["purl"] == target and c["name"] == name and c["version"] == package.version)
+    _require(len({c["bom-ref"] for c in current["components"]}) == len(current["components"]))
+    def edges(bom):
+        refs = {c["bom-ref"]: c["purl"] for c in bom["components"]}
+        refs["depreach:root"] = "depreach:root"
+
+        def normalized(ref):
+            _require(ref in refs)
+            return target if refs[ref] == start else refs[ref]
+
+        return Counter((normalized(edge["ref"]), tuple(sorted(map(normalized, edge["dependsOn"]))))
+                       for edge in bom["dependencies"])
+
+    _require(edges(old) == edges(current))

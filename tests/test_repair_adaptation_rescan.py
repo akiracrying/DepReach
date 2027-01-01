@@ -61,3 +61,37 @@ def test_substituted_scan(fresh):
         file.write_bytes(b"{}")
         assert not api.eligible(**fresh)
         file.write_bytes(data)
+
+
+def test_retained_copy_and_missing_edges(fresh):
+    import copy
+
+    folder = fresh["checks"]["destination"]
+    old = read(fresh["checks"]["inputs"]["run"] / "project-0001/sbom.json")
+    current = read(fresh["report"] / "project-0001/sbom.json")
+    evidence = read(folder / "review.json")["evidence"]
+    rows = read(fresh["checks"]["inputs"]["run"] / "findings.json")
+    api._transition(old, current, current, evidence, rows)
+    residual = copy.deepcopy(current)
+    residual["components"].extend(old["components"])
+    with pytest.raises(ValueError):
+        api._transition(old, residual, residual, evidence, rows)
+    with pytest.raises(ValueError):
+        api._transition(dict(old, dependencies=[{"ref": "root", "dependsOn": ["python:demo@1.2.0"]}]),
+                        current, current, evidence, rows)
+    before = snapshot(fresh["checks"]["inputs"]["run"])
+    write(fresh["report"] / "project-0001/sbom.json", residual)
+    assert not api.eligible(**fresh)
+    assert snapshot(fresh["checks"]["inputs"]["run"]) == before
+
+
+def test_new_blocking_finding(fresh, tmp_path):
+    from tests.test_ci import advisory
+
+    db = write(tmp_path / "new.json", [advisory(), dict(advisory(fix="1.4.0"), id="TEST-2")])
+    folder = fresh["checks"]["destination"] / "candidate"
+    report = tmp_path / "blocked"
+    assert api.ci.main([str(folder), "--offline", "--advisories", str(db), "--releases", str(fresh["releases"]),
+                        "--fail-on", "any", "-o", str(report)]) == 1
+    assert read(report / "summary.json")["policy"]["triggered"] is True
+    assert not api.eligible(**attest(dict(fresh, report=report, advisories=db)))

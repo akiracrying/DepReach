@@ -17,3 +17,9 @@ Pinned requirements retain partial coverage because transitive closure
 is unproven. Only a successful observation with that sole limitation can
 qualify for review. Incomplete runs and additional gaps are withheld.
 The original risk stays open. No installed tree or runtime fix is proven.
+
+Every declared affected copy must move to the proposed version. The
+replayed inventory must match the proposed SBOM, retain unrelated pins
+and preserve dependency evidence. Any new finding blocks review under
+the mandatory `--fail-on any` policy. A changed advisory snapshot requires
+a new authenticated comparison.

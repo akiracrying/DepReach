@@ -79,11 +79,14 @@ application bytes and duplicate owners across archives invalidate review.
 ## Offline corpus
 
 Run `python -m scripts.evaluate_spring_entries` in the repository to
-replay seven authored classes on one Maven classpath. Version 1 covers
+replay seven authored classes on one Maven classpath. Version 2 covers
 five supported mappings, an unresolved call and an unrelated lookalike.
 All cases remain in the denominator. The command exits 1 on errors,
 unexpected abstentions or skips. Expected uncertainty and unsupported
-annotations are counted separately. No compiler or JVM is required.
+annotations are counted separately. A second denominator covers four
+checks. Two compare manual and automatic evidence for a shared handler
+across two targets, one checks an uncovered advisory and one checks
+rejection of a duplicate class owner. No compiler or JVM is required.
 
 ## Opt in during offline CI
 

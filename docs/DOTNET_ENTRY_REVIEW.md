@@ -18,3 +18,49 @@ original findings, the selected fingerprint as `finding_id`, the exact
 PE entry evidence and checks the dependency path for the selected target.
 A second installation of the same version under a different framework or
 runtime cannot substitute for that reference.
+
+## Offline operator command
+
+Use a trusted, single-project CI report created with `--dotnet-il` and
+`--dotnet-reviewed-targets`. Select the exact fingerprint and component
+reference from the original finding. On the trusted host prepare a UTF-8
+selection outside the inventory and report. For example, with approved
+hashes and identifiers exported, select a captured controller method.
+
+~~~bash
+cat > "$WORK/selection.json" <<EOF
+{
+  "schema_version": 1,
+  "fingerprint": "$FINGERPRINT",
+  "component_ref": "$COMPONENT_REF",
+  "entry": {
+    "input_sha256": "$INPUT_SHA256", "il_sha256": "$IL_SHA256",
+    "review_sha256": "$REVIEW_SHA256", "target": "net8.0/linux-x64",
+    "assembly": "App, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+    "sha256": "$ASSEMBLY_SHA256", "mvid": "$MVID", "token": 100663298,
+    "owner": "Demo.Controller", "name": "Handle", "signature": "instance Void(Int32)"
+  }
+}
+EOF
+sha256sum "$WORK/selection.json"
+~~~
+
+The three input hashes cover the original assets, IL capture and target
+catalog bytes respectively. Use the application assembly digest and module
+version ID from the trusted build. Supply the approved lowercase selection
+digest independently to the offline job as `ENTRY_SHA256`.
+
+~~~bash
+python -m scripts.dotnet_entry_review "$WORK/inventory/project.assets.json" \
+  --report "$WORK/out" --dotnet-il "$WORK/private-capture.json" \
+  --dotnet-reviewed-targets "$WORK/review.json" \
+  --dotnet-entry "$WORK/selection.json" "$ENTRY_SHA256"
+~~~
+
+The command accepts up to 16 KiB for the selection and 16 MiB each for
+summary and findings. It checks the original findings bytes against the
+trusted summary before review. No files are written. Exit 0 emits JSON
+including gaps and one conditional status (`path_found`, `no_path_found`
+or `unknown`). Exit 4 rejects invalid evidence and exit 2 indicates incorrect
+arguments. Keep the output private because it contains assembly and method
+identifiers.

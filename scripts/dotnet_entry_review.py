@@ -1,8 +1,12 @@
 """Conditional application method paths within one reviewed .NET IL capture."""
+import argparse
 import json
+from pathlib import Path
+import sys
 
 from packageurl import PackageURL
 
+from scripts.ci_data import _unique
 from scripts.ci_diff import fingerprint
 from scripts.discovery import load_inventory
 from scripts import build_calls, dotnet_review
@@ -93,3 +97,50 @@ def review(path, il, catalog, output, *, pin, project, findings, finding_id, com
                 reviewed_method=capture._step(target, None), witnesses=evidence["witnesses"],
                 status="path_found" if evidence["witnesses"] else evidence["status"], reasons=evidence["reasons"],
                 registration_proven=False, runtime_proven=False, is_reachable=None)
+
+
+def selection(inputs, file, digest):
+    doc, actual = inputs.document(Path(file), 16 * 1024)
+    require(actual == digest and set(doc) == {"schema_version", "entry", "fingerprint", "component_ref"}
+            and type(doc["schema_version"]) is int and doc["schema_version"] == 1)
+    return dict(pin=doc["entry"], finding_id=doc["fingerprint"], component_ref=doc["component_ref"])
+
+
+def _selected(args):
+    inputs = build_calls.Inputs(args.inventory.parent, args.report)
+    selected = selection(inputs, *args.dotnet_entry[0])
+    summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)
+    raw, digest = inputs.capture(args.report / "findings.json", inventory=True)
+    require(summary["findings_sha256"] == digest and summary["errors"] == [] and summary["skipped"] == [])
+    findings = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                          parse_constant=build_calls._invalid, parse_float=build_calls._finite)
+    require(type(findings) is list and type(summary["projects"]) is list)
+    project, = summary["projects"]
+    result = review(args.inventory, args.dotnet_il[0], args.dotnet_reviewed_targets[0], args.report,
+                    project=project, findings=findings, **selected)
+    inputs.confirm()
+    return dict(result, selection_sha256=args.dotnet_entry[0][1])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("inventory", type=Path)
+    parser.add_argument("--report", type=Path, action="append", required=True)
+    parser.add_argument("--dotnet-il", type=Path, action="append", required=True)
+    parser.add_argument("--dotnet-reviewed-targets", type=Path, action="append", required=True)
+    parser.add_argument("--dotnet-entry", nargs=2, metavar=("FILE", "SHA256"), action="append", required=True)
+    args = parser.parse_args(argv)
+    if any(len(values) != 1 for values in (args.report, args.dotnet_il, args.dotnet_reviewed_targets, args.dotnet_entry)):
+        parser.error("Provide each option exactly once")
+    args.report, = args.report
+    try:
+        result = _selected(args)
+    except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError, RuntimeError):
+        print("Invalid .NET entry review", file=sys.stderr)
+        return 4
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

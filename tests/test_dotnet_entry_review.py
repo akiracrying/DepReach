@@ -1,6 +1,7 @@
 """Use authored IL records only. No assembly or SDK execution."""
 from copy import deepcopy
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -118,3 +119,57 @@ def test_refuse_substitution(tmp_path, case):
         args["project"]["findings"] = 2
     with pytest.raises(ValueError):
         entry.review(**args)
+
+
+def _selection(root, args):
+    doc = dict(schema_version=1, entry=args["pin"], fingerprint=args["finding_id"],
+               component_ref=args["component_ref"])
+    file = root / "selection.json"
+    file.write_bytes(json.dumps(doc).encode())
+    return file, hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("case", ["valid", "stale", "digest", "findings", "duplicate", "version", "size",
+                                  "extra", "ambiguous", "missing_body", "target"])
+def test_offline_cli_is_read_only(tmp_path, case, capsys):
+    args, _ = _scan(tmp_path, "missing_body" if case == "missing_body" else "copies")
+    if case == "target":
+        args["pin"]["target"] = "net9.0"
+    file, digest = _selection(tmp_path, args)
+    if case == "stale":
+        args["il"].write_bytes(args["il"].read_bytes() + b" ")
+    elif case == "digest":
+        digest = "f" * 64
+    elif case == "findings":
+        findings = args["output"] / "findings.json"
+        findings.write_bytes(findings.read_bytes() + b" ")
+    elif case == "ambiguous":
+        summary = args["output"] / "summary.json"
+        data = read(summary)
+        data["projects"] *= 2
+        summary.write_bytes(json.dumps(data).encode())
+    elif case in {"duplicate", "extra", "version", "size"}:
+        raw = file.read_bytes()
+        raw = {"duplicate": b'{"schema_version":1,' + raw[1:], "extra": b'{"x":true,' + raw[1:],
+               "version": raw.replace(b'"schema_version": 1', b'"schema_version": true'),
+               "size": raw + b" " * 16384}[case]
+        file.write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+
+    def snapshot():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    argv = [str(args["path"]), "--report", str(args["output"]), "--dotnet-il", str(args["il"]),
+            "--dotnet-reviewed-targets", str(args["catalog"]), "--dotnet-entry", str(file), digest]
+    before = snapshot()
+    capsys.readouterr()
+    code = entry.main(argv)
+    out, err = capsys.readouterr()
+    assert before == snapshot()
+    if case == "valid":
+        assert code == 0 and not err
+        result = json.loads(out)
+        assert result["selection_sha256"] == digest
+        assert [step["name"] for step in result["witnesses"][0]["steps"]] == ["Handle", "Forward", "Encode"]
+    else:
+        assert code == 4 and not out and err.strip() == "Invalid .NET entry review"

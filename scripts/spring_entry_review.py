@@ -12,12 +12,11 @@ from scripts.ci_data import _unique
 from scripts.build_calls import require
 
 
-def review(path, jars, catalog, output, *, project, findings, finding_id):
+def review(path, jars, catalog, output, *, project, findings, finding_id, gradle_graph=None, gradle_build=None):
     """Return conditional handler paths without changing the saved Main analysis."""
     try:
-        require(path.name == "maven-deps.json")
         capture, row, installations, key, target = jvm_entry_review._bind(
-            path, jars, catalog, output, project, findings, finding_id)
+            path, jars, catalog, output, project, findings, finding_id, gradle_graph, gradle_build)
         package = PackageURL.from_string(row["purl"])
         require(row["package"] == f"{package.namespace}:{package.name}"
                 and row["installed_version"] == package.version)
@@ -41,6 +40,8 @@ def review(path, jars, catalog, output, *, project, findings, finding_id):
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, zipfile.BadZipFile):
         raise ValueError("Invalid Spring entry review") from None
     return dict(scope="spring_mvc_conditional_v1", fingerprint=finding_id, purl=key[0], advisory=key[1],
+                **({"configuration": capture.gradle.build["configuration"], "gradle_build_sha256": capture.build_sha256,
+                    "classpath_sha256": project["jvm_calls"]["classpath_sha256"]} if capture.gradle else {}),
                 component_ref=installations[key[0]], target=capture._step(target, None),
                 input_sha256=capture.input_sha256, review_sha256=capture.catalog_sha256,
                 entry_sha256=discovery["entry_sha256"], java=capture.java, handlers=handlers,
@@ -61,7 +62,8 @@ def _selected(args):
     require(project["input_sha256"] == args.input_sha256
             and project["jvm_calls"]["review_sha256"] == args.review_sha256)
     result = review(args.inventory, args.jvm_jars, args.jvm_reviewed_targets, args.report,
-                    project=project, findings=findings, finding_id=args.fingerprint)
+                    project=project, findings=findings, finding_id=args.fingerprint,
+                    gradle_graph=args.gradle_graph, gradle_build=args.gradle_build)
     inputs.confirm()
     return result
 
@@ -73,7 +75,11 @@ def main(argv=None):
         parser.add_argument("--" + name, action="append", type=Path, required=True)
     for name in ("fingerprint", "review-sha256", "input-sha256"):
         parser.add_argument("--" + name, action="append", required=True)
+    parser.add_argument("--gradle-graph", type=Path, action="append")
+    parser.add_argument("--gradle-build", type=Path, action="append")
     args = parser.parse_args(argv)
+    if bool(args.gradle_graph) != bool(args.gradle_build):
+        parser.error("Provide the approved Gradle graph and build together")
     for key, values in vars(args).items():
         if isinstance(values, list):
             if len(values) != 1:

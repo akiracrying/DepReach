@@ -60,3 +60,36 @@ def test_operator_command(tmp_path, case, capsys):
         assert handler["name"] == "handle" and handler["status"] == "path_found"
     else:
         assert code == 4 and not out and err.strip() == "Invalid Spring entry review"
+
+
+@pytest.mark.parametrize("case", ["valid", "graph", "copy", "configuration", "missing", "order"])
+def test_gradle_runtime_binding(tmp_path, case, capsys):
+    args, _ = _scan(tmp_path, gradle=True)
+    argv = _argv(args) + ["--gradle-graph", str(args["gradle_graph"]), "--gradle-build", str(args["gradle_build"])]
+    summary = args["output"] / "summary.json"
+    report = read(summary)
+    build = report["projects"][0]["gradle_build"]
+    if case == "graph":
+        args["gradle_graph"].write_bytes(args["gradle_graph"].read_bytes() + b" ")
+    elif case == "copy":
+        build["packages"][-1]["ref"] = args["findings"][0]["gradle_build_evidence"]["instances"][0]["component_ref"]
+    elif case == "configuration":
+        build["configuration"] = "testRuntimeClasspath"
+    elif case == "missing":
+        (args["jars"] / "app.jar").write_bytes(b"")
+    elif case == "order":
+        build["packages"].reverse()
+    write(summary, report)
+    capsys.readouterr()
+    code = spring_entry_review.main(argv)
+    out, err = capsys.readouterr()
+    if case == "valid":
+        assert code == 0
+        data = json.loads(out)
+        test, runtime = args["findings"][0]["gradle_build_evidence"]["instances"]
+        assert data["component_ref"] == runtime["component_ref"] != test["component_ref"]
+        assert data["configuration"] == "runtimeClasspath"
+        assert data["classpath_sha256"] == args["project"]["jvm_calls"]["classpath_sha256"]
+        assert data["handlers"][0]["witnesses"][0]["component_ref"] == data["component_ref"]
+    else:
+        assert code == 4 and not out and err.strip() == "Invalid Spring entry review"

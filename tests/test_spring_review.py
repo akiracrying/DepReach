@@ -12,8 +12,8 @@ from tests.test_spring_discovery import _build
 pytestmark = pytest.mark.usefixtures("offline")
 
 
-def _scan(root, classes=None):
-    args, argv = _build(root, classes)
+def _scan(root, classes=None, *, gradle=False):
+    args, argv = _build(root, classes, gradle=gradle)
     assert ci.main(argv) == 1
     project, = read(args["output"] / "summary.json")["projects"]
     rows = read(args["output"] / "findings.json")

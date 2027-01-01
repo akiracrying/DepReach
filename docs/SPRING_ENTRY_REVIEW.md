@@ -57,3 +57,21 @@ limited to 16 MiB each. Exit 0 emits JSON, including for incomplete reviews.
 Exit 4 rejects inconsistent inputs and exit 2 indicates incorrect usage.
 No classes run or files change. Keep the output private because it contains
 class and method identities.
+
+## Gradle runtime classpath
+
+Use the approved Gradle graph, build receipt, lock digest and version 2
+JVM catalog for the same project. The Python review API accepts
+`gradle_graph` and `gradle_build` paths together.
+
+~~~bash
+python -m scripts.spring_entry_review "$WORK/source/gradle.lockfile" \
+  --gradle-graph "$WORK/graph.json" --gradle-build "$WORK/build.json" \
+  --report "$WORK/report" --jvm-jars "$WORK/jars" \
+  --jvm-reviewed-targets "$WORK/review.json" --fingerprint "$FINGERPRINT" \
+  --input-sha256 "$INPUT_SHA256" --review-sha256 "$REVIEW_SHA256"
+~~~
+
+The review preserves the approved `runtimeClasspath` order and digests.
+Test copies cannot replace the selected runtime installation. Missing
+application bytes and duplicate owners across archives invalidate review.

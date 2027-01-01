@@ -15,7 +15,7 @@ from tests.test_spring_annotations import _bytes, GET
 pytestmark = pytest.mark.usefixtures("offline")
 
 
-def _build(root, classes=None, *, library=False):
+def _build(root, classes=None, *, library=False, gradle=False):
     argv = _prepare(root, mode="unused")
     doc = read(root / "review.json")
     jars = root / "jars"
@@ -25,13 +25,18 @@ def _build(root, classes=None, *, library=False):
         for owner, raw in (classes if classes is not None else {"client/Handler": _bytes()}).items():
             out.writestr(owner + ".class", raw)
     artifact["sha256"] = _digest(jar)
-    gateway = _jar("gateway", "2.0.0", _jar("codec", "1.2.3", scope="runtime"))
-    path = write(root / "maven" / _MAVEN, _jar("app", "1.0.0", gateway, scope=""))
-    doc.update(schema_version=1, input_sha256=_digest(path))
-    del doc["gradle_build_sha256"]
-    argv = [str(path.parent), *argv[1:4], *argv[8:]]
+    extra = {}
+    if gradle:
+        path = root / "source/gradle.lockfile"
+        extra = dict(gradle_graph=root / "graph.json", gradle_build=root / "build.json")
+    else:
+        gateway = _jar("gateway", "2.0.0", _jar("codec", "1.2.3", scope="runtime"))
+        path = write(root / "maven" / _MAVEN, _jar("app", "1.0.0", gateway, scope=""))
+        doc.update(schema_version=1, input_sha256=_digest(path))
+        del doc["gradle_build_sha256"]
+        argv = [str(path.parent), *argv[1:4], *argv[8:]]
     catalog = write(root / "review.json", doc)
-    return dict(path=path, jars=jars, catalog=catalog, output=Path(argv[-1])), argv
+    return dict(path=path, jars=jars, catalog=catalog, output=Path(argv[-1]), **extra), argv
 
 
 def test_discovery_uses_exact_application_bytes(tmp_path):

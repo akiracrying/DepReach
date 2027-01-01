@@ -163,6 +163,43 @@ The 24-edge depth bound applies to each search. Exit 0 requires complete
 discovery and a path for every handler. Partial discovery, no candidates
 or any inconclusive review exits 3.
 
+## Same-file routers
+
+Save this example as `project/router.js`.
+
+```js
+const express = require("express");
+const app = express();
+const router = express.Router();
+function submit() { parse(); }
+function parse() {}
+router.post("/items", submit);
+app.use("/v1", router);
+```
+
+```bash
+depreach routes project --framework express --source router.js --app app --target parse --json
+```
+
+The candidate is `POST /v1/items`. The JSON keeps the router declaration
+(line 3), handler definition (line 4), registration of `/items` (line 6)
+and mount at `/v1` (line 7). The call path starts at `submit` and follows
+the call to `parse` on line 4. Mounting the router adds no call edge.
+
+Use a top-level `const` with `express.Router()`, `require("express").Router()`
+or a named ES import such as `import { Router as makeRouter } from "express"`
+followed by `const router = makeRouter()`. Initialize the router before
+registration and mounting. Either operation can come first after that.
+Use one level of standalone `app.use(prefix, router)` calls with a quoted,
+unescaped, slash-prefixed literal of up to 512 printable characters.
+Dynamic prefixes, pattern syntax and repeated slashes are unsupported.
+A trailing slash is removed when joining the prefix to the router path.
+
+Each mount expands each router registration once. All expanded and direct
+candidates share the 512-registration limit and duplicate check. An
+unmounted router contributes no routes. Ambiguous writes or aliases can
+suppress mounted candidates while independent app routes remain visible.
+
 ## Supported subset
 
 - Select one application using `--app`. Use a direct default import from
@@ -175,7 +212,7 @@ or any inconclusive review exits 3.
   one top-level named function declaration, including async functions.
   Duplicate literal method and path pairs are withheld.
 - Dynamic paths, inline callbacks, middleware chains, imported callbacks,
-  routers, wrappers and conditional registrations are outside this subset.
+  nested routers, wrappers and conditional registrations are outside this subset.
   Rebindings, unsupported references to the application, TypeScript-specific
   value declarations and ambiguous scopes can suppress candidates. Discovery
   cannot establish module resolution, actual registration order, HTTP
@@ -184,4 +221,4 @@ or any inconclusive review exits 3.
   One regular unlinked UTF-8 JS or TS file is read, up to 256 KiB. Supported
   extensions are `.js`, `.cjs`, `.mjs`, `.ts`, `.cts` and `.mts`, excluding
   declaration files. Limits are 20,000 syntax nodes, depth 128, 128 characters
-  per application or handler name and 512 candidate registrations.
+  per application, router or handler name and 512 candidate registrations.

@@ -85,8 +85,10 @@ depreach routes project --framework express --source routes.js --app app --handl
 ```
 
 See the [Express examples](EXPRESS.md) for the corresponding source files.
-Express requires both selectors for a same-file path review. Partial
-discovery or an inconclusive review exits 3. No application code runs.
+Use `--target` alone to review all discovered handlers, including those on
+[same-file routers](EXPRESS.md#same-file-routers). Add `--handler` to review
+one registered handler. Partial discovery or an inconclusive review exits 3.
+No application code runs.
 
 ## Analyze a Python application
 

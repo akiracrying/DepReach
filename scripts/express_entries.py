@@ -14,7 +14,7 @@ from scripts.reach_entrypoints import _config, _root
 _METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 _LIMITATIONS = [
     "Static registration candidates only. Runtime dispatch and package identity are unverified.",
-    "One file, direct app methods and named function declarations only. No call path or policy verdict.",
+    "One file, direct app or mounted router methods and named handlers only. No call path or policy verdict.",
 ]
 
 
@@ -66,7 +66,8 @@ def _require(node, bindings):
 
 def _declarations(bindings, app):
     raw = bindings.syntax.raw
-    factories, functions = set(), {}
+    factories, functions = {}, {}
+    constructors, routers = {}, {}
     application = None
     for node in bindings.syntax.tree.root_node.named_children:
         if node.type == "export_statement":
@@ -81,7 +82,16 @@ def _declarations(bindings, app):
                 continue
             for clause in _children(node):
                 if clause.type == "import_clause":
-                    factories.update(_name(part, raw) for part in _children(clause) if part.type == "identifier")
+                    for part in _children(clause):
+                        if part.type == "identifier":
+                            factories[_name(part, raw)] = part.start_byte
+                        elif part.type == "named_imports":
+                            for item in _children(part):
+                                original = item.child_by_field_name("name")
+                                if (_name(original, raw) == "Router"
+                                        and not any(child.type == "type" for child in item.children)):
+                                    local = item.child_by_field_name("alias") or original
+                                    constructors[_name(local, raw)] = local.start_byte
         elif node.type == "lexical_declaration" and node.children[0].type == "const":
             for decl in _children(node):
                 if decl.type != "variable_declarator":
@@ -89,37 +99,123 @@ def _declarations(bindings, app):
                 name = _name(decl.child_by_field_name("name"), raw)
                 value = decl.child_by_field_name("value")
                 if name and _require(value, bindings):
-                    factories.add(name)
+                    factories[name] = decl.child_by_field_name("name").start_byte
+                factory, args = _call(value)
+                if not name or args != []:
+                    continue
+                alias = _name(factory, raw)
                 if name == app:
-                    factory, args = _call(value)
-                    alias = _name(factory, raw)
-                    if args == [] and (_require(factory, bindings)
-                                       or (alias in factories and _stable(bindings, alias))):
+                    if _require(factory, bindings) or (alias in factories and _stable(bindings, alias)):
                         application = decl
-    return application, functions
+                elif alias in constructors and _stable(bindings, alias):
+                    routers[name] = decl
+                elif factory.type == "member_expression" and not factory.child_by_field_name("optional_chain"):
+                    receiver = factory.child_by_field_name("object")
+                    owner = _name(receiver, raw)
+                    if (_identifier_text(factory.child_by_field_name("property"), raw) == "Router"
+                            and (_require(receiver, bindings) or (owner in factories and _stable(bindings, owner)))):
+                        routers[name] = decl
+    return application, functions, routers, {**factories, **constructors}
 
 
-def _registrations(bindings, app, declaration, functions):
+def _member_call(node):
+    member = node.parent
+    if member.type != "member_expression" or member.child_by_field_name("object") != node:
+        return None
+    call = member.parent
+    if call.type == "call_expression" and call.child_by_field_name("function") == member:
+        return call
+    return None
+
+
+def _mounts(bindings, app, declaration, routers, factories, gaps):
+    """Match literal mounts and reject escaped or modified router bindings before expansion."""
+    raw = bindings.syntax.raw
+    mounts, references, handled = {}, set(), set()
+    for statement in bindings.syntax.tree.root_node.named_children:
+        if statement.type != "expression_statement" or statement.start_byte < declaration.end_byte:
+            continue
+        call = _children(statement)[0]
+        member, args = _call(call)
+        if (member is None or member.type != "member_expression" or member.child_by_field_name("optional_chain")
+                or _name(member.child_by_field_name("object"), raw) != app
+                or _identifier_text(member.child_by_field_name("property"), raw) != "use"):
+            continue
+        handled.add(call.id)
+        router = _name(args[1], raw) if len(args) == 2 else None
+        if (router not in routers or len(router) > 128 or not _stable(bindings, router)
+                or call.start_byte < routers[router].end_byte):
+            gaps.add("unverified_router")
+            continue
+        references.add(args[1].id)
+        prefix = _literal(args[0], raw)
+        if (not prefix or len(prefix) > 512 or not prefix.startswith("/") or not prefix.isprintable()
+                or any(c in prefix for c in ":*?+()[]{}#") or "//" in prefix):
+            gaps.add("unsupported_mount")
+            continue
+        mounts.setdefault(router, []).append((prefix, call.start_point.row + 1))
+
+    if not mounts:
+        return mounts, handled
+    for node in bindings.nodes.values():
+        inline = node.type == "call_expression" and _require(node, bindings)
+        if inline:
+            parent = node.parent
+            if (parent.type == "variable_declarator" and parent.child_by_field_name("value") == node
+                    and _name(parent.child_by_field_name("name"), raw) in factories):
+                continue
+            name = None
+        elif node.type in {"identifier", "shorthand_property_identifier"}:
+            name = _identifier_text(node, raw)
+        else:
+            continue
+        if inline or name in factories:
+            # Unknown references may expose the shared Router constructor to mutation.
+            if not inline and node.start_byte == factories[name]:
+                continue
+            parent = node.parent
+            if parent.type == "call_expression" and parent.child_by_field_name("function") == node:
+                continue
+            if _member_call(node) is not None:
+                continue
+            gaps.add("ambiguous_router_factory")
+            return {}, handled
+        if name not in mounts or node.id in references or node == routers[name].child_by_field_name("name"):
+            continue
+        if _member_call(node) is None:
+            gaps.add("ambiguous_router")
+            del mounts[name]
+    return mounts, handled
+
+
+def _registrations(bindings, app, declaration, functions, routers, factories):
     raw = bindings.syntax.raw
     entries, gaps, counts = [], set(), Counter()
-    name = declaration.child_by_field_name("name")
+    mounts, handled = _mounts(bindings, app, declaration, routers, factories, gaps)
+    remaining = 512
     for node in bindings.nodes.values():
         if node.type == "shorthand_property_identifier" and _identifier_text(node, raw) == app:
             return [], {"unsupported_app_reference"}
-        if _name(node, raw) != app or node == name:
+        owner = _name(node, raw)
+        if owner != app and owner not in mounts:
+            continue
+        binding = declaration if owner == app else routers[owner]
+        if node == binding.child_by_field_name("name"):
+            continue
+        call = _member_call(node)
+        if call is None:
+            if owner == app:
+                return [], {"unsupported_app_reference"}
+            continue
+        if call.id in handled:
             continue
         member = node.parent
-        if member.type != "member_expression" or member.child_by_field_name("object") != node:
-            return [], {"unsupported_app_reference"}
-        call = member.parent
-        if call.type != "call_expression" or call.child_by_field_name("function") != member:
-            return [], {"unsupported_app_reference"}
         method = _identifier_text(member.child_by_field_name("property"), raw)
         if method == "listen":
             continue
         statement = call.parent
         if (statement.type != "expression_statement" or statement.parent.type != "program"
-                or call.start_byte < declaration.end_byte or method not in _METHODS
+                or call.start_byte < binding.end_byte or method not in _METHODS
                 or member.child_by_field_name("optional_chain")):
             gaps.add("unsupported_registration")
             continue
@@ -131,23 +227,29 @@ def _registrations(bindings, app, declaration, functions):
         if not route or not route.startswith("/") or len(route) > 512 or not route.isprintable():
             gaps.add("unsupported_route")
             continue
-        # A skipped callback can still compete with another registration.
-        counts[method.upper(), route] += 1
-        if len(args) != 2:
-            gaps.add("unsupported_callback")
-            continue
-        handler = _name(args[1], raw)
+        handler = _name(args[1], raw) if len(args) == 2 else None
+        problem = None
         if not handler or len(handler) > 128 or handler not in functions:
-            gaps.add("unsupported_callback")
-            continue
-        if not _stable(bindings, handler):
-            gaps.add("ambiguous_handler")
-            continue
-        if len(entries) >= 512:
-            return [], {"registration_limit"}
-        entries.append(dict(verb=method.upper(), route=route, handler=handler,
-                            registration_line=call.start_point.row + 1,
-                            definition_line=functions[handler].start_point.row + 1))
+            problem = "unsupported_callback"
+        elif not _stable(bindings, handler):
+            problem = "ambiguous_handler"
+        for prefix, mount_line in mounts.get(owner, [("", None)]):
+            if not remaining:
+                return [], {"registration_limit"}
+            remaining -= 1
+            expanded = prefix.rstrip("/") + route
+            # A skipped callback can still compete with another registration.
+            counts[method.upper(), expanded] += 1
+            if problem:
+                gaps.add(problem)
+                continue
+            row = dict(verb=method.upper(), route=expanded, handler=handler,
+                       registration_line=call.start_point.row + 1,
+                       definition_line=functions[handler].start_point.row + 1)
+            if mount_line is not None:
+                row.update(router=owner, router_line=binding.start_point.row + 1,
+                           router_route=route, mount_prefix=prefix, mount_line=mount_line)
+            entries.append(row)
     if any(count > 1 for count in counts.values()):
         gaps.add("ambiguous_route")
         entries = [row for row in entries if counts[row["verb"], row["route"]] == 1]
@@ -179,10 +281,10 @@ def _discover(bindings, app):
         if target is None or target.type not in {"identifier", "member_expression", "subscript_expression",
                                                 "object_pattern", "array_pattern"}:
             return [], {"unsupported_write"}, {}
-    declaration, functions = _declarations(bindings, app)
+    declaration, functions, routers, factories = _declarations(bindings, app)
     if declaration is None:
         return [], {"unverified_app"}, {}
-    entries, gaps = _registrations(bindings, app, declaration, functions)
+    entries, gaps = _registrations(bindings, app, declaration, functions, routers, factories)
     return entries, gaps, functions
 
 

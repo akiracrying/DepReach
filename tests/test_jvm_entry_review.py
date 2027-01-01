@@ -17,7 +17,7 @@ from tests.test_jvm_gradle import _prepare, _digest
 pytestmark = pytest.mark.usefixtures("offline")
 
 
-def _fixture(root, *, mode="path"):
+def _fixture(root, *, mode="path", gradle=False):
     argv = _prepare(root, mode="unused")
     doc = read(root / "review.json")
     jar = root / "jars/app.jar"
@@ -29,11 +29,16 @@ def _fixture(root, *, mode="path"):
     with zipfile.ZipFile(jar, "a") as out:
         out.writestr("client/Handler.class", raw)
     doc["entry"]["sha256"] = _digest(jar)
-    gateway = _jar("gateway", "2.0.0", _jar("codec", "1.2.3", scope="runtime"))
-    path = write(root / "maven" / _MAVEN, _jar("app", "1.0.0", gateway, scope=""))
-    doc.update(schema_version=1, input_sha256=_digest(path))
-    del doc["gradle_build_sha256"]
-    argv = [str(path.parent), *argv[1:4], *argv[8:]]
+    extra = {}
+    if gradle:
+        path = root / "source/gradle.lockfile"
+        extra = dict(gradle_graph=root / "graph.json", gradle_build=root / "build.json")
+    else:
+        gateway = _jar("gateway", "2.0.0", _jar("codec", "1.2.3", scope="runtime"))
+        path = write(root / "maven" / _MAVEN, _jar("app", "1.0.0", gateway, scope=""))
+        doc.update(schema_version=1, input_sha256=_digest(path))
+        del doc["gradle_build_sha256"]
+        argv = [str(path.parent), *argv[1:4], *argv[8:]]
     catalog = write(root / "review.json", doc)
     assert ci.main(argv) == 1
     output = Path(argv[-1])
@@ -42,7 +47,7 @@ def _fixture(root, *, mode="path"):
     pin = dict(owner="client/Handler", name="handle", descriptor="()V", class_sha256=hashlib.sha256(raw).hexdigest(),
                fingerprint=findings[0]["fingerprint"], review_sha256=_digest(catalog), input_sha256=_digest(path))
     return dict(path=path, jars=jar.parent, catalog=catalog, output=output, project=project,
-                findings=findings, pin=pin), argv
+                findings=findings, pin=pin, **extra), argv
 
 
 @pytest.mark.parametrize("mode,status", [("path", "path_found"), ("idle", "no_path_found"), ("gap", "unknown")])
@@ -121,3 +126,41 @@ def test_offline_cli(tmp_path, case, capsys):
         assert code == 0 and json.loads(out) == dict(jvm_entry_review.review(**args), selection_sha256=argv[-1])
     else:
         assert code == 4 and not out and err.strip() == "Invalid JVM entry review"
+
+
+def test_gradle_runtime_instance_only(tmp_path, capsys):
+    args, _ = _fixture(tmp_path, gradle=True)
+    test, runtime = args["findings"][0]["gradle_build_evidence"]["instances"]
+    argv = _argv(tmp_path, args) + ["--gradle-graph", str(args["gradle_graph"]),
+                                  "--gradle-build", str(args["gradle_build"])]
+    capsys.readouterr()
+    assert jvm_entry_review.main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["component_ref"] == runtime["component_ref"] != test["component_ref"]
+    assert data["configuration"] == "runtimeClasspath"
+    assert data["classpath_sha256"] == args["project"]["jvm_calls"]["classpath_sha256"]
+    assert data["witnesses"][0]["component_ref"] == data["component_ref"]
+
+
+@pytest.mark.parametrize("case", ["order", "duplicate", "stale", "test_copy", "build", "missing"])
+def test_gradle_conflict(tmp_path, case):
+    args, _ = _fixture(tmp_path, gradle=True)
+    doc = read(args["catalog"])
+    if case in {"order", "duplicate"}:
+        if case == "order":
+            doc["classpath"].reverse()
+        else:
+            doc["targets"].append(doc["targets"][0])
+        write(args["catalog"], doc)
+        args["pin"]["review_sha256"] = _digest(args["catalog"])
+        args["project"]["jvm_calls"]["review_sha256"] = args["pin"]["review_sha256"]
+    elif case == "stale":
+        args["project"]["jvm_calls"]["classpath_sha256"] = "0" * 64
+    elif case == "test_copy":
+        args["findings"][0]["gradle_build_evidence"]["instances"].reverse()
+    elif case == "build":
+        args["project"]["gradle_build"]["configuration"] = "testRuntimeClasspath"
+    else:
+        del args["gradle_build"]
+    with pytest.raises(ValueError):
+        jvm_entry_review.review(**args)

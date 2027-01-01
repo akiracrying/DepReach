@@ -49,3 +49,21 @@ A `path_found` witness may coexist with gaps. Without a witness, gaps give
 `scripts.jvm_entry_review.review(path, jars, catalog, output, project=project, findings=findings, pin=pin)`.
 Supply four Python paths, the single CI project, all original findings and
 the inner entry object.
+
+## Gradle runtime classpath
+
+For Gradle use the same selection schema, with the original lock digest
+and version 2 JVM catalog digest. Supply the approved graph and receipt.
+
+~~~bash
+python -m scripts.jvm_entry_review "$WORK/source/gradle.lockfile" \
+  --gradle-graph "$WORK/graph.json" --gradle-build "$WORK/build.json" \
+  --report "$WORK/report" --jvm-jars "$WORK/jars" \
+  --jvm-reviewed-targets "$WORK/review.json" \
+  --jvm-entry "$WORK/entry.json" "$ENTRY_SHA256"
+~~~
+
+The API accepts the corresponding `gradle_graph` and `gradle_build` paths.
+The approved order and artifact digests must match `runtimeClasspath`.
+A test configuration containing the same package version cannot supply
+the runtime witness. Ambiguous reviewed targets invalidate the selection.

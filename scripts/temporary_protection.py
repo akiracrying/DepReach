@@ -114,9 +114,15 @@ def _export(root, destination, candidate, report, check_inputs):
             raise ValueError("Exclusive publication unavailable") from exc
 
 
-def preview(root, source, rule_path, choice, *, inverse=False, candidate_dir=None):
+class UnknownFix(ValueError):
+    """No explicit upstream no-fix evidence."""
+
+
+def preview(root, source, rule_path, choice, *, inverse=False, candidate_dir=None,
+            risk_report=None, risk_scope=None):
     """The sole suggestion is a literal selector. All other inputs come from the host."""
-    _require(type(inverse) is bool)
+    _require(type(inverse) is bool and (risk_report is None) == (risk_scope is None))
+    _require(risk_report is None or (not inverse and candidate_dir is None))
     _require(type(choice) is str and choice == "limit_bytes")
     _require(isinstance(source, str) and len(source) <= 512 and source.endswith(".py")
              and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in source.split("/")))
@@ -151,6 +157,12 @@ def preview(root, source, rule_path, choice, *, inverse=False, candidate_dir=Non
         _require(current == raw and sha256(current).hexdigest() == report["original_sha256"])
         _require(_read(external, 8192) == trusted)
 
+    if risk_report is not None:
+        from scripts import protection_evidence
+        try:
+            protection_evidence.check(root, risk_report, risk_scope, rule, trusted)
+        except protection_evidence.UnknownFix as exc:
+            raise UnknownFix from exc
     if candidate_dir is None:
         check_inputs()
     else:
@@ -170,15 +182,27 @@ def main(argv=None):
                         help="Preview the exact inverse on an already protected file. No authorization or edits.")
     parser.add_argument("--candidate-dir", action="append", default=[], metavar="DIR",
                         help="Export candidate.py and review.json to a new directory outside the project")
+    parser.add_argument("--risk-report", action="append", default=[], metavar="DIR",
+                        help="Bind a forward preview to a trusted offline CI report")
+    parser.add_argument("--risk-scope", action="append", default=[], metavar="FILE",
+                        help="External host selection for one open risk")
     for option in ("--source", "--rule", "--choice"):
         parser.add_argument(option, required=True, action="append")
     args = parser.parse_args(argv)
     if (args.inverse > 1 or len(args.candidate_dir) > 1
             or any(len(values) != 1 for values in (args.source, args.rule, args.choice))):
         parser.error("Repeated selection")
+    if args.risk_report or args.risk_scope:
+        if len(args.risk_report) != 1 or len(args.risk_scope) != 1 or args.inverse or args.candidate_dir:
+            parser.error("Use both risk flags once in forward preview mode")
     try:
         result = preview(args.root, args.source[0], args.rule[0], args.choice[0], inverse=bool(args.inverse),
-                         candidate_dir=args.candidate_dir[0] if args.candidate_dir else None)
+                         candidate_dir=args.candidate_dir[0] if args.candidate_dir else None,
+                         risk_report=args.risk_report[0] if args.risk_report else None,
+                         risk_scope=args.risk_scope[0] if args.risk_scope else None)
+    except UnknownFix:
+        print("Preview withheld. Upstream fix status is unknown.", file=sys.stderr)
+        return 1
     except (OSError, ValueError, SyntaxError, RecursionError, OverflowError, TypeError, RuntimeError):
         print("Preview withheld. Check the trusted rule, selection and source.", file=sys.stderr)
         return 1

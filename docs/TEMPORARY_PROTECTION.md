@@ -230,3 +230,93 @@ to apply or remove a restriction.
   a signature or evidence of an installed package.
 - Exit 0 means a preview was generated. Exit 1 withholds the preview on
   invalid evidence or unsupported input. Invalid CLI usage exits 2.
+
+### Bind a forward preview to one open CI risk
+
+Use `--risk-report DIR` and `--risk-scope FILE` together for a read-only
+preview. The result still contains only the two hashes and diff. This mode
+rejects `--inverse` and `--candidate-dir`. Omitting both risk flags retains
+the original standalone behavior without checking an advisory.
+
+The host must supply an independent selection outside the report and the
+project. Pin the exact rule and CI summary bytes with SHA-256. Attest the
+scan date in UTC (`scanned_on` must be today) and select the CI project
+directory, project-relative lock path, versioned PURL, component reference
+and advisory. The host reviews the mapping from wrapper to installation.
+DepReach never infers that mapping from an import. A digest or date copied
+from an untrusted source provides no authenticity or freshness guarantee.
+
+This first profile accepts complete, unapplied, inventory-only Python
+`uv.lock` projects with adjacent `pyproject.toml`, development dependencies
+included and an offline OSV snapshot. Use a fresh full-root CI scan without
+release planning. The source must sit under exactly one selected project.
+The check validates the saved CI evidence, compares current inventories
+and requires one matching component, finding and open risk in that project.
+Two projects may share a package reference. Ambiguity within the selected
+project withholds the preview. Limits are 8 KiB for the scope, 8 MiB per
+report file and 32 MiB total for the report files read.
+
+Only an active host mitigation stating `no_fix_available` with the same
+owner, advisory and review date as the rule qualifies. An absent fix hint
+does not establish this. Unknown fix status, a possible fix, partial scans
+and stale inputs withhold the diff. The risk remains open. Lock evidence
+does not prove an installed runtime tree, reachability or exploitability.
+
+#### Offline example with two services
+
+Run the following Bash commands in a trusted checkout using an isolated
+Python environment. The example uses the fictional lockfiles above and
+creates a fresh `risk-example` directory. Only this fixture creates its
+own trust inputs. Never auto-approve a report from an untrusted project.
+
+```bash
+python -B - <<'PY'
+from pathlib import Path
+import json
+from scripts import temporary_protection_demo as fixture
+
+base = Path("risk-example")
+base.mkdir()
+for name in ("web", "worker"):
+    service = base / "app" / name
+    service.mkdir(parents=True)
+    (service / "pyproject.toml").write_bytes(fixture.PROJECT)
+    (service / "uv.lock").write_bytes(fixture._lock(fixture.OLD))
+(base / "app/web/audio.py").write_bytes(
+    b"from imaginary_audio import waveform\n\n\ndef thumbnail(clip: bytes):\n    return waveform(clip)\n")
+(base / "snapshot.json").write_bytes(fixture.SNAPSHOT)
+review = dict(owner="media-team", advisory="DEMO-PREVIEW-1", review_by="2099-01-31")
+rule = dict(**review, source="web/audio.py", function="thumbnail", parameter="clip",
+            module="imaginary_audio", callee="waveform", max_bytes=4096, fallback=None,
+            original_sha256="930bd1f7f087f55bba2b954008d7b3f4afbd79c3151a01a42f47c4f4f6a38f95")
+(base / "rule.json").write_text(json.dumps(rule), encoding="utf-8")
+entry = dict(**review, purl="pkg:pypi/fictional-preview@1.0.0", upstream="no_fix_available",
+             reference="https://example.org/demo", measures=["Review the byte limit."])
+(base / "policy.json").write_text(json.dumps(dict(schema_version=1, mitigations=[entry])), encoding="utf-8")
+PY
+python -B -m depreach ci risk-example/app --offline --advisories risk-example/snapshot.json --mitigations risk-example/policy.json -o risk-example/report
+```
+
+Check both open risks. Select only the web copy for this preview.
+
+```bash
+python -B - <<'PY'
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+import json
+
+base = Path("risk-example")
+scope = dict(scanned_on=datetime.now(timezone.utc).date().isoformat(),
+             summary_sha256=sha256((base / "report/summary.json").read_bytes()).hexdigest(),
+             rule_sha256=sha256((base / "rule.json").read_bytes()).hexdigest(),
+             project="project-0001", manifest="web/uv.lock", advisory="DEMO-PREVIEW-1",
+             purl="pkg:pypi/fictional-preview@1.0.0", component_ref="python:fictional-preview@1.0.0#1")
+(base / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+PY
+python -B -m scripts.temporary_protection risk-example/app --source web/audio.py --rule risk-example/rule.json --choice limit_bytes --risk-report risk-example/report --risk-scope risk-example/scope.json
+```
+
+Expect a diff that adds the 4,096-byte guard. Changing only the selection
+to `project-0002` or the version to `1.1.0` must yield exit 1 without a diff.
+Neither service changes.

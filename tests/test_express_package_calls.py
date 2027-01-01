@@ -134,3 +134,19 @@ def test_late_application_drift(tmp_path, monkeypatch):
 
     monkeypatch.setattr(api.NodeResolver, "resolve", change)
     assert api.review(**args)["reasons"] == ["source_mismatch"]
+
+
+@pytest.mark.parametrize("source", ["src/server.ts", "./src/server.ts", "src//server.ts",
+                                    "src/./server.ts", "src/../src/server.ts", r"src\server.ts", "SRC/server.ts"])
+def test_nested_source_identity(tmp_path, source):
+    args = example(tmp_path, TYPED)
+    write(args["root"] / "src/server.ts", TYPED)
+    args["source"] = source
+    result = api.review(**args)
+    if source != "src/server.ts":
+        assert result["status"] == "unknown" and not result.get("path")
+        return
+    assert result["status"] == "path_found", result
+    assert result["source_sha256"] == digest(TYPED)
+    assert result["path"][0]["source"] == result["calls"][0]["source"] == source
+    assert result["routes"][0]["source"] == result["import_site"]["source"] == source

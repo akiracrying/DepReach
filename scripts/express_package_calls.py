@@ -109,7 +109,9 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
             raise ValueError
         before = imports._identity(root, source)
         caller = entries._capture(root, source, app)
-        if (caller.syntax.file != source or caller.facts["source_sha256"] != source_sha256
+        # The parser stores native separators. Compare exact strings after validating
+        # the POSIX key so Windows path equality cannot hide a case mismatch.
+        if (caller.syntax.file != str(Path(source)) or caller.facts["source_sha256"] != source_sha256
                 or len(caller.syntax.raw) != before[2]):
             return _result("unknown", "source_mismatch")
         error = paths._binding_error(caller)

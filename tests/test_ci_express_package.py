@@ -53,7 +53,7 @@ def test_changed_or_missing_evidence(tmp_path, offline, change):
     write(tmp_path / "db.json", [] if change == "missing" else [record])
     pins = options(args)
     if change == "source":
-        write(root / args["source"], CALLER + "// drift")
+        (root / args["source"]).write_bytes(CALLER.encode() + b"// drift")
     elif change == "inventory":
         path = root / "package-lock.json"
         path.write_bytes(path.read_bytes() + b" ")
@@ -61,7 +61,8 @@ def test_changed_or_missing_evidence(tmp_path, offline, change):
         pins[4] = "0" * 64
     elif change == "nested_service":
         args["source"] = "other/api.js"
-        write(root / args["source"], CALLER)
+        (root / "other").mkdir()
+        (root / args["source"]).write_bytes(CALLER.encode())
         for name in ("package.json", "package-lock.json"):
             (root / "other" / name).write_bytes((root / name).read_bytes())
     code, _, summary = run(root, "--routes", "express", args["source"], "app", *pins)
@@ -105,3 +106,30 @@ def test_ambiguous_or_inconsistent_scan_binding(tmp_path, offline, change):
         projects[0]["input_sha256"] = "0" * 64
     result = ci._package_review(projects=projects, rows=rows, **args)
     assert result["status"] == "unknown" and "finding_fingerprint" not in result
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_nested_typescript_cli(tmp_path, monkeypatch, offline, drift):
+    import sys
+
+    import depreach
+
+    args = example(tmp_path, TYPED)
+    source = "src/server.ts"
+    (args["root"] / "src").mkdir()
+    (args["root"] / source).write_bytes(TYPED.encode() + (b"// changed" if drift else b""))
+    snapshot = write(tmp_path / "db.json", [advisory("npm", "demo")])
+    out = tmp_path / "report"
+    monkeypatch.setattr(sys, "argv", [
+        "depreach", "ci", str(args["root"]), "--offline", "--advisories", str(snapshot),
+        "--output", str(out), "--routes", "express", source, "app", *options(args), "--fail-on", "high"])
+    assert depreach.main() == 1
+    review = json.loads((out / "summary.json").read_bytes())["express_package_review"]
+    if drift:
+        assert review["status"] == "unknown" and not review.get("path")
+        return
+    assert review["status"] == "path_found", review
+    assert review["path"][0]["source"] == source
+    assert review["source_sha256"] == args["source_sha256"]
+    row, = json.loads((out / "findings.json").read_bytes())
+    assert review["finding_fingerprint"] == row["fingerprint"]

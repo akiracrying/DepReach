@@ -4,7 +4,11 @@ import gzip
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import random
+import subprocess
+import sys
+import zipfile
 
 import pytest
 
@@ -56,6 +60,36 @@ def transfer(folder, fault=None):
                          archive=dict(size=archive.stat().st_size, sha256=sha256(archive.read_bytes()).hexdigest())))
     (folder / "receipt.json").write_bytes(receipt)
     return (folder, sha256(receipt).hexdigest(), VERSION, REVISION, WHEEL), files
+
+
+def test_reader_without_checkout_or_site_packages(tmp_path):
+    folder = tmp_path / "transfer"
+    folder.mkdir()
+    pins, _ = transfer(folder)
+    package = tmp_path / "package.zip"
+    scripts = Path(oci.__file__).parent
+    with zipfile.ZipFile(package, "w") as archive:
+        for name in ("__init__", "image_export_receiver", "release_image_transfer",
+                     "oci_export", "docker_hub_publish", "docker_hub_transport"):
+            archive.write(scripts / f"{name}.py", f"scripts/{name}.py")
+    # Only the package is trusted. The working directory must not supply code.
+    (tmp_path / "image_export_receiver.py").write_text("raise AssertionError", encoding="ascii")
+    probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from scripts import docker_hub_publish, docker_hub_transport
+from scripts.release_image_transfer import verify_transfer
+image = verify_transfer(*sys.argv[2:])
+assert len(image.layer_digests) == 2
+try:
+    verify_transfer(*sys.argv[2:-1], "1" * 64)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Wrong wheel pin accepted")
+"""
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, package, *pins],
+                   cwd=tmp_path, check=True, timeout=15)
 
 
 def test_exact_original_bytes_and_bounded_reads(tmp_path):

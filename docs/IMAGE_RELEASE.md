@@ -40,9 +40,14 @@ GHCR workflow below continues to build and verify its own image.
 
 ## Read verified publication input offline
 
-Run the [transfer API](../scripts/release_image_transfer.py) from a trusted
-source checkout containing the [receipt verifier](../tests/containers/verify-image-export.py)
-and [OCI resolver](../scripts/oci_export.py). Keep the transfer directory
+Use the [transfer API](../scripts/release_image_transfer.py) from a trusted
+checkout or an authenticated wheel containing the packaged
+[receipt verifier](../scripts/image_export_receiver.py) and
+[OCI resolver](../scripts/oci_export.py). The wheel needs no test files.
+The isolated checkout command above loads the same verifier by its fixed
+checkout path. Keep the checkout intact when using that command.
+Run installed code with a trusted interpreter in isolated mode (`python -I`).
+Keep the transfer directory
 private and immutable. Supply the authenticated values above independently
 of its files, using the version without the leading `v`.
 

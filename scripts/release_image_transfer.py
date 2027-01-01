@@ -2,26 +2,16 @@
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
-from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 from tarfile import TarError
 from types import MappingProxyType
 from typing import Iterator, Mapping
 
+from scripts import image_export_receiver as _verify
 from scripts import oci_export as oci
 
 
-def _receiver():
-    # Only the trusted checkout supplies code. Never import from the transfer.
-    path = Path(__file__).resolve().parents[1] / "tests/containers/verify-image-export.py"
-    spec = spec_from_file_location("_release_export_receiver", path)
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_verify = _receiver()
 _ERROR = "Invalid or changed release image transfer."
 
 

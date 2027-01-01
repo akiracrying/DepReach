@@ -139,3 +139,27 @@ def test_shared_default_import_router_replacement(tmp_path, filename):
     result = api.discover(tmp_path, filename, "app", target="parse")
     assert result["status"] == "unknown" and result["reasons"] == ["ambiguous_router_factory"]
     assert not result["entries"] and not result["handler_reviews"]
+
+
+@pytest.mark.parametrize("filename", ["api.js", "api.ts"])
+@pytest.mark.parametrize("imports,change", [
+    ('import express from "express"; import * as other from "express";',
+     "other.default.Router = () => Object.assign(function noop(){}, {post(){}});"),
+    ('import express, * as other from "express";', "configure(other);"),
+])
+def test_unverified_express_namespace_preserves_direct_routes(tmp_path, filename, imports, change):
+    source = JS.replace('const express = require("express");', 'import express from "express";')
+    source += "function health() {}\napp.get('/health', health);"
+    path = tmp_path / filename
+    path.write_text(source, encoding="utf-8")
+    control = api.discover(tmp_path, filename, "app", target="parse")
+    assert control["status"] == "candidates"
+    assert [row["route"] for row in control["entries"]] == ["/v1/items", "/health"]
+    assert control["handler_reviews"][0]["status"] == "path_found"
+
+    changed = source.replace('import express from "express";', imports)
+    path.write_text(changed.replace("const router", change + "\nconst router"), encoding="utf-8")
+    report = api.discover(tmp_path, filename, "app", target="parse")
+    assert report["status"] == "partial" and report["reasons"] == ["ambiguous_router_factory"]
+    assert [row["route"] for row in report["entries"]] == ["/health"]
+    assert [row["handler"] for row in report["handler_reviews"]] == ["health"]

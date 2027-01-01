@@ -69,6 +69,7 @@ def _declarations(bindings, app):
     raw = bindings.syntax.raw
     factories, functions = {}, {}
     constructors, routers = {}, {}
+    known_imports = True
     application = None
     for node in bindings.syntax.tree.root_node.named_children:
         if node.type == "export_statement":
@@ -89,7 +90,10 @@ def _declarations(bindings, app):
                         elif part.type == "named_imports":
                             for item in _children(part):
                                 original = item.child_by_field_name("name")
-                                if original is None or any(child.type == "type" for child in item.children):
+                                if any(child.type == "type" for child in item.children):
+                                    continue
+                                if original is None:
+                                    known_imports = False
                                     continue
                                 local = item.child_by_field_name("alias") or original
                                 # JS parses default as a keyword and TS as an identifier.
@@ -98,6 +102,11 @@ def _declarations(bindings, app):
                                     factories[_name(local, raw)] = local.start_byte
                                 elif _name(original, raw) == "Router":
                                     constructors[_name(local, raw)] = local.start_byte
+                                else:
+                                    known_imports = False
+                        else:
+                            # A namespace can expose the same factory through arbitrary aliases.
+                            known_imports = False
         elif node.type == "lexical_declaration" and node.children[0].type == "const":
             for decl in _children(node):
                 if decl.type != "variable_declarator":
@@ -124,7 +133,8 @@ def _declarations(bindings, app):
                     if (_identifier_text(factory.child_by_field_name("property"), raw) == "Router"
                             and (_require(receiver, bindings) or (owner in factories and _stable(bindings, owner)))):
                         routers[name] = decl
-    return application, functions, routers, {**factories, **constructors}
+    verified_factories = {**factories, **constructors} if known_imports else None
+    return application, functions, routers, verified_factories
 
 
 def _member_call(node):
@@ -166,6 +176,9 @@ def _mounts(bindings, app, declaration, routers, factories, gaps):
 
     if not mounts:
         return mounts, handled
+    if factories is None:
+        gaps.add("ambiguous_router_factory")
+        return {}, handled
     for node in bindings.nodes.values():
         inline = node.type == "call_expression" and _require(node, bindings)
         if inline:

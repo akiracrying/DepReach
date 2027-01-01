@@ -3,12 +3,16 @@ import io
 import json
 import socket
 import ssl
+from dataclasses import replace
+from functools import partial
 from http.client import HTTPSConnection
 from unittest.mock import Mock
 
 import pytest
 
 from scripts import gitlab_lookup, gitlab_read
+from scripts.gitlab_create import CurrentRefs, DraftApproval
+from scripts.gitlab_ledger import DraftLedger
 
 
 SCOPE = gitlab_read.LookupScope("lab.example:8443", 42, "fix/a+b%&x=1", "main", "a" * 40)
@@ -243,3 +247,81 @@ def test_reject_tunneled_or_non_https_connection():
     host.connect.return_value = ordinary
     assert host.run() is None
     ordinary.request.assert_not_called()
+
+
+IDENTITY = ("b" * 40, SCOPE.candidate_sha, "c" * 64)
+APPROVED = DraftApproval(SCOPE.instance, SCOPE.project_id, "fix/demo", "main", IDENTITY)
+REFS = CurrentRefs(APPROVED, True, IDENTITY[1], IDENTITY[0])
+MATCH = dict(ROW, source_branch=APPROVED.source_branch)
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    path = tmp_path / "drafts.db"
+    DraftLedger.initialize(path)
+    return DraftLedger(path, APPROVED.project_id)
+
+
+def bind(host, ledger):
+    host.current.return_value = REFS
+    return partial(gitlab_read.lookup_for_request, approved=APPROVED, instance=APPROVED.instance,
+                   ledger=ledger, current=host.current, connect=host.connect)
+
+
+@pytest.mark.parametrize("rows, expected", [
+    ([], False), ([MATCH], True), ([dict(MATCH, iid=27)], True), ([dict(MATCH, iid=True)], None),
+    ([MATCH, MATCH], None), ([dict(MATCH, sha="d" * 40)], None),
+])
+def test_request_lookup_reads_without_reserving(ledger, rows, expected):
+    host = Host(response(json.dumps(rows).encode()))
+    lookup = bind(host, ledger)
+    assert lookup(IDENTITY) is expected
+    host.socket.sendall.assert_called_once()
+    assert host.socket.sendall.call_args.args[0].startswith(b"GET /api/v4/projects/42/merge_requests?")
+    assert ledger.lookup(IDENTITY) is False
+
+
+@pytest.mark.parametrize("state", [True, None])
+def test_prior_reservation_never_connects(ledger, state):
+    assert ledger.request_once(IDENTITY, lambda key: state) is state
+    host = Host(response())
+    lookup = bind(host, ledger)
+    assert lookup(IDENTITY) is state
+    host.current.side_effect = [REFS, replace(REFS, authorized=False)]
+    assert lookup(IDENTITY) is None
+    host.connect.assert_not_called()
+    assert ledger.lookup(IDENTITY) is state
+
+
+@pytest.mark.parametrize("changed", [
+    replace(REFS, authorized=1), replace(REFS, source_sha="d" * 40), replace(REFS, target_sha="e" * 40),
+    replace(REFS, approval=replace(APPROVED, target_branch="release")),
+    replace(REFS, approval=replace(APPROVED, instance="other.example")),
+])
+def test_request_checks_refs_before_access_and_at_return(ledger, changed):
+    host = Host(response())
+    lookup = bind(host, ledger)
+    host.current.return_value = changed
+    assert lookup(IDENTITY) is None
+    host.connect.assert_not_called()
+    host.current.side_effect = lambda: changed if host.stream.closed else REFS
+    assert lookup(IDENTITY) is None
+    host.socket.sendall.assert_called_once()
+
+
+def test_request_rejects_mismatched_host_or_identity_without_access(ledger):
+    host = Host(response())
+    lookup = bind(host, ledger)
+    assert lookup((*IDENTITY[:2], "d" * 64)) is None
+    assert lookup(IDENTITY, instance="other.example") is None
+    assert lookup(IDENTITY, ledger=DraftLedger(ledger.path, 7)) is None
+    host.current.assert_not_called()
+    host.connect.assert_not_called()
+
+
+def test_empty_page_cannot_override_concurrent_reservation(ledger):
+    host = Host(response())
+    lookup = bind(host, ledger)
+    host.socket.sendall.side_effect = lambda data: ledger.request_once(IDENTITY, lambda key: None)
+    assert lookup(IDENTITY) is None
+    assert ledger.lookup(IDENTITY) is None

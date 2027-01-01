@@ -622,3 +622,88 @@ def test_provider_path_requires_exactly_one_selection(tmp_path, flags):
         fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app",
                               "--handler", "api.submit", *flags.split()])
     assert exc.value.code == 2
+
+
+def _all_cli(root, capsys, source=REVIEW_APP, target="helper.parse", expected=3):
+    (root / "api.py").write_text(source, encoding="utf-8")
+    (root / "helper.py").write_text("raise AssertionError('never import')\ndef parse(value): pass\n")
+    args = [str(root), "--source", "api.py", "--app", "app", "--all-handlers", "--target", target]
+    assert fastapi_entries.main(args) == expected
+    output = capsys.readouterr()
+    assert not output.err and str(root) not in output.out
+    report = json.loads(output.out)
+    rows = report.pop("handler_reviews")
+    assert report == fastapi_entries.discover(root, "api.py", "app")
+    assert all(row["runtime_proven"] is False and row["target"] == target for row in rows)
+    return report, rows
+
+
+def test_all_handlers_share_graph_and_group_routes(tmp_path, capsys, monkeypatch):
+    from unittest.mock import Mock
+
+    for name in ("_capture", "build_python_graph", "select_entrypoints"):
+        monkeypatch.setattr(fastapi_entries, name, Mock(wraps=getattr(fastapi_entries, name)))
+    source = REVIEW_APP.replace("@router.post", '@app.get("/alternate")\n@router.post')
+    _, rows = _all_cli(tmp_path, capsys, source, expected=0)
+    fastapi_entries._capture.assert_called_once()
+    fastapi_entries.build_python_graph.assert_called_once()
+    selections = fastapi_entries.select_entrypoints.call_args_list
+    assert [call.args[1] for call in selections] == [["api.status"], ["api.submit"]]
+    assert selections[0].args[0] is selections[1].args[0]
+    status, submit = rows
+    assert status["handler"] == "api.status" and status["status"] == "no_path_found" and not status["path"]
+    assert submit["handler"] == "api.submit" and submit["status"] == "path_found"
+    assert submit["path"] == ["api.submit", "helper.parse"]
+    assert submit["routes"] == [dict(verb="GET", route="/alternate", line=7),
+                                dict(verb="POST", route="/items/{key}", line=7)]
+
+
+def test_all_handlers_preserve_ambiguous_route_gap(tmp_path, capsys):
+    source = REVIEW_APP + '@app.get("/status")\ndef other(): pass\n'
+    report, rows = _all_cli(tmp_path, capsys, source)
+    assert report["status"] == "partial" and report["reasons"] == ["ambiguous_route"]
+    assert [row["handler"] for row in rows] == ["api.submit"]
+    assert rows[0]["status"] == "path_found"
+    report, rows = _all_cli(tmp_path, capsys, APP)
+    assert report["status"] == "unknown" and not rows
+
+
+@pytest.mark.parametrize("failure", ["source_mismatch", "graph_input_unavailable"])
+def test_all_handlers_never_retry_failed_snapshot(tmp_path, capsys, monkeypatch, failure):
+    capture = fastapi_entries._capture
+    calls = []
+
+    def changed(*args):
+        calls.append(True)
+        if failure == "graph_input_unavailable":
+            raise OSError
+        (tmp_path / "api.py").write_text(REVIEW_APP + "# changed\n")
+        return capture(*args)
+
+    monkeypatch.setattr(fastapi_entries, "_capture", changed)
+    _, rows = _all_cli(tmp_path, capsys)
+    assert len(calls) == 1 and len(rows) == 2
+    assert all(row["status"] == "unknown" and row["reasons"] == [failure] and not row["path"] for row in rows)
+
+
+def test_all_handlers_keep_individual_gaps_and_unsupported_targets(tmp_path, capsys):
+    _, rows = _all_cli(tmp_path, capsys, REVIEW_APP.replace("parse(key)", "register(parse)"))
+    assert [row["status"] for row in rows] == ["no_path_found", "unknown"]
+    assert "speculative_path_only" in rows[1]["reasons"] and not rows[1]["path"]
+    _, rows = _all_cli(tmp_path, capsys, target="helper.absent")
+    assert len(rows) == 2 and all(row["status"] == "unsupported" and not row["path"] for row in rows)
+
+
+def test_all_handlers_do_not_follow_injections(tmp_path, capsys):
+    _, rows = _all_cli(tmp_path, capsys, PROVIDER_APP, expected=0)
+    assert len(rows) == 2 and all(row["status"] == "no_path_found" and not row["path"] for row in rows)
+
+
+@pytest.mark.parametrize("flags", ["", "--target helper.parse --all-handlers", "--target a.b --target c.d",
+                                   "--handler api.submit --target helper.parse", "--depends --target helper.parse",
+                                   "--provider api.validate --target helper.parse"])
+def test_all_handlers_requires_only_one_target(tmp_path, flags):
+    with pytest.raises(SystemExit) as exc:
+        fastapi_entries.main([str(tmp_path), "--source", "api.py", "--app", "app", "--all-handlers",
+                              *flags.split()])
+    assert exc.value.code == 2

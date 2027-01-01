@@ -281,7 +281,7 @@ def _review(name, target, status, reasons, path=(), *, key="handler"):
                 status=status, path=list(path), reasons=sorted(set(reasons)), runtime_proven=False)
 
 
-def _bound_handler(root, source, text, lines, handler):
+def _capture_graph(root, source, text):
     # Both reviews require the same captured definition, even when another
     # module supplies an identical name and line.
     root = _root(root).resolve()
@@ -291,6 +291,13 @@ def _bound_handler(root, source, text, lines, handler):
     if raw is None or raw.decode("utf-8-sig") != text:
         return None, None, ["source_mismatch"]
     graph = build_python_graph(root, source_snapshots=[snapshot])
+    return graph, file, []
+
+
+def _bound_handler(captured, lines, handler):
+    graph, file, reasons = captured
+    if reasons:
+        return None, None, reasons
     selected, info = select_entrypoints(graph, [handler])
     if info["resolved"] != [handler]:
         return None, None, info["reasons"]
@@ -453,7 +460,7 @@ def _review_injections(root, source, text, tree, scan, report, handler):
     if not _qualified(handler) or len(lines) != 1:
         return dict(review, status="unsupported", reasons=["handler_not_discovered"]), None
     try:
-        graph, _, reasons = _bound_handler(root, source, text, lines, handler)
+        graph, _, reasons = _bound_handler(_capture_graph(root, source, text), lines, handler)
         if reasons:
             return dict(review, reasons=reasons), None
         providers, reasons = _local_providers(tree, scan, graph, handler, next(iter(lines)))
@@ -466,7 +473,7 @@ def _review_injections(root, source, text, tree, scan, report, handler):
     return dict(review, providers=providers, reasons=reasons, status=status), graph
 
 
-def _review_path(root, source, text, entries, handler, target):
+def _review_path(root, source, text, entries, handler, target, *, captured=None):
     if not _qualified(handler) or not _qualified(target) or handler == target:
         return _review(handler, target, "unsupported", ["invalid_selection"])
     lines = {entry["line"] for entry in entries if entry["function"] == handler}
@@ -474,7 +481,9 @@ def _review_path(root, source, text, entries, handler, target):
         return _review(handler, target, "unsupported", ["handler_not_discovered"])
 
     try:
-        graph, selected, reasons = _bound_handler(root, source, text, lines, handler)
+        if captured is None:
+            captured = _capture_graph(root, source, text)
+        graph, selected, reasons = _bound_handler(captured, lines, handler)
         if reasons:
             return _review(handler, target, "unknown", reasons)
 
@@ -535,7 +544,29 @@ def _graph_path(graph, selected, name, target, *, key="handler"):
     return review("unknown" if gaps else "no_path_found", gaps)
 
 
-def discover(root, source, app, *, handler=None, target=None, depends=False, provider=None):
+def _all_paths(root, source, text, entries, target):
+    grouped = defaultdict(list)
+    for entry in entries:
+        grouped[entry["function"]].append(entry)
+    if not grouped:
+        return []
+    # Share failures too. A later handler must never retry against different files.
+    captured = None
+    if _qualified(target):
+        try:
+            captured = _capture_graph(root, source, text)
+        except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
+            captured = None, None, ["graph_input_unavailable"]
+
+    reviews = []
+    for handler, routes in sorted(grouped.items()):
+        review = _review_path(root, source, text, routes, handler, target, captured=captured)
+        review["routes"] = [dict(verb=r["verb"], route=r["route"], line=r["line"]) for r in routes]
+        reviews.append(review)
+    return reviews
+
+
+def discover(root, source, app, *, handler=None, target=None, depends=False, provider=None, all_handlers=False):
     """Return bounded candidate evidence. Unknown or invalid input never selects graph roots."""
     try:
         if not _identifier(app):
@@ -550,6 +581,11 @@ def discover(root, source, app, *, handler=None, target=None, depends=False, pro
         gaps = gaps or ["no_supported_routes"]
     status = ("partial" if gaps else "candidates") if entries else "unknown"
     report = dict(status=status, entries=entries, reasons=gaps, limitations=_LIMITATIONS.copy())
+    if all_handlers:
+        if handler is not None or provider is not None or depends or target is None:
+            raise ValueError("All-handler review requires only a target")
+        report["handler_reviews"] = _all_paths(root, source, text, entries, target)
+        return report
     if provider is not None and (not depends or handler is None or target is None):
         raise ValueError("Provider review requires a handler, Depends review and a target")
     if depends:
@@ -569,6 +605,8 @@ def main(argv=None):
     parser.add_argument("--source", required=True, action="append", help="Python file relative to the project root")
     parser.add_argument("--app", required=True, action="append", help="Top-level FastAPI binding name")
     parser.add_argument("--handler", action="append", default=[], help="Discovered qualified handler to review")
+    parser.add_argument("--all-handlers", action="count", default=0,
+                        help="Review each discovered handler separately against one local target")
     parser.add_argument("--target", action="append", default=[], help="Local qualified Python function to look for")
     parser.add_argument("--depends", action="count", default=0,
                         help="Review immediate FastAPI Depends providers of the selected handler")
@@ -578,14 +616,24 @@ def main(argv=None):
     if len(args.source) != 1 or len(args.app) != 1:
         parser.error("Select exactly one source file and one app binding")
     selection = len(args.handler), args.depends, len(args.provider), len(args.target)
-    if selection not in {(0, 0, 0, 0), (1, 0, 0, 1), (1, 1, 0, 0), (1, 1, 1, 1)}:
+    if args.all_handlers:
+        if args.all_handlers != 1 or selection != (0, 0, 0, 1):
+            parser.error("Use --all-handlers only with one --target and no individual handler or provider")
+    elif selection not in {(0, 0, 0, 0), (1, 0, 0, 1), (1, 1, 0, 0), (1, 1, 1, 1)}:
         parser.error("Use --handler with --target, --depends, or --depends --provider NAME --target NAME")
     result = discover(args.root, args.source[0], args.app[0], depends=bool(args.depends),
+                      all_handlers=bool(args.all_handlers),
                       provider=args.provider[0] if args.provider else None,
                       handler=args.handler[0] if args.handler else None,
                       target=args.target[0] if args.target else None)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     conclusive = {"path_found", "no_path_found"}
+    if args.all_handlers:
+        reviews = result["handler_reviews"]
+        complete = result["status"] == "candidates" and reviews and all(
+            row["status"] in conclusive and not row["reasons"] for row in reviews
+        )
+        return 0 if complete else 3
     if args.provider:
         complete = result["injection_review"]["status"] == "providers_found"
         return 0 if complete and result["provider_path_review"]["status"] in conclusive else 3

@@ -100,6 +100,39 @@ directories such as tests are omitted. Use a stable checkout. Capture is not
 atomic. Imported third-party packages are outside this review. A static path
 does not demonstrate runtime execution. No CI policy is applied.
 
+## Review all discovered handlers against one target
+
+With the same `project/src/api.py` and `project/src/lib.py` as above, run
+
+```bash
+python -I -m scripts.fastapi_entries project --source src/api.py --app app --all-handlers --target lib.parse
+```
+
+The report keeps the original discovery fields and adds `handler_reviews`,
+sorted by qualified handler name. Each row has the single-handler review
+fields plus `routes`. Each route records its HTTP `verb`, expanded `route`
+and handler definition `line`. Multiple registrations share one review.
+
+| Handler | Route | Status | Path |
+| --- | --- | --- | --- |
+| `api.status` | `GET /status` | `no_path_found` | `[]` |
+| `api.submit` | `POST /v1/items/{key}` | `path_found` | `["api.submit", "lib.parse"]` |
+
+The command builds at most one graph from a single bounded snapshot.
+Each handler must match the captured file and definition line. Each
+selection starts at that handler alone and never follows dependency
+injection. Up to 512 registrations are reviewed, with at most 128 names
+per reported path. A path describes static calls only.
+
+Exit 0 requires complete discovery and a conclusive result without gaps
+for every handler. Exit 3 preserves available results alongside discovery
+gaps or individual review reasons. For example, a conflicting registration
+is omitted with `ambiguous_route` in the top-level `reasons`. A speculative
+path alone yields `unknown`, while a missing local target normally yields
+`unsupported`. No candidates produce an empty list and exit 3.
+Use exactly one `--target` with `--all-handlers`. Combining this mode with
+`--handler`, `--depends` or `--provider`, or supplying a target alone, exits 2.
+
 ## Review one handler's immediate Depends providers
 
 Save this independent example as `project/src/accounts.py`.
@@ -272,3 +305,38 @@ functions. Do not pipe discovered names directly to that workflow.
 - One regular unlinked UTF-8 Python file up to 256 KiB, 20,000 AST nodes and
   512 expanded registrations. Each route literal or prefix is limited to 512
   characters. Oversized files or excess registrations yield no candidates.
+
+## Reproduce the offline corpus
+
+From a trusted DepReach checkout with the virtual environment active, run
+
+```bash
+python -B -m scripts.evaluate_fastapi
+```
+
+The version 1 [corpus](../tests/fastapi_corpus/cases.json) contains six
+synthetic cases. Each gets a fresh temporary directory containing only
+`api.py` and `helper.py`. The evaluator calls discovery without importing
+either file. To compare a modified copy, pass `--cases path/to/cases.json`.
+Keep the expected evidence independent of the scanner output.
+
+The JSON report compares discovery entries, statuses, reasons, registration
+sites and path reviews exactly. It excludes general limitations text.
+A provider path starts at the selected provider. The handler appears in
+the separate registration evidence. Inserting the handler at the front
+of the expected provider path causes a mismatch even if the status agrees.
+
+The denominator includes every case. Each case contributes to one count.
+
+| Count | v1 | Meaning |
+| --- | ---: | --- |
+| `correct_decisions` | 3 | Exact direct, no-call and cross-file provider results |
+| `incorrect_conclusions` | 0 | Evidence mismatch other than an abstention |
+| `abstentions` | 0 | Expected a decision and received unknown or unsupported |
+| `expected_uncertainty` | 3 | Exact refusals for unrelated, ambiguous and dynamic providers |
+| `skips` | 0 | A fixture I/O failure prevented evaluation |
+
+Exit 0 requires every case to match. Mismatches, abstentions and skips
+exit 1. Invalid arguments or an unreadable corpus exit 2. This small
+regression set measures static evidence only. It cannot establish runtime
+impact or estimate accuracy on production applications.

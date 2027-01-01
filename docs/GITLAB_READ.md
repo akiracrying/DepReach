@@ -2,7 +2,7 @@
 
 The optional [read transport](../scripts/gitlab_read.py) asks the existing
 [lookup](../scripts/gitlab_lookup.py) to classify a single, complete response.
-It has no CLI, credential discovery, ledger, draft creation or retry path.
+It has no CLI, credential discovery, draft creation or retry path.
 No existing CI job or lookup changes unless a host explicitly uses this API.
 
 ## Host API
@@ -65,6 +65,38 @@ Use `result is False` for the empty case and `type(result) is int` for an IID.
 Never interpret a falsey value as permission to write. A lookup cannot confirm
 delivery or reconcile a reservation. The [GitLab handoff](GITLAB.md) still
 requires its own authorization, ledger and independent observation.
+
+## Bind a read-only callback for `request_draft`
+
+The trusted host can pass the returned callable as `lookup=` to
+[`gitlab_sca.request_draft`](../scripts/gitlab_sca.py).
+
+```python
+from functools import partial
+from scripts.gitlab_read import lookup_for_request
+
+
+def bind_lookup(instance, approved, ledger, current, connect):
+    return partial(lookup_for_request, instance=instance, approved=approved,
+                   ledger=ledger, current=current, connect=connect)
+```
+
+Supply an independent [`DraftApproval`](../scripts/gitlab_create.py) for the
+exact instance, numeric project, branches and identity tuple (base SHA,
+candidate SHA, approved receipt SHA-256). Use the same protected
+[`DraftLedger`](../scripts/gitlab_ledger.py) as delivery, dedicated to this
+instance and scoped to the project. The host owns that association.
+Use the read-only `connect()` above. For this adapter, `current()` returns
+fresh `CurrentRefs` with that approval, current read authorization, the
+candidate as source SHA and base as target SHA. Return `None` on uncertainty.
+
+For an authorized caller, a confirmed reservation returns `True` and a
+pending reservation returns `None` without connecting. With no reservation,
+one matching draft (including IID 1) returns `True`. Only a verified empty
+page with no reservation on recheck returns `False`. Changed refs, revoked
+access, unavailable storage and ambiguous reads return `None`. The adapter
+never reserves or confirms delivery. Observations can race, so the host must
+still authorize and atomically reserve any subsequent delivery separately.
 
 ## Restricted response profile
 

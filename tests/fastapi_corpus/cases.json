@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "direct",
+      "source": "from fastapi import Depends, FastAPI\nfrom helper import parse\napp = FastAPI()\n@app.post(\"/submit\")\ndef submit(): parse()\n",
+      "helper": "def parse(): pass\nraise AssertionError('never import')\n",
+      "selection": {
+        "handler": "api.submit",
+        "target": "helper.parse"
+      },
+      "expected": {
+        "status": "candidates",
+        "entries": [
+          {
+            "function": "api.submit",
+            "line": 5,
+            "route": "/submit",
+            "verb": "POST"
+          }
+        ],
+        "reasons": [],
+        "path_review": {
+          "handler": "api.submit",
+          "target": "helper.parse",
+          "status": "path_found",
+          "path": [
+            "api.submit",
+            "helper.parse"
+          ],
+          "reasons": [],
+          "runtime_proven": false
+        }
+      }
+    },
+    {
+      "id": "no-call",
+      "source": "from fastapi import Depends, FastAPI\nfrom helper import parse\napp = FastAPI()\n@app.post(\"/submit\")\ndef submit(): pass\n",
+      "helper": "def parse(): pass\nraise AssertionError('never import')\n",
+      "selection": {
+        "handler": "api.submit",
+        "target": "helper.parse"
+      },
+      "expected": {
+        "status": "candidates",
+        "entries": [
+          {
+            "function": "api.submit",
+            "line": 5,
+            "route": "/submit",
+            "verb": "POST"
+          }
+        ],
+        "reasons": [],
+        "path_review": {
+          "handler": "api.submit",
+          "target": "helper.parse",
+          "status": "no_path_found",
+          "path": [],
+          "reasons": [],
+          "runtime_proven": false
+        }
+      }
+    },
+    {
+      "id": "cross-file-provider",
+      "source": "from fastapi import Depends, FastAPI\nfrom helper import parse\napp = FastAPI()\ndef validate(): parse()\n@app.post(\"/submit\")\ndef submit(key=Depends(validate)): pass\n",
+      "helper": "def parse(): pass\nraise AssertionError('never import')\n",
+      "selection": {
+        "handler": "api.submit",
+        "target": "helper.parse",
+        "provider": "api.validate"
+      },
+      "expected": {
+        "status": "candidates",
+        "entries": [
+          {
+            "function": "api.submit",
+            "line": 6,
+            "route": "/submit",
+            "verb": "POST"
+          }
+        ],
+        "reasons": [],
+        "injection_review": {
+          "handler": "api.submit",
+          "status": "providers_found",
+          "providers": [
+            {
+              "function": "api.validate",
+              "line": 4,
+              "depends_line": 6,
+              "origin": "parameter",
+              "parameter": "key"
+            }
+          ],
+          "reasons": [],
+          "runtime_proven": false
+        },
+        "provider_path_review": {
+          "provider": "api.validate",
+          "target": "helper.parse",
+          "status": "path_found",
+          "path": [
+            "api.validate",
+            "helper.parse"
+          ],
+          "reasons": [],
+          "runtime_proven": false
+        }
+      }
+    },
+    {
+      "id": "unrelated",
+      "source": "from fastapi import Depends, FastAPI\nfrom helper import parse\napp = FastAPI()\ndef validate(): parse()\n@app.post(\"/submit\")\ndef submit(key=Depends(validate)): pass\ndef unrelated(): parse()\n",
+      "helper": "def parse(): pass\nraise AssertionError('never import')\n",
+      "selection": {
+        "handler": "api.submit",
+        "target": "helper.parse",
+        "provider": "api.unrelated"
+      },
+      "expected": {
+        "status": "candidates",
+        "entries": [
+          {
+            "function": "api.submit",
+            "line": 6,
+            "route": "/submit",
+            "verb": "POST"
+          }
+        ],
+        "reasons": [],
+        "injection_review": {
+          "handler": "api.submit",
+          "status": "providers_found",
+          "providers": [
+            {
+              "function": "api.validate",
+              "line": 4,
+              "depends_line": 6,
+              "origin": "parameter",
+              "parameter": "key"
+            }
+          ],
+          "reasons": [],
+          "runtime_proven": false
+        },
+        "provider_path_review": {
+          "provider": "api.unrelated",
+          "target": "helper.parse",
+          "status": "unsupported",
+          "path": [],
+          "reasons": [
+            "provider_not_registered"
+          ],
+          "runtime_proven": false
+        }
+      }
+    },
+    {
+      "id": "ambiguous",
+      "source": "from fastapi import Depends, FastAPI\nfrom helper import parse\napp = FastAPI()\ndef validate(): parse()\n@app.post(\"/submit\")\ndef submit(key=Depends(validate)): pass\ndef validate(): pass\n",
+      "helper": "def parse(): pass\nraise AssertionError('never import')\n",
+      "selection": {
+        "handler": "api.submit",
+        "target": "helper.parse",
+        "provider": "api.validate"
+      },
+      "expected": {
+        "status": "candidates",
+        "entries": [
+          {
+            "function": "api.submit",
+            "line": 6,
+            "route": "/submit",
+            "verb": "POST"
+          }
+        ],
+        "reasons": [],
+        "injection_review": {
+          "handler": "api.submit",
+          "status": "unknown",
+          "providers": [],
+          "reasons": [
+            "ambiguous_provider"
+          ],
+          "runtime_proven": false
+        },
+        "provider_path_review": {
+          "provider": "api.validate",
+          "target": "helper.parse",
+          "status": "unknown",
+          "path": [],
+          "reasons": [
+            "ambiguous_provider"
+          ],
+          "runtime_proven": false
+        }
+      }
+    },
+    {
+      "id": "dynamic",
+      "source": "from fastapi import Depends, FastAPI\nfrom helper import parse\napp = FastAPI()\ndef validate(): parse()\n@app.post(\"/submit\")\ndef submit(key=Depends(factory())): pass\n",
+      "helper": "def parse(): pass\nraise AssertionError('never import')\n",
+      "selection": {
+        "handler": "api.submit",
+        "target": "helper.parse",
+        "provider": "api.validate"
+      },
+      "expected": {
+        "status": "candidates",
+        "entries": [
+          {
+            "function": "api.submit",
+            "line": 6,
+            "route": "/submit",
+            "verb": "POST"
+          }
+        ],
+        "reasons": [],
+        "injection_review": {
+          "handler": "api.submit",
+          "status": "unknown",
+          "providers": [],
+          "reasons": [
+            "dynamic_provider"
+          ],
+          "runtime_proven": false
+        },
+        "provider_path_review": {
+          "provider": "api.validate",
+          "target": "helper.parse",
+          "status": "unknown",
+          "path": [],
+          "reasons": [
+            "dynamic_provider"
+          ],
+          "runtime_proven": false
+        }
+      }
+    }
+  ]
+}

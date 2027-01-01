@@ -16,6 +16,7 @@ from scripts.reach_entrypoints import _config, _root
 
 _VERBS = {"get", "put", "post", "patch", "delete", "head", "options", "trace"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_MAX_PROVIDER_PATHS = 128
 _LIMITATIONS = [
     "Static candidates from one file. Imports, registration and HTTP traffic are not verified at runtime.",
     "Review the binding and graph selection before use. No reachability or vulnerability verdict is changed.",
@@ -297,14 +298,14 @@ def _capture_graph(root, source, text):
 def _bound_handler(captured, lines, handler):
     graph, file, reasons = captured
     if reasons:
-        return None, None, reasons
-    selected, info = select_entrypoints(graph, [handler])
-    if info["resolved"] != [handler]:
-        return None, None, info["reasons"]
+        return None, reasons
+    error = _entrypoint_error(graph, handler)
+    if error:
+        return None, [error]
     symbol = graph.symbols[handler]
     if Path(symbol["file"]) != file or symbol["line"] not in lines:
-        return None, None, ["source_mismatch"]
-    return graph, selected, []
+        return None, ["source_mismatch"]
+    return graph, []
 
 
 def _changed_injection_imports(tree):
@@ -399,7 +400,7 @@ def _injection_sites(node, imports, counts, changed, gaps):
             gaps.add("dynamic_dependencies")
 
 
-def _local_providers(tree, scan, graph, handler, line):
+def _local_providers(tree, scan, graph, handler, line, changed):
     imports, functions = {}, {}
     for node in tree.body:
         if isinstance(node, _FUNCTIONS):
@@ -418,7 +419,7 @@ def _local_providers(tree, scan, graph, handler, line):
         return [], ["source_mismatch"]
 
     gaps, providers = set(), []
-    sites = _injection_sites(node, imports, scan.counts, _changed_injection_imports(tree), gaps)
+    sites = _injection_sites(node, imports, scan.counts, changed, gaps)
     for index, (call, origin, parameter) in enumerate(sites):
         if index >= 128:
             gaps.add("dependency_limit")
@@ -451,7 +452,7 @@ def _local_providers(tree, scan, graph, handler, line):
     return providers, sorted(gaps)
 
 
-def _review_injections(root, source, text, tree, scan, report, handler):
+def _review_injections(root, source, text, tree, scan, report, handler, *, captured=None, changed=None):
     review = dict(handler=handler if _qualified(handler) else None, status="unknown", providers=[],
                   reasons=report["reasons"], runtime_proven=False)
     if not report["entries"]:
@@ -460,10 +461,14 @@ def _review_injections(root, source, text, tree, scan, report, handler):
     if not _qualified(handler) or len(lines) != 1:
         return dict(review, status="unsupported", reasons=["handler_not_discovered"]), None
     try:
-        graph, _, reasons = _bound_handler(_capture_graph(root, source, text), lines, handler)
+        if captured is None:
+            captured = _capture_graph(root, source, text)
+        graph, reasons = _bound_handler(captured, lines, handler)
         if reasons:
             return dict(review, reasons=reasons), None
-        providers, reasons = _local_providers(tree, scan, graph, handler, next(iter(lines)))
+        if changed is None:
+            changed = _changed_injection_imports(tree)
+        providers, reasons = _local_providers(tree, scan, graph, handler, next(iter(lines)), changed)
     except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
         return dict(review, reasons=["graph_input_unavailable"]), None
     if reasons:
@@ -483,10 +488,13 @@ def _review_path(root, source, text, entries, handler, target, *, captured=None)
     try:
         if captured is None:
             captured = _capture_graph(root, source, text)
-        graph, selected, reasons = _bound_handler(captured, lines, handler)
+        graph, reasons = _bound_handler(captured, lines, handler)
         if reasons:
             return _review(handler, target, "unknown", reasons)
 
+        selected, info = select_entrypoints(graph, [handler])
+        if info["resolved"] != [handler]:
+            return _review(handler, target, "unknown", info["reasons"])
         return _graph_path(graph, selected, handler, target)
     except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
         return _review(handler, target, "unknown", ["graph_input_unavailable"])
@@ -544,26 +552,48 @@ def _graph_path(graph, selected, name, target, *, key="handler"):
     return review("unknown" if gaps else "no_path_found", gaps)
 
 
-def _all_paths(root, source, text, entries, target):
+def _all_paths(root, source, text, report, target, *, tree, scan, depends):
     grouped = defaultdict(list)
-    for entry in entries:
+    for entry in report["entries"]:
         grouped[entry["function"]].append(entry)
+    result = {"handler_reviews": []}
+    if depends:
+        result.update(injection_reviews=[], provider_path_reviews=[])
     if not grouped:
-        return []
+        return result
     # Share failures too. A later handler must never retry against different files.
-    captured = None
+    captured = None, None, ["invalid_selection"]
     if _qualified(target):
         try:
             captured = _capture_graph(root, source, text)
         except (OSError, LookupError, ValueError, SyntaxError, OverflowError, RecursionError):
             captured = None, None, ["graph_input_unavailable"]
 
-    reviews = []
+    changed = _changed_injection_imports(tree) if depends and captured[0] is not None else None
+    reviewed = set()
     for handler, routes in sorted(grouped.items()):
         review = _review_path(root, source, text, routes, handler, target, captured=captured)
         review["routes"] = [dict(verb=r["verb"], route=r["route"], line=r["line"]) for r in routes]
-        reviews.append(review)
-    return reviews
+        result["handler_reviews"].append(review)
+        if not depends:
+            continue
+        injection, graph = _review_injections(
+            root, source, text, tree, scan, report, handler, captured=captured, changed=changed
+        )
+        result["injection_reviews"].append(injection)
+        # Keep every validated registration, but traverse a shared provider only once.
+        for site in injection["providers"]:
+            provider = site["function"]
+            if provider in reviewed:
+                continue
+            if len(reviewed) >= _MAX_PROVIDER_PATHS:
+                if "provider_path_limit" not in injection["reasons"]:
+                    injection["status"] = "partial"
+                    injection["reasons"].append("provider_path_limit")
+                continue
+            reviewed.add(provider)
+            result["provider_path_reviews"].append(_provider_path(graph, injection, provider, target))
+    return result
 
 
 def discover(root, source, app, *, handler=None, target=None, depends=False, provider=None, all_handlers=False):
@@ -582,9 +612,9 @@ def discover(root, source, app, *, handler=None, target=None, depends=False, pro
     status = ("partial" if gaps else "candidates") if entries else "unknown"
     report = dict(status=status, entries=entries, reasons=gaps, limitations=_LIMITATIONS.copy())
     if all_handlers:
-        if handler is not None or provider is not None or depends or target is None:
-            raise ValueError("All-handler review requires only a target")
-        report["handler_reviews"] = _all_paths(root, source, text, entries, target)
+        if handler is not None or provider is not None or target is None:
+            raise ValueError("All-handler review requires a target and no individual selectors")
+        report.update(_all_paths(root, source, text, report, target, tree=tree, scan=scan, depends=depends))
         return report
     if provider is not None and (not depends or handler is None or target is None):
         raise ValueError("Provider review requires a handler, Depends review and a target")
@@ -609,7 +639,7 @@ def main(argv=None):
                         help="Review each discovered handler separately against one local target")
     parser.add_argument("--target", action="append", default=[], help="Local qualified Python function to look for")
     parser.add_argument("--depends", action="count", default=0,
-                        help="Review immediate FastAPI Depends providers of the selected handler")
+                        help="Review immediate FastAPI Depends providers of the selected handler or all handlers")
     parser.add_argument("--provider", action="append", default=[],
                         help="Immediate qualified Depends provider to review with --target")
     args = parser.parse_args(argv)
@@ -617,8 +647,8 @@ def main(argv=None):
         parser.error("Select exactly one source file and one app binding")
     selection = len(args.handler), args.depends, len(args.provider), len(args.target)
     if args.all_handlers:
-        if args.all_handlers != 1 or selection != (0, 0, 0, 1):
-            parser.error("Use --all-handlers only with one --target and no individual handler or provider")
+        if args.all_handlers != 1 or selection not in {(0, 0, 0, 1), (0, 1, 0, 1)}:
+            parser.error("Use --all-handlers with one --target and optional --depends")
     elif selection not in {(0, 0, 0, 0), (1, 0, 0, 1), (1, 1, 0, 0), (1, 1, 1, 1)}:
         parser.error("Use --handler with --target, --depends, or --depends --provider NAME --target NAME")
     result = discover(args.root, args.source[0], args.app[0], depends=bool(args.depends),
@@ -630,6 +660,10 @@ def main(argv=None):
     conclusive = {"path_found", "no_path_found"}
     if args.all_handlers:
         reviews = result["handler_reviews"]
+        if args.depends:
+            if any(row["status"] not in {"providers_found", "none_found"} for row in result["injection_reviews"]):
+                return 3
+            reviews = reviews + result["provider_path_reviews"]
         complete = result["status"] == "candidates" and reviews and all(
             row["status"] in conclusive and not row["reasons"] for row in reviews
         )

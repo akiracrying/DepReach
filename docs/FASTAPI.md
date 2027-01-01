@@ -52,6 +52,44 @@ Invalid CLI arguments exit 2. Every report has `limitations`. An empty result
 does not establish the absence of routes. Never use these exit codes as a
 vulnerability policy gate.
 
+## Use the DepReach CLI
+
+With a DepReach installation that includes `routes`, run these commands
+from a trusted directory outside the example project. Use the API file
+above and save `def parse(value): pass` in `project/src/lib.py`.
+
+```bash
+depreach routes project --source src/api.py --app app
+depreach routes project --source src/api.py --app app --target lib.parse
+depreach routes project --source src/api.py --app app --target lib.parse --json
+```
+
+Discovery reads the selected file. Adding one local `--target` reviews
+all discovered handlers against the same graph snapshot. For this example,
+the terminal shows the following results.
+
+```text
+GET /status | api.status (line 7)
+  no_path_found
+POST /v1/items/{key} | api.submit (line 10)
+  path_found | api.submit -> lib.parse
+```
+
+Text output escapes control and non-ASCII characters. Add `--json` in either
+mode for the full discovery report, including limitations, original route
+values and, when requested, `handler_reviews`. Review top-level `reasons`
+for discovery gaps and each handler's `reasons` for path-specific gaps.
+These modes skip injection review. Add `--depends` alongside `--target`
+for the [overview of all handlers and immediate providers](FASTAPI_OVERVIEW.md).
+For one handler, use [explicit provider selection](#trace-a-selected-provider-to-a-local-function).
+Scan policy stays unchanged.
+It cannot establish runtime dispatch, exposure or exploitability.
+
+Exit 0 requires complete discovery and, if requested, conclusive reviews
+without gaps. Invalid arguments exit 2. Missing files, partial discovery,
+no candidates and incomplete reviews exit 3. Available evidence is retained.
+The lower-level discovery command above keeps its original exit behavior.
+
 ## Review one path across local files
 
 For the CLI example, add `project/src/lib.py` with the following content.
@@ -130,8 +168,10 @@ gaps or individual review reasons. For example, a conflicting registration
 is omitted with `ambiguous_route` in the top-level `reasons`. A speculative
 path alone yields `unknown`, while a missing local target normally yields
 `unsupported`. No candidates produce an empty list and exit 3.
-Use exactly one `--target` with `--all-handlers`. Combining this mode with
-`--handler`, `--depends` or `--provider`, or supplying a target alone, exits 2.
+Use exactly one `--target` with `--all-handlers`. Add `--depends` for the
+[overview of handlers and immediate providers](FASTAPI_OVERVIEW.md).
+Individual `--handler` or `--provider` selectors conflict with this mode.
+Conflicting flags or a target alone exit 2.
 
 ## Review one handler's immediate Depends providers
 
@@ -222,7 +262,36 @@ python -I -m scripts.fastapi_entries project --source src/api.py --app app --han
 python -I -m scripts.fastapi_entries project --source src/api.py --app app --handler api.submit --depends --provider api.validate --target helper.parse
 ~~~
 
-The second command checks the handler and provider identities again using
+With the installed CLI, run these commands against the same files.
+
+~~~sh
+depreach routes project --source src/api.py --app app --handler api.submit --depends
+depreach routes project --source src/api.py --app app --handler api.submit --depends --provider api.validate --target helper.parse
+~~~
+
+The second command includes the following evidence.
+
+~~~text
+Immediate Depends | api.submit | providers_found
+  api.validate (line 5) | parameter key | Depends line 9
+  api.audit (line 6) | decorator | Depends line 8
+Static provider path | api.validate | target helper.parse
+  path_found | api.validate -> helper.parse
+~~~
+
+The first line number on each registration identifies the provider
+definition. The second locates the `Depends` declaration. Registration
+does not imply a call from `api.submit`. Only the selected provider starts
+the static path. No nested registrations are followed.
+
+Add `--json` to either command for the full `injection_review` and, when
+requested, `provider_path_review`. A dynamic registration can leave a
+known path visible while the command exits 3. Selecting an unrelated
+provider also exits 3. For a single handler, use `--handler` and `--depends` together. In this
+mode `--provider` and `--target` must appear together or both be omitted.
+Conflicting or repeated selectors exit 2.
+
+Both interfaces check the handler and provider identities again using
 one graph snapshot. Read the registration in `injection_review` and the
 static path in `provider_path_review`. Only the provider starts this path.
 

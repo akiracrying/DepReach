@@ -700,7 +700,7 @@ def test_all_handlers_do_not_follow_injections(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("flags", ["", "--target helper.parse --all-handlers", "--target a.b --target c.d",
-                                   "--handler api.submit --target helper.parse", "--depends --target helper.parse",
+                                   "--handler api.submit --target helper.parse", "--depends --depends --target helper.parse",
                                    "--provider api.validate --target helper.parse"])
 def test_all_handlers_requires_only_one_target(tmp_path, flags):
     with pytest.raises(SystemExit) as exc:

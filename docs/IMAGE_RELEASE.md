@@ -79,6 +79,48 @@ The API performs no filesystem extraction, image execution, network access
 or publication. A separate trusted publisher still needs authorization and
 independent verification of the remote manifest before distributing a pin.
 
+## Optional Docker Hub host API
+
+A trusted release host can call [publish](../scripts/docker_hub_publish.py)
+explicitly after authenticating the successful release and pins above.
+No workflow invokes this API. This checkout supplies no live transport,
+credentials or default approval.
+
+```python
+from scripts.docker_hub_publish import publish
+
+pin = publish(directory, receipt_sha256, version, revision, wheel_sha256,
+              approve=approve, registry=registry, anonymous=anonymous)
+```
+
+The host supplies three independent capabilities:
+
+- `approve(repository, version, revision, wheel_sha256, receipt_sha256, child_digest)`
+  must return exactly `True` for a separately authenticated publication
+  decision covering all six values. Never derive approval from the archive.
+- Scope the writer exclusively to Docker Hub `akiracry/depreach`.
+  `lookup(repository, tag)` returns a digest or `None` only on confirmed
+  absence. Raise on errors. For missing tags, `upload(repository, digest, blocks)`
+  must consume each iterator through exhaustion, confirm storage by digest
+  and return that digest. Abort partial streams on error.
+  `create(repository, tag, manifest)` must store the original OCI child
+  bytes as `application/vnd.oci.image.manifest.v1+json` and return the stored
+  digest. Require immutable tags or equivalent atomic create-only enforcement.
+  Refuse publication if unavailable. A lookup followed by unconditional
+  replacement is unsafe. Identical tags skip writes. Conflicts fail closed.
+- Use an independent public reader without writer credentials or cached
+  responses. `anonymous(repository, reference)` returns the registry digest
+  and bounded raw OCI manifest bytes for each anonymous pull by digest and
+  by version tag. Raise on any failure. Keep requests on trusted endpoints
+  with timeouts and never forward authorization across redirects.
+
+Only `vX.Y.Z` is eligible. No `latest` promotion occurs. Both public reads
+must match the verified child exactly before the host receives
+`docker.io/akiracry/depreach@sha256:<digest>`. Failure can leave blobs or
+a tag behind. Reconcile or retry the same verified release without deleting
+anything. The offline double proves the contract only. Live permissions,
+immutability and anonymous access still need independent verification.
+
 ## Before dispatch
 
 1. Confirm the GitHub Release and PyPI publication from the successful
@@ -150,7 +192,7 @@ Run the following from the scanner checkout with the test environment active.
 
 ```bash
 python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_workflow.py tests/test_publish_image.py
-python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_image_transfer.py tests/test_oci_export.py
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_image_transfer.py tests/test_oci_export.py tests/test_docker_hub_publish.py
 git diff --check
 ```
 

@@ -341,3 +341,104 @@ def test_preserve_positive_findings_on_registry_failure(repo, monkeypatch):
     assert report["findings"] == 1 and not report["applied"]
     assert "private message" not in str(report)
     assert read(out / "findings.json")[0]["cve"] == "CVE-2000-0001"
+
+
+@pytest.mark.parametrize("framework,filename,source", [
+    ("fastapi", "api.py", """from fastapi import FastAPI
+app = FastAPI()
+@app.get("/private-route")
+def endpoint(): pass
+"""),
+    ("express", "api.js", """const express = require("express");
+const app = express();
+function endpoint() {}
+app.get("/private-route", endpoint);
+throw Error("never run");
+"""),
+])
+def test_ci_routes_are_optional_local_and_fresh(repo, framework, filename, source):
+    if framework == "express":
+        pytest.importorskip("tree_sitter")
+        pytest.importorskip("tree_sitter_javascript")
+        pytest.importorskip("tree_sitter_typescript")
+    path = repo / filename
+    path.write_text(source, encoding="utf-8")
+    options = ["--fail-on", "high"]
+    before, original, baseline = run(repo, *options)
+    assert before == 1 and "route_discovery" not in baseline
+    for index, route in enumerate(("/private-route", "/changed")):
+        path.write_text(source.replace("/private-route", route), encoding="utf-8")
+        code, out, summary = run(repo, *options, "--routes", framework, filename, "app", name=f"routes-{index}")
+        assert code == before
+        review = summary.pop("route_discovery")
+        assert summary == baseline
+        assert review["framework"] == framework and review["source"] == filename and review["app"] == "app"
+        assert review["status"] == "candidates" and not review["runtime_proven"]
+        assert [row["route"] for row in review["entries"]] == [route]
+        assert (out / "findings.json").read_bytes() == (original / "findings.json").read_bytes()
+        for artifact in out.rglob("*"):
+            if artifact.is_file() and artifact != out / "summary.json":
+                assert route.encode() not in artifact.read_bytes()
+
+
+def test_ci_routes_scoped_service(tmp_path):
+    from tests.test_mixed_scan import _workspace, _DIRECTORY
+    root = tmp_path / "source"
+    db = _workspace(root)
+    out = tmp_path / "out"
+    for folder, route in [(root, "/other"), (root / _DIRECTORY, "/service")]:
+        (folder / "main.py").write_text(
+            f'from fastapi import FastAPI\napp = FastAPI()\n@app.get("{route}")\ndef ping(): pass\n', encoding="utf-8")
+    assert ci.main([str(root), "--offline", "--advisories", str(db), "--scan-directory", _DIRECTORY,
+                    "--routes", "fastapi", "main.py", "app", "-o", str(out)]) == 0
+    assert [row["route"] for row in read(out / "summary.json")["route_discovery"]["entries"]] == ["/service"]
+
+
+def test_ci_routes_unknown_preserves_exit(repo, monkeypatch):
+    from scripts import express_entries
+
+    def missing(*args):
+        raise ImportError("private parser detail")
+
+    monkeypatch.setattr(express_entries, "parse_javascript", missing)
+    (repo / "api.js").write_text("throw Error();", encoding="utf-8")
+    for framework, source, reason in [("express", "api.js", "parser_unavailable"),
+                                      ("fastapi", "../private.py", "invalid_or_limited_input")]:
+        code, _, summary = run(repo, "--routes", framework, source, "app", name=framework)
+        assert code == 0 and not summary["errors"]
+        review = summary["route_discovery"]
+        assert review["status"] == "unknown" and not review["entries"]
+        assert review["reasons"] == [reason] and "private" not in json.dumps(review)
+
+
+def test_ci_routes_included_in_repair_receipt(repo):
+    from hashlib import sha256
+    from scripts.repair_rank import _receipt
+
+    code, out, summary = run(repo, "--routes", "fastapi", "missing.py", "app",
+                             "--releases", str(repo.parent / "releases.json"))
+    assert code == 0
+    assert summary["repair_evidence"] == _receipt(out, summary, lambda path: sha256(path.read_bytes()).hexdigest())
+
+
+@pytest.mark.parametrize("options", [
+    ["--routes", "other", "api.py", "app"], ["--routes", "fastapi", "api.py", "app"] * 2,
+])
+def test_ci_routes_invalid_selection(repo, options):
+    with pytest.raises(SystemExit) as exc:
+        run(repo, *options)
+    assert exc.value.code == 2
+
+
+def test_ci_routes_partial_keeps_policy_failure(repo):
+    (repo / "api.py").write_text("""from fastapi import FastAPI
+app = FastAPI()
+@app.get("/known")
+def endpoint(): pass
+raise SystemExit(99)
+""", encoding="utf-8")
+    code, _, summary = run(repo, "--fail-on", "high", "--routes", "fastapi", "api.py", "app")
+    assert code == 1 and summary["status"] == "policy_failed"
+    review = summary["route_discovery"]
+    assert review["status"] == "partial" and review["reasons"] == ["unsupported_statement"]
+    assert [entry["route"] for entry in review["entries"]] == ["/known"]

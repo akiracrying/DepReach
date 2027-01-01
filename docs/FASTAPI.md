@@ -90,6 +90,29 @@ without gaps. Invalid arguments exit 2. Missing files, partial discovery,
 no candidates and incomplete reviews exit 3. Available evidence is retained.
 The lower-level discovery command above keeps its original exit behavior.
 
+## Include route candidates in a CI summary
+
+Use the `project/src/api.py` example above with a supported dependency
+input in `project`. For an offline smoke test, put `demo==1.2.0` in
+`project/requirements.txt` and `[]` in a separate `advisories.json`.
+This empty fixture provides no real advisory coverage. Use a new output
+directory for each run.
+
+```bash
+depreach ci project --offline --advisories advisories.json --routes fastapi src/api.py app -o fastapi-report
+```
+
+Supply `--routes FRAMEWORK SOURCE APP` once. The source is relative to
+the current scan root. With `--scan-directory`, use a path relative to
+the selected service. Discovery reads the file again on each run without
+executing it or selecting graph roots. Omit the option to skip discovery.
+
+Inspect `route_discovery` in `fastapi-report/summary.json`. Check
+`status`, `entries` and `reasons` for partial or unknown results.
+These local candidates do not change findings, policy or the scan exit
+code. DepReach does not send them to providers. Restrict artifact access
+because the summary can contain private routes, file paths and names.
+
 ## Review one path across local files
 
 For the CLI example, add `project/src/lib.py` with the following content.

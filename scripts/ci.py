@@ -692,6 +692,25 @@ def _withdraw_eligibility(report, output):
             report["errors"].append({"stage": "proposal", "kind": type(exc).__name__})
 
 
+def _route_discovery(root, selection):
+    """Read fresh, local registration evidence without selecting reachability roots."""
+    framework, source, app = selection
+    try:
+        if framework == "fastapi":
+            from scripts.fastapi_entries import discover
+        else:
+            from scripts.express_entries import discover
+        result = discover(root, source, app)
+    except ImportError:
+        result = dict(status="unknown", entries=[], reasons=["parser_unavailable"])
+    except Exception:
+        # Optional discovery must never replace a scan verdict or expose parser diagnostics.
+        result = dict(status="unknown", entries=[], reasons=["discovery_failed"])
+    if result["entries"]:
+        result.update(source=source, app=app)
+    return dict(result, framework=framework, runtime_proven=False)
+
+
 def _run(args, root, output, *, candidate_request=None):
     from scripts.isolated_tests import NODE_IMAGE
 
@@ -1263,6 +1282,8 @@ def _run(args, root, output, *, candidate_request=None):
     except Exception as exc:
         report["errors"].append({"stage": "html", "kind": type(exc).__name__})
         _summarize(report, rows, args, diff=diff)
+    if args.routes:
+        report["route_discovery"] = _route_discovery(root, args.routes[0])
     if any(p.get("update") == "proposed" for p in report["projects"]):
         from scripts.repair_rank import record
         record(output, report)
@@ -1457,7 +1478,7 @@ def _validate_scan_directory(parser, args):
     # Check parsed options before constructing any resolver, GitHub client or
     # verification context. New write capabilities are excluded by default.
     allowed = {
-        "root", "scan_directory", "output", "source", "advisories", "offline",
+        "root", "scan_directory", "output", "source", "advisories", "offline", "routes",
         "fail_on", "require_complete", "python_version", "omit_dev", "kev", "epss",
         "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
     }
@@ -1482,6 +1503,8 @@ def _main(argv, *, candidate_request=None):
     parser = parser_type(prog="depreach ci", description=__doc__, allow_abbrev=False)
     parser.add_argument("root", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--project-directory", help="Independent service path for a built-in GitHub draft job")
+    parser.add_argument("--routes", nargs=3, action="append", metavar=("FRAMEWORK", "SOURCE", "APP"),
+                        help="Include local fastapi or express route candidates in summary.json only")
     parser.add_argument("--scan-directory", help="Read-only service in a detected multi-project workspace")
     parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm", "go"),
                         help="Require a matching root checker profile for an automatic GitHub draft")
@@ -1743,6 +1766,8 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.routes and (len(args.routes) != 1 or args.routes[0][0] not in {"fastapi", "express"}):
+        parser.error("Use --routes once with fastapi or express, a relative source file and an app name")
     if args.fail_on and len(args.fail_on) > 1:
         parser.error("Supply --fail-on only once")
     args.fail_on = args.fail_on[0] if args.fail_on else "never"

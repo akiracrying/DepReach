@@ -75,6 +75,30 @@ module commands. Without `--framework express`, the CLI selects FastAPI.
 It never infers the framework from the extension. A missing or incompatible
 optional parser yields `parser_unavailable` and exit 3.
 
+## Include route candidates in a CI summary
+
+Use the `project/server.js` example above with a supported dependency
+input in `project`. For an offline smoke test, put `demo==1.2.0` in
+`project/requirements.txt` and `[]` in a separate `advisories.json`.
+This empty fixture provides no real advisory coverage. Use a new output
+directory for each run.
+
+```bash
+depreach ci project --offline --advisories advisories.json --routes express server.js app -o express-report
+```
+
+Supply `--routes FRAMEWORK SOURCE APP` once. The source is relative to
+the current scan root. With `--scan-directory`, use a path relative to
+the selected service. Discovery reads the file again on each run without
+executing it or selecting graph roots. Omit the option to skip discovery.
+
+Inspect `route_discovery` in `express-report/summary.json`. Check
+`status`, `entries` and `reasons` for partial or unknown results.
+Missing optional parsers produce an explicit `parser_unavailable` gap.
+These local candidates do not change findings, policy or the scan exit
+code. DepReach does not send them to providers. Restrict artifact access
+because the summary can contain private routes, file paths and names.
+
 ## Trace a registered handler to a local target
 
 Save this independent example as `project/routes.js`.

@@ -921,6 +921,10 @@ change, grants approval or writes an output file.
 
 ### Pending review handoff
 
+Append `--handoff` once to the offline cleanup preview command to print
+the verified handoff as JSON. It requires the same evidence and pins.
+Combining it with `--show-diff` is an argument error.
+
 Call `scripts.protection_handoff.handoff(**inputs)` with the same trusted
 inputs as the local preview. It rechecks eligibility and returns the
 forward and cleanup packet hashes, current report and scope hashes,

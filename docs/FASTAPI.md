@@ -100,6 +100,39 @@ directories such as tests are omitted. Use a stable checkout. Capture is not
 atomic. Imported third-party packages are outside this review. A static path
 does not demonstrate runtime execution. No CI policy is applied.
 
+## Review all discovered handlers against one target
+
+With the same `project/src/api.py` and `project/src/lib.py` as above, run
+
+```bash
+python -I -m scripts.fastapi_entries project --source src/api.py --app app --all-handlers --target lib.parse
+```
+
+The report keeps the original discovery fields and adds `handler_reviews`,
+sorted by qualified handler name. Each row has the single-handler review
+fields plus `routes`. Each route records its HTTP `verb`, expanded `route`
+and handler definition `line`. Multiple registrations share one review.
+
+| Handler | Route | Status | Path |
+| --- | --- | --- | --- |
+| `api.status` | `GET /status` | `no_path_found` | `[]` |
+| `api.submit` | `POST /v1/items/{key}` | `path_found` | `["api.submit", "lib.parse"]` |
+
+The command builds at most one graph from a single bounded snapshot.
+Each handler must match the captured file and definition line. Each
+selection starts at that handler alone and never follows dependency
+injection. Up to 512 registrations are reviewed, with at most 128 names
+per reported path. A path describes static calls only.
+
+Exit 0 requires complete discovery and a conclusive result without gaps
+for every handler. Exit 3 preserves available results alongside discovery
+gaps or individual review reasons. For example, a conflicting registration
+is omitted with `ambiguous_route` in the top-level `reasons`. A speculative
+path alone yields `unknown`, while a missing local target normally yields
+`unsupported`. No candidates produce an empty list and exit 3.
+Use exactly one `--target` with `--all-handlers`. Combining this mode with
+`--handler`, `--depends` or `--provider`, or supplying a target alone, exits 2.
+
 ## Review one handler's immediate Depends providers
 
 Save this independent example as `project/src/accounts.py`.

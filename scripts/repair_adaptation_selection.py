@@ -57,3 +57,65 @@ def select(**inputs):
     except Exception:
         pass
     raise ValueError("Selection withheld")
+
+
+def _inputs(options):
+    from scripts.reach_entrypoints import _root
+    from scripts.temporary_protection import _local, _read, _require
+
+    root, run = (_root(_local(options[key])) for key in ("root", "run"))
+    failure, catalog = (_local(options[key]) for key in ("failure", "catalog"))
+    for path in (failure, catalog):
+        _require(all(not path.resolve().is_relative_to(base.resolve()) for base in (root, run)))
+    evidence = dict(root=root, run=run, upgraded=_local(options["upgraded"]), revision=options["revision"],
+                    failure=_read(failure, 8192), failure_sha256=options["failure_sha256"])
+    return dict(project_id=options["project_id"], attempt_id=options["attempt_id"], failure_inputs=evidence,
+                catalog=_read(catalog, 8192), catalog_sha256=options["catalog_sha256"],
+                recipes=[_local(p) for p in options["recipe"]])
+
+
+def _destination(catalog, attempt_id):
+    from scripts.temporary_protection import _local
+    return _local(_local(catalog).parent / ("attempt-" + attempt_id))
+
+
+def main(argv=None):
+    import argparse
+    import json
+    import sys
+    from scripts.temporary_protection import _local, _require
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            self.exit(2, "Invalid selection arguments.\n")
+
+    parser = Parser(prog="python -m scripts.repair_adaptation_selection", description=__doc__, allow_abbrev=False)
+    for name in ("root", "run", "revision", "upgraded", "failure", "failure-sha256",
+                 "project-id", "attempt-id", "catalog", "catalog-sha256", "recipe", "destination"):
+        parser.add_argument("--" + name, action="append", required=name != "destination")
+    options = vars(parser.parse_args(argv))
+    recipes = options.pop("recipe")
+    if len(recipes) > 12 or any(values and len(values) != 1 for values in options.values()):
+        parser.error("Invalid option count")
+    options = {k: v[0] for k, v in options.items() if v}
+    options["recipe"] = recipes
+    try:
+        inputs = _inputs(options)
+        result = select(**inputs)
+        if "destination" in options:
+            target = _destination(options["catalog"], inputs["attempt_id"])
+            _require(_local(options["destination"]) == target)
+            _require(_inputs(options) == inputs)
+            selected = _select(**inputs)
+            _require(selected["rule_sha256"] == result["rule_sha256"])
+            adaptation.export(destination=target, **selected)
+            result.update(next_action="run_isolated_checks", staged=True)
+    except Exception:
+        print("Selection withheld.", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

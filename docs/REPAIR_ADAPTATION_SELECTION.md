@@ -20,3 +20,21 @@ the paths separately in the same order. Only one authorization may match
 the project, attempt and exact failure receipt. The receipt binds the
 package pair and specific wrapper through the reviewed rule digest.
 Ambiguous or unsupported selections raise `ValueError`.
+
+## Operator preview
+
+```sh
+python -B -m scripts.repair_adaptation_selection \
+  --root original --run saved-ci --revision "$REVISION" --upgraded proposed-requirements.txt \
+  --failure failure.json --failure-sha256 "$FAILURE_SHA256" \
+  --project-id demo --attempt-id trial-1 --catalog approved.json \
+  --catalog-sha256 "$CATALOG_SHA256" --recipe rename.json
+```
+
+Repeat `--recipe` in catalog order. Preview writes nothing. Append
+`--destination attempt-trial-1` to stage the candidate once. The only
+allowed destination is the fresh sibling `attempt-<attempt_id>` beside
+the trusted catalog. Use a private, stable host directory. The host must
+authenticate approvals, serialize attempts, prevent reuse across moved
+or deleted directories and perform testing in isolation. The command
+never runs supplied code.

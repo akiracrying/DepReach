@@ -86,3 +86,52 @@ def test_ambiguous_or_unauthorized(approved):
                 catalog(approved, [dict(row, failure_sha256="b" * 64)], recipes)):
         with pytest.raises(ValueError, match="^Selection withheld$"):
             api.select(**bad)
+
+
+def selection_command(tmp_path, approved):
+    inputs = approved["failure_inputs"]
+    paths = {k: inputs[k] for k in ("root", "run", "revision", "upgraded", "failure_sha256")}
+    paths.update({k: approved[k] for k in ("project_id", "attempt_id", "catalog_sha256")})
+    paths.update(failure=tmp_path / "failure.json", catalog=tmp_path / "approved.json", recipe=approved["recipes"][0])
+    paths["failure"].write_bytes(inputs["failure"])
+    paths["catalog"].write_bytes(approved["catalog"])
+    return [arg for k, v in paths.items() for arg in ("--" + k.replace("_", "-"), str(v))]
+
+
+def test_preview_then_stage_once(tmp_path, approved, capsys):
+    import json
+
+    command = selection_command(tmp_path, approved)
+    before = snapshot(tmp_path)
+    capsys.readouterr()
+    assert api.main(command) == 0
+    assert json.loads(capsys.readouterr().out) == api.select(**approved)
+    assert snapshot(tmp_path) == before
+    target = tmp_path / "attempt-trial-1"
+    args = command + ["--destination", str(target)]
+    assert api.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["staged"] is True
+    assert (target / "candidate/app.py").read_bytes() == SOURCE.replace(b".old(", b".new(")
+    assert all(p.read_bytes() == data for p, data in before.items())
+    staged = snapshot(tmp_path)
+    for destination in (target, tmp_path / "second"):
+        assert api.main(command + ["--destination", str(destination)]) == 1
+        assert capsys.readouterr() == ("", "Selection withheld.\n")
+        assert snapshot(tmp_path) == staged
+
+
+def test_revalidate_selection_before_staging(tmp_path, approved, capsys, monkeypatch):
+    command = selection_command(tmp_path, approved)
+    select = api.select
+
+    def change(**inputs):
+        result = select(**inputs)
+        (tmp_path / "approved.json").write_bytes(b"{}")
+        return result
+
+    monkeypatch.setattr(api, "select", change)
+    target = tmp_path / "attempt-trial-1"
+    capsys.readouterr()
+    assert api.main(command + ["--destination", str(target)]) == 1
+    assert capsys.readouterr() == ("", "Selection withheld.\n")
+    assert not target.exists()

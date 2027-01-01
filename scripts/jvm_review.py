@@ -179,7 +179,11 @@ class Review:
             methods = self.targets[t["purl"], t["advisory"]]
             require(target not in methods)
             methods.append(target)
-        self.previous, self.gaps = build_calls.walk(self.entry, self._outgoing)
+        self.traverse(self.entry)
+
+    def traverse(self, entry):
+        """Recompute all traversal-local evidence for one validated method."""
+        self.previous, self.gaps = build_calls.walk(entry, self._outgoing)
         if self.source_jars:
             self.gaps.add("clojure_source_unanalyzed")
         self.method_flags = {}

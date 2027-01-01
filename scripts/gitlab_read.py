@@ -9,7 +9,8 @@ from http.client import HTTPSConnection
 from typing import Callable, NamedTuple
 from urllib.parse import quote, urlencode
 
-from scripts import gitlab_lookup
+from scripts import gitlab_create, gitlab_lookup
+from scripts.gitlab_ledger import DraftLedger
 
 
 class LookupScope(NamedTuple):
@@ -135,4 +136,38 @@ def lookup_draft(scope: LookupScope, *, connect: Callable[[], HTTPSConnection],
                                           target_branch=scope.target_branch, candidate_sha=scope.candidate_sha)
     except Exception:
         # Host and transport exception text can carry authentication material.
+        return None
+
+
+def lookup_for_request(identity: tuple[str, str, str], *, ledger: DraftLedger, instance: str,
+                       approved: gitlab_create.DraftApproval,
+                       current: Callable[[], gitlab_create.CurrentRefs | None],
+                       connect: Callable[[], HTTPSConnection]) -> bool | None:
+    """Bind the host's approval and reservation history to request_draft's lookup."""
+    try:
+        if (type(approved) is not gitlab_create.DraftApproval or type(ledger) is not DraftLedger
+                or type(instance) is not str or type(approved.instance) is not str or approved.instance != instance
+                or type(ledger.project_id) is not int or type(approved.project_id) is not int
+                or ledger.project_id != approved.project_id or not callable(connect) or not callable(current)
+                or ledger._key(identity) != ledger._key(approved.identity)):
+            return None
+        scope = LookupScope(instance, approved.project_id, approved.source_branch, approved.target_branch, identity[1])
+
+        def authorized_scope():
+            return scope if gitlab_create._current(current(), approved) else None
+
+        if not _valid(scope) or authorized_scope() is None:
+            return None
+        result = ledger.lookup(identity)
+        if result is False:
+            iid = lookup_draft(scope, connect=connect, current=authorized_scope)
+            if iid is not False and not gitlab_lookup._is_pos_int(iid):
+                return None
+            # A concurrent attempt may have reserved this identity during the GET.
+            result = ledger.lookup(identity)
+            if result is False:
+                result = iid is not False
+        return result if authorized_scope() is not None else None
+    except Exception:
+        # Keep host failures opaque and never convert them to absence.
         return None

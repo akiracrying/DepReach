@@ -75,3 +75,12 @@ python -m scripts.spring_entry_review "$WORK/source/gradle.lockfile" \
 The review preserves the approved `runtimeClasspath` order and digests.
 Test copies cannot replace the selected runtime installation. Missing
 application bytes and duplicate owners across archives invalidate review.
+
+## Offline corpus
+
+Run `python -m scripts.evaluate_spring_entries` in the repository to
+replay seven authored classes on one Maven classpath. Version 1 covers
+five supported mappings, an unresolved call and an unrelated lookalike.
+All cases remain in the denominator. The command exits 1 on errors,
+unexpected abstentions or skips. Expected uncertainty and unsupported
+annotations are counted separately. No compiler or JVM is required.

@@ -110,3 +110,73 @@ def test_abstain_invalid_responses_and_errors_do_not_change_evidence(inputs, tmp
     failure.assert_called_once_with(FACTS)
     assert capsys.readouterr() == ("", "")
     assert snapshot(tmp_path) == before
+
+
+def command(inputs, decision, output):
+    return [str(inputs["root"]), "--source", inputs["source"], "--rule", str(inputs["rule_path"]),
+            "--risk-report", str(inputs["risk_report"]), "--risk-scope", str(inputs["risk_scope"]),
+            "--decision", str(decision), "--candidate-dir", str(output)]
+
+
+def test_recorded_cli_exports_only_review_and_candidate(inputs, tmp_path):
+    decision, output = tmp_path / "decision.json", tmp_path / "export"
+    decision.write_bytes(LIMIT.ljust(64))
+    before = snapshot(tmp_path)
+    args = command(inputs, decision, output)
+    assert api.main(args) == 0
+    assert {p.name for p in output.iterdir()} == {"candidate.py", "review.json"}
+    assert (output / "candidate.py").read_bytes() == PROTECTED
+    assert _read(output / "review.json") == api.protection.preview(**inputs, choice="limit_bytes")
+    assert _read(inputs["risk_report"] / "summary.json")["exit_code"] == 1
+    assert {p: b for p, b in snapshot(tmp_path).items() if output not in p.parents} == before
+    saved = snapshot(tmp_path)
+    assert api.main(args) == 1
+    assert snapshot(tmp_path) == saved
+
+
+def test_recorded_cli_fails_closed(inputs, tmp_path, capsys):
+    decision, output = tmp_path / "decision.json", tmp_path / "export"
+    args = command(inputs, decision, output)
+    capsys.readouterr()
+    for raw in (b'{"choice":"abstain"}', b'{"choice":"limit_bytes","approved":true}',
+                b'{"choice":"abstain","choice":"limit_bytes"}', LIMIT.ljust(65), b"\xff"):
+        decision.write_bytes(raw)
+        before = snapshot(tmp_path)
+        assert api.main(args) == 1
+        assert not output.exists() and snapshot(tmp_path) == before
+    decision.write_bytes(LIMIT)
+    for folder in (inputs["root"], inputs["risk_report"]):
+        internal = folder / "decision.json"
+        internal.write_bytes(LIMIT)
+        assert api.main(command(inputs, internal, output)) == 1
+        internal.unlink()
+        assert api.main(command(inputs, decision, folder / "export")) == 1
+        assert not (folder / "export").exists()
+    scope = inputs["risk_scope"]
+    _write(scope, dict(_read(scope), scanned_on="2000-01-01"))
+    before = snapshot(tmp_path)
+    assert api.main(args) == 1
+    assert not output.exists() and snapshot(tmp_path) == before
+    assert str(tmp_path) not in "".join(capsys.readouterr())
+    for extra in (["--decision", "other"], ["--prompt", "text"], ["--approve"], ["--model", "cmd"]):
+        with pytest.raises(SystemExit) as exc:
+            api.main(args + extra)
+        assert exc.value.code == 2
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("changed", ["decision", "report"])
+def test_recorded_cli_rechecks_before_publication(inputs, tmp_path, monkeypatch, changed):
+    decision, output = tmp_path / "decision.json", tmp_path / "export"
+    decision.write_bytes(LIMIT)
+    export = api.protection._export
+    initial = set(tmp_path.iterdir())
+
+    def mutate(*args):
+        path = decision if changed == "decision" else inputs["risk_report"] / "summary.json"
+        path.write_bytes(path.read_bytes() + b"\n")
+        return export(*args)
+
+    monkeypatch.setattr(api.protection, "_export", mutate)
+    assert api.main(command(inputs, decision, output)) == 1
+    assert set(tmp_path.iterdir()) == initial

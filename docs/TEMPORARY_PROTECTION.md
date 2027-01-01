@@ -362,6 +362,27 @@ edit. The host receives candidate bytes in memory for isolated testing.
 No files, policy outcomes or open risks change. Owner review, testing
 and approval remain separate.
 
+### Export a candidate from a recorded offline decision
+
+Continue the two-service example using the same authenticated inputs.
+Keep the decision in a separate regular file outside the checkout and
+report. The host chooses all paths and keeps the inputs immutable.
+
+```bash
+python -B -c "from pathlib import Path; import json; json.dump(dict(choice='limit_bytes'), Path('risk-example/decision.json').open('x', encoding='utf-8'))"
+python -B -m scripts.protection_advice risk-example/app --source web/audio.py --rule risk-example/rule.json --risk-report risk-example/report --risk-scope risk-example/scope.json --decision risk-example/decision.json --candidate-dir risk-example/selected
+```
+
+The decision uses the same strict 64-byte JSON format as the callback.
+Only `{"choice":"limit_bytes"}` selects an export. Choose a fresh directory
+under an existing trusted parent outside both checkout and report.
+Exit 0 produces exactly `candidate.py` and `review.json` with the original
+and candidate hashes and diff. Abstention, extra fields, stale evidence
+and occupied destinations exit 1 without publishing a candidate.
+Invalid arguments exit 2. The command accepts no prompt or model command.
+It leaves the checkout, blocked CI result and open risk unchanged.
+Review and approval remain separate from this offline selection.
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline

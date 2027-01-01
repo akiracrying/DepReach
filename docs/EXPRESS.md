@@ -59,6 +59,22 @@ original row remains, with status `partial` and reason `unsupported_route`.
 Invalid CLI arguments exit 2. Treat route strings and names as untrusted.
 Every report includes `limitations` and `runtime_proven: false`.
 
+## Use the installed CLI
+
+With a DepReach version that supports Express and the optional `node`
+extra installed, run these commands against the files above.
+
+```bash
+depreach routes project --framework express --source server.js --app app
+depreach routes project --framework express --source api.ts --app api --json
+```
+
+The default terminal summary shows the verb, route, registration line,
+handler and definition line. Add `--json` for the same evidence as the
+module commands. Without `--framework express`, the CLI selects FastAPI.
+It never infers the framework from the extension. A missing or incompatible
+optional parser yields `parser_unavailable` and exit 3.
+
 ## Trace a registered handler to a local target
 
 Save this independent example as `project/routes.js`.
@@ -76,6 +92,17 @@ app.put("/items", submit);
 ```bash
 python -B -m scripts.express_entries project --source routes.js --app app --handler submit --target parse
 ```
+
+The installed CLI can review the same file with one capture.
+
+```bash
+depreach routes project --framework express --source routes.js --app app --handler submit --target parse
+```
+
+The summary includes `submit -> validate` at line 3 and `validate -> parse`
+at line 4. Byte columns start at zero. Text output escapes control and
+non-ASCII characters. Add `--json` for the ordered definitions and call
+sites. The FastAPI options `--depends` and `--provider` are invalid here.
 
 Supply both selectors once, using distinct names. With neither selector,
 the discovery report is unchanged. For the equivalent Python API, call

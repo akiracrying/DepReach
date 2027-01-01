@@ -73,6 +73,21 @@ Add `--provider api.validate --target helper.parse` to review a path from
 one listed provider. See the [provider example](FASTAPI.md#trace-a-selected-provider-to-a-local-function)
 for the source files and separate registration and call evidence.
 
+## Inspect Express routes offline
+
+Use a DepReach version with Express support and the optional `node`
+extra in a trusted environment. FastAPI remains the default framework.
+You can also select it explicitly with `--framework fastapi`.
+
+```bash
+depreach routes project --framework express --source server.js --app app
+depreach routes project --framework express --source routes.js --app app --handler submit --target parse --json
+```
+
+See the [Express examples](EXPRESS.md) for the corresponding source files.
+Express requires both selectors for a same-file path review. Partial
+discovery or an inconclusive review exits 3. No application code runs.
+
 ## Analyze a Python application
 
 The dedicated Python scanner maps fix patches to possible static call paths.

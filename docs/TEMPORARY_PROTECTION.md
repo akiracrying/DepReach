@@ -822,3 +822,57 @@ Exit 0 prints one JSON removal review packet with approval outstanding.
 Invalid evidence exits 1 and invalid arguments exit 2. Both failures
 leave standard output empty and emit a generic diagnostic on standard
 error. The command writes no files and grants no removal authority.
+
+### Verify a fresh offline scan of the restored candidate
+
+Before owner review, the trusted host must create a separate immutable
+copy of the tested upgraded tree, substituting only the verified inverse
+`candidate.py` at the selected source path. Keep the guard in the working
+checkout. Scan the entire restored copy into a new directory outside all
+input trees, using a current, independently authenticated advisory snapshot.
+
+```bash
+python -B -m scripts.ci risk-example/restored --offline --require-complete --fail-on any \
+  --advisories risk-example/updated.json -o risk-example/rescan
+```
+
+The host assigns a fresh single-use run ID (1–128 ASCII letters, digits,
+underscores or hyphens) before scanning. Authenticate the runner, its
+successful exit, inputs and fresh output together. Inventory reports for
+the guarded and restored source can be byte-identical. An inventory hash
+alone cannot establish which source was scanned or when. Never attest a
+copied report. The host enforces run uniqueness and prevents replay.
+
+Pin the exact bytes of a strict UTF-8 JSON receipt of at most 8192 bytes
+independently. Supply exactly these fields.
+
+- `run_id` matches the expected invocation ID.
+- `scanned_on` is today's UTC date in YYYY-MM-DD format.
+- `packet_sha256` covers the exact pending removal packet bytes.
+- `snapshot_sha256` covers the full restored tree using the isolated runner's
+  snapshot format and must match the tested after snapshot.
+- `summary_sha256` covers the new scan's `summary.json` bytes.
+
+Pass the same trusted arguments used to produce the pending packet in
+`review_inputs`, including the protected checkout, archived forward evidence
+and upgraded result pairs. The [reader](../scripts/protection_rescan.py)
+revalidates that packet, the tested snapshots and every upgraded
+installation. The advisory must still identify the old vulnerable version
+and leave each fixed version clear.
+
+```python
+from scripts.protection_rescan import eligible
+
+ready_for_owner_review = eligible(
+    review_inputs=review_inputs, packet=removal_packet_bytes,
+    candidate_root=base / "restored", report=base / "rescan",
+    advisories=base / "updated.json", run_id=expected_run_id,
+    receipt=authenticated_receipt_bytes, receipt_sha256=receipt_pin,
+)
+```
+
+Only `True` permits presenting the evidence for owner review. The reader
+does not run the scanner, apply changes, approve removal or establish
+deployment. A failed or inconclusive check returns `False`.
+The [offline rehearsal](../tests/test_protection_rescan.py) runs the CLI
+on temporary authored copies.

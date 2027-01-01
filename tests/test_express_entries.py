@@ -121,3 +121,26 @@ def test_unsupported_callback_still_competes_for_same_route(tmp_path):
     report = _scan(tmp_path, JS + "app.get('/items', () => {});")
     assert report["status"] == "unknown" and not report["entries"]
     assert report["reasons"] == ["ambiguous_route", "unsupported_callback"]
+
+
+@pytest.mark.parametrize("filename,app,source,handler", [
+    ("api.js", "app", JS, "list"),
+    ("api.ts", "api", TS, "submit"),
+])
+@pytest.mark.parametrize("callee,direct", [
+    ("(eval)", True),
+    ("(eval /* note */)", True),
+    ("(/* before */ (eval) // after\n)", True),
+    ("(0, eval /* note */)", False),
+])
+def test_comments_preserve_eval_binding_semantics(tmp_path, filename, app, source, handler, callee, direct):
+    setup, registration = source.rstrip().rsplit("\n", 1)
+    call = f'{callee}("{handler} = replacement");'
+    (tmp_path / filename).write_text(f"{setup}\n{call}\n{registration}\n", encoding="utf-8")
+    report = api.discover(tmp_path, filename, app)
+    if direct:
+        assert report["status"] == "unknown" and report["reasons"] == ["ambiguous_binding"]
+        assert not report["entries"]
+    else:
+        assert report["status"] == "candidates"
+        assert [row["handler"] for row in report["entries"]] == [handler]

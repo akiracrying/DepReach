@@ -84,3 +84,24 @@ five supported mappings, an unresolved call and an unrelated lookalike.
 All cases remain in the denominator. The command exits 1 on errors,
 unexpected abstentions or skips. Expected uncertainty and unsupported
 annotations are counted separately. No compiler or JVM is required.
+
+## Opt in during offline CI
+
+Use the fingerprint of one existing finding from the approved JVM build.
+No controller name, method descriptor or selection file is needed. Use a
+fresh report directory and the original approved artifacts.
+
+~~~bash
+depreach ci "$WORK/maven" --offline --advisories "$WORK/osv.json" \
+  --jvm-jars "$WORK/jars" --jvm-reviewed-targets "$WORK/review.json" \
+  --spring-entry "$FINGERPRINT" --fail-on any -o "$WORK/selected"
+~~~
+
+For Gradle use the lock directory and add both Gradle inputs shown above.
+Read `spring_entry_review.handlers` in `summary.json`. A `path_found`
+witness starts at a possible handler. It cannot establish that the route
+is registered. Missing mappings or traversal gaps leave an incomplete
+review. An unmatched finding or conflicting mapping yields `unknown`
+with `spring_entry_review_unavailable`. Required scan inputs still follow
+normal CI validation. The extra review cannot override Main, findings,
+policy or exit code. Omit the option to leave the field absent.

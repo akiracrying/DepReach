@@ -50,6 +50,20 @@ def review(path, jars, catalog, output, *, project, findings, finding_id, gradle
                 runtime_proven=False, registration_proven=False, is_reachable=None)
 
 
+def ci_entry(root, output, report, rows, args):
+    """Keep automatic discovery separate from the completed CI decision."""
+    try:
+        require(not report["errors"] and not report["skipped"])
+        project, = report["projects"]
+        path = root / ("gradle.lockfile" if args.gradle_graph else "maven-deps.json")
+        return review(path, args.jvm_jars, args.jvm_reviewed_targets, output,
+                      project=project, findings=rows, finding_id=args.spring_entry[0],
+                      gradle_graph=args.gradle_graph, gradle_build=args.gradle_build)
+    except Exception:
+        return {"status": "unknown", "reasons": ["spring_entry_review_unavailable"], "handlers": [],
+                "registration_proven": False, "runtime_proven": False, "is_reachable": None}
+
+
 def _selected(args):
     inputs = build_calls.Inputs(args.inventory.parent, args.report)
     summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)

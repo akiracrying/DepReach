@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "maven",
+      "provider": "maven",
+      "files": {
+        "path": "{\"groupId\": \"org.example\", \"artifactId\": \"app\", \"version\": \"1.0.0\", \"classifier\": \"\", \"type\": \"jar\", \"optional\": \"false\", \"scope\": \"\", \"children\": [{\"groupId\": \"org.example\", \"artifactId\": \"gateway\", \"version\": \"2.0.0\", \"classifier\": \"\", \"type\": \"jar\", \"optional\": \"false\", \"scope\": \"compile\", \"children\": [{\"groupId\": \"org.example\", \"artifactId\": \"codec\", \"version\": \"1.2.3\", \"classifier\": \"\", \"type\": \"jar\", \"optional\": \"false\", \"scope\": \"runtime\"}]}]}",
+        "catalog": "{\"format\": \"depreach.jvm.review\", \"schema_version\": 1, \"java\": 17, \"input_sha256\": \"35c3464d7903cd7baa3e8eb8ea184b11d4b97f921f911aa96ed43d939ddf7009\", \"entry\": {\"file\": \"app.jar\", \"sha256\": \"f889db2936594ba4026a6282ae1ee0b2e83f5f98dbba4e460cd7b1e9a81c6d91\", \"owner\": \"sample/Transit\", \"name\": \"main\", \"descriptor\": \"([Ljava/lang/String;)V\"}, \"classpath\": [{\"purl\": \"pkg:maven/org.example/gateway@2.0.0\", \"file\": \"gateway.jar\", \"sha256\": \"d4981956e9294751edeb98a07f40f3fc510f92bdc05d566ebfa573e4be778ed1\"}, {\"purl\": \"pkg:maven/org.example/codec@1.2.3\", \"file\": \"codec.jar\", \"sha256\": \"22b4584b66a1bb08492e6f5272a487075e582ec57eb01a209f20d1b92c4ca927\"}], \"targets\": [{\"purl\": \"pkg:maven/org.example/codec@1.2.3\", \"advisory\": \"TEST-JAVA\", \"owner\": \"sample/Codec\", \"name\": \"encode\", \"descriptor\": \"(I)V\"}]}",
+        "osv": "[{\"id\": \"TEST-JAVA\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"Maven\", \"name\": \"org.example:codec\"}, \"versions\": [\"1.2.3\"]}]}, {\"id\": \"TEST-WRONG-CASE\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"Maven\", \"name\": \"org.Example:codec\"}, \"versions\": [\"1.2.3\"]}]}, {\"id\": \"TEST-CLR\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"NuGet\", \"name\": \"sample.CODEC\"}, \"versions\": [\"1.2.3\"]}]}]"
+      },
+      "jars": {
+        "app.jar": "UEsDBBQAAAAAAIemIV6IqTQd1AAAANQAAAAUAAAAc2FtcGxlL1RyYW5zaXQuY2xhc3PK/rq+AAAAPQARAQAOc2FtcGxlL1RyYW5zaXQHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAEbWFpbgEAFihbTGphdmEvbGFuZy9TdHJpbmc7KVYBAARDb2RlAQAOY2xpZW50L0dhdGV3YXkHAAgBAAdmb3J3YXJkAQADKClWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAADQACASwAAAABsQAAAAAAAFBLAwQUAAAAAACHpiFedNNCLMUAAADFAAAAFAAAAGNsaWVudC9IYW5kbGVyLmNsYXNzyv66vgAAAD0AEQEADmNsaWVudC9IYW5kbGVyBwABAQAQamF2YS9sYW5nL09iamVjdAcAAwEABmhhbmRsZQEAAygpVgEABENvZGUBAAxzYW1wbGUvQ29kZWMHAAgBAAZlbmNvZGUBAAQoSSlWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAAEQACASwAAAAFBLgADbEAAAAAAABQSwECFAAUAAAAAACHpiFeiKk0HdQAAADUAAAAFAAAAAAAAAAAAAAAgAEAAAAAc2FtcGxlL1RyYW5zaXQuY2xhc3NQSwECFAAUAAAAAACHpiFedNNCLMUAAADFAAAAFAAAAAAAAAAAAAAAgAEGAQAAY2xpZW50L0hhbmRsZXIuY2xhc3NQSwUGAAAAAAIAAgCEAAAA/QEAAAAA",
+        "codec.jar": "UEsDBBQAAAAAAIemIV7z3/+0wAAAAMAAAAASAAAAc2FtcGxlL0NvZGVjLmNsYXNzyv66vgAAAD0AEQEADHNhbXBsZS9Db2RlYwcAAQEAEGphdmEvbGFuZy9PYmplY3QHAAMBAAZlbmNvZGUBAAQoSSlWAQAEQ29kZQEADHNhbXBsZS9Db2RlYwcACAEABmVuY29kZQEABChJKVYMAAoACwoACQAMAQAVKExqYXZhL2xhbmcvU3RyaW5nOylWDAAKAA4KAAkADwAhAAIABAAAAAAAAQAJAAUABgABAAcAAAANAAIBLAAAAAGxAAAAAAAAUEsBAhQAFAAAAAAAh6YhXvPf/7TAAAAAwAAAABIAAAAAAAAAAAAAAIABAAAAAHNhbXBsZS9Db2RlYy5jbGFzc1BLBQYAAAAAAQABAEAAAADwAAAAAAA=",
+        "gateway.jar": "UEsDBBQAAAAAAIemIV6PFnwQxgAAAMYAAAAUAAAAY2xpZW50L0dhdGV3YXkuY2xhc3PK/rq+AAAAPQARAQAOY2xpZW50L0dhdGV3YXkHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAHZm9yd2FyZAEAAygpVgEABENvZGUBAAxzYW1wbGUvQ29kZWMHAAgBAAZlbmNvZGUBAAQoSSlWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAAEQACASwAAAAFBLgADbEAAAAAAABQSwECFAAUAAAAAACHpiFejxZ8EMYAAADGAAAAFAAAAAAAAAAAAAAAgAEAAAAAY2xpZW50L0dhdGV3YXkuY2xhc3NQSwUGAAAAAAEAAQBCAAAA+AAAAAAA"
+      },
+      "pin": {
+        "owner": "client/Handler",
+        "name": "handle",
+        "descriptor": "()V",
+        "class_sha256": "ea1172dca117a816423cbcb92e7086934e837c774c531b6aad74bbfd622c7793",
+        "fingerprint": "71a1862db671e2bc22b1951c104a1f070eb38fd3586ff4ee2e4eeaf7ac87fb13",
+        "review_sha256": "421409a2aa0cdcc9506b7b730842f493a4dbeb934acd71d253b393ada1d35886",
+        "input_sha256": "35c3464d7903cd7baa3e8eb8ea184b11d4b97f921f911aa96ed43d939ddf7009"
+      },
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "entry": [
+          "client/Handler",
+          "handle",
+          "()V",
+          "ea1172dca117a816423cbcb92e7086934e837c774c531b6aad74bbfd622c7793"
+        ],
+        "target": [
+          "sample/Codec",
+          "encode",
+          "(I)V",
+          "22b4584b66a1bb08492e6f5272a487075e582ec57eb01a209f20d1b92c4ca927"
+        ],
+        "purl": "pkg:maven/org.example/codec@1.2.3",
+        "component_ref": "depreach:maven-tree:79e29dcbf994a10067e2fce53dd353cb76455050051f50bfa963db2ac6260d46",
+        "configuration": null
+      }
+    },
+    {
+      "id": "gradle",
+      "provider": "gradle",
+      "files": {
+        "path": "org.example:gateway:2.0.0=runtimeClasspath\norg.example:codec:1.2.3=testCompileClasspath\norg.example:codec:1.2.3=runtimeClasspath\norg.example:codec:2.0.0=testRuntimeClasspath\n",
+        "catalog": "{\"format\": \"depreach.jvm.review\", \"schema_version\": 2, \"java\": 17, \"input_sha256\": \"fdb9b6c65915b50b6e2d4e06778dd088b60b7393572cad3afa9ab018d775947e\", \"gradle_build_sha256\": \"faf16a782e4bc11c9c7b466b2fc977b551fbca164f3c0d71232a38eb7b14cb59\", \"entry\": {\"file\": \"app.jar\", \"sha256\": \"f889db2936594ba4026a6282ae1ee0b2e83f5f98dbba4e460cd7b1e9a81c6d91\", \"owner\": \"sample/Transit\", \"name\": \"main\", \"descriptor\": \"([Ljava/lang/String;)V\"}, \"classpath\": [{\"purl\": \"pkg:maven/org.example/gateway@2.0.0\", \"file\": \"gateway.jar\", \"sha256\": \"d4981956e9294751edeb98a07f40f3fc510f92bdc05d566ebfa573e4be778ed1\"}, {\"purl\": \"pkg:maven/org.example/codec@1.2.3\", \"file\": \"codec.jar\", \"sha256\": \"22b4584b66a1bb08492e6f5272a487075e582ec57eb01a209f20d1b92c4ca927\"}], \"targets\": [{\"purl\": \"pkg:maven/org.example/codec@1.2.3\", \"advisory\": \"TEST-JAVA\", \"owner\": \"sample/Codec\", \"name\": \"encode\", \"descriptor\": \"(I)V\"}]}",
+        "gradle_graph": "{\"format\": \"depreach.gradle.runtime\", \"schema\": 1, \"configuration\": \"runtimeClasspath\", \"gradle\": \"9.3.1\", \"components\": [\"org.example:gateway:2.0.0\", \"org.example:codec:1.2.3\"], \"gaps\": [], \"edges\": [{\"from\": \"root\", \"requested\": \"org.example:gateway:2.0.0\", \"to\": \"org.example:gateway:2.0.0\", \"constraint\": false}, {\"from\": \"org.example:gateway:2.0.0\", \"requested\": \"org.example:codec:1.0\", \"to\": \"org.example:codec:1.2.3\", \"constraint\": false}, {\"from\": \"root\", \"requested\": \"org.example:codec:1.2.3\", \"to\": \"org.example:codec:1.2.3\", \"constraint\": true}], \"artifacts\": [{\"id\": \"org.example:gateway:2.0.0\", \"sha256\": \"d4981956e9294751edeb98a07f40f3fc510f92bdc05d566ebfa573e4be778ed1\"}, {\"id\": \"org.example:codec:1.2.3\", \"sha256\": \"22b4584b66a1bb08492e6f5272a487075e582ec57eb01a209f20d1b92c4ca927\"}]}",
+        "gradle_build": "{\"schema\": 1, \"lock_sha256\": \"fdb9b6c65915b50b6e2d4e06778dd088b60b7393572cad3afa9ab018d775947e\", \"graph_sha256\": \"52f11a92caecfdd4d83131d1e27cc3c65ace93e272c4a95792ccfce39001dea4\", \"inputs\": {\"build.gradle\": \"51df32eb167700b51381369e478fd67da39ea27d5125ffb5b127bc40dc599653\"}}",
+        "osv": "[{\"id\": \"TEST-JAVA\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"Maven\", \"name\": \"org.example:codec\"}, \"versions\": [\"1.2.3\"]}]}, {\"id\": \"TEST-WRONG-CASE\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"Maven\", \"name\": \"org.Example:codec\"}, \"versions\": [\"1.2.3\"]}]}, {\"id\": \"TEST-CLR\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"NuGet\", \"name\": \"sample.CODEC\"}, \"versions\": [\"1.2.3\"]}]}]",
+        "manifest": "throw new Error('never execute this build')"
+      },
+      "jars": {
+        "app.jar": "UEsDBBQAAAAAAIemIV6IqTQd1AAAANQAAAAUAAAAc2FtcGxlL1RyYW5zaXQuY2xhc3PK/rq+AAAAPQARAQAOc2FtcGxlL1RyYW5zaXQHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAEbWFpbgEAFihbTGphdmEvbGFuZy9TdHJpbmc7KVYBAARDb2RlAQAOY2xpZW50L0dhdGV3YXkHAAgBAAdmb3J3YXJkAQADKClWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAADQACASwAAAABsQAAAAAAAFBLAwQUAAAAAACHpiFedNNCLMUAAADFAAAAFAAAAGNsaWVudC9IYW5kbGVyLmNsYXNzyv66vgAAAD0AEQEADmNsaWVudC9IYW5kbGVyBwABAQAQamF2YS9sYW5nL09iamVjdAcAAwEABmhhbmRsZQEAAygpVgEABENvZGUBAAxzYW1wbGUvQ29kZWMHAAgBAAZlbmNvZGUBAAQoSSlWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAAEQACASwAAAAFBLgADbEAAAAAAABQSwECFAAUAAAAAACHpiFeiKk0HdQAAADUAAAAFAAAAAAAAAAAAAAAgAEAAAAAc2FtcGxlL1RyYW5zaXQuY2xhc3NQSwECFAAUAAAAAACHpiFedNNCLMUAAADFAAAAFAAAAAAAAAAAAAAAgAEGAQAAY2xpZW50L0hhbmRsZXIuY2xhc3NQSwUGAAAAAAIAAgCEAAAA/QEAAAAA",
+        "codec.jar": "UEsDBBQAAAAAAIemIV7z3/+0wAAAAMAAAAASAAAAc2FtcGxlL0NvZGVjLmNsYXNzyv66vgAAAD0AEQEADHNhbXBsZS9Db2RlYwcAAQEAEGphdmEvbGFuZy9PYmplY3QHAAMBAAZlbmNvZGUBAAQoSSlWAQAEQ29kZQEADHNhbXBsZS9Db2RlYwcACAEABmVuY29kZQEABChJKVYMAAoACwoACQAMAQAVKExqYXZhL2xhbmcvU3RyaW5nOylWDAAKAA4KAAkADwAhAAIABAAAAAAAAQAJAAUABgABAAcAAAANAAIBLAAAAAGxAAAAAAAAUEsBAhQAFAAAAAAAh6YhXvPf/7TAAAAAwAAAABIAAAAAAAAAAAAAAIABAAAAAHNhbXBsZS9Db2RlYy5jbGFzc1BLBQYAAAAAAQABAEAAAADwAAAAAAA=",
+        "gateway.jar": "UEsDBBQAAAAAAIemIV6PFnwQxgAAAMYAAAAUAAAAY2xpZW50L0dhdGV3YXkuY2xhc3PK/rq+AAAAPQARAQAOY2xpZW50L0dhdGV3YXkHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAHZm9yd2FyZAEAAygpVgEABENvZGUBAAxzYW1wbGUvQ29kZWMHAAgBAAZlbmNvZGUBAAQoSSlWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAAEQACASwAAAAFBLgADbEAAAAAAABQSwECFAAUAAAAAACHpiFejxZ8EMYAAADGAAAAFAAAAAAAAAAAAAAAgAEAAAAAY2xpZW50L0dhdGV3YXkuY2xhc3NQSwUGAAAAAAEAAQBCAAAA+AAAAAAA"
+      },
+      "pin": {
+        "owner": "client/Handler",
+        "name": "handle",
+        "descriptor": "()V",
+        "class_sha256": "ea1172dca117a816423cbcb92e7086934e837c774c531b6aad74bbfd622c7793",
+        "fingerprint": "cc14b96a2f7da8d8328444b3e5b7431fc6eaae1b423bbdbd259da54de16b325e",
+        "review_sha256": "9af110b61fbe78a59c73e5213057fdad2cf0f672e661c2c0c5ed120bbb8e377e",
+        "input_sha256": "fdb9b6c65915b50b6e2d4e06778dd088b60b7393572cad3afa9ab018d775947e"
+      },
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "entry": [
+          "client/Handler",
+          "handle",
+          "()V",
+          "ea1172dca117a816423cbcb92e7086934e837c774c531b6aad74bbfd622c7793"
+        ],
+        "target": [
+          "sample/Codec",
+          "encode",
+          "(I)V",
+          "22b4584b66a1bb08492e6f5272a487075e582ec57eb01a209f20d1b92c4ca927"
+        ],
+        "purl": "pkg:maven/org.example/codec@1.2.3",
+        "component_ref": "depreach:gradle:3",
+        "configuration": "runtimeClasspath"
+      }
+    },
+    {
+      "id": "unresolved",
+      "provider": "maven",
+      "files": {
+        "path": "{\"groupId\": \"org.example\", \"artifactId\": \"app\", \"version\": \"1.0.0\", \"classifier\": \"\", \"type\": \"jar\", \"optional\": \"false\", \"scope\": \"\", \"children\": [{\"groupId\": \"org.example\", \"artifactId\": \"gateway\", \"version\": \"2.0.0\", \"classifier\": \"\", \"type\": \"jar\", \"optional\": \"false\", \"scope\": \"compile\", \"children\": [{\"groupId\": \"org.example\", \"artifactId\": \"codec\", \"version\": \"1.2.3\", \"classifier\": \"\", \"type\": \"jar\", \"optional\": \"false\", \"scope\": \"runtime\"}]}]}",
+        "catalog": "{\"format\": \"depreach.jvm.review\", \"schema_version\": 1, \"java\": 17, \"input_sha256\": \"35c3464d7903cd7baa3e8eb8ea184b11d4b97f921f911aa96ed43d939ddf7009\", \"entry\": {\"file\": \"app.jar\", \"sha256\": \"d1bf9a88cba131aa58ee473f46ea1184af3ba3bcdedfd748fc75e2667c8a7ad0\", \"owner\": \"sample/Transit\", \"name\": \"main\", \"descriptor\": \"([Ljava/lang/String;)V\"}, \"classpath\": [{\"purl\": \"pkg:maven/org.example/gateway@2.0.0\", \"file\": \"gateway.jar\", \"sha256\": \"d59afcda4c1646f51db9b0b7384d2cae45a5d5f0043d626e8071ea7ed43aa00e\"}, {\"purl\": \"pkg:maven/org.example/codec@1.2.3\", \"file\": \"codec.jar\", \"sha256\": \"4f4db404341ab3e68b7f93075ebea88f74e02c28c2cd1e5b04768be0d5d8ed29\"}], \"targets\": [{\"purl\": \"pkg:maven/org.example/codec@1.2.3\", \"advisory\": \"TEST-JAVA\", \"owner\": \"sample/Codec\", \"name\": \"encode\", \"descriptor\": \"(I)V\"}]}",
+        "osv": "[{\"id\": \"TEST-JAVA\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"Maven\", \"name\": \"org.example:codec\"}, \"versions\": [\"1.2.3\"]}]}, {\"id\": \"TEST-WRONG-CASE\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"Maven\", \"name\": \"org.Example:codec\"}, \"versions\": [\"1.2.3\"]}]}, {\"id\": \"TEST-CLR\", \"database_specific\": {\"severity\": \"HIGH\"}, \"affected\": [{\"package\": {\"ecosystem\": \"NuGet\", \"name\": \"sample.CODEC\"}, \"versions\": [\"1.2.3\"]}]}]"
+      },
+      "jars": {
+        "app.jar": "UEsDBBQAAAAAAIimIV6IqTQd1AAAANQAAAAUAAAAc2FtcGxlL1RyYW5zaXQuY2xhc3PK/rq+AAAAPQARAQAOc2FtcGxlL1RyYW5zaXQHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAEbWFpbgEAFihbTGphdmEvbGFuZy9TdHJpbmc7KVYBAARDb2RlAQAOY2xpZW50L0dhdGV3YXkHAAgBAAdmb3J3YXJkAQADKClWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAADQACASwAAAABsQAAAAAAAFBLAwQUAAAAAACIpiFeIdEdU8cAAADHAAAAFAAAAGNsaWVudC9IYW5kbGVyLmNsYXNzyv66vgAAAD0AEQEADmNsaWVudC9IYW5kbGVyBwABAQAQamF2YS9sYW5nL09iamVjdAcAAwEABmhhbmRsZQEAAygpVgEABENvZGUBAA5jbGllbnQvTWlzc2luZwcACAEABmVuY29kZQEABChJKVYMAAoACwoACQAMAQAVKExqYXZhL2xhbmcvU3RyaW5nOylWDAAKAA4KAAkADwAhAAIABAAAAAAAAQAJAAUABgABAAcAAAARAAIBLAAAAAUEuAANsQAAAAAAAFBLAQIUABQAAAAAAIimIV6IqTQd1AAAANQAAAAUAAAAAAAAAAAAAACAAQAAAABzYW1wbGUvVHJhbnNpdC5jbGFzc1BLAQIUABQAAAAAAIimIV4h0R1TxwAAAMcAAAAUAAAAAAAAAAAAAACAAQYBAABjbGllbnQvSGFuZGxlci5jbGFzc1BLBQYAAAAAAgACAIQAAAD/AQAAAAA=",
+        "codec.jar": "UEsDBBQAAAAAAIimIV7z3/+0wAAAAMAAAAASAAAAc2FtcGxlL0NvZGVjLmNsYXNzyv66vgAAAD0AEQEADHNhbXBsZS9Db2RlYwcAAQEAEGphdmEvbGFuZy9PYmplY3QHAAMBAAZlbmNvZGUBAAQoSSlWAQAEQ29kZQEADHNhbXBsZS9Db2RlYwcACAEABmVuY29kZQEABChJKVYMAAoACwoACQAMAQAVKExqYXZhL2xhbmcvU3RyaW5nOylWDAAKAA4KAAkADwAhAAIABAAAAAAAAQAJAAUABgABAAcAAAANAAIBLAAAAAGxAAAAAAAAUEsBAhQAFAAAAAAAiKYhXvPf/7TAAAAAwAAAABIAAAAAAAAAAAAAAIABAAAAAHNhbXBsZS9Db2RlYy5jbGFzc1BLBQYAAAAAAQABAEAAAADwAAAAAAA=",
+        "gateway.jar": "UEsDBBQAAAAAAIimIV6PFnwQxgAAAMYAAAAUAAAAY2xpZW50L0dhdGV3YXkuY2xhc3PK/rq+AAAAPQARAQAOY2xpZW50L0dhdGV3YXkHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAHZm9yd2FyZAEAAygpVgEABENvZGUBAAxzYW1wbGUvQ29kZWMHAAgBAAZlbmNvZGUBAAQoSSlWDAAKAAsKAAkADAEAFShMamF2YS9sYW5nL1N0cmluZzspVgwACgAOCgAJAA8AIQACAAQAAAAAAAEACQAFAAYAAQAHAAAAEQACASwAAAAFBLgADbEAAAAAAABQSwECFAAUAAAAAACIpiFejxZ8EMYAAADGAAAAFAAAAAAAAAAAAAAAgAEAAAAAY2xpZW50L0dhdGV3YXkuY2xhc3NQSwUGAAAAAAEAAQBCAAAA+AAAAAAA"
+      },
+      "pin": {
+        "owner": "client/Handler",
+        "name": "handle",
+        "descriptor": "()V",
+        "class_sha256": "329e0f774e0c6d9d7233a312e45bae1b89a55a49331829b1006501ddc117f4cc",
+        "fingerprint": "71a1862db671e2bc22b1951c104a1f070eb38fd3586ff4ee2e4eeaf7ac87fb13",
+        "review_sha256": "c25121a52a530bec9c9f16f17a78dcb137c1581a545e176b5b99e583ff8cf76f",
+        "input_sha256": "35c3464d7903cd7baa3e8eb8ea184b11d4b97f921f911aa96ed43d939ddf7009"
+      },
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "unresolved_call"
+        ],
+        "entry": [
+          "client/Handler",
+          "handle",
+          "()V",
+          "329e0f774e0c6d9d7233a312e45bae1b89a55a49331829b1006501ddc117f4cc"
+        ],
+        "target": [
+          "sample/Codec",
+          "encode",
+          "(I)V",
+          "4f4db404341ab3e68b7f93075ebea88f74e02c28c2cd1e5b04768be0d5d8ed29"
+        ],
+        "purl": "pkg:maven/org.example/codec@1.2.3",
+        "component_ref": "depreach:maven-tree:79e29dcbf994a10067e2fce53dd353cb76455050051f50bfa963db2ac6260d46",
+        "configuration": null
+      }
+    }
+  ]
+}

@@ -77,14 +77,16 @@ def test_changed_or_missing_evidence(tmp_path, offline, change):
     assert "finding_fingerprint" not in review
 
 
-@pytest.mark.parametrize("case", ["missing", "fastapi", "target", "duplicate", "partial", "via", "apply"])
+@pytest.mark.parametrize("case", ["missing", "fastapi", "target", "duplicate", "partial", "via", "invalid", "mixed", "apply"])
 def test_reject_unrelated_options(tmp_path, offline, case):
     args = example(tmp_path)
     pins = options(args)
     routes = ["--routes", "express", "api.js", "app"]
     flags = {"missing": pins, "fastapi": ["--routes", "fastapi", "api.py", "app", *pins],
              "target": routes + pins + ["--route-target", "parse"], "duplicate": routes + pins * 2,
-             "partial": routes + pins[:-1], "via": routes + pins + ["--route-via", "prepare"],
+             "partial": routes + pins[:-1], "via": routes + pins + ["--route-via", "prepare"] * 2,
+             "invalid": routes + pins + ["--route-via", "obj.prepare"],
+             "mixed": routes + pins + ["--route-via", "prepare", "--route-import", "a", "b", "c", "d", "e"],
              "apply": routes + pins + ["--apply"]}[case]
     with pytest.raises(SystemExit) as exc:
         run(args["root"], *flags)
@@ -253,3 +255,84 @@ def test_auto_index_ignores_nested_manifest_and_unmatched_record(tmp_path, offli
     for candidate in (row, dict(row, manifest=project["manifest"], source_records=[dict(record, matched=False)])):
         with pytest.raises(ValueError):
             ci._package_target_index([project], [candidate], args["catalog"], args["inventory_sha256"])
+
+
+@pytest.mark.parametrize("case", ["valid", "stale", "nested"])
+def test_ci_package_helper(tmp_path, offline, case):
+    from tests.test_express_package_calls import NS_TYPED, through_helper
+
+    caller = through_helper(NS_TYPED, "codec.parse")
+    args = example(tmp_path, caller)
+    args.update(component_ref=instance_ref(NESTED) if case == "nested" else "auto", target_index="auto")
+    if case == "stale":
+        (args["root"] / args["source"]).write_bytes(caller.replace("codec.parse", "codec.other").encode())
+    write(tmp_path / "db.json", [advisory("npm", "demo")])
+    flags = ["--routes", "express", args["source"], "app", "--fail-on", "high"]
+    before, original, baseline = run(args["root"], *flags)
+    code, out, summary = run(args["root"], *flags, *options(args), "--route-via", "prepare", name="via")
+    review = summary.pop("express_package_review")
+    assert summary == baseline and code == before == 1
+    findings = (out / "findings.json").read_bytes()
+    assert findings == (original / "findings.json").read_bytes()
+    if case != "valid":
+        assert review["status"] == "unknown" and not review.get("calls") and "finding_fingerprint" not in review
+        return
+    row, = json.loads(findings)
+    assert len(row["component_refs"]) == 2 and review.pop("finding_fingerprint") == row["fingerprint"]
+    assert review.pop("manifest") == row["manifest"]
+    assert [edge["local"] for edge in review["calls"]] == ["prepare", "codec.parse"]
+    args["target_index"] = 1
+    assert review == api.review(**args, via="prepare")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("direct", "Found a direct static call to the reported npm installation."),
+    ("helper", "Found a static path through one local helper to the reported npm installation (2 calls)."),
+    ("unknown", "The static call path is unknown."),
+    ("unsupported", "This static call review is unsupported."),
+])
+def test_package_markdown_cli(tmp_path, monkeypatch, offline, case, expected):
+    import sys
+
+    import depreach
+    from tests.test_express_package_calls import VIA
+
+    caller = (VIA if case == "helper" else CALLER).replace("/items", "/private-route")
+    args = example(tmp_path, caller, kind="commonjs" if case == "unsupported" else "module")
+    args.update(component_ref=instance_ref(NESTED) if case == "unknown" else "auto", target_index="auto")
+    snapshot = write(tmp_path / "db.json", [advisory("npm", "demo")])
+    flags = ["--routes", "express", args["source"], "app", "--fail-on", "high"]
+    before, original, baseline = run(args["root"], *flags)
+    original_text = (original / "summary.md").read_text(encoding="utf-8")
+    assert "Express npm" not in original_text
+    out = tmp_path / "review"
+    via = ["--route-via", "prepare"] if case == "helper" else []
+    monkeypatch.setattr(sys, "argv", [
+        "depreach", "ci", str(args["root"]), "--offline", "--advisories", str(snapshot),
+        "--output", str(out), *flags, *options(args), *via])
+    assert depreach.main() == before == 1
+    summary = json.loads((out / "summary.json").read_bytes())
+    review = summary.pop("express_package_review")
+    assert summary == baseline
+    assert (out / "findings.json").read_bytes() == (original / "findings.json").read_bytes()
+    text = (out / "summary.md").read_text(encoding="utf-8")
+    assert text == original_text + (
+        "\n### Express npm review\n\n" + expected + "\n"
+        "Runtime execution and exploitability remain unverified. "
+        "See `express_package_review` in `summary.json` for evidence and limitations.\n")
+    assert all(value not in text for value in ("/private-route", "api.js", "TEST-1", "node_modules", "submit"))
+    hostile = "[run](https://example.invalid)\n## forged\n```\n::error::\x1b[31m"
+    review.update(manifest=hostile, component_ref=hostile, reasons=[hostile], limitations=[hostile],
+                  routes=[{"route": hostile}], target={"advisory": hostile})
+    for call in review.get("calls", []):
+        call.update(caller=hostile, source=hostile, local=hostile)
+    assert ci._markdown(dict(summary, express_package_review=review)) == text
+    review["status"] = hostile
+    assert hostile not in ci._markdown(dict(summary, express_package_review=review))
+
+
+@pytest.mark.parametrize("value", [None, [], {"status": ["path_found"]}, {"status": "path_found"},
+                                    {"status": "path_found", "runtime_proven": False,
+                                     "finding_fingerprint": "a" * 64, "calls": [{}] * 1000, "path": [{}] * 1001}])
+def test_malformed_review_markdown_abstains(value):
+    assert ci._express_package_summary(value) == "The static call path is unknown."

@@ -27,7 +27,11 @@ class Review:
         for item in self.graph["targets"]:
             method = _key(assemblies[item["sha256"]], item)
             self.targets[item["purl"], item["advisory"]].append(method)
-        self.previous, self.gaps = build_calls.walk(self.graph["entry"], self._outgoing)
+        self.traverse(self.graph["entry"])
+
+    def traverse(self, entry):
+        """Start a new bounded traversal without changing the PE entry."""
+        self.previous, self.gaps = build_calls.walk(entry, self._outgoing)
 
     def _outgoing(self, key):
         node = self.graph["methods"][key]

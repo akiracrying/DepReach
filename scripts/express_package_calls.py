@@ -153,12 +153,13 @@ def _namespace_call(caller, call, local, target):
 
 
 def review(root, *, source, source_sha256, app, handler, catalog, target_index, component_ref,
-           inventory_sha256, archive_cache):
-    """Select a one-based target in a trusted load_reviewed catalog and an exact installation or auto."""
+           inventory_sha256, archive_cache, via=None):
+    """Check a pinned npm export directly or through one explicitly named local helper."""
     try:
         if (not isinstance(catalog, reviewed.ReviewedCatalog) or type(target_index) is not int
                 or not 1 <= target_index <= len(catalog.targets)
                 or not all(paths._valid_name(name) for name in (app, handler))
+                or (via is not None and (not paths._valid_name(via) or via == handler))
                 or not isinstance(component_ref, str) or not 1 <= len(component_ref) <= 2048):
             return _result("unknown", "invalid_selection")
         target = catalog.targets[target_index - 1]
@@ -192,9 +193,25 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
         if imported is None:
             return _result("unknown", "unverified_import")
         local, statement = imported
+        budget = iter(range(paths.MAX_CALLS))
         definition = functions[handler]
-        for index, call in enumerate(paths._calls(definition)):
-            if index >= paths.MAX_CALLS:
+        path = [dict(source=source, name=handler, **paths._position(definition))]
+        calls = []
+        if via is not None:
+            helpers = paths._definitions(caller)
+            # A verified arrow may be the registration root, never the helper.
+            helpers[handler] = definition
+            prefix = paths._search(caller, helpers, handler, definition.start_byte, via,
+                                   1, budget, {}, "call_limit")
+            if prefix["status"] != "path_found":
+                reason = "call_limit" if "call_limit" in prefix["reasons"] else "unverified_helper"
+                return _result("unknown", reason)
+            path = [dict(source=source, **step) for step in prefix["path"]]
+            edge, = prefix["calls"]
+            calls.append(dict(source=source, local=via, **edge))
+            definition = helpers[via]
+        for call in paths._calls(definition):
+            if next(budget, None) is None:
                 return _result("unknown", "call_limit")
             if namespace:
                 if _namespace_call(caller, call, local, target.qualified_name):
@@ -209,14 +226,14 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
             return report
         if _inventory(root, inventory_sha256) != inventory or before != imports._identity(root, source):
             return _result("unknown", "source_mismatch")
-        report["path"].insert(0, dict(source=source, name=handler, **paths._position(definition)))
+        report["path"] = path + report["path"]
         callee = f"{local}.{target.qualified_name}" if namespace else local
-        report.update(routes=selected, source_sha256=source_sha256, inventory_sha256=inventory_sha256,
+        calls.append(dict(source=source, caller=via or handler, local=callee, callee=target.qualified_name,
+                          component_ref=report["component_ref"], **paths._position(call)))
+        report.update(routes=selected, calls=calls, source_sha256=source_sha256, inventory_sha256=inventory_sha256,
                       catalog_sha256=catalog.sha256, target_index=target_index,
                       import_site=dict(source=source, package=package, local=local,
-                                       exported=target.qualified_name, **paths._position(statement)),
-                      calls=[dict(source=source, caller=handler, local=callee, callee=target.qualified_name,
-                                  component_ref=report["component_ref"], **paths._position(call))])
+                                       exported=target.qualified_name, **paths._position(statement)))
         return report
     except (ImportError, RuntimeError):
         return _result("unknown", "analysis_unavailable")

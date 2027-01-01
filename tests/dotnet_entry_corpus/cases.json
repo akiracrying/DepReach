@@ -1,0 +1,467 @@
+{
+  "version": 1,
+  "inputs": {
+    "copies": {
+      "assets": {
+        "version": 3,
+        "targets": {
+          "net8.0": {
+            "Sample.Gateway/2.0.0": {
+              "type": "package",
+              "runtime": {
+                "lib/net8.0/Sample.Gateway.dll": {}
+              },
+              "dependencies": {
+                "sample.codec": "1.2.3"
+              }
+            },
+            "Sample.Codec/1.2.3": {
+              "type": "package",
+              "runtime": {
+                "lib/net8.0/Sample.Codec.dll": {}
+              }
+            }
+          },
+          "net8.0/linux-x64": {
+            "Sample.Gateway/2.0.0": {
+              "type": "package",
+              "runtime": {
+                "lib/net8.0/Sample.Gateway.dll": {}
+              },
+              "dependencies": {
+                "sample.codec": "1.2.3"
+              }
+            },
+            "Sample.Codec/1.2.3": {
+              "type": "package",
+              "runtime": {
+                "lib/net8.0/Sample.Codec.dll": {}
+              }
+            }
+          }
+        },
+        "libraries": {
+          "Sample.Gateway/2.0.0": {
+            "type": "package",
+            "files": [
+              "lib/net8.0/Sample.Gateway.dll"
+            ]
+          },
+          "Sample.Codec/1.2.3": {
+            "type": "package",
+            "files": [
+              "lib/net8.0/Sample.Codec.dll"
+            ]
+          }
+        },
+        "project": {
+          "frameworks": {
+            "net8.0": {
+              "dependencies": {
+                "sample.gateway": {
+                  "target": "Package",
+                  "version": "[2.0.0, )"
+                }
+              }
+            }
+          }
+        }
+      },
+      "il": {
+        "schema_version": 1,
+        "format": "depreach.dotnet.il",
+        "target": "net8.0/linux-x64",
+        "assemblies": [
+          {
+            "id": "App, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "sha256": "55a90a3a0b97fc7b8f00dda43a5ba7258040573fca2e19f2c95651b8be964dd9",
+            "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a80",
+            "entry": 100663297,
+            "methods": [
+              {
+                "token": 100663297,
+                "owner": "Demo.Program",
+                "name": "Main",
+                "signature": "static Void(String[])",
+                "calls": [],
+                "gaps": []
+              },
+              {
+                "token": 100663298,
+                "owner": "Demo.Controller",
+                "name": "Handle",
+                "signature": "instance Void(Int32)",
+                "calls": [
+                  {
+                    "assembly": "Sample.Gateway, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                    "offset": 0,
+                    "opcode": "call",
+                    "owner": "Lib.Gateway",
+                    "name": "Forward",
+                    "signature": "static Void()"
+                  }
+                ],
+                "gaps": []
+              }
+            ]
+          },
+          {
+            "id": "Sample.Gateway, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "sha256": "8c4daa8dceaf0b4f9d146871d712faf4db672940a02892ea39afc42eb5024604",
+            "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a81",
+            "entry": null,
+            "methods": [
+              {
+                "token": 100663297,
+                "owner": "Lib.Gateway",
+                "name": "Forward",
+                "signature": "static Void()",
+                "calls": [
+                  {
+                    "assembly": "Sample.Codec, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                    "offset": 1,
+                    "opcode": "call",
+                    "owner": "Lib.Codec",
+                    "name": "Encode",
+                    "signature": "static Void(Int32)"
+                  }
+                ],
+                "gaps": []
+              }
+            ]
+          },
+          {
+            "id": "Sample.Codec, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "sha256": "f43e49860dde267ac50ec50f16b5fbdce2bb73c42f833b39bfb4b4f3a5b94c9f",
+            "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a82",
+            "entry": null,
+            "methods": [
+              {
+                "token": 100663297,
+                "owner": "Lib.Codec",
+                "name": "Encode",
+                "signature": "static Void(Int32)",
+                "calls": [],
+                "gaps": []
+              }
+            ]
+          }
+        ],
+        "input_sha256": "032d19e71b8043e9dcd4ddc2c14eddba15574dde7ed719d2dd9d46853d2be3da"
+      },
+      "catalog": {
+        "schema_version": 1,
+        "format": "depreach.dotnet.review",
+        "target": "net8.0/linux-x64",
+        "entry_sha256": "55a90a3a0b97fc7b8f00dda43a5ba7258040573fca2e19f2c95651b8be964dd9",
+        "libraries": [
+          {
+            "purl": "pkg:nuget/Sample.Gateway@2.0.0",
+            "asset": "lib/net8.0/Sample.Gateway.dll",
+            "sha256": "8c4daa8dceaf0b4f9d146871d712faf4db672940a02892ea39afc42eb5024604"
+          },
+          {
+            "purl": "pkg:nuget/Sample.Codec@1.2.3",
+            "asset": "lib/net8.0/Sample.Codec.dll",
+            "sha256": "f43e49860dde267ac50ec50f16b5fbdce2bb73c42f833b39bfb4b4f3a5b94c9f"
+          }
+        ],
+        "targets": [
+          {
+            "purl": "pkg:nuget/Sample.Codec@1.2.3",
+            "advisory": "TEST-CLR",
+            "sha256": "f43e49860dde267ac50ec50f16b5fbdce2bb73c42f833b39bfb4b4f3a5b94c9f",
+            "owner": "Lib.Codec",
+            "name": "Encode",
+            "signature": "static Void(Int32)"
+          }
+        ],
+        "il_sha256": "75dd8de6be98ae97f7305c6c161f3b0a9577a29101d92f717b1bf65be219e293"
+      },
+      "db": [
+        {
+          "id": "TEST-CLR",
+          "database_specific": {
+            "severity": "HIGH"
+          },
+          "affected": [
+            {
+              "package": {
+                "ecosystem": "NuGet",
+                "name": "sample.CODEC"
+              },
+              "versions": [
+                "1.2.3"
+              ]
+            }
+          ]
+        }
+      ],
+      "pin": {
+        "input_sha256": "032d19e71b8043e9dcd4ddc2c14eddba15574dde7ed719d2dd9d46853d2be3da",
+        "il_sha256": "75dd8de6be98ae97f7305c6c161f3b0a9577a29101d92f717b1bf65be219e293",
+        "target": "net8.0/linux-x64",
+        "review_sha256": "84322fda3bcbb84bbc9ae76edba65a3003b3d9c6a272ea2314bb16142ad99356",
+        "assembly": "App, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "sha256": "55a90a3a0b97fc7b8f00dda43a5ba7258040573fca2e19f2c95651b8be964dd9",
+        "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a80",
+        "token": 100663298,
+        "owner": "Demo.Controller",
+        "name": "Handle",
+        "signature": "instance Void(Int32)"
+      },
+      "component_ref": "depreach:nuget-assets:8b8e600f9cf789ac3415b1dd5d30cde3405cec0b6bafce6032ad173aa4a4b040",
+      "finding_id": "0f52f76052bfc5dfc90ea534aa09b5e7b3f24fecbf689b34c6aadc496a1ee21a"
+    },
+    "virtual_dispatch": {
+      "assets": {
+        "version": 3,
+        "targets": {
+          "net8.0": {
+            "Sample.Gateway/2.0.0": {
+              "type": "package",
+              "runtime": {
+                "lib/net8.0/Sample.Gateway.dll": {}
+              },
+              "dependencies": {
+                "sample.codec": "1.2.3"
+              }
+            },
+            "Sample.Codec/1.2.3": {
+              "type": "package",
+              "runtime": {
+                "lib/net8.0/Sample.Codec.dll": {}
+              }
+            }
+          }
+        },
+        "libraries": {
+          "Sample.Gateway/2.0.0": {
+            "type": "package",
+            "files": [
+              "lib/net8.0/Sample.Gateway.dll"
+            ]
+          },
+          "Sample.Codec/1.2.3": {
+            "type": "package",
+            "files": [
+              "lib/net8.0/Sample.Codec.dll"
+            ]
+          }
+        },
+        "project": {
+          "frameworks": {
+            "net8.0": {
+              "dependencies": {
+                "sample.gateway": {
+                  "target": "Package",
+                  "version": "[2.0.0, )"
+                }
+              }
+            }
+          }
+        }
+      },
+      "il": {
+        "schema_version": 1,
+        "format": "depreach.dotnet.il",
+        "target": "net8.0",
+        "assemblies": [
+          {
+            "id": "App, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "sha256": "55a90a3a0b97fc7b8f00dda43a5ba7258040573fca2e19f2c95651b8be964dd9",
+            "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a80",
+            "entry": 100663297,
+            "methods": [
+              {
+                "token": 100663297,
+                "owner": "Demo.Program",
+                "name": "Main",
+                "signature": "static Void(String[])",
+                "calls": [],
+                "gaps": []
+              },
+              {
+                "token": 100663298,
+                "owner": "Demo.Controller",
+                "name": "Handle",
+                "signature": "instance Void(Int32)",
+                "calls": [],
+                "gaps": [
+                  "virtual_dispatch"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "Sample.Gateway, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "sha256": "8c4daa8dceaf0b4f9d146871d712faf4db672940a02892ea39afc42eb5024604",
+            "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a81",
+            "entry": null,
+            "methods": [
+              {
+                "token": 100663297,
+                "owner": "Lib.Gateway",
+                "name": "Forward",
+                "signature": "static Void()",
+                "calls": [
+                  {
+                    "assembly": "Sample.Codec, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                    "offset": 1,
+                    "opcode": "call",
+                    "owner": "Lib.Codec",
+                    "name": "Encode",
+                    "signature": "static Void(Int32)"
+                  }
+                ],
+                "gaps": []
+              }
+            ]
+          },
+          {
+            "id": "Sample.Codec, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "sha256": "f43e49860dde267ac50ec50f16b5fbdce2bb73c42f833b39bfb4b4f3a5b94c9f",
+            "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a82",
+            "entry": null,
+            "methods": [
+              {
+                "token": 100663297,
+                "owner": "Lib.Codec",
+                "name": "Encode",
+                "signature": "static Void(Int32)",
+                "calls": [],
+                "gaps": []
+              }
+            ]
+          }
+        ],
+        "input_sha256": "661778a2f6a41b517616d2c9fd66865bfa6219eaac8c7bd5992422e18159ca42"
+      },
+      "catalog": {
+        "schema_version": 1,
+        "format": "depreach.dotnet.review",
+        "target": "net8.0",
+        "entry_sha256": "55a90a3a0b97fc7b8f00dda43a5ba7258040573fca2e19f2c95651b8be964dd9",
+        "libraries": [
+          {
+            "purl": "pkg:nuget/Sample.Gateway@2.0.0",
+            "asset": "lib/net8.0/Sample.Gateway.dll",
+            "sha256": "8c4daa8dceaf0b4f9d146871d712faf4db672940a02892ea39afc42eb5024604"
+          },
+          {
+            "purl": "pkg:nuget/Sample.Codec@1.2.3",
+            "asset": "lib/net8.0/Sample.Codec.dll",
+            "sha256": "f43e49860dde267ac50ec50f16b5fbdce2bb73c42f833b39bfb4b4f3a5b94c9f"
+          }
+        ],
+        "targets": [
+          {
+            "purl": "pkg:nuget/Sample.Codec@1.2.3",
+            "advisory": "TEST-CLR",
+            "sha256": "f43e49860dde267ac50ec50f16b5fbdce2bb73c42f833b39bfb4b4f3a5b94c9f",
+            "owner": "Lib.Codec",
+            "name": "Encode",
+            "signature": "static Void(Int32)"
+          }
+        ],
+        "il_sha256": "9b743a8429ea690039557e1a54e004300b18fcc1f28e75a913266e8adfb87c1e"
+      },
+      "db": [
+        {
+          "id": "TEST-CLR",
+          "database_specific": {
+            "severity": "HIGH"
+          },
+          "affected": [
+            {
+              "package": {
+                "ecosystem": "NuGet",
+                "name": "sample.CODEC"
+              },
+              "versions": [
+                "1.2.3"
+              ]
+            }
+          ]
+        }
+      ],
+      "pin": {
+        "input_sha256": "661778a2f6a41b517616d2c9fd66865bfa6219eaac8c7bd5992422e18159ca42",
+        "il_sha256": "9b743a8429ea690039557e1a54e004300b18fcc1f28e75a913266e8adfb87c1e",
+        "target": "net8.0",
+        "review_sha256": "1984bb52a7e896954a3c810815acb313f28c0d3d71013cb845944e983ae74bfd",
+        "assembly": "App, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "sha256": "55a90a3a0b97fc7b8f00dda43a5ba7258040573fca2e19f2c95651b8be964dd9",
+        "mvid": "f1ff99e1-7b09-444c-b940-c3a7df537a80",
+        "token": 100663298,
+        "owner": "Demo.Controller",
+        "name": "Handle",
+        "signature": "instance Void(Int32)"
+      },
+      "component_ref": "depreach:nuget-assets:34002cbcfa95f5a90d3b23d48a2a6d227a895bce601d13a7ecb617a8108a071d",
+      "finding_id": "0f52f76052bfc5dfc90ea534aa09b5e7b3f24fecbf689b34c6aadc496a1ee21a"
+    }
+  },
+  "cases": [
+    {
+      "id": "transitive",
+      "input": "copies",
+      "signature": "instance Void(Int32)",
+      "expected": {
+        "status": "path_found",
+        "target": "net8.0/linux-x64",
+        "component_ref": "depreach:nuget-assets:8b8e600f9cf789ac3415b1dd5d30cde3405cec0b6bafce6032ad173aa4a4b040",
+        "purl": "pkg:nuget/Sample.Codec@1.2.3",
+        "entry": [
+          "Demo.Controller",
+          "Handle",
+          "instance Void(Int32)"
+        ],
+        "method": [
+          "Lib.Codec",
+          "Encode",
+          "static Void(Int32)"
+        ],
+        "chain": [
+          "Handle",
+          "Forward",
+          "Encode"
+        ],
+        "reasons": []
+      }
+    },
+    {
+      "id": "overload",
+      "input": "copies",
+      "signature": "instance Void(String)",
+      "expected": {
+        "status": "unsupported"
+      }
+    },
+    {
+      "id": "dynamic",
+      "input": "virtual_dispatch",
+      "signature": "instance Void(Int32)",
+      "expected": {
+        "status": "unknown",
+        "target": "net8.0",
+        "component_ref": "depreach:nuget-assets:34002cbcfa95f5a90d3b23d48a2a6d227a895bce601d13a7ecb617a8108a071d",
+        "purl": "pkg:nuget/Sample.Codec@1.2.3",
+        "entry": [
+          "Demo.Controller",
+          "Handle",
+          "instance Void(Int32)"
+        ],
+        "method": [
+          "Lib.Codec",
+          "Encode",
+          "static Void(Int32)"
+        ],
+        "chain": [],
+        "reasons": [
+          "virtual_dispatch"
+        ]
+      }
+    }
+  ]
+}

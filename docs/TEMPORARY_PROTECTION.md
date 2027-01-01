@@ -460,6 +460,81 @@ is loaded or executed.
 python -B -m pytest -p no:cacheprovider -q tests/test_protection_checks.py
 ```
 
+### Prepare a forward review packet for the owner
+
+Call [owner_packet](../scripts/protection_review.py) with the same trusted
+inputs as the four-result forward comparison. The host authenticates the
+selection, rule, evidence and result pins and keeps every input immutable.
+The function runs the comparison itself and rechecks the export, scan
+and both snapshots before returning a fresh dictionary.
+
+```python
+from scripts.protection_review import owner_packet
+
+packet = owner_packet(
+    base / "app", source="web/audio.py", rule_path=base / "rule.json",
+    risk_report=base / "report", risk_scope=base / "scope.json",
+    candidate_dir=base / "selected", revision=commit_sha, environment_sha256=environment_pin,
+    suite_sha256=suite_pin, tests=test_count, regression_sha256=regression_pin,
+    before_suite=original_suite, before_regression=original_regression,
+    after_suite=guarded_suite, after_regression=guarded_regression,
+)
+```
+
+The `depreach.protection-review.v1` packet selects one installation by
+its one-based project number within the pinned scan, versioned PURL and
+component reference. Another project can share the same reference.
+The packet includes the advisory, rule owner, inclusive UTC review date,
+byte limit, revision and SHA-256 digests of the rule, scope, original,
+candidate, review and four individual results. It omits paths, source,
+diff text and prompts. Inspect the matching diff separately before deciding.
+
+The recommendation remains `recommend_owner_review`, the risk stays
+`open` and approval remains `outstanding`. The packet cannot authorize
+application or alter CI policy. Missing results, ambiguous evidence, drift
+or an expired review date raise `ValueError`. Repeat the checks at review
+time. A saved packet cannot establish current validity.
+
+Run the [offline rehearsal](../tests/test_protection_review.py) with
+`python -B -m pytest -p no:cacheprovider -q tests/test_protection_review.py`.
+
+#### Print the owner packet in offline CI
+
+Run the trusted module from a trusted environment outside the scanned
+checkout. Keep the approved inputs immutable. Supply the five lowercase
+SHA-256 values independently from authenticated CI records. Computing them
+from the received files alone cannot authenticate a run.
+
+The host manifest is a strict UTF-8 JSON object containing exactly
+`revision`, `environment_sha256`, `suite_sha256`, `tests` and
+`regression_sha256` with the same values and types as the forward API.
+Supply each of the four result objects described above in a separate
+file. All five files must be distinct regular files of at most 8192 bytes
+each, outside the checkout, scan report and candidate directory. Links
+and duplicate keys are rejected. Select paths through arguments only.
+
+```bash
+python -B -m scripts.protection_review risk-example/app \
+  --source web/audio.py --rule risk-example/rule.json \
+  --risk-report risk-example/report --risk-scope risk-example/scope.json \
+  --candidate-dir risk-example/selected \
+  --manifest "$CHECKS/manifest.json" --manifest-sha256 "$MANIFEST_SHA256" \
+  --before-suite "$CHECKS/before_suite.json" --before-suite-sha256 "$BEFORE_SUITE_SHA256" \
+  --before-regression "$CHECKS/before_regression.json" --before-regression-sha256 "$BEFORE_REGRESSION_SHA256" \
+  --after-suite "$CHECKS/after_suite.json" --after-suite-sha256 "$AFTER_SUITE_SHA256" \
+  --after-regression "$CHECKS/after_regression.json" --after-regression-sha256 "$AFTER_REGRESSION_SHA256"
+```
+
+Set `CHECKS` to the trusted evidence directory. Exit 0 prints one JSON
+packet on standard output. Exit 1 withholds the packet on invalid or
+changed evidence. Invalid arguments exit 2. Both failures leave standard
+output empty and print a generic diagnostic on standard error. The command
+writes no artifact and runs no tests. On Windows, CPython may use a fixed
+system command to probe the OS version during packaging platform detection.
+The review command accepts no executable or command from the project or
+evidence. The original CI decision stands regardless of the review
+command's exit code.
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline
@@ -659,6 +734,214 @@ The [offline rehearsal](../tests/test_protection_cleanup_checks.py) uses
 fixed authored functions and a local double for the upgraded dependency.
 It never imports or executes the scanned or exported module.
 
-```bash
-python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py
+### Link the removal review to the original owner packet
+
+Keep the exact forward packet bytes and an independently authenticated
+SHA-256 pin. Archive the original selection JSON and all four forward
+result files with it. Keep the prior CI report available. The host must
+authenticate the history and retain the same normal suite and safety
+regression across the upgrade. The upgraded checkout must have a different
+commit SHA from the original checkout because the dependency locks and
+protected source have changed. For example, check that a 4097-byte clip
+returns no preview even when rejection moves into the fixed dependency.
+
+Pass the same trusted arguments as the inverse comparison above in
+`inverse_inputs`, including the upgraded root and four fresh result pairs.
+The archived inputs below are bytes. The keys in `forward_results` match
+the four names in the original packet's `results_sha256`.
+
+```python
+from scripts.protection_cleanup_review import owner_packet
+
+removal = owner_packet(
+    **inverse_inputs,
+    forward_packet=archived_packet_bytes, forward_sha256=authenticated_packet_pin,
+    forward_scope=original_scope_bytes,
+    forward_results=dict(before_suite=original_suite_bytes,
+                         before_regression=original_regression_bytes,
+                         after_suite=guarded_suite_bytes,
+                         after_regression=guarded_regression_bytes),
+)
 ```
+
+The [review helper](../scripts/protection_cleanup_review.py) checks the
+archived fingerprints, original diff, selected service and rule against
+the inverse export and both reports. It relies on the authenticated
+historical packet for the old checkout snapshots. It recomputes both
+upgraded snapshots and checks every reviewed installation. Missing or
+changed evidence raises `ValueError`.
+
+The `depreach.protection-cleanup-review.v1` packet identifies the original
+project by number and lists the affected and fixed package references for
+each copy. Its original digest identifies the guarded file and its candidate
+digest identifies the restoration. Approval remains outstanding. This
+recommendation neither removes the guard nor establishes deployment.
+
+Run the isolated comparison and [two-service rehearsal](../tests/test_protection_cleanup_review.py) together.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py tests/test_protection_cleanup_review.py
+```
+
+#### Print the removal packet in offline CI
+
+Run the trusted module outside the scanned checkout. Set `HISTORY` to the
+archive of the original review and `CHECKS` to the upgraded runner's evidence
+directory. Supply the original packet SHA-256 and the new manifest SHA-256
+independently from authenticated records. Keep every input immutable.
+
+The upgraded manifest contains exactly the five forward manifest fields
+(`revision`, `environment_sha256`, `suite_sha256`, `tests`, `regression_sha256`)
+plus `results_sha256`. That object maps `before_suite`, `before_regression`,
+`after_suite` and `after_regression` to the lowercase SHA-256 digests of
+the corresponding upgraded result files. The original packet binds the
+archived selection and four archived results. Preserve exact file bytes,
+including any trailing newline. The manifest, original packet, original
+selection and eight results must be distinct regular UTF-8 JSON files of
+at most 8192 bytes each, outside the upgraded checkout, both reports and
+inverse export. Choose paths explicitly through arguments.
+
+```bash
+python -B -m scripts.protection_cleanup_review risk-example/upgraded \
+  --source web/audio.py --rule risk-example/rule.json \
+  --prior-report risk-example/report --current-report risk-example/current \
+  --snapshot risk-example/updated.json --scope risk-example/cleanup.json \
+  --candidate-dir risk-example/inverse \
+  --forward-packet "$HISTORY/packet.json" --forward-sha256 "$FORWARD_SHA256" \
+  --forward-scope "$HISTORY/scope.json" \
+  --forward-before-suite "$HISTORY/before_suite.json" \
+  --forward-before-regression "$HISTORY/before_regression.json" \
+  --forward-after-suite "$HISTORY/after_suite.json" \
+  --forward-after-regression "$HISTORY/after_regression.json" \
+  --manifest "$CHECKS/manifest.json" --manifest-sha256 "$MANIFEST_SHA256" \
+  --before-suite "$CHECKS/before_suite.json" --before-regression "$CHECKS/before_regression.json" \
+  --after-suite "$CHECKS/after_suite.json" --after-regression "$CHECKS/after_regression.json"
+```
+
+Exit 0 prints one JSON removal review packet with approval outstanding.
+Invalid evidence exits 1 and invalid arguments exit 2. Both failures
+leave standard output empty and emit a generic diagnostic on standard
+error. The command writes no files and grants no removal authority.
+
+### Verify a fresh offline scan of the restored candidate
+
+Before owner review, the trusted host must create a separate immutable
+copy of the tested upgraded tree, substituting only the verified inverse
+`candidate.py` at the selected source path. Keep the guard in the working
+checkout. Scan the entire restored copy into a new directory outside all
+input trees, using a current, independently authenticated advisory snapshot.
+
+```bash
+python -B -m scripts.ci risk-example/restored --offline --require-complete --fail-on any \
+  --advisories risk-example/updated.json -o risk-example/rescan
+```
+
+The host assigns a fresh single-use run ID (1–128 ASCII letters, digits,
+underscores or hyphens) before scanning. Authenticate the runner, its
+successful exit, inputs and fresh output together. Inventory reports for
+the guarded and restored source can be byte-identical. An inventory hash
+alone cannot establish which source was scanned or when. Never attest a
+copied report. The host enforces run uniqueness and prevents replay.
+
+Pin the exact bytes of a strict UTF-8 JSON receipt of at most 8192 bytes
+independently. Supply exactly these fields.
+
+- `run_id` matches the expected invocation ID.
+- `scanned_on` is today's UTC date in YYYY-MM-DD format.
+- `packet_sha256` covers the exact pending removal packet bytes.
+- `snapshot_sha256` covers the full restored tree using the isolated runner's
+  snapshot format and must match the tested after snapshot.
+- `summary_sha256` covers the new scan's `summary.json` bytes.
+
+Pass the same trusted arguments used to produce the pending packet in
+`review_inputs`, including the protected checkout, archived forward evidence
+and upgraded result pairs. The [reader](../scripts/protection_rescan.py)
+revalidates that packet, the tested snapshots and every upgraded
+installation. The advisory must still identify the old vulnerable version
+and leave each fixed version clear.
+
+```python
+from scripts.protection_rescan import eligible
+
+ready_for_owner_review = eligible(
+    review_inputs=review_inputs, packet=removal_packet_bytes,
+    candidate_root=base / "restored", report=base / "rescan",
+    advisories=base / "updated.json", run_id=expected_run_id,
+    receipt=authenticated_receipt_bytes, receipt_sha256=receipt_pin,
+)
+```
+
+Only `True` permits presenting the evidence for owner review. The reader
+does not run the scanner, apply changes, approve removal or establish
+deployment. A failed or inconclusive check returns `False`.
+The [offline rehearsal](../tests/test_protection_rescan.py) runs the CLI
+on temporary authored copies.
+
+#### Review the exact removal locally
+
+The [local preview](../scripts/protection_cleanup_preview.py) takes the
+same trusted keyword arguments as `eligible`. Keep them immutable and
+restrict access to a reviewer authorized to see the source and its path.
+
+```python
+from scripts.protection_cleanup_preview import preview
+
+local_review = preview(**rescan_inputs)
+```
+
+The function verifies the rescan itself and reconstructs the removal from
+the protected module and reviewed rule. It checks the exact inverse export
+and restored snapshot again before returning `diff`, `recommendation` and
+`approval`. A failed check raises `ValueError` without returning a patch.
+Keep the diff out of shared logs. Approval remains outstanding. The
+function accepts no patch input and writes no files.
+
+#### Request a local preview from the command line
+
+Use all the arguments of the removal packet command above with
+`python -B -m scripts.protection_cleanup_preview`. Add the options below
+for the separate restored tree, rescan, advisory snapshot, saved removal
+packet and authenticated run receipt. Supply the expected run ID and
+independent SHA-256 pins from the trusted host. Keep each evidence file
+outside both checkouts, all reports and the candidate export.
+
+```bash
+--candidate-root risk-example/restored --rescan-report risk-example/rescan \
+--advisories risk-example/updated.json --advisories-sha256 "$ADVISORIES_SHA256" \
+--packet "$CHECKS/removal.json" --packet-sha256 "$PACKET_SHA256" \
+--receipt "$CHECKS/rescan.json" --receipt-sha256 "$RECEIPT_SHA256" --run-id "$RUN_ID"
+```
+
+By default exit 0 prints only the recommendation and outstanding approval
+as JSON. Append `--show-diff` once for a trusted local reviewer to receive
+only the exact UTF-8 diff on standard output. Do not send that output to
+shared CI logs. Invalid evidence exits 1 and invalid arguments exit 2
+with empty standard output and a generic diagnostic. No mode applies the
+change, grants approval or writes an output file.
+
+### Pending review handoff
+
+Call `scripts.protection_handoff.handoff(**inputs)` with the same trusted
+inputs as the local preview. It rechecks eligibility and returns the
+forward and cleanup packet hashes, current report and scope hashes,
+project numbers, rescan run ID, UTC date, summary and snapshot hashes,
+and review deadline. Use opaque run IDs. No paths, source or diff are
+included. Owner approval and merge remain pending. A rejected request
+raises `ValueError`. Revalidate before review because a saved summary
+cannot establish that the evidence is still current.
+
+### Reproduce the offline lifecycle
+
+From the checkout root with the development environment active, run
+`python -B -m tests.test_protection_lifecycle`. The example creates two
+disposable services, replays a recorded `limit_bytes` choice, holds
+cleanup while one installation remains affected, then checks the exact
+inverse after both upgrades. It runs the retained normal and oversized
+input checks on authored doubles and scans the restored copy offline.
+It never imports or executes the scanned application.
+
+The example generates its own pins to simulate host authentication.
+Real reviewers need independently authenticated evidence. While no fix
+is available, the guard covers only the modeled input and risk remains
+open. A clean rescan does not prove runtime safety or authorize removal.
+Owner approval and merge are separate steps.

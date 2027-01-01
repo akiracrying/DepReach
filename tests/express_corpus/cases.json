@@ -1,0 +1,361 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "js-direct-named",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(req) { read(req); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "read",
+        "path": [
+          ["api.js","submit",92],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.js","submit","read","parse",115]
+        ]
+      }
+    },
+    {
+      "id": "js-direct-namespace",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport * as codec from \"demo\";\nconst app = express();\nfunction submit(req) { codec.parse(req); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "codec",
+        "path": [
+          ["api.js","submit",85],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.js","submit","codec.parse","parse",108]
+        ]
+      }
+    },
+    {
+      "id": "js-helper-named",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(req) { prepare(req); }\napp.post(\"/items\", submit);\nfunction prepare(req) { read(req); }\nthrow Error(\"Never execute\");\n",
+      "via": "prepare",
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "read",
+        "path": [
+          ["api.js","submit",92],
+          ["api.js","prepare",159],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.js","submit","prepare","prepare",115],
+          ["api.js","prepare","read","parse",183]
+        ]
+      }
+    },
+    {
+      "id": "js-helper-namespace",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport * as codec from \"demo\";\nconst app = express();\nfunction submit(req) { prepare(req); }\napp.post(\"/items\", submit);\nfunction prepare(req) { codec.parse(req); }\nthrow Error(\"Never execute\");\n",
+      "via": "prepare",
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "codec",
+        "path": [
+          ["api.js","submit",85],
+          ["api.js","prepare",152],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.js","submit","prepare","prepare",108],
+          ["api.js","prepare","codec.parse","parse",176]
+        ]
+      }
+    },
+    {
+      "id": "js-wrong-copy",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(req) { read(req); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "npm-instance:node_modules/parent/node_modules/demo",
+      "capture": "esm",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "resolved_target_mismatch"
+        ]
+      }
+    },
+    {
+      "id": "js-missing-export",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(req) { read(req); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "missing",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "package_resolution_failed"
+        ]
+      }
+    },
+    {
+      "id": "js-stale",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(req) { read(req); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "stale",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "source_mismatch"
+        ]
+      }
+    },
+    {
+      "id": "js-shadow",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(read) { read(); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "no_supported_direct_call"
+        ]
+      }
+    },
+    {
+      "id": "js-commonjs",
+      "language": "javascript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nfunction submit(req) { read(req); }\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "commonjs",
+      "expected": {
+        "status": "unsupported",
+        "reasons": [
+          "package_format"
+        ]
+      }
+    },
+    {
+      "id": "ts-direct-named",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => read(req);\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "read",
+        "path": [
+          ["api.ts","submit",107],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.ts","submit","read","parse",131]
+        ]
+      }
+    },
+    {
+      "id": "ts-direct-namespace",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport * as codec from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => codec.parse(req);\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "codec",
+        "path": [
+          ["api.ts","submit",100],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.ts","submit","codec.parse","parse",124]
+        ]
+      }
+    },
+    {
+      "id": "ts-helper-named",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => prepare(req);\napp.post(\"/items\", submit);\nfunction prepare(req: Request) { read(req); }\nthrow Error(\"Never execute\");\n",
+      "via": "prepare",
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "read",
+        "path": [
+          ["api.ts","submit",107],
+          ["api.ts","prepare",173],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.ts","submit","prepare","prepare",131],
+          ["api.ts","prepare","read","parse",206]
+        ]
+      }
+    },
+    {
+      "id": "ts-helper-namespace",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport * as codec from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => prepare(req);\napp.post(\"/items\", submit);\nfunction prepare(req: Request) { codec.parse(req); }\nthrow Error(\"Never execute\");\n",
+      "via": "prepare",
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "path_found",
+        "reasons": [],
+        "component_ref": "npm-instance:node_modules/demo",
+        "installation": [
+          "node_modules/demo"
+        ],
+        "purl": "pkg:npm/demo@1.0.0",
+        "advisory": "TEST-1",
+        "import_local": "codec",
+        "path": [
+          ["api.ts","submit",100],
+          ["api.ts","prepare",166],
+          ["index.js","parse",7]
+        ],
+        "calls": [
+          ["api.ts","submit","prepare","prepare",124],
+          ["api.ts","prepare","codec.parse","parse",199]
+        ]
+      }
+    },
+    {
+      "id": "ts-wrong-copy",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => read(req);\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "npm-instance:node_modules/parent/node_modules/demo",
+      "capture": "esm",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "resolved_target_mismatch"
+        ]
+      }
+    },
+    {
+      "id": "ts-missing-export",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => read(req);\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "missing",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "package_resolution_failed"
+        ]
+      }
+    },
+    {
+      "id": "ts-stale",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => read(req);\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "stale",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "source_mismatch"
+        ]
+      }
+    },
+    {
+      "id": "ts-shadow",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (read: () => void) => read();\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "esm",
+      "expected": {
+        "status": "unknown",
+        "reasons": [
+          "no_supported_direct_call"
+        ]
+      }
+    },
+    {
+      "id": "ts-commonjs",
+      "language": "typescript",
+      "source": "import express from \"express\";\nimport { parse as read } from \"demo\";\nconst app = express();\nconst submit = async (req: Request) => read(req);\napp.post(\"/items\", submit);\nthrow Error(\"Never execute\");\n",
+      "via": null,
+      "component_ref": "auto",
+      "capture": "commonjs",
+      "expected": {
+        "status": "unsupported",
+        "reasons": [
+          "package_format"
+        ]
+      }
+    }
+  ]
+}

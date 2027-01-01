@@ -438,6 +438,25 @@ def _summarize(report, rows, args, *, diff=None):
         report.update(status="observed" if gaps or rows else "scanned", exit_code=0)
 
 
+def _express_package_summary(review):
+    """Select fixed prose only. Detailed source and advisory evidence stays in JSON."""
+    unknown = "The static call path is unknown."
+    if not isinstance(review, dict):
+        return unknown
+    if review.get("status") == "unsupported":
+        return "This static call review is unsupported."
+    calls, path = review.get("calls"), review.get("path")
+    fingerprint = review.get("finding_fingerprint")
+    if (review.get("status") != "path_found" or review.get("runtime_proven") is not False
+            or not isinstance(fingerprint, str) or not re.fullmatch("[0-9a-f]{64}", fingerprint)
+            or not isinstance(calls, list) or len(calls) not in (1, 2)
+            or not isinstance(path, list) or len(path) != len(calls) + 1):
+        return unknown
+    if len(calls) == 1:
+        return "Found a direct static call to the reported npm installation."
+    return "Found a static path through one local helper to the reported npm installation (2 calls)."
+
+
 def _markdown(report):
     # No user-controlled Markdown, terminal sequences, advisory descriptions or URLs.
     lines = ["## DepReach", "", f"**{report['status']}** · {report['coverage'].replace('_', ' ')}",
@@ -600,6 +619,10 @@ def _markdown(report):
         lines += ["", f"Compared with base · {diff['new']} new · {diff['added_instances']} additional copies · "
                   f"{diff['resolved']} resolved · "
                   f"{diff['uncertain']} uncertain · {diff['coverage_regressions']} coverage regressions"]
+    if "express_package_review" in report:
+        lines += ["", "### Express npm review", "", _express_package_summary(report["express_package_review"]),
+                  "Runtime execution and exploitability remain unverified. "
+                  "See `express_package_review` in `summary.json` for evidence and limitations."]
     return "\n".join(lines + risk.markdown(report)) + "\n"
 
 
@@ -695,7 +718,7 @@ def _withdraw_eligibility(report, output):
 def _package_selection(parser, args):
     from scripts import express_paths
 
-    allowed = {"root", "output", "advisories", "offline", "routes", "route_package",
+    allowed = {"root", "output", "advisories", "offline", "routes", "route_package", "route_via",
                "fail_on", "require_complete", "kev", "epss", "risk_max_age_days", "fail_on_kev"}
     if (len(args.route_package) != 1 or not args.routes or args.routes[0][0] != "express"
             or not args.offline or not args.advisories
@@ -1415,6 +1438,15 @@ def _run(args, root, output, *, candidate_request=None):
     if any(p.get("update") == "proposed" for p in report["projects"]):
         from scripts.repair_rank import record
         record(output, report)
+    if args.dotnet_entry:
+        from scripts.dotnet_entry_review import ci_entry
+        report["dotnet_entry_review"] = ci_entry(root, output, report, rows, args)
+    if args.jvm_entry:
+        from scripts.jvm_entry_review import ci_entry
+        report["jvm_entry_review"] = ci_entry(root, output, report, rows, args)
+    if args.go_entry:
+        from scripts.go_entry_compare import ci_entry
+        report["go_entry_review"] = ci_entry(root, output, report, rows, args)
     write_json(output / "summary.json", report)
     with atomic_output(output / "summary.md") as tmp:
         tmp.write_text(_markdown(report), encoding="utf-8")
@@ -1489,8 +1521,12 @@ def _scope_root(parser, args):
 def _build_review(parser, args, pair):
     allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", *pair}
+    if pair == ("dotnet_il", "dotnet_reviewed_targets"):
+        allowed.add("dotnet_entry")
+    if "jvm_jars" in pair:
+        allowed.add("jvm_entry")
     if pair == ("go_calls", "go_reviewed_targets"):
-        allowed.add("mitigations")
+        allowed.update({"mitigations", "go_entry"})
     names = " and ".join("--" + key.replace("_", "-") for key in pair)
     if (any(len(getattr(args, name) or []) != 1 for name in pair)
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
@@ -1637,7 +1673,7 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--route-target", action="append", metavar="NAME",
                         help="Review a local function or the export selected by --route-import")
     parser.add_argument("--route-via", action="append", metavar="HELPER",
-                        help="Require a named local helper in the pinned Express --route-import review")
+                        help="Require a named local helper with --route-import or --route-package")
     parser.add_argument("--route-package", nargs=8, action="append",
                         metavar=("HANDLER", "REF", "CATALOG", "CATALOG_SHA256", "INDEX",
                                  "SOURCE_SHA256", "INVENTORY_SHA256", "CACHE"),
@@ -1791,12 +1827,18 @@ def _main(argv, *, candidate_request=None):
                         help="External approval of Dart entry, capture and exact hosted function targets")
     parser.add_argument("--cargo-build", type=Path, action="append",
                         help="External approval binding the Cargo.lock and metadata digests to one target")
+    parser.add_argument("--go-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
+                        help="Review one pinned Go application entry separately in the offline CI summary")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
     parser.add_argument("--go-reviewed-targets", type=Path, action="append",
                         help="External Go review with approved capture digest and exact function targets")
+    parser.add_argument("--jvm-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
+                        help="Review one pinned JVM application method separately in the offline CI summary")
     parser.add_argument("--jvm-jars", type=Path, action="append", help="External directory of selected JVM archives")
     parser.add_argument("--jvm-reviewed-targets", type=Path, action="append",
                         help="External JVM review with Maven export and JAR digests, entry and target descriptors")
+    parser.add_argument("--dotnet-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
+                        help="Review one pinned .NET application method separately in the offline CI summary")
     parser.add_argument("--dotnet-il", type=Path, action="append", help="External IL capture for project.assets.json")
     parser.add_argument("--dotnet-reviewed-targets", type=Path, action="append",
                         help="External .NET review with approved IL digest, runtime assets and method signatures")
@@ -1906,6 +1948,15 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.dotnet_entry and (len(args.dotnet_entry) != 1 or not args.offline
+                              or not args.dotnet_il or not args.dotnet_reviewed_targets):
+        parser.error("Use --dotnet-entry once with --offline, --dotnet-il and --dotnet-reviewed-targets")
+    if args.jvm_entry and (len(args.jvm_entry) != 1 or not args.offline
+                           or not args.jvm_jars or not args.jvm_reviewed_targets):
+        parser.error("Use --jvm-entry once with --offline, --jvm-jars and --jvm-reviewed-targets")
+    if args.go_entry and (len(args.go_entry) != 1 or not args.offline
+                          or not args.go_calls or not args.go_reviewed_targets):
+        parser.error("Use --go-entry once with --offline, --go-calls and --go-reviewed-targets")
     if args.routes and (len(args.routes) != 1 or args.routes[0][0] not in {"fastapi", "express"}):
         parser.error("Use --routes once with fastapi or express, a relative source file and an app name")
     if args.route_package:
@@ -1924,9 +1975,13 @@ def _main(argv, *, candidate_request=None):
         args.route_import = _route_import(parser, args)
     if args.route_via:
         from scripts.express_paths import _valid_name
-        if not args.route_import or len(args.route_via) != 1 or not _valid_name(args.route_via[0]):
-            parser.error("Use --route-via once with --route-import and one local function name")
-        args.route_import["helper"] = args.route_via[0]
+        if (not (args.route_import or args.route_package) or len(args.route_via) != 1
+                or not _valid_name(args.route_via[0])):
+            parser.error("Use --route-via once with --route-import or --route-package and one local function name")
+        if args.route_package:
+            args.route_package["via"] = args.route_via[0]
+        else:
+            args.route_import["helper"] = args.route_via[0]
     if args.fail_on and len(args.fail_on) > 1:
         parser.error("Supply --fail-on only once")
     args.fail_on = args.fail_on[0] if args.fail_on else "never"

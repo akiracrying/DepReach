@@ -120,3 +120,129 @@ source input to 16 MiB total and 2 MiB per file, with 1,024 non-standard
 packages and 4,096 files. The review accepts at most 1 MiB and 256 targets.
 Traversal covers at most 20,000 functions, 100,000 calls and 64 calls per
 path. At most eight shortest witnesses per finding appear in the report.
+
+## Inspect a possible application entry
+
+The optional Python API inspects one named, non-method function other than
+`main` in the captured executable package. Use the original trusted CI project
+from `summary.json` and its matching row from `findings.json`. Supply the same
+four paths as the main review and independently select the declaration from
+the approved capture. For example, given a reviewed handler declaration:
+
+```python
+from scripts.go_entry_review import review
+
+result = review(
+    inventory_dir / "go-deps.json", calls_path, catalog_path, report_dir,
+    project=project, finding=finding, package="example.org/application",
+    symbol="Handle", file="main.go", line=10, sha256=approved_file_sha256,
+)
+```
+
+All paths are Python `Path` objects. The API checks the captured file digest,
+without reading a live source tree. It rechecks the installation paths and
+main evidence and requires exactly one matching reviewed target. A mismatch
+or ambiguity raises `ValueError`. Keep the original reports trusted. The
+fingerprint identifies a finding and does not authenticate report contents.
+
+`path_found` means a static path exists **if the function is called**.
+Inspect `reasons` even with a witness. Without a witness, gaps give `unknown`
+and a complete traversal gives `no_path_found` within this model. Selection
+cannot establish HTTP registration, runtime reachability or exploitability.
+The result leaves `is_reachable` null and never changes the main analysis,
+policy decision or risk status.
+
+### Run the local entry review
+
+From the pinned DepReach checkout, set `FINGERPRINT` to the exact finding
+fingerprint in the trusted report and `FILE_SHA256` to the independently
+approved digest of the handler file. Replace the sample declaration with
+the one in your capture. No Go installation or application checkout is needed.
+
+~~~bash
+python -m scripts.go_entry_review "$WORK/inventory/go-deps.json" \
+  --report "$WORK/report" --go-calls "$WORK/calls.json" \
+  --go-reviewed-targets "$WORK/approved.json" --fingerprint "$FINGERPRINT" \
+  --package example.org/application --symbol Handle --file main.go \
+  --line 10 --sha256 "$FILE_SHA256"
+~~~
+
+The CLI reads `summary.json` and `findings.json` from the report directory
+(up to 16 MiB each). Before selection it checks the exact findings bytes
+against `findings_sha256` in the trusted summary. Missing digests and even
+whitespace changes fail this check. It requires a unique finding and project, the same
+Go inventory provider and digest, executable package, build profile, call
+capture and target review. Exit 0 emits a conditional JSON result on stdout,
+including for `unknown`. Invalid evidence exits 4 and syntax errors exit 2.
+Keep the output private because it includes captured filenames. The command
+does not rewrite the report or affect the CI exit code.
+
+### Compare explicit entries
+
+The Python API `scripts.go_entry_review.compare` takes the same paths,
+project and finding as `review`. Replace the five declaration arguments
+with `entries`, a list of 1 to 16 distinct pins in request order. Each
+function has its own traversal and gaps on the same validated graph.
+
+For the CLI, approve a UTF-8 JSON file outside the inventory and report
+directories (64 KiB maximum). Use the exact finding fingerprint and the
+two hashes from the project's `go_calls`. For example, on a trusted host
+with the reviewed values exported, prepare the following selection:
+
+~~~bash
+cat > "$WORK/entries.json" <<EOF
+{
+  "schema_version": 1,
+  "fingerprint": "$FINGERPRINT",
+  "calls_sha256": "$CALLS_SHA256",
+  "review_sha256": "$REVIEW_SHA256",
+  "entries": [
+    {"package":"example.org/application","symbol":"Handle","file":"main.go","line":10,"sha256":"$FILE_SHA256"},
+    {"package":"example.org/application","symbol":"Idle","file":"main.go","line":20,"sha256":"$FILE_SHA256"}
+  ]
+}
+EOF
+sha256sum "$WORK/entries.json"
+~~~
+
+Provide the approved lowercase digest independently as `SELECTION_SHA256`
+to the offline job. Never derive approval from the job's untrusted copy.
+
+~~~bash
+python -m scripts.go_entry_compare "$WORK/inventory/go-deps.json" \
+  --report "$WORK/report" --go-calls "$WORK/calls.json" \
+  --go-reviewed-targets "$WORK/approved.json" --fingerprint "$FINGERPRINT" \
+  --selection "$WORK/entries.json" --selection-sha256 "$SELECTION_SHA256"
+~~~
+
+The JSON `results` array follows selection order. A stale digest, changed
+build, duplicate key or function, unknown field or invalid pin rejects the
+whole request with exit 4. No entry implies registration or execution.
+
+### Replay the authored comparison corpus
+
+Run `python -m scripts.evaluate_go_entries` in the repository. Version 1
+uses three functions in one synthetic build. It compares pinned declarations,
+build metadata, reviewed targets, installation references, call chains and
+gaps. The denominator includes expected uncertainty, abstentions, incorrect
+conclusions and skips alongside correct decisions. The last three failure
+categories (abstentions, incorrect conclusions and skips) trigger exit 1.
+This small regression corpus does not measure real-world detection accuracy.
+
+### Include one conditional entry in offline CI
+
+Use the approved selection format above with exactly one entry and the
+fingerprint of a finding already identified for this build. Approve the
+digest of that single-entry file separately. Use a fresh output directory.
+
+~~~bash
+depreach ci "$WORK/inventory" --offline --advisories "$WORK/osv.json" \
+  --go-calls "$WORK/calls.json" --go-reviewed-targets "$WORK/approved.json" \
+  --go-entry "$WORK/entry.json" "$ENTRY_SHA256" --fail-on high -o "$WORK/with-entry"
+~~~
+
+The optional top-level `go_entry_review` in `summary.json` contains the
+conditional result. Missing or mismatched evidence produces `unknown`
+with `go_entry_review_unavailable` and no witness. The main review,
+findings, policy and exit code remain independent. Omit the option to
+leave the field absent. Keep the summary private as it includes file names.

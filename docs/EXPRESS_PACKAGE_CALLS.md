@@ -1,7 +1,7 @@
 # Review an Express handler call to a locked npm export
 
 Use the optional [Python API](../scripts/express_package_calls.py) with
-the Node parser extra installed. It checks a single direct call such as
+the Node parser extra installed. By default it checks a single direct call such as
 `submit(req) { read(req); }` where the handler module imports
 `{ parse as read }` from `"demo"`. For project-local imports see
 [Express sibling reviews](EXPRESS_IMPORTS.md).
@@ -75,7 +75,7 @@ For real projects, authenticate the catalog digest, inventory digest and
 source digest independently. Keep the catalog and cache outside the project.
 The inventory digest covers the selected npm inputs and options. A checksum
 of the lockfile alone is insufficient. Supply every option above once.
-The one-based catalog row identifies the target. Omit `--target`, `--via`,
+The one-based catalog row identifies the target. Omit `--target`,
 sibling pins and FastAPI options.
 
 Expect exit 0 with the locked installation, advisory `TEST-1`, route and
@@ -126,6 +126,12 @@ review stays `unknown`. To choose explicitly, replace the second `auto`
 with a one-based index (`1` for this example). The routes CLI still
 requires a numeric index.
 
+Open `summary.md` and look for **Express npm review**. The section appears
+only with `--route-package`. It distinguishes a direct static call, two
+calls through one local helper, an unknown path and an unsupported review.
+The section uses fixed text and omits route names, source paths, advisory
+text and commands. Runtime execution and exploitability remain unverified.
+
 The example produces one finding covering two installations.
 `summary.json` contains a separate `express_package_review` with the
 Python evidence plus `manifest` and `finding_fingerprint` for the
@@ -166,6 +172,52 @@ noncomputed member call on the unshadowed namespace qualifies.
 and type-only imports yield no witness. CI still evaluates the original
 findings even when the static result is `unknown`.
 
+## Select one local helper
+
+Use `via="prepare"` when the registered handler directly calls a named
+function in the same file and that function directly calls the reviewed
+npm export. The equivalent options are `--via prepare` for `depreach routes`
+and `--route-via prepare` for `depreach ci`. Omit the option for the
+original direct review. Supply only one simple function name once.
+
+To replay both command examples with this path, use a fresh directory.
+In the routes example, import `VIA` alongside `example` and use
+`inputs = example(base, VIA)` to pin the helper fixture. Append
+`--via prepare --json` to the routes command and `--route-via prepare`
+to the CI command. Keep the eight package arguments together. Both
+automatic selections in CI still work. Do not mix sibling and package
+options. An edited helper invalidates the handler file digest and
+yields `unknown` without a linked finding.
+
+```bash
+python -B - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from scripts.express_package_calls import review
+from tests.test_express_package_calls import CALLER, example
+
+caller = CALLER.replace("read(req)", "prepare(req)") + "function prepare(req) { read(req); }\n"
+with TemporaryDirectory() as work:
+    inputs = example(Path(work), caller)
+    inputs["component_ref"] = "auto"
+    assert review(**inputs)["status"] == "unknown"
+    result = review(**inputs, via="prepare")
+    assert result["status"] == "path_found"
+    assert [step["name"] for step in result["path"]] == ["submit", "prepare", "parse"]
+    assert [edge["local"] for edge in result["calls"]] == ["prepare", "read"]
+    print(result["calls"])
+PY
+```
+
+Select a unique, stable top-level function declaration. A registered
+arrow handler can call this function. The helper can call either a named
+import or a namespace member. The local edge stays in the application
+file. Only the package edge refers to the verified installation.
+Definitions and calls are ordered from handler to export, with one-based
+lines and zero-based UTF-8 byte columns and offsets. A direct call that
+bypasses the selected helper, an extra intermediate function, a shadowed
+binding or an indirect callback cannot supply the required two edges.
+
 ## Trusted inputs
 
 For a real review supply all arguments explicitly. Keep the checkout and
@@ -195,7 +247,8 @@ Use ESM JavaScript or first-party TypeScript under the Node 24 strip
 resolution profile. Use one named value or namespace import from the bare reviewed
 package alongside Express and one direct named function export in an ESM
 JavaScript module without imports or other exports. The handler and export
-modules each have a 256 KiB limit. At most 4,096 handler calls are examined.
+modules each have a 256 KiB limit. The handler and optional
+helper share a limit of 4,096 examined call sites.
 
 `path_found` includes the registration, import alias, call and definition
 positions, catalog target, archive identity and installation evidence.
@@ -204,3 +257,39 @@ a different copy or an exhausted bound. Unsupported formats or non-registry
 trees can return `unsupported`. No status proves module loading, deployment,
 runtime invocation or exploitability. The API leaves `runtime_proven` false
 and `is_reachable` null. It changes no scanner verdict or CI policy.
+
+## Reproduce the offline Express corpus
+
+From a trusted checkout with the Node parser extra and test dependencies,
+run the [evaluator](../scripts/evaluate_express.py) against the checked-in
+[v1 cases](../tests/express_corpus/cases.json).
+
+```bash
+python -B -m scripts.evaluate_express
+python -B -m pytest -p no:cacheprovider -q tests/test_evaluate_express.py
+```
+
+The evaluator creates temporary lockfiles, integrity-pinned archives,
+source files and a fixed reviewed export. It never downloads dependencies
+or executes the application or packages. Each language includes four
+positive combinations of direct or helper calls with named or namespace
+imports. Five controls select the wrong same-version installation, point
+the export at a missing file, change the pinned caller, shadow the import
+or supply an unsupported CommonJS package.
+
+| Language | Denominator | Correct decisions | Incorrect conclusions | Abstentions | Expected uncertainty | Skips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| JavaScript | 9 | 4 | 0 | 0 | 5 | 0 |
+| TypeScript | 9 | 4 | 0 | 0 | 5 | 0 |
+
+JSON includes total and per-language counts plus each expected and actual
+result. A correct decision requires the exact ordered definitions and
+call sites, byte offsets, import binding and installation identity.
+Expected uncertainty requires the specified status and reason. A missing
+decision on an expected path counts as an abstention. A different witness
+or unexpected conclusion counts as incorrect. I/O skips remain in the
+denominator. Incorrect conclusions, abstentions and skips exit 1. Invalid
+corpus input exits 2. Use `--cases FILE` for a separate local v1 manifest.
+
+These authored cases measure regression behavior only. They do not measure
+production coverage, runtime reachability or exploitability.

@@ -120,3 +120,34 @@ source input to 16 MiB total and 2 MiB per file, with 1,024 non-standard
 packages and 4,096 files. The review accepts at most 1 MiB and 256 targets.
 Traversal covers at most 20,000 functions, 100,000 calls and 64 calls per
 path. At most eight shortest witnesses per finding appear in the report.
+
+## Inspect a possible application entry
+
+The optional Python API inspects one named, non-method function other than
+`main` in the captured executable package. Use the original trusted CI project
+from `summary.json` and its matching row from `findings.json`. Supply the same
+four paths as the main review and independently select the declaration from
+the approved capture. For example, given a reviewed handler declaration:
+
+```python
+from scripts.go_entry_review import review
+
+result = review(
+    inventory_dir / "go-deps.json", calls_path, catalog_path, report_dir,
+    project=project, finding=finding, package="example.org/application",
+    symbol="Handle", file="main.go", line=10, sha256=approved_file_sha256,
+)
+```
+
+All paths are Python `Path` objects. The API checks the captured file digest,
+without reading a live source tree. It rechecks the installation paths and
+main evidence and requires exactly one matching reviewed target. A mismatch
+or ambiguity raises `ValueError`. Keep the original reports trusted. The
+fingerprint identifies a finding and does not authenticate report contents.
+
+`path_found` means a static path exists **if the function is called**.
+Inspect `reasons` even with a witness. Without a witness, gaps give `unknown`
+and a complete traversal gives `no_path_found` within this model. Selection
+cannot establish HTTP registration, runtime reachability or exploitability.
+The result leaves `is_reachable` null and never changes the main analysis,
+policy decision or risk status.

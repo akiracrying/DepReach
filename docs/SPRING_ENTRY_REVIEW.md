@@ -118,3 +118,10 @@ The batch returns up to 32 finding records, prioritizing eligible findings,
 and traverses at most 16 handlers. Finding records share a 2 MiB budget.
 Check `totals`, `truncated` and `reasons` for omitted records and
 handler reviews. Missing evidence cannot imply absence of a path.
+
+For offline CI add `--spring-auto` to a dedicated JVM scan instead of
+`--spring-entry` or `--jvm-entry`. The optional `spring_auto_review`
+section of `summary.json` contains the batch. A failed optional review
+returns `unknown` with `spring_auto_review_unavailable` and no witnesses.
+Required build inputs still follow normal CI validation. Policy, findings
+and exit code remain independent of this review.

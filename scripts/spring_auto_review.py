@@ -159,6 +159,19 @@ def review(path, jars, catalog, output, *, project, findings, gradle_graph=None,
         raise ValueError("Invalid Spring auto review") from None
 
 
+def ci_review(root, output, report, rows, args):
+    """Report automatic review separately after the scan decision is final."""
+    try:
+        require(not report["errors"] and not report["skipped"])
+        project, = report["projects"]
+        path = root / ("gradle.lockfile" if args.gradle_graph else "maven-deps.json")
+        return review(path, args.jvm_jars, args.jvm_reviewed_targets, output, project=project, findings=rows,
+                      gradle_graph=args.gradle_graph, gradle_build=args.gradle_build)
+    except Exception:
+        return {"status": "unknown", "reasons": ["spring_auto_review_unavailable"], "findings": [],
+                "registration_proven": False, "runtime_proven": False, "is_reachable": None}
+
+
 def main(argv=None):
     return spring_entry_review._cli(argv, automatic=review)
 

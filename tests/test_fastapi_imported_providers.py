@@ -153,3 +153,74 @@ def test_imported_provider_must_match_graph(tmp_path, monkeypatch, field, value)
 
     monkeypatch.setattr(api, "build_python_graph", mismatch)
     _assert_unknown(tmp_path)
+
+
+@pytest.mark.parametrize("writer,statement", [
+    ("helpers", "import helpers\nhelpers.validate = replacement"),
+    ("patch", "import helpers\nhelpers.validate = replacement"),
+    ("patch", "import helpers as h\nalias = h\nalias.validate = replacement"),
+    ("patch", "import helpers as h\nsetattr(h, 'validate', replacement)"),
+    ("helpers", "import helpers as h\ndel h.validate"),
+])
+def test_captured_provider_write_withholds_only_affected_path(tmp_path, monkeypatch, writer, statement):
+    app = APP.replace("from helpers", "from helpers import audit\nfrom helpers").replace(
+        "key=Depends(check)", "key=Depends(check), log=Depends(audit)"
+    )
+    patch = "def replacement(): pass\n" + statement + "\n"
+    helpers = HELPERS + "def audit(): parse()\n"
+    if writer == "helpers":
+        helpers += patch
+    else:
+        app = "import patch\n" + app
+    src = _project(tmp_path, app, helpers)
+    if writer == "patch":
+        (src / "patch.py").write_text(patch, encoding="utf-8")
+
+    monkeypatch.setattr(api, "_capture", Mock(wraps=api._capture))
+    report = _review(tmp_path)
+    api._capture.assert_called_once()
+    registration, = report["injection_reviews"]
+    assert registration["status"] == "partial" and registration["reasons"] == ["modified_provider"]
+    assert [site["function"] for site in registration["providers"]] == ["helpers.audit"]
+    path, = report["provider_path_reviews"]
+    assert path["path"] == ["helpers.audit", "lib.parse"]
+
+    selected = api.discover(tmp_path, "src/api.py", "app", handler="api.submit", depends=True,
+                            provider="helpers.validate", target="lib.parse")
+    review = selected["provider_path_review"]
+    assert review["status"] == "unknown" and review["reasons"] == ["modified_provider"]
+    assert not review["path"]
+
+
+def test_unrelated_module_and_attribute_writes_leave_provider_available(tmp_path):
+    src = _project(tmp_path, "import patch\n" + APP)
+    (src / "patch.py").write_text("import helpers as h\nimport other as x\nh.audit = x\nx.validate = h\n")
+    report = _review(tmp_path)
+    assert report["injection_reviews"][0]["status"] == "providers_found"
+    assert report["provider_path_reviews"][0]["path"] == ["helpers.validate", "lib.parse"]
+
+
+def test_duplicate_patch_module_cannot_hide_a_write(tmp_path):
+    src = _project(tmp_path, "import patch\n" + APP)
+    (tmp_path / "patch.py").write_text("pass\n")
+    (src / "patch.py").write_text("import helpers as h\nh.validate = other\n")
+    report = _review(tmp_path)
+    assert report["injection_reviews"][0]["reasons"] == ["modified_provider"]
+    assert not report["provider_path_reviews"]
+
+
+def test_write_budget_exhaustion_abstains_without_retry(tmp_path, monkeypatch):
+    src = _project(tmp_path)
+    (src / "patch.py").write_text("import helpers\n" + "pass\n" * 150)
+    monkeypatch.setattr(api, "_MAX_WRITE_WORK", 100)
+    report = _review(tmp_path)
+    assert report["injection_reviews"][0]["reasons"] == ["provider_write_limit"]
+    assert not report["provider_path_reviews"]
+
+
+def test_modified_provider_cli_has_no_stale_path(tmp_path):
+    src = _project(tmp_path, "import patch\n" + APP)
+    (src / "patch.py").write_text("def replacement(): pass\nimport helpers\nhelpers.validate = replacement\n")
+    report = _cli(tmp_path, OVERVIEW, code=3)
+    assert report["injection_reviews"][0]["reasons"] == ["modified_provider"]
+    assert not report["provider_path_reviews"]

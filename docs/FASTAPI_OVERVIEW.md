@@ -117,6 +117,19 @@ source is limited to 256 KiB and 20,000 AST nodes. Relative or dynamic
 imports, re-exports, external packages, shadowed names and ambiguous modules
 remain unresolved. The review does not consult the runtime import path.
 
+A captured module can replace a provider before the application imports
+it. For example, `import helpers as h` followed by `h.validate = other`
+makes `helpers.validate` uncertain. The review reports `modified_provider`
+and withholds that registration and path. Other verified providers remain
+available. The check covers explicit attribute assignment and deletion,
+simple module aliases and direct `setattr` or `delattr` calls. An unknown
+attribute name affects the whole module. The check is conservative across
+branches and import order. It cannot model arbitrary runtime changes.
+
+The write check uses the existing capture once per review, with a shared
+budget of 500,000 syntax nodes, alias edges and attribute checks. If it
+cannot finish, `provider_write_limit` marks unresolved imported providers.
+
 ## Limits and exit codes
 
 The review shares one bounded source snapshot and graph. It covers up to

@@ -17,6 +17,7 @@ from scripts.reach_entrypoints import _config, _root
 _VERBS = {"get", "put", "post", "patch", "delete", "head", "options", "trace"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _MAX_PROVIDER_PATHS = 128
+_MAX_WRITE_WORK = 500_000
 _LIMITATIONS = [
     "Static candidates from one file. Imports, registration and HTTP traffic are not verified at runtime.",
     "Review the binding and graph selection before use. No reachability or vulnerability verdict is changed.",
@@ -290,9 +291,34 @@ class _SiblingProviders:
         self.parent = source.parent
         self.files = defaultdict(list)
         self.definitions = {}
+        self.writes = None
+        self.write_limit = False
         for path, raw in snapshot.files:
             module = _module_name(path, snapshot.root, snapshot.root_is_package)
             self.files[module].append((path, raw))
+
+    def _index_writes(self, graph):
+        # One lazy pass for the entire overview. Never load a module or reopen a file.
+        self.writes = set()
+        remaining = _MAX_WRITE_WORK
+        try:
+            for module, files in self.files.items():
+                meta = graph.modules.get(module)
+                for path, raw in files:
+                    # A duplicate module can contain a write even when the graph
+                    # indexed only its peer. Inspect the captured bytes in that case.
+                    if meta and meta["file"] == str(path):
+                        source = meta["source"]
+                    elif len(files) > 1 and b"import" in raw:
+                        source = raw.decode("utf-8-sig")
+                    else:
+                        continue
+                    if "import" not in source:
+                        continue
+                    changes, remaining = _module_writes(ast.parse(source), self.files, remaining)
+                    self.writes.update(changes)
+        except (ValueError, SyntaxError, OverflowError, RecursionError):
+            self.write_limit = True
 
     def resolve(self, graph, module, member):
         qualified = f"{module}.{member}"
@@ -318,6 +344,12 @@ class _SiblingProviders:
         if (symbol["module"] != module or symbol["file"] != str(path)
                 or symbol["line"] != lines[member]):
             return None, "provider_source_mismatch"
+        if self.writes is None:
+            self._index_writes(graph)
+        if (module, member) in self.writes or (module, None) in self.writes:
+            return None, "modified_provider"
+        if self.write_limit:
+            return None, "provider_write_limit"
         return lines[member], None
 
     @staticmethod
@@ -364,21 +396,24 @@ def _bound_handler(captured, lines, handler):
 
 
 def _changed_injection_imports(tree):
-    """Treat possible writes anywhere in the file as affecting every alias of the shared module."""
-    members = defaultdict(set)
-    for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and not node.level and _identifier(node.module):
-            members[node.module].update(item.name for item in node.names)
-    members["fastapi"].add("Depends")
-    members["typing"].add("Annotated")
-    members["typing_extensions"].add("Annotated")
+    members = {"fastapi": "Depends", "typing": "Annotated", "typing_extensions": "Annotated"}
+    changes, _ = _module_writes(tree, members, _MAX_WRITE_WORK)
+    return {(module, member) for module, member in members.items()
+            if (module, member) in changes or (module, None) in changes}
+
+
+def _module_writes(tree, modules, remaining):
+    """Track explicit attribute writes through imports and simple aliases within one file."""
     aliases, writes = defaultdict(set), defaultdict(set)
     pending = []
     for node in ast.walk(tree):
+        remaining -= 1
+        if remaining < 0:
+            raise ValueError("Module write review limit")
         if isinstance(node, ast.Import):
             for item in node.names:
                 module = item.name if item.asname else item.name.split(".")[0]
-                if module in members:
+                if module in modules:
                     pending.append((module, item.asname or module))
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, ast.Name):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -397,10 +432,12 @@ def _changed_injection_imports(tree):
         if (module, name) in seen:
             continue
         seen.add((module, name))
-        modified = members[module] if None in writes[name] else members[module] & writes[name]
-        changed.update((module, member) for member in modified)
+        remaining -= len(writes[name]) + len(aliases[name])
+        if remaining < 0:
+            raise ValueError("Module write review limit")
+        changed.update((module, member) for member in writes[name])
         pending.extend((module, alias) for alias in aliases[name])
-    return changed
+    return changed, remaining
 
 
 def _injection_sites(node, imports, counts, changed, gaps):
@@ -509,7 +546,7 @@ def _local_providers(tree, scan, graph, handler, line, changed):
             if not _qualified(qualified):
                 gaps.add("unsupported_provider")
                 continue
-            if (module, member) in changed or graph.aliases.get(qualified) != canonical:
+            if graph.aliases.get(qualified) != canonical:
                 gaps.add("ambiguous_provider")
                 continue
             qualified = canonical

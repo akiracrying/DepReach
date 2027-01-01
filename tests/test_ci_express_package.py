@@ -26,7 +26,9 @@ def test_same_version_copies_preserve_gate(tmp_path, caller, offline):
     findings = (original / "findings.json").read_bytes()
     row, = json.loads(findings)
     assert len(row["component_refs"]) == 2
-    for name in ("exact", "nested"):
+    for name in ("exact", "auto", "nested"):
+        if name == "auto":
+            args["component_ref"] = "auto"
         if name == "nested":
             args["component_ref"] = instance_ref(NESTED)
         code, out, summary = run(root, *flags, *options(args), name=name)
@@ -35,6 +37,10 @@ def test_same_version_copies_preserve_gate(tmp_path, caller, offline):
         assert summary == baseline
         expected = api.review(**args)
         if name == "exact":
+            explicit = review.copy()
+        if name == "auto":
+            assert review == explicit
+        if name != "nested":
             assert review["status"] == "path_found", review
             assert review.pop("manifest") == row["manifest"]
             assert review.pop("finding_fingerprint") == row["fingerprint"]
@@ -169,3 +175,16 @@ def test_namespace_cli_binding(tmp_path, monkeypatch, offline, case):
         assert review["finding_fingerprint"] == row["fingerprint"]
     else:
         assert review["status"] == "unknown" and "finding_fingerprint" not in review
+
+
+def test_auto_without_resolvable_export(tmp_path, offline):
+    args = example(tmp_path, export="./missing.js")
+    args["component_ref"] = "auto"
+    write(tmp_path / "db.json", [advisory("npm", "demo")])
+    code, out, summary = run(args["root"], "--routes", "express", args["source"], "app",
+                             "--fail-on", "high", *options(args))
+    row, = json.loads((out / "findings.json").read_bytes())
+    assert code == 1 and len(row["component_refs"]) == 2
+    review = summary["express_package_review"]
+    assert review["status"] == "unknown" and review["reasons"] == ["package_resolution_failed"]
+    assert "finding_fingerprint" not in review and not review.get("path")

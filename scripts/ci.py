@@ -707,8 +707,8 @@ def _package_selection(parser, args):
     if (not all(express_paths._valid_name(value) for value in (handler, app))
             or not all(re.fullmatch("[0-9a-f]{64}", pin) for pin in (digest, source_hash, inventory_hash))
             or not re.fullmatch("[1-9][0-9]{0,3}", index) or len(ref) > 2048
-            or not ref.isprintable() or not ref.startswith("npm-instance:node_modules/")):
-        parser.error("Expected an Express handler, exact npm reference, three digests and a one-based target")
+            or not ref.isprintable() or (ref != "auto" and not ref.startswith("npm-instance:node_modules/"))):
+        parser.error("Expected an Express handler, npm reference or auto, three digests and a one-based target")
     return dict(source=source, app=app, handler=handler, component_ref=ref, catalog_path=Path(catalog),
                 catalog_sha256=digest, target_index=int(index), source_sha256=source_hash,
                 inventory_sha256=inventory_hash, archive_cache=Path(cache))
@@ -746,7 +746,9 @@ def _package_review(root, projects, rows, *, catalog_path, catalog_sha256, **sel
                 or installation["truncated"] or installation["reasons"]):
             raise ValueError
         target = review["target"]
-        ref = selection["component_ref"]
+        ref = review["component_ref"]
+        if selection["component_ref"] not in ("auto", ref) or installation["component_ref"] != ref:
+            raise ValueError
         row, = [item for item in rows if item["manifest"] == manifest and item["purl"] == target["purl"]
                 and target["advisory"] in node_reviewed._advisory_ids(item)]
         path, = [p for p in row["installation_paths"] if p["component_ref"] == ref]
@@ -1621,7 +1623,7 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--route-package", nargs=8, action="append",
                         metavar=("HANDLER", "REF", "CATALOG", "CATALOG_SHA256", "INDEX",
                                  "SOURCE_SHA256", "INVENTORY_SHA256", "CACHE"),
-                        help="Review one locked Express npm export in an offline advisory scan")
+                        help="Review a locked Express npm export offline with an exact REF or auto")
     parser.add_argument("--route-import", nargs=5, action="append",
                         metavar=("HANDLER", "SIBLING", "SOURCE_SHA256", "TARGET_SHA256", "START_BYTE"),
                         help="Review one pinned sibling export with --routes express and --route-target")

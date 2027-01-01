@@ -28,7 +28,7 @@ def offline(monkeypatch):
     monkeypatch.setattr("subprocess.Popen", forbidden)
 
 
-def example(base, caller=CALLER, module=MODULE, kind="module", **changes):
+def example(base, caller=CALLER, module=MODULE, kind="module", export="./index.js", **changes):
     root, cache = base / "app", base / "cache"
     cache.mkdir()
     source = "api.ts" if ": Request" in caller else "api.js"
@@ -37,7 +37,7 @@ def example(base, caller=CALLER, module=MODULE, kind="module", **changes):
     write(root / "package.json", manifest)
     packages = {"": manifest}
     for name in ("demo", "parent"):
-        package = dict(name=name, version="1.0.0", type=kind, exports="./index.js")
+        package = dict(name=name, version="1.0.0", type=kind, exports=export)
         raw = archive(name, extra={"package/package.json": json.dumps(package).encode(),
                                    "package/index.js": module.encode()})
         url = f"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"
@@ -68,6 +68,8 @@ def test_review_exact_copy(tmp_path, caller, local):
     assert result["target"]["source_sha256"] == digest(FUNCTION)
     assert result["catalog_sha256"] == args["catalog"].sha256
     assert json.dumps(result)
+    args["component_ref"] = "auto"
+    assert api.review(**args) == result
     args["component_ref"] = instance_ref(NESTED)
     assert api.review(**args)["status"] == "unknown"
 
@@ -121,6 +123,8 @@ def test_orphan_copy_is_not_installation_evidence(tmp_path):
         write(root / name, data)
     args["inventory_sha256"] = read_npm_inventory(root)["input_sha256"]
     assert api.review(**args)["reasons"] == ["unverified_installation"]
+    args["component_ref"] = "auto"
+    assert api.review(**args)["reasons"] == ["unverified_installation"]
 
 
 def test_late_application_drift(tmp_path, monkeypatch):
@@ -168,6 +172,8 @@ def test_namespace_export_exact_copy(tmp_path, caller):
     assert call["start_byte"] == caller.encode().index(b"codec.parse(req)")
     assert call["component_ref"] == result["installation"]["component_ref"] == instance_ref(ROOT)
     assert result["runtime_proven"] is False and result["is_reachable"] is None
+    args["component_ref"] = "auto"
+    assert api.review(**args) == result
     args["component_ref"] = instance_ref(NESTED)
     assert api.review(**args)["status"] == "unknown"
 

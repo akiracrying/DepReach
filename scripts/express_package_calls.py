@@ -35,11 +35,18 @@ def _inventory(root, expected):
     return inv
 
 
+def _installation(inventory, target, ref):
+    if len(ref) > 2048:
+        return None
+    path, = InstallationPaths(inventory).for_finding(dict(purl=target.purl, component_refs=[ref]))
+    return path if path["status"] == "resolved" else None
+
+
 def _resolve(root, source, caller, target, package, ref, inventory, cache):
     if any(item["source_kind"] != "registry_tarball" for item in inventory["instances"]):
         return _result("unsupported", "non_registry_tree")
-    installation, = InstallationPaths(inventory).for_finding(dict(purl=target.purl, component_refs=[ref]))
-    if installation["status"] != "resolved":
+    installation = None if ref == "auto" else _installation(inventory, target, ref)
+    if ref != "auto" and installation is None:
         return _result("unknown", "unverified_installation")
     with TemporaryDirectory(prefix="dr-express-") as directory:
         work = Path(directory).resolve()
@@ -62,10 +69,16 @@ def _resolve(root, source, caller, target, package, ref, inventory, cache):
             return _result("unsupported" if resolved["status"] in {"unsupported", "builtin"} else "unknown",
                            "package_resolution_failed")
         location = resolved["instance"]
-        if (not location or instance_ref(location) != ref or resolved["purl"] != target.purl
+        actual = instance_ref(location)
+        if (not location or ref not in ("auto", actual) or resolved["purl"] != target.purl
                 or reviewed._identity(location, resolver.instances) != target.purl
                 or resolved["relative_file"] != target.relative_file):
             return _result("unknown", "resolved_target_mismatch")
+        if ref == "auto":
+            ref = actual
+            installation = _installation(inventory, target, ref)
+            if installation is None:
+                return _result("unknown", "unverified_installation")
         if resolved["module_format"] != "esm":
             return _result("unsupported", "package_format")
         record, = [s for s in sources["sources"] if s["location"] == location]
@@ -141,7 +154,7 @@ def _namespace_call(caller, call, local, target):
 
 def review(root, *, source, source_sha256, app, handler, catalog, target_index, component_ref,
            inventory_sha256, archive_cache):
-    """Select a one-based target in a trusted load_reviewed catalog and an exact installation."""
+    """Select a one-based target in a trusted load_reviewed catalog and an exact installation or auto."""
     try:
         if (not isinstance(catalog, reviewed.ReviewedCatalog) or type(target_index) is not int
                 or not 1 <= target_index <= len(catalog.targets)
@@ -203,7 +216,7 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
                       import_site=dict(source=source, package=package, local=local,
                                        exported=target.qualified_name, **paths._position(statement)),
                       calls=[dict(source=source, caller=handler, local=callee, callee=target.qualified_name,
-                                  component_ref=component_ref, **paths._position(call))])
+                                  component_ref=report["component_ref"], **paths._position(call))])
         return report
     except (ImportError, RuntimeError):
         return _result("unknown", "analysis_unavailable")

@@ -32,6 +32,21 @@ with TemporaryDirectory() as work:
 PY
 ```
 
+## Choose the installation
+
+Pass `component_ref="auto"` in Python, `--component-ref auto` in routes
+or `auto` immediately after the handler in the CI group below. This is
+an explicit choice. All other pins remain required. DepReach resolves
+the import from the selected handler file against the verified lock tree.
+It checks that installation's path, module and reviewed export. CI also
+requires the same installation in the matched advisory finding.
+
+For this fixture, the result is identical to selecting
+`npm-instance:node_modules/demo`. The report records that concrete
+reference throughout. A missing export or unresolved import leaves no
+witness, even if another copy has the same name and version. An explicit
+reference to the wrong copy is never replaced with the resolved one.
+
 ## Review a package from the routes CLI
 
 Run from the trusted checkout. For this disposable example only, create
@@ -51,7 +66,7 @@ PY
 read -r SOURCE_SHA INVENTORY_SHA CATALOG_SHA < express-npm-example/pins
 python -B -m depreach routes express-npm-example/app --framework express \
   --source api.js --app app --handler submit --source-sha256 "$SOURCE_SHA" \
-  --inventory-sha256 "$INVENTORY_SHA" --component-ref npm-instance:node_modules/demo \
+  --inventory-sha256 "$INVENTORY_SHA" --component-ref auto \
   --npm-reviewed-targets express-npm-example/targets.json --catalog-sha256 "$CATALOG_SHA" \
   --target-index 1 --npm-archive-cache express-npm-example/cache
 ```
@@ -89,14 +104,13 @@ PY
 python -B -m depreach ci express-npm-example/app --offline \
   --advisories express-npm-example/osv.json --output express-npm-example/report \
   --routes express api.js app \
-  --route-package submit npm-instance:node_modules/demo \
+  --route-package submit auto \
   express-npm-example/targets.json "$CATALOG_SHA" 1 "$SOURCE_SHA" "$INVENTORY_SHA" \
   express-npm-example/cache
 ```
 
 Supply one `--route-package` group with eight ordered values. Pass the
-handler, exact component
-reference, external catalog, catalog SHA-256, one-based target number,
+handler, `auto` or the exact component reference, external catalog, catalog SHA-256, one-based target number,
 handler file SHA-256, inventory input SHA-256 and external archive cache.
 Use an offline, read-only scan with a local OSV snapshot and the npm
 project at the scan root. Select a handler within that package boundary.
@@ -155,7 +169,7 @@ independently of the scanned code.
   offset and SHA-256 values for the declaration and entire module.
 - Supply `inventory_sha256` from the trusted default
   `scripts.npm_inventory.read_npm_inventory(root)["input_sha256"]` and the
-  exact SBOM `component_ref`. The review rebuilds this inventory and checks
+  exact SBOM `component_ref` or `auto`. The review rebuilds this inventory and checks
   a locked dependency path independently of the call path.
 - Point `archive_cache` to an existing external DepReach npm archive cache
   covering the lock tree. The verifier checks integrity and extracts fresh

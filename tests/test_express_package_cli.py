@@ -91,3 +91,19 @@ def test_reject_untrusted_inputs(tmp_path, offline, option, value):
     with pytest.raises(SystemExit) as exc:
         routes.main(_args(args["root"], "api.js", *pins)[1:])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_auto_requires_resolved_export(tmp_path, monkeypatch, capsys, available):
+    args = example(tmp_path, export="./index.js" if available else "./missing.js")
+    expected = api.review(**args)
+    args["component_ref"] = "auto"
+    code = 0 if available else 3
+    report = json.loads(_cli(args["root"], monkeypatch, capsys, *flags(args), "--json", code=code))
+    assert report == expected
+    text = _cli(args["root"], monkeypatch, capsys, *flags(args), code=code)
+    if available:
+        assert report["component_ref"] == instance_ref("node_modules/demo")
+        assert report["component_ref"] in text and "| auto" not in text
+    else:
+        assert report["status"] == "unknown" and "Locked installation" not in text

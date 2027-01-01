@@ -118,8 +118,8 @@ def _express_package(parser, args):
     index = args.target_index[0]
     ref = args.component_ref[0]
     if (not re.fullmatch("[1-9][0-9]{0,3}", index) or len(ref) > 2048
-            or not ref.isprintable() or not ref.startswith("npm-instance:node_modules/")):
-        parser.error("Select a one-based catalog target and an exact npm installation reference")
+            or not ref.isprintable() or (ref != "auto" and not ref.startswith("npm-instance:node_modules/"))):
+        parser.error("Select a one-based catalog target and an exact npm installation reference or auto")
     path, cache = args.npm_reviewed_targets[0], args.npm_archive_cache[0]
     try:
         root = _root(args.root)
@@ -142,7 +142,7 @@ def _express_package(parser, args):
         print("Express npm | " + report["status"])
         if report["status"] == "path_found":
             target = report["target"]
-            print(f"Locked installation | {_text(target['purl'])} | {_text(ref)}")
+            print(f"Locked installation | {_text(target['purl'])} | {_text(report['component_ref'])}")
             print(f"Reviewed advisory | {_text(target['advisory'])}")
             _express_routes(report["routes"])
             call, = report["calls"]
@@ -233,7 +233,7 @@ def main(argv=None):
     parser.add_argument("--npm-reviewed-targets", type=Path, action="append", help="Trusted external npm catalog")
     parser.add_argument("--catalog-sha256", action="append", help="Independent digest of the review catalog")
     parser.add_argument("--target-index", action="append", help="One-based npm target number")
-    parser.add_argument("--component-ref", action="append", help="Exact npm installation reference")
+    parser.add_argument("--component-ref", action="append", help="Exact npm installation reference or auto")
     parser.add_argument("--inventory-sha256", action="append", help="Expected npm inventory input digest")
     parser.add_argument("--npm-archive-cache", type=Path, action="append", help="External offline npm archive cache")
     parser.add_argument("--target-source", action="append", default=[], help="Express sibling file exporting --target")

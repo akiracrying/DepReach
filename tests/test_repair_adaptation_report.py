@@ -85,3 +85,39 @@ def test_withhold_stale_output_or_missing_run(comparison):
     path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(ValueError, match="^Comparison withheld$"):
         api.markdown(**comparison)
+
+
+def refused_everywhere(comparison):
+    import contextlib
+    import io
+
+    argv = [arg for k, v in comparison["verification"].items() for arg in ("--" + k.replace("_", "-"), str(v))]
+    for extra in ([], ["--show-diff"]):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            assert api.preview.main(argv + extra) == 1
+        assert out.getvalue() == "" and err.getvalue() == "Adaptation review withheld.\n"
+    for reader in (api.compare, api.markdown):
+        with pytest.raises(ValueError, match="^Comparison withheld$"):
+            reader(**comparison)
+
+
+def test_reauthenticated_contradictions(comparison):
+    from pathlib import Path
+    from tests.test_ci import read, write
+    from tests.test_repair_adaptation import digest
+
+    args = comparison["verification"]
+    summary = Path(args["report"]) / "summary.json"
+    receipt, manifest = (Path(args[k]) for k in ("receipt", "manifest"))
+    original = read(summary)
+    for changes in (dict(verification="failed"), dict(verification="blocked"), dict(migration="blocked"),
+                    dict(supply_chain={"triggered": True}), dict(exit_code=False), dict(projects_scanned=True),
+                    dict(projects=[dict(original["projects"][0], pin_graph={"status": "resolved"})])):
+        write(summary, original | changes)
+        write(receipt, dict(read(receipt), summary_sha256=digest(summary)))
+        host = read(manifest)
+        host["pins"]["receipt"] = digest(receipt)
+        write(manifest, host)
+        args["manifest_sha256"] = digest(manifest)
+        refused_everywhere(comparison)

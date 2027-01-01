@@ -76,3 +76,7 @@ When the original verification records a baseline suite, the host count
 and suite fingerprint must match both recorded fields. Partial metadata
 is rejected. Custom images without either field still require independent
 host pins and distinct suite and regression identities.
+
+The fresh scan must be a plain observation with exactly the recomputed
+project inventory and policy fields. Additional verification, migration
+or supply-chain modes are unsupported, even with a renewed host receipt.

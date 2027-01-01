@@ -58,11 +58,7 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
                      snapshot_sha256=review["adapted_sha256"], build_sha256=checks["adapted_build_sha256"],
                      environment_sha256=checks["environment_sha256"], summary_sha256=pin))
     watch._load(report, read=read)
-    _require(summary["status"] == "observed" and summary["exit_code"] == 0 and summary["coverage"] == "partial"
-             and summary["skipped"] == summary["errors"] == summary["applied"] == []
-             and not summary.get("inventory_precedes_update") and not summary.get("unconfirmed")
-             and "project_directory" not in summary and not original["policy"]["require_complete"])
-    _same(summary["policy"], dict(fail_on="any", require_complete=False, new_only=False, triggered=False))
+    _require(original["policy"]["require_complete"] is False)
     _same([summary[k] for k in _ENV], [original[k] for k in _ENV])
     provider = ci.Advisories(snapshot=db, offline=True)
     source = ci.Releases(snapshot=metadata)
@@ -81,6 +77,25 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
     project, = summary["projects"]
     _require(not gaps and not findings and checked == len(bom["components"]) == project["versions_checked"]
              and project["update"] == "no_changes" and summary["versions_checked"] == checked)
+    # Rebuild the supported observation, including exact JSON types. Additional
+    # CI modes require their own replay and cannot be inferred from exit status.
+    expected = dict(manifest="requirements.txt", artifacts="project-0001", status="scanned",
+                    sbom_sha256=read(report / "project-0001/sbom.json")[1],
+                    open_risks_sha256=read(report / "project-0001/open-risks.json")[1],
+                    provider="pinned_requirements", input_sha256=inventory["input_sha256"],
+                    manifest_sha256=inventory.get("manifest_sha256"), completeness="partial",
+                    inventory_reasons=inventory["reasons"], instances=len(bom["components"]),
+                    versions_checked=checked, packages=sorted({c["purl"] for c in bom["components"]}),
+                    lookup_issues=[], findings=0, update="no_changes")
+    if "pin_graph" in inventory:
+        expected["pin_graph"] = inventory["pin_graph"]
+    _same(summary, dict(format="depreach.ci", schema_version=1, projects=[expected], skipped=[], errors=[],
+                        applied=[], scope="declarative_inventory", excluded_directories=sorted(ci.EXCLUDED),
+                        advisories=provider.info, releases=dict(pypi=source.info, npm=ci.NpmReleases().info),
+                        findings_sha256=read(report / "findings.json")[1], projects_scanned=1,
+                        versions_checked=checked, findings=0, coverage="partial", status="observed", exit_code=0,
+                        policy=dict(fail_on="any", require_complete=False, new_only=False, triggered=False),
+                        **{k: original[k] for k in _ENV}))
     for file in ("findings.json", "project-0001/findings.json", "project-0001/open-risks.json"):
         _require(read(report / file)[0] == [])
     _require(_digest(_read(db, 8 << 20)) == provider.info["sha256"]

@@ -74,7 +74,19 @@ def _component(bom, purl, ref):
     return package
 
 
+def _service(bom):
+    root = bom["metadata"]["component"]
+    _require(root["type"] == "application" and root["bom-ref"] == "python:root"
+             and type(root["name"]) is str and root["name"].strip())
+    # uv can omit the application version. Preserve its presence and exact value.
+    if "version" in root:
+        _require(type(root["version"]) is str and root["version"].strip())
+    return root
+
+
 def _transition(item, before, after, index, advisory):
+    # The same lock path and dependency upgrade can belong to a replacement service.
+    _require(_service(before) == _service(after))
     old = _component(before, item.affected_purl, item.affected_ref)
     new = _component(after, item.fixed_purl, item.fixed_ref)
     _require(old.name == new.name and Version(old.version) < Version(new.version))

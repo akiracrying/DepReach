@@ -49,6 +49,40 @@ def _reports(base, variant=None):
                 installations=(_copy(1, "web", "1.1.0"), _copy(2, "worker", "1.2.0")))
 
 
+@pytest.mark.parametrize("service", ["web", "worker"])
+def test_clean_upgrade_at_same_path_cannot_replace_service(tmp_path, service):
+    args = _reports(tmp_path)
+    root = args["root"]
+    for filename in ("pyproject.toml", "uv.lock"):
+        path = root / service / filename
+        original = path.read_bytes()
+        assert b"demo-app" in original
+        path.write_bytes(original.replace(b"demo-app", b"other-service"))
+
+    current = tmp_path / "replacement"
+    assert ci.main([str(root), "--offline", "--advisories", str(args["snapshot"]), "-o", str(current)]) == 0
+    args.update(current_report=current, current_sha256=_digest(current / "summary.json"))
+    assert _read(current / "findings.json") == []
+    item, = [i for i in args["installations"] if i.manifest == service + "/uv.lock"]
+    before = _read(args["prior_report"] / item.project / "sbom.json")
+    after = _read(current / item.project / "sbom.json")
+    assert before["metadata"]["component"]["name"] == "demo-app"
+    assert after["metadata"]["component"]["name"] == "other-service"
+    assert any(c["purl"] == item.fixed_purl and c["bom-ref"] == item.fixed_ref for c in after["components"])
+    with pytest.raises(ValueError, match="Cleanup proposal withheld"):
+        api.propose(**args)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("name", ""), ("name", None), ("type", "library"), ("bom-ref", "other"), ("version", ""),
+])
+def test_invalid_root_even_if_repeated_in_both_reports(field, value):
+    component = {"type": "application", "name": "demo-app", "bom-ref": "python:root", "version": "0.1.0"}
+    component[field] = value
+    with pytest.raises(ValueError):
+        api._service({"metadata": {"component": component}})
+
+
 def test_two_independently_reviewed_versions_return_only_bytes(tmp_path, monkeypatch):
     args = _reports(tmp_path)
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}

@@ -348,6 +348,14 @@ and 8 MiB. It must still match the old version and advisory and have no
 matches or lookup gaps for the selected new versions. Every version must
 increase. No finding disappearing on its own qualifies a release.
 
+For each service, the prior and current SBOMs must identify the same root
+application in `metadata.component`. The root must have a nonempty name,
+type `application` and reference `python:root`. If uv records an application
+version, it must be present and identical in both reports. Dependency
+versions can advance independently. Replacing the worker application at
+the same lock path withholds the candidate even when its fresh report
+contains the expected fixed dependency and no findings.
+
 #### Rehearse two upgrades
 
 Start with the unmodified [two-service example](#offline-example-with-two-services)

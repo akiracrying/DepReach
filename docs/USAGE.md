@@ -56,6 +56,12 @@ the named local function. Exit 3 indicates incomplete evidence. A path
 does not establish runtime impact. See the [reproducible FastAPI example](FASTAPI.md#use-the-depreach-cli)
 for the source files, text output and limitations.
 
+For a handler with FastAPI dependencies, list its immediate providers with
+`depreach routes project --source src/api.py --app app --handler api.submit --depends`.
+Add `--provider api.validate --target helper.parse` to review a path from
+one listed provider. See the [provider example](FASTAPI.md#trace-a-selected-provider-to-a-local-function)
+for the source files and separate registration and call evidence.
+
 ## Analyze a Python application
 
 The dedicated Python scanner maps fix patches to possible static call paths.

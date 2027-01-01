@@ -104,3 +104,79 @@ def test_required_and_repeated_flags(tmp_path, monkeypatch, flags):
     with pytest.raises(SystemExit) as exc:
         depreach.main()
     assert exc.value.code == 2
+
+
+INJECTED = """from fastapi import Depends, FastAPI
+from lib import parse
+app = FastAPI()
+async def validate(): parse()
+def audit(): pass
+def unrelated(): parse()
+@app.post("/submit", dependencies=[Depends(audit)])
+def submit(key=Depends(validate)): pass
+"""
+DEPENDS = ["--handler", "api.submit", "--depends"]
+PROVIDER = ["--provider", "api.validate", "--target", "lib.parse"]
+
+
+@pytest.mark.parametrize("flags,code", [
+    ([], 0), (PROVIDER, 0), (["--provider", "api.unrelated", "--target", "lib.parse"], 3),
+])
+def test_injection_module_cli_matches_api(project, flags, code):
+    (project / "src/api.py").write_text(INJECTED, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "depreach", *_args(project), *DEPENDS, *flags, "--json"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == code, result.stderr
+    report = json.loads(result.stdout)
+    assert report == fastapi_entries.discover(
+        project, "src/api.py", "app", handler="api.submit", depends=True,
+        provider=flags[1] if flags else None, target="lib.parse" if flags else None,
+    )
+    assert "handler_reviews" not in report and "path_review" not in report
+    if not flags:
+        assert "provider_path_review" not in report
+    elif code == 0:
+        assert report["provider_path_review"]["path"] == ["api.validate", "lib.parse"]
+    else:
+        assert report["provider_path_review"]["reasons"] == ["provider_not_registered"]
+        assert not report["provider_path_review"]["path"]
+
+
+def test_registration_and_static_path_are_separate(project, monkeypatch, capsys):
+    (project / "src/api.py").write_text(INJECTED, encoding="utf-8")
+    listing = _cli(monkeypatch, capsys, project, *DEPENDS)
+    assert "1 route" in listing.splitlines()[0].split(" | ")
+    assert "Immediate Depends | api.submit | providers_found" in listing
+    assert "api.validate (line 4) | parameter key | Depends line 8" in listing
+    assert "api.audit (line 5) | decorator | Depends line 7" in listing
+    assert " -> " not in listing and "api.unrelated" not in listing
+    text = _cli(monkeypatch, capsys, project, *DEPENDS, *PROVIDER)
+    assert "Static provider path | api.validate | target lib.parse" in text
+    assert "path_found | api.validate -> lib.parse" in text and "api.submit ->" not in text
+    invalid = _cli(monkeypatch, capsys, project, *DEPENDS, "--provider", "api.\x1b[31m", "--target", "lib.parse", code=3)
+    assert "invalid_selection" in invalid and "\x1b" not in invalid
+
+
+def test_dynamic_registration_keeps_known_path_but_exits_incomplete(project, monkeypatch, capsys):
+    source = INJECTED.replace("Depends(audit)", "Depends(factory())")
+    (project / "src/api.py").write_text(source, encoding="utf-8")
+    text = _cli(monkeypatch, capsys, project, *DEPENDS, *PROVIDER, code=3)
+    assert "partial" in text and "dynamic_provider" in text
+    assert "api.validate -> lib.parse" in text
+    report = json.loads(_cli(monkeypatch, capsys, project, *DEPENDS, "--json", code=3))
+    assert report["injection_review"]["status"] == "partial"
+
+
+@pytest.mark.parametrize("flags", [
+    ["--depends"], ["--handler", "api.submit"], PROVIDER, DEPENDS + ["--target", "lib.parse"],
+    DEPENDS + ["--provider", "api.validate"], DEPENDS + ["--depends"],
+    DEPENDS + ["--handler", "api.status"], DEPENDS + PROVIDER + ["--provider", "api.audit"],
+    ["--handler", "api.submit", "--target", "lib.parse"],
+])
+def test_injection_selector_conflicts(project, monkeypatch, flags):
+    monkeypatch.setattr(sys, "argv", ["depreach", *_args(project), *flags])
+    with pytest.raises(SystemExit) as exc:
+        depreach.main()
+    assert exc.value.code == 2

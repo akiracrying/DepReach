@@ -79,7 +79,8 @@ Text output escapes control and non-ASCII characters. Add `--json` in either
 mode for the full discovery report, including limitations, original route
 values and, when requested, `handler_reviews`. Review top-level `reasons`
 for discovery gaps and each handler's `reasons` for path-specific gaps.
-The command neither follows dependency injection nor changes scan policy.
+These modes skip injection review. Use [explicit provider selection](#trace-a-selected-provider-to-a-local-function)
+to inspect immediate registrations. Scan policy stays unchanged.
 It cannot establish runtime dispatch, exposure or exploitability.
 
 Exit 0 requires complete discovery and, if requested, conclusive reviews
@@ -257,7 +258,36 @@ python -I -m scripts.fastapi_entries project --source src/api.py --app app --han
 python -I -m scripts.fastapi_entries project --source src/api.py --app app --handler api.submit --depends --provider api.validate --target helper.parse
 ~~~
 
-The second command checks the handler and provider identities again using
+With the installed CLI, run these commands against the same files.
+
+~~~sh
+depreach routes project --source src/api.py --app app --handler api.submit --depends
+depreach routes project --source src/api.py --app app --handler api.submit --depends --provider api.validate --target helper.parse
+~~~
+
+The second command includes the following evidence.
+
+~~~text
+Immediate Depends | api.submit | providers_found
+  api.validate (line 5) | parameter key | Depends line 9
+  api.audit (line 6) | decorator | Depends line 8
+Static provider path | api.validate | target helper.parse
+  path_found | api.validate -> helper.parse
+~~~
+
+The first line number on each registration identifies the provider
+definition. The second locates the `Depends` declaration. Registration
+does not imply a call from `api.submit`. Only the selected provider starts
+the static path. No nested registrations are followed.
+
+Add `--json` to either command for the full `injection_review` and, when
+requested, `provider_path_review`. A dynamic registration can leave a
+known path visible while the command exits 3. Selecting an unrelated
+provider also exits 3. Use `--handler` and `--depends` together. In this
+mode `--provider` and `--target` must appear together or both be omitted.
+Conflicting or repeated selectors exit 2.
+
+Both interfaces check the handler and provider identities again using
 one graph snapshot. Read the registration in `injection_review` and the
 static path in `provider_path_review`. Only the provider starts this path.
 

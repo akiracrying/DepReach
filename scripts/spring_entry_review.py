@@ -68,7 +68,7 @@ def ci_entry(root, output, report, rows, args):
                 "registration_proven": False, "runtime_proven": False, "is_reachable": None}
 
 
-def _selected(args):
+def _selected(args, automatic):
     inputs = build_calls.Inputs(args.inventory.parent, args.report)
     summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)
     raw, digest = inputs.capture(args.report / "findings.json", inventory=True)
@@ -79,19 +79,23 @@ def _selected(args):
     project, = summary["projects"]
     require(project["input_sha256"] == args.input_sha256
             and project["jvm_calls"]["review_sha256"] == args.review_sha256)
-    result = review(args.inventory, args.jvm_jars, args.jvm_reviewed_targets, args.report,
-                    project=project, findings=findings, finding_id=args.fingerprint,
-                    gradle_graph=args.gradle_graph, gradle_build=args.gradle_build)
+    inspect = automatic or review
+    result = inspect(args.inventory, args.jvm_jars, args.jvm_reviewed_targets, args.report,
+                     project=project, findings=findings, gradle_graph=args.gradle_graph,
+                     gradle_build=args.gradle_build, **({} if automatic else {"finding_id": args.fingerprint}))
     inputs.confirm()
     return result
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def _cli(argv, *, automatic=None):
+    description = "Review all eligible Spring findings offline." if automatic else __doc__
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("inventory", type=Path)
     for name in ("report", "jvm-jars", "jvm-reviewed-targets"):
         parser.add_argument("--" + name, action="append", type=Path, required=True)
-    for name in ("fingerprint", "review-sha256", "input-sha256"):
+    if not automatic:
+        parser.add_argument("--fingerprint", action="append", required=True)
+    for name in ("review-sha256", "input-sha256"):
         parser.add_argument("--" + name, action="append", required=True)
     parser.add_argument("--gradle-graph", type=Path, action="append")
     parser.add_argument("--gradle-build", type=Path, action="append")
@@ -104,12 +108,16 @@ def main(argv=None):
                 parser.error("Provide each option exactly once")
             setattr(args, key, values[0])
     try:
-        result = _selected(args)
+        result = _selected(args, automatic)
     except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError, RuntimeError):
         print("Invalid Spring entry review", file=sys.stderr)
         return 4
     print(json.dumps(result, sort_keys=True))
     return 0
+
+
+def main(argv=None):
+    return _cli(argv)
 
 
 if __name__ == "__main__":

@@ -157,3 +157,11 @@ def review(path, jars, catalog, output, *, project, findings, gradle_graph=None,
         return _batch(capture, rows, refs, project)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, zipfile.BadZipFile):
         raise ValueError("Invalid Spring auto review") from None
+
+
+def main(argv=None):
+    return spring_entry_review._cli(argv, automatic=review)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

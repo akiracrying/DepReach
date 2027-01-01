@@ -105,3 +105,16 @@ review. An unmatched finding or conflicting mapping yields `unknown`
 with `spring_entry_review_unavailable`. Required scan inputs still follow
 normal CI validation. The extra review cannot override Main, findings,
 policy or exit code. Omit the option to leave the field absent.
+
+## Review all applicable findings
+
+Use `python -m scripts.spring_auto_review` with the same inventory, report,
+JAR directory, catalog, digest arguments and optional Gradle pair as the
+single-finding command. Omit `--fingerprint`. The command validates one
+original project before matching advisories to selected installations.
+Ambiguous and unavailable findings remain separate from eligible findings.
+
+The batch returns up to 32 finding records, prioritizing eligible findings,
+and traverses at most 16 handlers. Finding records share a 2 MiB budget.
+Check `totals`, `truncated` and `reasons` for omitted records and
+handler reviews. Missing evidence cannot imply absence of a path.

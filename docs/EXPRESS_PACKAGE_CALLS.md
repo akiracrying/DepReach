@@ -1,7 +1,7 @@
 # Review an Express handler call to a locked npm export
 
 Use the optional [Python API](../scripts/express_package_calls.py) with
-the Node parser extra installed. It checks a single direct call such as
+the Node parser extra installed. By default it checks a single direct call such as
 `submit(req) { read(req); }` where the handler module imports
 `{ parse as read }` from `"demo"`. For project-local imports see
 [Express sibling reviews](EXPRESS_IMPORTS.md).
@@ -166,6 +166,43 @@ noncomputed member call on the unshadowed namespace qualifies.
 and type-only imports yield no witness. CI still evaluates the original
 findings even when the static result is `unknown`.
 
+## Select one local helper in Python
+
+Use `via="prepare"` when the registered handler directly calls a named
+function in the same file and that function directly calls the reviewed
+npm export. This option is specific to the Python package review API.
+Omitting it keeps the direct handler review. Neither routes nor CI
+selects a helper for package calls.
+
+```bash
+python -B - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from scripts.express_package_calls import review
+from tests.test_express_package_calls import CALLER, example
+
+caller = CALLER.replace("read(req)", "prepare(req)") + "function prepare(req) { read(req); }\n"
+with TemporaryDirectory() as work:
+    inputs = example(Path(work), caller)
+    inputs["component_ref"] = "auto"
+    assert review(**inputs)["status"] == "unknown"
+    result = review(**inputs, via="prepare")
+    assert result["status"] == "path_found"
+    assert [step["name"] for step in result["path"]] == ["submit", "prepare", "parse"]
+    assert [edge["local"] for edge in result["calls"]] == ["prepare", "read"]
+    print(result["calls"])
+PY
+```
+
+Select a unique, stable top-level function declaration. A registered
+arrow handler can call this function. The helper can call either a named
+import or a namespace member. The local edge stays in the application
+file. Only the package edge refers to the verified installation.
+Definitions and calls are ordered from handler to export, with one-based
+lines and zero-based UTF-8 byte columns and offsets. A direct call that
+bypasses the selected helper, an extra intermediate function, a shadowed
+binding or an indirect callback cannot supply the required two edges.
+
 ## Trusted inputs
 
 For a real review supply all arguments explicitly. Keep the checkout and
@@ -195,7 +232,8 @@ Use ESM JavaScript or first-party TypeScript under the Node 24 strip
 resolution profile. Use one named value or namespace import from the bare reviewed
 package alongside Express and one direct named function export in an ESM
 JavaScript module without imports or other exports. The handler and export
-modules each have a 256 KiB limit. At most 4,096 handler calls are examined.
+modules each have a 256 KiB limit. The handler and optional
+helper share a limit of 4,096 examined call sites.
 
 `path_found` includes the registration, import alias, call and definition
 positions, catalog target, archive identity and installation evidence.

@@ -201,3 +201,68 @@ def test_namespace_requires_direct_member(tmp_path, replacement):
 ])
 def test_unverified_namespace(tmp_path, caller):
     assert api.review(**example(tmp_path, caller))["status"] == "unknown"
+
+
+def through_helper(caller, local):
+    return (caller.replace(local + "(req)", "prepare(req)")
+            + f"function prepare(req) {{ {local}(req); }}\n")
+
+
+@pytest.mark.parametrize("caller,local", [
+    (CALLER, "read"), (TYPED, "parse"), (NAMESPACE, "codec.parse"), (NS_TYPED, "codec.parse"),
+])
+def test_review_via_local_helper(tmp_path, caller, local):
+    text = "// café\n" + through_helper(caller, local)
+    args = example(tmp_path, text)
+    assert api.review(**args)["status"] == "unknown"
+    result = api.review(**args, via="prepare")
+    assert result["status"] == "path_found" and result["runtime_proven"] is False
+    assert [step["name"] for step in result["path"]] == ["submit", "prepare", "parse"]
+    handler, helper, export = result["path"]
+    raw = text.encode()
+    assert handler["start_byte"] == raw.index(b"async (req" if ": Request" in text else b"function submit")
+    assert helper["start_byte"] == raw.index(b"function prepare")
+    assert export["start_byte"] == 7 and export["component_ref"] == instance_ref(ROOT)
+    first, second = result["calls"]
+    assert (first["caller"], first["callee"], first["local"]) == ("submit", "prepare", "prepare")
+    assert (second["caller"], second["callee"], second["local"]) == ("prepare", "parse", local)
+    assert "component_ref" not in first and second["component_ref"] == instance_ref(ROOT)
+    for edge in result["calls"]:
+        offset = raw.index(edge["local"].encode() + b"(req)")
+        assert edge["source"] == args["source"] and edge["start_byte"] == offset
+        assert edge["line"] == 1 + raw[:offset].count(b"\n")
+        assert edge["column"] == len(raw[:offset].split(b"\n")[-1])
+    args["component_ref"] = "auto"
+    assert api.review(**args, via="prepare") == result
+    args["component_ref"] = instance_ref(NESTED)
+    assert api.review(**args, via="prepare")["status"] == "unknown"
+
+
+VIA = through_helper(CALLER, "read")
+
+
+@pytest.mark.parametrize("text", [
+    VIA.replace("prepare(req);", "read(req);"),
+    VIA.replace("submit(req)", "submit(prepare)"),
+    VIA.replace("function prepare(req)", "function prepare(read)"),
+    VIA.replace("prepare(req);", "later(() => prepare(req));"),
+    VIA.replace("read(req);", "later(() => read(req));"),
+    VIA.replace("prepare(req);", "bridge(req);") + "function bridge(req) { prepare(req); }",
+    VIA + "function prepare(req) { read(req); }",
+    VIA + "prepare = other;",
+    through_helper(NS_TYPED, "codec.parse").replace("function prepare(req)", "function prepare(codec)"),
+])
+def test_via_needs_two_direct_unshadowed_calls(tmp_path, text):
+    result = api.review(**example(tmp_path, text), via="prepare")
+    assert result["status"] == "unknown" and not result.get("calls") and not result.get("path")
+
+
+def test_via_selection_and_shared_budget(tmp_path, monkeypatch):
+    args = example(tmp_path, VIA)
+    for name in ("submit", "absent", "", False, "lib.prepare"):
+        assert api.review(**args, via=name)["status"] == "unknown"
+    monkeypatch.setattr(api.paths, "MAX_CALLS", 1)
+    result = api.review(**args, via="prepare")
+    assert result["status"] == "unknown" and result["reasons"] == ["call_limit"]
+    monkeypatch.setattr(api.paths, "MAX_CALLS", 2)
+    assert api.review(**args, via="prepare")["status"] == "path_found"

@@ -38,6 +38,47 @@ later registry delivery. The printed image ID and receipt hash are not
 registry pins. This transfer grants no publication authority. The manual
 GHCR workflow below continues to build and verify its own image.
 
+## Read verified publication input offline
+
+Run the [transfer API](../scripts/release_image_transfer.py) from a trusted
+source checkout containing the [receipt verifier](../tests/containers/verify-image-export.py)
+and [OCI resolver](../scripts/oci_export.py). Keep the transfer directory
+private and immutable. Supply the authenticated values above independently
+of its files, using the version without the leading `v`.
+
+```python
+from hashlib import sha256
+from scripts.release_image_transfer import verify_transfer
+
+
+def inspect_transfer(directory, receipt_sha256, version, revision, wheel_sha256):
+    image = verify_transfer(directory, receipt_sha256, version, revision, wheel_sha256)
+    for digest in image.layer_digests:
+        actual = sha256()
+        for block in image.iter_layer(digest):
+            actual.update(block)
+        if "sha256:" + actual.hexdigest() != digest:
+            raise ValueError("Unexpected layer digest")
+    return image
+```
+
+For supported Docker save exports the smoke ID in the historical
+`image_config_id` receipt field identifies the OCI **index**. The API
+returns that value as `index_digest`. It selects the sole Linux amd64
+child, verifies the configuration user `10001:10001`, source, version,
+revision and kit label, and validates compressed and uncompressed layers.
+The optional linked attestation stays outside the publication input.
+
+Use `manifest` and `config` as original bytes with `manifest_digest` and
+`config_digest` respectively. Do not reserialize them. Read each compressed
+layer by its manifest digest in blocks of at most 64 KiB. Each block is
+checked before delivery. Consume every iterator to completion to include
+the final file checks. Discard partial results on any failure.
+
+The API performs no filesystem extraction, image execution, network access
+or publication. A separate trusted publisher still needs authorization and
+independent verification of the remote manifest before distributing a pin.
+
 ## Before dispatch
 
 1. Confirm the GitHub Release and PyPI publication from the successful
@@ -109,6 +150,7 @@ Run the following from the scanner checkout with the test environment active.
 
 ```bash
 python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_workflow.py tests/test_publish_image.py
+python -B -m pytest -p no:cacheprovider -q -rs tests/test_release_image_transfer.py tests/test_oci_export.py
 git diff --check
 ```
 

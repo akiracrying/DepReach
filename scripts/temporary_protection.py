@@ -61,6 +61,10 @@ def _rule(raw, source):
     return rule
 
 
+def _guard(rule, newline):
+    return f"    if len({rule['parameter']}) > {rule['max_bytes']}:{newline}        return None{newline}"
+
+
 def _candidate(text, rule):
     # Match the entire module, including the import. No other bindings or decorators.
     _require(text.isascii() and all(c.isprintable() or c in "\r\n" for c in text) and "#" not in text)
@@ -76,15 +80,15 @@ def _candidate(text, rule):
     index = statement.lineno - 1
     _require(statement.col_offset == 4 and lines[index].startswith("    return ")
              and statement.end_lineno == statement.lineno)
-    guard = f"    if len({rule['parameter']}) > {rule['max_bytes']}:{newline}        return None{newline}"
-    lines.insert(index, guard)
+    lines.insert(index, _guard(rule, newline))
     changed = "".join(lines)
     ast.parse(changed)
     return changed
 
 
-def preview(root, source, rule_path, choice):
+def preview(root, source, rule_path, choice, *, inverse=False):
     """The sole suggestion is a literal selector. All other inputs come from the host."""
+    _require(type(inverse) is bool)
     _require(type(choice) is str and choice == "limit_bytes")
     _require(isinstance(source, str) and len(source) <= 512 and source.endswith(".py")
              and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in source.split("/")))
@@ -95,15 +99,25 @@ def preview(root, source, rule_path, choice):
     _require(external.suffix == ".json" and not external.resolve(strict=True).is_relative_to(root.resolve()))
     trusted = _read(external, 8192)
     rule = _rule(trusted, source)
-    raw = _read(path, 16384)
-    digest = sha256(raw).hexdigest()
-    _require(rule["original_sha256"] == digest)
+    limit = 16384 + (len(_guard(rule, "\r\n")) if inverse else 0)
+    raw = _read(path, limit)
     text = raw.decode("utf-8")
-    candidate = _candidate(text, rule)
+    original = text
+    if inverse:
+        guard = _guard(rule, "\r\n" if "\r\n" in text else "\n")
+        _require(text.count(guard) == 1)
+        original = text.replace(guard, "", 1)
+    _require(len(original) <= 16384 and rule["original_sha256"] == sha256(original.encode()).hexdigest())
+    protected = _candidate(original, rule)
+    # A matching digest alone would allow the guard at the wrong position.
+    if inverse:
+        _require(protected.encode() == raw)
+    candidate = original if inverse else protected
     patch = "".join(unified_diff(text.splitlines(True), candidate.splitlines(True),
                                  "a/" + source, "b/" + source))
-    _require(_read(path, 16384) == raw and _read(external, 8192) == trusted)
-    return dict(original_sha256=digest, candidate_sha256=sha256(candidate.encode()).hexdigest(), diff=patch)
+    _require(_read(path, limit) == raw and _read(external, 8192) == trusted)
+    return dict(original_sha256=sha256(raw).hexdigest(), candidate_sha256=sha256(candidate.encode()).hexdigest(),
+                diff=patch)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -114,13 +128,15 @@ class _Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("root")
+    parser.add_argument("--inverse", action="count", default=0,
+                        help="Preview the exact inverse on an already protected file. No authorization or edits.")
     for option in ("--source", "--rule", "--choice"):
         parser.add_argument(option, required=True, action="append")
     args = parser.parse_args(argv)
-    if any(len(values) != 1 for values in (args.source, args.rule, args.choice)):
+    if args.inverse > 1 or any(len(values) != 1 for values in (args.source, args.rule, args.choice)):
         parser.error("Repeated selection")
     try:
-        result = preview(args.root, args.source[0], args.rule[0], args.choice[0])
+        result = preview(args.root, args.source[0], args.rule[0], args.choice[0], inverse=bool(args.inverse))
     except (OSError, ValueError, SyntaxError, RecursionError, OverflowError, TypeError, RuntimeError):
         print("Preview withheld. Check the trusted rule, selection and source.", file=sys.stderr)
         return 1

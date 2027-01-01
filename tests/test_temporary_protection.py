@@ -148,3 +148,64 @@ def test_redirected_metadata_blocks_preview(selection, tmp_path, capsys, monkeyp
 
     monkeypatch.setattr(discovery, "redirected", redirected)
     _refused(selection, capsys)
+
+
+GUARD = b"    if len(clip) > 4096:\n        return None\n"
+PROTECTED = SOURCE.replace(b"    return", GUARD + b"    return")
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+@pytest.mark.parametrize("at_limit", [False, True])
+def test_inverse_round_trip(selection, tmp_path, capsys, newline, at_limit):
+    raw = SOURCE.replace(b"\n", newline)
+    if at_limit:
+        raw = newline * ((16384 - len(raw)) // len(newline)) + raw
+    path = tmp_path / "app/audio.py"
+    path.write_bytes(raw)
+    rule = tmp_path / "trusted.json"
+    rule.write_text(json.dumps(dict(RULE, original_sha256=sha256(raw).hexdigest())))
+    assert api.main(selection) == 0
+    forward = json.loads(capsys.readouterr().out)
+    protected = raw.replace(b"    return", GUARD.replace(b"\n", newline) + b"    return")
+    path.write_bytes(protected)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert api.main(selection + ["--inverse"]) == 0
+    inverse = json.loads(capsys.readouterr().out)
+    assert set(inverse) == set(forward) == {"original_sha256", "candidate_sha256", "diff"}
+    assert inverse["original_sha256"] == forward["candidate_sha256"] == sha256(protected).hexdigest()
+    assert inverse["candidate_sha256"] == forward["original_sha256"] == sha256(raw).hexdigest()
+    removed = [line[1:] for line in inverse["diff"].splitlines(True) if line.startswith("- ")]
+    assert "".join(removed).encode() == GUARD.replace(b"\n", newline)
+    assert not any(line.startswith("+ ") for line in inverse["diff"].splitlines())
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+@pytest.mark.parametrize("changed", [
+    SOURCE, SOURCE + GUARD, PROTECTED + GUARD, PROTECTED + b"\n",
+    PROTECTED.replace(b"4096", b"4097"), PROTECTED.replace(b"None", b"False"),
+    PROTECTED.replace(b"waveform(clip)", b"other(clip)"), PROTECTED.replace(b">", b">="),
+])
+def test_inverse_refuses_drift(selection, tmp_path, capsys, newline, changed):
+    original = SOURCE.replace(b"\n", newline)
+    (tmp_path / "trusted.json").write_text(json.dumps(dict(RULE, original_sha256=sha256(original).hexdigest())))
+    (tmp_path / "app/audio.py").write_bytes(changed.replace(b"\n", newline))
+    _refused(selection + ["--inverse"], capsys)
+
+
+@pytest.mark.parametrize("change", [{"review_by": "2000-01-01"}, {"function": "other"},
+                                     {"original_sha256": sha256(PROTECTED).hexdigest()},
+                                     {"replacement": "private"}, {"max_bytes": 2048}])
+def test_inverse_requires_original_rule(selection, tmp_path, capsys, change):
+    (tmp_path / "trusted.json").write_text(json.dumps({**RULE, **change}))
+    (tmp_path / "app/audio.py").write_bytes(PROTECTED)
+    _refused(selection + ["--inverse"], capsys)
+
+
+def test_inverse_rejects_patch_input(selection, capsys):
+    for options in (["--inverse", "--diff", "private"], ["--inverse", "--inverse"]):
+        with pytest.raises(SystemExit) as exc:
+            api.main(selection + options)
+        assert exc.value.code == 2
+        output = capsys.readouterr()
+        assert not output.out and "private" not in output.err

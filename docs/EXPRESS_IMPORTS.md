@@ -59,6 +59,27 @@ as a same-file target in this mode. Omit the group for the original local
 target review and no extra field. Neither outcome changes the CI exit code,
 links a route to a finding or establishes runtime exploitability.
 
+### Require a local helper in CI
+
+Use the [helper example](#review-one-named-local-helper-in-python) files
+in a project with a dependency manifest and a local advisory snapshot.
+Select the helper explicitly with `--route-via` once.
+
+```bash
+depreach ci . --offline --advisories ../advisories.json --output ../ci-helper \
+  --routes express api.js app --route-target parse --route-via prepare \
+  --route-import submit util.js \
+  6163d0dc2eeabaf9039ea670e10ee401d5ba825f8f35df664f1b2372b2df14f7 \
+  09339abe5ac82c97bec32ec576dd8928d14a2a95c7bceeb62d446b125ba35fbe 7
+```
+
+In `summary.json`, `express_import_review.path` lists `submit`, `prepare`
+and `parse` in order. The two entries in `calls` preserve the local names
+`prepare` and `read`. The review retains both file hashes. Source drift or
+a shadowed helper yields `unknown` without changing the scan decision.
+Omit `--route-via` to check only direct imports. This option requires
+the complete pinned Express import group.
+
 ## Offline examples
 
 Run this script from a trusted checkout. It writes only the example files
@@ -168,7 +189,7 @@ on line 6 uses `read` to reach `parse` on line 1 of the sibling. Append
 `--json` for the same ordered evidence as the Python API. Omitting `--via`
 on this fixture returns `unknown` (exit 3). The option accepts one name
 once and requires the complete pinned Express sibling selection. It is
-unavailable for same-file paths, FastAPI or CI.
+unavailable for same-file paths or FastAPI. CI uses `--route-via` instead.
 
 ## Scope and uncertainty
 

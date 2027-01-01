@@ -1515,7 +1515,8 @@ def _validate_scan_directory(parser, args):
     # Check parsed options before constructing any resolver, GitHub client or
     # verification context. New write capabilities are excluded by default.
     allowed = {
-        "root", "scan_directory", "output", "source", "advisories", "offline", "routes", "route_target", "route_import",
+        "root", "scan_directory", "output", "source", "advisories", "offline", "routes", "route_target",
+        "route_import", "route_via",
         "fail_on", "require_complete", "python_version", "omit_dev", "kev", "epss",
         "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
     }
@@ -1544,6 +1545,8 @@ def _main(argv, *, candidate_request=None):
                         help="Include local fastapi or express route candidates in summary.json only")
     parser.add_argument("--route-target", action="append", metavar="NAME",
                         help="Review a local function or the export selected by --route-import")
+    parser.add_argument("--route-via", action="append", metavar="HELPER",
+                        help="Require a named local helper in the pinned Express --route-import review")
     parser.add_argument("--route-import", nargs=5, action="append",
                         metavar=("HANDLER", "SIBLING", "SOURCE_SHA256", "TARGET_SHA256", "START_BYTE"),
                         help="Review one pinned sibling export with --routes express and --route-target")
@@ -1822,6 +1825,11 @@ def _main(argv, *, candidate_request=None):
             parser.error("Use a qualified FastAPI function or an Express function for --route-target")
     if args.route_import:
         args.route_import = _route_import(parser, args)
+    if args.route_via:
+        from scripts.express_paths import _valid_name
+        if not args.route_import or len(args.route_via) != 1 or not _valid_name(args.route_via[0]):
+            parser.error("Use --route-via once with --route-import and one local function name")
+        args.route_import["helper"] = args.route_via[0]
     if args.fail_on and len(args.fail_on) > 1:
         parser.error("Supply --fail-on only once")
     args.fail_on = args.fail_on[0] if args.fail_on else "never"

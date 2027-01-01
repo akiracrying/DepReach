@@ -1,8 +1,9 @@
 """Replay a fresh, host-attested scan of the single adapted requirements project."""
 from datetime import datetime, timezone
+import json
 import re
 
-from scripts import ci, repair_adaptation_checks, repair_rank, watch
+from scripts import ci, python_fix, repair_adaptation_checks, repair_rank, watch
 from scripts.protection_checks import _authenticated, _digest
 from scripts.reach_entrypoints import _root
 from scripts.temporary_protection import _local, _read, _require
@@ -96,6 +97,20 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
                         versions_checked=checked, findings=0, coverage="partial", status="observed", exit_code=0,
                         policy=dict(fail_on="any", require_complete=False, new_only=False, triggered=False),
                         **{k: original[k] for k in _ENV}))
+    raw = _read(folder / "candidate/requirements.txt", 1 << 20)
+    _require(_digest(raw) == inventory["input_sha256"])
+    plan = ci.build_plan(findings, raw)
+    updated, proposal = python_fix.propose_updates(raw, plan, lookup_release=source.lookup,
+                                                   lookup_findings=provider.checked,
+                                                   python_version=summary["python_version"])
+    _require(updated == raw and proposal["status"] == "no_changes")
+    proposal.update(project_tests="not_run", apply_eligible=False, before_sha256=_digest(raw),
+                    after_sha256=_digest(updated))
+    for name, record in (("plan.json", plan), ("proposal.json", proposal)):
+        saved, digest = read(report / "project-0001" / name)
+        _same(saved, record)
+        encoded = json.dumps(record, indent=2, ensure_ascii=False).encode()
+        _require(digest in {_digest(encoded), _digest(encoded.replace(b"\n", b"\r\n"))})
     for file in ("findings.json", "project-0001/findings.json", "project-0001/open-risks.json"):
         _require(read(report / file)[0] == [])
     _require(_digest(_read(db, 8 << 20)) == provider.info["sha256"]

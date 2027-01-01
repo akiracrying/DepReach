@@ -80,3 +80,5 @@ host pins and distinct suite and regression identities.
 The fresh scan must be a plain observation with exactly the recomputed
 project inventory and policy fields. Additional verification, migration
 or supply-chain modes are unsupported, even with a renewed host receipt.
+The fresh plan and proposal must match the recomputed no-change CI
+artifacts, including the original JSON formatting (LF or CRLF).

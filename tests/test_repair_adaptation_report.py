@@ -121,3 +121,24 @@ def test_reauthenticated_contradictions(comparison):
         write(manifest, host)
         args["manifest_sha256"] = digest(manifest)
         refused_everywhere(comparison)
+
+
+@pytest.mark.parametrize("name", ["proposal.json", "plan.json"])
+def test_missing_or_substituted_no_change_record(comparison, name):
+    from pathlib import Path
+    from tests.test_ci import read, write
+
+    options = comparison["verification"]
+    path = Path(options["report"]) / "project-0001" / name
+    original = path.read_bytes()
+    record = read(path)
+    path.unlink()
+    refused_everywhere(comparison)
+    path.write_bytes(original + b" ")
+    refused_everywhere(comparison)
+    path.write_bytes((Path(options["run"]) / "project-0001" / name).read_bytes())
+    refused_everywhere(comparison)
+    write(path, dict(record, actions=[{"status": "proposed"}]))
+    refused_everywhere(comparison)
+    path.write_bytes(original)
+    assert api.compare(**comparison)["state"] == "comparison_passed"

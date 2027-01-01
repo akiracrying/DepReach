@@ -23,3 +23,11 @@ replayed inventory must match the proposed SBOM, retain unrelated pins
 and preserve dependency evidence. Any new finding blocks review under
 the mandatory `--fail-on any` policy. A changed advisory snapshot requires
 a new authenticated comparison.
+
+## Pending operator review
+
+`scripts.repair_adaptation_handoff.handoff(**inputs)` accepts the same
+rescan arguments. It replays the checks before returning fixed status
+labels and SHA-256 fingerprints. No paths, code, diagnostics or run IDs
+are exported. A refusal raises `ValueError`. A saved handoff does not
+grant permission to apply or merge changes or close the original risk.

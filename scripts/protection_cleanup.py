@@ -1,8 +1,11 @@
 """Propose exact inverse bytes for isolated testing after a host-reviewed upgrade."""
+import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import re
+import sys
 
 from packageurl import PackageURL
 from packaging.version import Version
@@ -149,3 +152,59 @@ def propose(root, *, source, rule_path, rule_sha256, prior_report, prior_sha256,
         return candidate
     except Exception as exc:
         raise ValueError("Cleanup proposal withheld") from exc
+
+
+def _export(args):
+    root, prior, current = (_root(_local(p)) for p in (args.root, args.prior_report, args.current_report))
+    scope = _local(args.scope)
+    destination = _local(args.candidate_dir)
+    parent = _root(destination.parent)
+    raw = _read(scope, 65536)
+    for folder in (root, prior, current):
+        _require(not scope.resolve().is_relative_to(folder.resolve()))
+        _require(not parent.resolve().is_relative_to(folder.resolve()))
+
+    pins = evidence._json(raw)
+    _require(type(pins) is dict and pins.keys() == {
+        "rule_sha256", "prior_sha256", "current_sha256", "scanned_on", "installations"})
+    for key in ("rule_sha256", "prior_sha256", "current_sha256"):
+        _require(type(pins[key]) is str and re.fullmatch("[0-9a-f]{64}", pins[key]))
+    records = pins.pop("installations")
+    _require(type(records) is list and 1 <= len(records) <= 16)
+    installations = tuple(Installation(**item) for item in records)
+    inputs = dict(source=args.source, rule_path=args.rule, prior_report=prior, current_report=current,
+                  snapshot=args.snapshot, installations=installations, **pins)
+    candidate = propose(root, **inputs)
+    review = protection.preview(root, args.source, args.rule, "limit_bytes", inverse=True)
+    _require(sha256(candidate).hexdigest() == review["candidate_sha256"])
+
+    def check_inputs():
+        _require(propose(root, **inputs) == candidate)
+        _require(protection.preview(root, args.source, args.rule, "limit_bytes", inverse=True) == review)
+        _require(_read(scope, 65536) == raw)
+
+    protection._export(root, destination, candidate, review, check_inputs)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("root")
+    for option in ("source", "rule", "prior-report", "current-report", "snapshot", "scope", "candidate-dir"):
+        parser.add_argument("--" + option, action="append", required=True)
+    args = parser.parse_args(argv)
+    for name, values in vars(args).items():
+        if name != "root":
+            if len(values) != 1:
+                parser.error("Supply each cleanup option exactly once")
+            setattr(args, name, values[0])
+    try:
+        _export(args)
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError, RuntimeError, SyntaxError):
+        print("Cleanup proposal withheld.", file=sys.stderr)
+        return 1
+    print("Inverse candidate exported for isolated testing only. Removal is not authorized.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

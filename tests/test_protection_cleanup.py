@@ -1,6 +1,9 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 
+import subprocess
+import sys
+
 import pytest
 
 from scripts import ci, protection_cleanup as api, temporary_protection_demo as fixture
@@ -35,6 +38,9 @@ def _reports(base, variant=None):
         if service == "worker" and variant == "mixed":
             version = "1.0.0"
         lock = fixture._lock(version)
+        if service == "worker" and variant == "replacement":
+            lock = lock.replace(b"demo-app", b"other-service")
+            (root / service / "pyproject.toml").write_bytes(fixture.PROJECT.replace(b"demo-app", b"other-service"))
         if service == "worker" and variant == "renamed":
             lock = lock.replace(b"fictional-preview", b"unrelated")
             (root / service / "pyproject.toml").write_bytes(
@@ -163,3 +169,71 @@ def test_late_drift_withholds_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "_transition", change)
     with pytest.raises(ValueError, match="Cleanup proposal withheld"):
         api.propose(**args)
+
+
+def _arguments(base, args):
+    scope = {key: args[key] for key in ("prior_sha256", "current_sha256", "rule_sha256", "scanned_on")}
+    scope["installations"] = [vars(item) for item in args["installations"]]
+    _write(base / "cleanup.json", scope)
+    return list(map(str, [args["root"], "--source", args["source"], "--rule", args["rule_path"],
+                          "--prior-report", args["prior_report"], "--current-report", args["current_report"],
+                          "--snapshot", args["snapshot"], "--scope", base / "cleanup.json",
+                          "--candidate-dir", base / "export"]))
+
+
+@pytest.mark.parametrize("variant", [None, "mixed", "replacement"])
+def test_cleanup_module(tmp_path, variant):
+    args = _reports(tmp_path, variant)
+    command = [sys.executable, "-B", "-m", "scripts.protection_cleanup", *_arguments(tmp_path, args)]
+    result = subprocess.run(command, capture_output=True, timeout=60)
+    destination = tmp_path / "export"
+    assert (args["root"] / args["source"]).read_bytes() == PROTECTED
+    if variant:
+        assert result.returncode == 1 and result.stderr.strip() == b"Cleanup proposal withheld."
+        assert not destination.exists()
+        return
+    assert result.returncode == 0 and b"isolated testing" in result.stdout
+    assert {p.name for p in destination.iterdir()} == {"candidate.py", "review.json"}
+    assert (destination / "candidate.py").read_bytes() == SOURCE
+    assert _read(destination / "review.json") == api.protection.preview(
+        args["root"], args["source"], args["rule_path"], "limit_bytes", inverse=True)
+    (destination / "candidate.py").write_bytes(b"keep")
+    assert api.main(command[4:]) == 1
+    assert (destination / "candidate.py").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("case", ["duplicate", "extra", "large", "inside", "missing", "stale",
+                                   "wrong", "report_output", "changed"])
+def test_reject_invalid_cleanup_scope(tmp_path, monkeypatch, case):
+    args = _reports(tmp_path)
+    argv = _arguments(tmp_path, args)
+    path = tmp_path / "cleanup.json"
+    data = _read(path)
+    if case == "duplicate":
+        path.write_bytes(b'{"scanned_on":"old",' + path.read_bytes()[1:])
+    elif case == "large":
+        path.write_bytes(path.read_bytes() + b" " * 65536)
+    elif case == "inside":
+        argv[-3] = str(_write(args["root"] / "scope.json", data))
+    elif case == "report_output":
+        argv[-1] = str(args["current_report"] / "export")
+    elif case == "changed":
+        export = api.protection._export
+
+        def change(*params):
+            path.write_bytes(path.read_bytes() + b" ")
+            export(*params)
+
+        monkeypatch.setattr(api.protection, "_export", change)
+    else:
+        if case == "extra":
+            data["source"] = "other.py"
+        elif case == "missing":
+            data["installations"].pop()
+        elif case == "stale":
+            data["scanned_on"] = "2001-01-01"
+        else:
+            data["prior_sha256"] = "0" * 64
+        _write(path, data)
+    assert api.main(argv) == 1
+    assert not (tmp_path / "export").exists() and not (args["current_report"] / "export").exists()

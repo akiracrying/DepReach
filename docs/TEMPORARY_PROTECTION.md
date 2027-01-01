@@ -431,3 +431,48 @@ Omitting the worker record, changing either current lock or moving the
 guard withholds the candidate. A lockfile describes the selected inventory.
 Deployment state, upstream review and the regression suite remain separate
 host responsibilities.
+
+### Export the verified inverse for isolated testing
+
+Continue the two-service example above. These commands recreate that selection
+for this disposable example only.
+
+```bash
+python -B - <<'PY'
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+
+base = Path("risk-example")
+prior = json.loads((base / "scope.json").read_bytes())
+installations = []
+for number, service, version in ((1, "web", "1.1.0"), (2, "worker", "1.2.0")):
+    installations.append(dict(
+        project=f"project-{number:04d}", manifest=f"{service}/uv.lock",
+        affected_purl="pkg:pypi/fictional-preview@1.0.0", affected_ref="python:fictional-preview@1.0.0#1",
+        fixed_purl=f"pkg:pypi/fictional-preview@{version}", fixed_ref=f"python:fictional-preview@{version}#1",
+    ))
+pins = dict(rule_sha256=prior["rule_sha256"], prior_sha256=prior["summary_sha256"],
+            current_sha256=sha256((base / "current/summary.json").read_bytes()).hexdigest(),
+            scanned_on=datetime.now(timezone.utc).date().isoformat(), installations=installations)
+with (base / "cleanup.json").open("x", encoding="utf-8") as stream:
+    json.dump(pins, stream)
+PY
+python -B -m scripts.protection_cleanup risk-example/upgraded --source web/audio.py --rule risk-example/rule.json --prior-report risk-example/report --current-report risk-example/current --snapshot risk-example/updated.json --scope risk-example/cleanup.json --candidate-dir risk-example/inverse
+```
+
+The trusted host chooses every path and supplies the external scope
+independently of the checkout and both reports. Use strict UTF-8 JSON
+up to 64 KiB with exactly the keys above, no duplicates, lowercase SHA-256
+values for the rule and both summary files, today's UTC scan date and
+1 to 16 reviewed installations. Only the fixture derives pins locally.
+
+Choose a new directory under an existing trusted parent outside the checkout
+and both reports. Exit 0 exports only `candidate.py` (identical to
+`risk-example/app/web/audio.py`) and `review.json` (the two hashes and diff).
+The guard stays in the upgraded checkout. Exit 1 withholds the export on
+invalid evidence, partial upgrades, changed service identity or an occupied
+destination. Invalid arguments exit 2. Unlike the standalone `--inverse`
+preview, this command always checks upgrade evidence. Neither command
+executes tests or authorizes removal.

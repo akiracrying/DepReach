@@ -34,7 +34,21 @@ def failed(repo, tmp_path, monkeypatch, request):
         docker.__wrapped__(patch)
         results = iter(codes)
         patch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, next(results)))
-        _, report, _ = run(repo, "--releases", str(tmp_path / "releases.json"), "--verify-image", IMAGE)
+        flags = ["--verify-image", IMAGE]
+        if codes == "builtin":
+            from tests.test_ci_python_profile import _setup
+
+            outcomes = iter([0, 1])
+
+            def invoke(args, *_, stdout):
+                code = next(outcomes)
+                if not code:
+                    stdout.write(json.dumps(dict(tests=3, suite_sha256="a" * 64)).encode())
+                return code
+
+            patch.setattr(api.isolated_tests, "_invoke", invoke)
+            flags = ["--verify-python", "unittest", "--wheelhouse", str(_setup(repo))]
+        _, report, _ = run(repo, "--releases", str(tmp_path / "releases.json"), *flags)
     rule = dict(RECIPE, sha256=digest(repo / "app.py"))
     path = write(tmp_path / "rule.json", rule)
     upgraded = tmp_path / "upgraded.txt"

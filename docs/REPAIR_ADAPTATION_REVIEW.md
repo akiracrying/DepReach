@@ -71,3 +71,8 @@ Each side must be printable UTF-8 with tabs and LF or CRLF line endings,
 a final newline, at most 4,096 lines and at most 256 KiB. The proposal JSON
 must fit in 8 KiB. A failed check withholds both diffs. The command never
 applies a patch or grants approval.
+
+When the original verification records a baseline suite, the host count
+and suite fingerprint must match both recorded fields. Partial metadata
+is rejected. Custom images without either field still require independent
+host pins and distinct suite and regression identities.

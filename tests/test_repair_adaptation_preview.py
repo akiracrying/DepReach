@@ -7,7 +7,7 @@ from scripts import repair_adaptation_preview as api
 from tests.test_ci import repo, write
 from tests.test_ci_explain import snapshot
 from tests.test_fleet import offline
-from tests.test_repair_adaptation import digest, failed
+from tests.test_repair_adaptation import SOURCE, digest, failed
 from tests.test_repair_adaptation_checks import results
 from tests.test_repair_adaptation_rescan import fresh
 
@@ -95,3 +95,26 @@ def test_explicit_local_pair(command, fresh, tmp_path, capsysbinary):
 def test_unsupported_text(raw):
     with pytest.raises(ValueError):
         api._lines(raw)
+
+
+@pytest.mark.parametrize("failed", [(SOURCE, "builtin")],
+                         indirect=True)
+def test_recorded_baseline_export(command, tmp_path, capsys):
+    from tests.test_ci import read
+
+    host = tmp_path / "host.json"
+    capsys.readouterr()
+    for count, letter in ((3, "a"), (2, "a"), (3, "f"), (2, "f")):
+        manifest = dict(read(host), tests=count, suite_sha256=letter * 64)
+        for key in ("original_suite", "adapted_suite"):
+            path = tmp_path / (key + ".json")
+            write(path, dict(read(path), tests=count, suite_sha256=letter * 64))
+            manifest["pins"][key] = digest(path)
+        write(host, manifest)
+        command[command.index("--manifest-sha256") + 1] = digest(host)
+        if (count, letter) == (3, "a"):
+            assert api.main(command) == 0
+            assert json.loads(capsys.readouterr().out)["operator_approval"] == "pending"
+        else:
+            assert api.main(command) == 1
+            assert capsys.readouterr() == ("", "Adaptation review withheld.\n")

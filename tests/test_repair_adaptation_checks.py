@@ -7,7 +7,7 @@ from scripts import repair_adaptation, repair_adaptation_checks as api
 from tests.test_ci import repo
 from tests.test_ci_explain import snapshot
 from tests.test_fleet import offline
-from tests.test_repair_adaptation import digest, failed
+from tests.test_repair_adaptation import SOURCE, digest, failed
 
 
 pytestmark = pytest.mark.usefixtures("offline")
@@ -101,3 +101,32 @@ def test_consistent_but_unusable_host_identities(results):
     refuse(repin(tests=1, suite_sha256=regression))
     for name in ("environment_sha256", "suite_sha256", "original_build_sha256", "adapted_build_sha256"):
         refuse(repin(**{name: "0" * 64}))
+
+
+def recorded_suite(results, count, letter):
+    args = dict(results, tests=count, suite_sha256=letter * 64)
+    for side in ("original_suite", "adapted_suite"):
+        args[side] = pair(dict(json.loads(results[side][0]), tests=count, suite_sha256=letter * 64))
+    return args
+
+
+@pytest.mark.parametrize("failed", [(SOURCE, "builtin")],
+                         indirect=True)
+def test_recorded_baseline(results):
+    assert api.compare_results(**recorded_suite(results, 3, "a")) == "recommend_human_review_and_fresh_rescan"
+    for count, letter in ((2, "a"), (3, "f"), (2, "f")):
+        refuse(recorded_suite(results, count, letter))
+
+
+@pytest.mark.parametrize("failed", [(SOURCE, "builtin")], indirect=True)
+def test_incomplete_recorded_suite(results):
+    from tests.test_ci import read, write
+
+    path = results["inputs"]["run"] / "verification.json"
+    initial = path.read_bytes()
+    for key in ("tests", "suite_sha256"):
+        record = read(path)
+        del record["before"][key]
+        write(path, record)
+        refuse(recorded_suite(results, 3, "a"))
+        path.write_bytes(initial)

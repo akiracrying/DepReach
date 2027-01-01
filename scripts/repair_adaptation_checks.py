@@ -1,7 +1,7 @@
 """Read independently authenticated suite and regression results for one rename."""
 import re
 
-from scripts import repair_adaptation as adaptation
+from scripts import repair_adaptation as adaptation, repair_rank
 from scripts.protection_checks import _authenticated, _digest
 from scripts.reach_entrypoints import _root
 from scripts.temporary_protection import _local, _require
@@ -30,6 +30,14 @@ def compare_results(*, inputs, destination, attempt_id, environment_sha256, suit
         review = adaptation._verify(directory, inputs)
         _require(suite_sha256 != review["regression_sha256"])
         evidence = review["evidence"]
+        reader = repair_rank._Reader(repair_rank._MAX_RUN)
+        verification, pin = reader(_local(inputs["run"]) / "verification.json")
+        _require(pin == evidence["verification_sha256"])
+        before = verification["before"]
+        if "tests" in before or "suite_sha256" in before:
+            _require(type(before["tests"]) is int and before["tests"] == tests
+                     and before["suite_sha256"] == suite_sha256)
+        reader.confirm()
         for side, snapshot, build, suite, regression in (
             ("original", evidence["baseline_sha256"], original_build_sha256, original_suite, original_regression),
             ("adapted", review["adapted_sha256"], adapted_build_sha256, adapted_suite, adapted_regression),

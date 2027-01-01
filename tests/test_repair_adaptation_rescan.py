@@ -30,8 +30,9 @@ def fresh(tmp_path, results):
     folder = results["destination"] / "candidate"
     db, metadata = tmp_path / "db.json", tmp_path / "releases.json"
     report = tmp_path / "fresh"
+    python_version = read(results["inputs"]["run"] / "summary.json")["python_version"]
     assert api.ci.main([str(folder), "--offline", "--advisories", str(db), "--releases", str(metadata),
-                        "--fail-on", "any", "-o", str(report)]) == 0
+                        "--python-version", python_version, "--fail-on", "any", "-o", str(report)]) == 0
     return attest(dict(checks=results, report=report, advisories=db, releases=metadata, run_id="scan-1"))
 
 

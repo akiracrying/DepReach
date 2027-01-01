@@ -6,9 +6,11 @@ from difflib import unified_diff
 from hashlib import sha256
 import json
 import keyword
+import os
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 
 from scripts.discovery import _declaration_stream, check_path
 from scripts.mitigations import _date
@@ -86,7 +88,33 @@ def _candidate(text, rule):
     return changed
 
 
-def preview(root, source, rule_path, choice, *, inverse=False):
+def _export(root, destination, candidate, report, check_inputs):
+    from scripts.temporary_protection_demo import Withheld, _publish
+
+    destination = _local(destination)
+    parent = _root(destination.parent)
+    _require(not parent.resolve(strict=True).is_relative_to(root.resolve(strict=True)))
+    _require(not os.path.lexists(destination))
+    payload = (json.dumps(report, sort_keys=True) + "\n").encode()
+    with TemporaryDirectory(prefix=".preview-", dir=parent) as work:
+        staged = Path(work) / "export"
+        staged.mkdir(mode=0o700)
+        files = {"candidate.py": candidate, "review.json": payload}
+        for name, data in files.items():
+            with (staged / name).open("xb") as stream:
+                stream.write(data)
+        check_inputs()
+        _require(set(item.name for item in staged.iterdir()) == set(files))
+        _require(_read(staged / "review.json", len(payload)) == payload)
+        saved = _read(staged / "candidate.py", len(candidate))
+        _require(saved == candidate and sha256(saved).hexdigest() == report["candidate_sha256"])
+        try:
+            _publish(staged, destination)
+        except Withheld as exc:
+            raise ValueError("Exclusive publication unavailable") from exc
+
+
+def preview(root, source, rule_path, choice, *, inverse=False, candidate_dir=None):
     """The sole suggestion is a literal selector. All other inputs come from the host."""
     _require(type(inverse) is bool)
     _require(type(choice) is str and choice == "limit_bytes")
@@ -115,9 +143,19 @@ def preview(root, source, rule_path, choice, *, inverse=False):
     candidate = original if inverse else protected
     patch = "".join(unified_diff(text.splitlines(True), candidate.splitlines(True),
                                  "a/" + source, "b/" + source))
-    _require(_read(path, limit) == raw and _read(external, 8192) == trusted)
-    return dict(original_sha256=sha256(raw).hexdigest(), candidate_sha256=sha256(candidate.encode()).hexdigest(),
-                diff=patch)
+    report = dict(original_sha256=sha256(raw).hexdigest(), candidate_sha256=sha256(candidate.encode()).hexdigest(),
+                  diff=patch)
+
+    def check_inputs():
+        current = _read(path, limit)
+        _require(current == raw and sha256(current).hexdigest() == report["original_sha256"])
+        _require(_read(external, 8192) == trusted)
+
+    if candidate_dir is None:
+        check_inputs()
+    else:
+        _export(root, candidate_dir, candidate.encode(), report, check_inputs)
+    return report
 
 
 class _Parser(argparse.ArgumentParser):
@@ -130,13 +168,17 @@ def main(argv=None):
     parser.add_argument("root")
     parser.add_argument("--inverse", action="count", default=0,
                         help="Preview the exact inverse on an already protected file. No authorization or edits.")
+    parser.add_argument("--candidate-dir", action="append", default=[], metavar="DIR",
+                        help="Export candidate.py and review.json to a new directory outside the project")
     for option in ("--source", "--rule", "--choice"):
         parser.add_argument(option, required=True, action="append")
     args = parser.parse_args(argv)
-    if args.inverse > 1 or any(len(values) != 1 for values in (args.source, args.rule, args.choice)):
+    if (args.inverse > 1 or len(args.candidate_dir) > 1
+            or any(len(values) != 1 for values in (args.source, args.rule, args.choice))):
         parser.error("Repeated selection")
     try:
-        result = preview(args.root, args.source[0], args.rule[0], args.choice[0], inverse=bool(args.inverse))
+        result = preview(args.root, args.source[0], args.rule[0], args.choice[0], inverse=bool(args.inverse),
+                         candidate_dir=args.candidate_dir[0] if args.candidate_dir else None)
     except (OSError, ValueError, SyntaxError, RecursionError, OverflowError, TypeError, RuntimeError):
         print("Preview withheld. Check the trusted rule, selection and source.", file=sys.stderr)
         return 1

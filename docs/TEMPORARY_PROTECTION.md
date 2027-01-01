@@ -84,8 +84,8 @@ checks and provide no independent authentication.
 
 This separate command reads one explicit Python file and a trusted JSON rule
 outside the checkout. It writes one JSON object to stdout with `diff`,
-`original_sha256` and `candidate_sha256`. It never writes the candidate,
-imports the application, runs tests, downloads packages or contacts a model.
+`original_sha256` and `candidate_sha256`. By default it writes no files.
+It never imports the application, runs tests, downloads packages or contacts a model.
 A preview does not authorize an edit, resolve an advisory or change CI policy.
 
 ### Offline audio example
@@ -174,6 +174,43 @@ An inverse preview does not authorize removal. It checks no installed
 versions, runs no tests, changes no files and closes no findings. A separate
 review must verify every affected copy and the retained regression before
 any decision to remove protection.
+
+### Export a candidate for isolated testing
+
+The host can add `--candidate-dir DIR` to either preview. Choose a new
+directory outside the selected project, under an existing trusted local
+parent. Restrict access to that parent, especially on systems using
+inherited permissions. The export contains source code and diff context.
+Keep it out of public artifacts.
+
+Using both audio fixtures above and the same reviewed rule, run these
+commands from the trusted checkout with fresh destinations.
+
+```bash
+python -B -m scripts.temporary_protection audio-example --source audio.py --rule audio-rule.json --choice limit_bytes --candidate-dir audio-forward
+python -B -m scripts.temporary_protection audio-protected --source audio.py --rule audio-rule.json --choice limit_bytes --inverse --candidate-dir audio-reverse
+```
+
+Compare `audio-forward/candidate.py` with `audio-protected/audio.py` and
+`audio-reverse/candidate.py` with `audio-example/audio.py`. Each pair must
+match byte for byte. The original files stay unchanged. Each directory
+also contains `review.json`, the same three fields printed to stdout.
+No other project files are copied.
+
+Repeating either command with its existing destination exits 1 and leaves
+that directory intact. To exercise a digest mismatch, use the protected
+file in forward mode with a new destination. This command should exit 1
+without creating `audio-refused`.
+
+```bash
+python -B -m scripts.temporary_protection audio-protected --source audio.py --rule audio-rule.json --choice limit_bytes --candidate-dir audio-refused
+```
+
+The command computes the candidate from the reviewed inputs, checks the
+source and staged candidate hashes and publishes both files together using
+the exclusive rename described above. No patch file is accepted. Export
+does not run the candidate or any tests, verify a fix or grant approval
+to apply or remove a restriction.
 
 ### Preview limits
 

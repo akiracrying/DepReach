@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
 
 import pytest
 
@@ -209,3 +210,107 @@ def test_inverse_rejects_patch_input(selection, capsys):
         assert exc.value.code == 2
         output = capsys.readouterr()
         assert not output.out and "private" not in output.err
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_candidate_directory_round_trip(selection, tmp_path, capsys, newline):
+    raw = SOURCE.replace(b"\n", newline)
+    protected = PROTECTED.replace(b"\n", newline)
+    (tmp_path / "app/audio.py").write_bytes(raw)
+    (tmp_path / "app/private.txt").write_bytes(b"private")
+    rule = dict(RULE, original_sha256=sha256(raw).hexdigest())
+    (tmp_path / "trusted.json").write_text(json.dumps(rule))
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    for inverse, expected in [(False, protected), (True, raw)]:
+        out = tmp_path / ("reverse" if inverse else "forward")
+        options = selection.copy()
+        if inverse:
+            # The host provides the same relative source name in another isolated fixture.
+            other = tmp_path / "guarded"
+            other.mkdir()
+            (other / "audio.py").write_bytes((tmp_path / "forward/candidate.py").read_bytes())
+            options[0] = str(other)
+            options.append("--inverse")
+        assert api.main(options) == 0
+        preview = capsys.readouterr().out
+        assert api.main(options + ["--candidate-dir", str(out)]) == 0
+        assert capsys.readouterr().out == preview
+        assert {file.name for file in out.iterdir()} == {"candidate.py", "review.json"}
+        assert (out / "review.json").read_text() == preview
+        assert (out / "candidate.py").read_bytes() == expected
+        source = (Path(options[0]) / "audio.py").read_bytes()
+        assert source == (protected if inverse else raw)
+        assert json.loads(preview)["original_sha256"] == sha256(source).hexdigest()
+        assert json.loads(preview)["candidate_sha256"] == sha256(expected).hexdigest()
+    assert all(file.read_bytes() == data for file, data in before.items())
+
+
+@pytest.mark.parametrize("fault", ["wrong_digest", "inside", "existing", "occupied", "traversal"])
+def test_candidate_directory_refusal(selection, tmp_path, capsys, fault):
+    out = tmp_path / "out"
+    if fault == "wrong_digest":
+        (tmp_path / "trusted.json").write_text(json.dumps(dict(RULE, original_sha256="0" * 64)))
+    if fault == "inside":
+        out = tmp_path / "app/out"
+    if fault in ("existing", "occupied"):
+        out.mkdir()
+        if fault == "occupied":
+            (out / "candidate.py").write_bytes(b"preserve")
+    if fault == "traversal":
+        out = tmp_path / "app/../out"
+    before = {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+    _refused(selection + ["--candidate-dir", str(out)], capsys)
+    assert before == {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+
+@pytest.mark.parametrize("fault", ["write", "candidate.py", "review.json", "source", "rule", "race"])
+def test_candidate_staging_failure(selection, tmp_path, capsys, monkeypatch, fault):
+    out = tmp_path / "out"
+    original = Path.open
+    injected = []
+
+    def opened(path, mode="r", *args, **kwargs):
+        if path.name == "review.json" and mode == "xb":
+            injected.append(path)
+            if fault == "write":
+                raise OSError("private")
+            if fault == "source":
+                (tmp_path / "app/audio.py").write_bytes(SOURCE + b"\n")
+            if fault == "rule":
+                (tmp_path / "trusted.json").write_text("{}")
+            if fault == "race":
+                out.mkdir()
+        return original(path, mode, *args, **kwargs)
+
+    read = api._read
+
+    def corrupt_before_read(path, limit):
+        if path.name == fault:
+            path.write_bytes(b"private")
+        return read(path, limit)
+
+    monkeypatch.setattr(api, "_read", corrupt_before_read)
+    monkeypatch.setattr(Path, "open", opened)
+    _refused(selection + ["--candidate-dir", str(out)], capsys)
+    assert injected and not list(tmp_path.glob(".preview-*"))
+    if fault == "race":
+        assert out.is_dir() and not list(out.iterdir())
+    else:
+        assert not out.exists()
+
+
+def test_candidate_redirected_parent(selection, tmp_path, capsys, monkeypatch):
+    from scripts import discovery
+
+    folder = tmp_path / "redirect"
+    folder.mkdir()
+    inode = folder.stat().st_ino
+    monkeypatch.setattr(discovery, "redirected", lambda info: info.st_ino == inode)
+    _refused(selection + ["--candidate-dir", str(folder / "out")], capsys)
+    assert not list(folder.iterdir())
+
+
+def test_candidate_directory_cannot_repeat(selection, tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        api.main(selection + ["--candidate-dir", str(tmp_path / "out")] * 2)
+    assert exc.value.code == 2 and not (tmp_path / "out").exists()

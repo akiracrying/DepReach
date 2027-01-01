@@ -9,7 +9,8 @@ from scripts.discovery import declaration_bytes, load_inventory
 
 _PREFIX = "Lorg/springframework/web/bind/annotation/"
 _CONTROLLER = _PREFIX + "RestController;"
-_MAPPINGS = {_PREFIX + "GetMapping;": "GET"}
+_REQUEST = _PREFIX + "RequestMapping;"
+_MAPPINGS = {_PREFIX + verb + "Mapping;": verb.upper() for verb in ("Get", "Post", "Put", "Patch", "Delete")}
 
 
 def mappings(cls):
@@ -28,7 +29,22 @@ _GENERATED = {"Lgroovy/transform/Generated;", "Ljavax/annotation/Generated;",
 def _candidates(cls, digest, reasons):
     if cls.access & (0x1000 | 0x0400 | 0x0200) or not cls.annotations.isdisjoint(_GENERATED):
         return
-    for (name, descriptor), labels in sorted(mappings(cls).items()):
+    direct = mappings(cls)
+    if _CONTROLLER in cls.annotations or direct or any(
+            not m.annotations.isdisjoint(_MAPPINGS) for m in cls.methods.values()):
+        if cls.inherited:
+            reasons.add("inherited_dispatch_unsupported")
+        if _CONTROLLER not in cls.annotations:
+            reasons.add("controller_annotation_unverified")
+    if _CONTROLLER in cls.annotations:
+        for method in cls.methods.values():
+            labels = method.annotations
+            require(len(labels.intersection(_MAPPINGS.keys() | {_REQUEST})) <= 1)
+            if _REQUEST in labels:
+                reasons.add("request_mapping_unsupported")
+            if labels - _MAPPINGS.keys() - {_REQUEST} - _GENERATED:
+                reasons.add("composed_mapping_unverified")
+    for (name, descriptor), labels in sorted(direct.items()):
         method = cls.methods[name, descriptor]
         if (name.startswith("<") or method.access & (0x0002 | 0x0008 | 0x0040 | 0x0100 | 0x0400 | 0x1000)
                 or not method.annotations.isdisjoint(_GENERATED)):

@@ -60,3 +60,41 @@ def test_reject_duplicate_owner_across_artifacts(tmp_path):
     args, _ = _build(tmp_path, {"client/Gateway": _bytes(owner="client/Gateway")})
     with pytest.raises(ValueError):
         spring_entries.discover(**args)
+
+
+@pytest.mark.parametrize("verb", ["Get", "Post", "Put", "Patch", "Delete"])
+def test_direct_mapping_with_literal_values(tmp_path, verb):
+    label = GET.replace("Get", verb)
+    args, _ = _build(tmp_path, {"client/Handler": _bytes(mappings=(label,), literal=True)})
+    candidate, = spring_entries.discover(**args)["candidates"]
+    assert candidate["verb"] == verb.upper() and candidate["mapping"] == label
+    assert "private-route" not in repr(candidate)
+
+
+@pytest.mark.parametrize("labels", [(GET, GET.replace("Get", "Post")), (GET, GET.replace("Get", "Request"))])
+def test_conflicting_mappings_rejected(tmp_path, labels):
+    args, _ = _build(tmp_path, {"client/Handler": _bytes(mappings=labels)})
+    with pytest.raises(ValueError):
+        spring_entries.discover(**args)
+
+
+def test_overloaded_methods_retain_descriptors(tmp_path):
+    from tests.test_jvm_class import _u
+    raw = _bytes()
+    # Both methods share the Code and annotation constants. Index 14 is the String overload.
+    start = raw.index(_u(1) + _u(1) + _u(5) + _u(6) + _u(2))
+    tail = raw[-14:]
+    method = raw[start + 2:-14]
+    raw = raw[:start] + _u(2) + method + method[:4] + _u(14) + method[6:] + tail
+    args, _ = _build(tmp_path, {"client/Handler": raw})
+    methods = spring_entries.discover(**args)["candidates"]
+    assert [(m["name"], m["descriptor"]) for m in methods] == [
+        ("handle", "()V"), ("handle", "(Ljava/lang/String;)V")]
+
+
+def test_unsupported_inheritance_and_possible_composition(tmp_path):
+    raw = _bytes(mappings=("Lcustom/Read;",)).replace(b"java/lang/Object", b"client/ParentApp")
+    args, _ = _build(tmp_path, {"client/Handler": raw})
+    data = spring_entries.discover(**args)
+    assert not data["candidates"]
+    assert {"inherited_dispatch_unsupported", "composed_mapping_unverified"} <= set(data["reasons"])

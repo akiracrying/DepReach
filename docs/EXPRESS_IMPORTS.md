@@ -1,10 +1,37 @@
 # Review a direct Express call across two files
 
-Use `scripts.express_imports.review` from trusted Python code with the
-DepReach `node` extra installed. This opt-in API has no CLI or CI integration.
+Use `depreach routes` or `scripts.express_imports.review` with the DepReach
+`node` extra installed. This opt-in review has no CI or policy integration.
 It reads two explicit files without running application code, loading npm
 packages or searching directories. Keep the report local if route names or
 source locations are private.
+
+## Review a sibling export from the CLI
+
+For the exact LF-terminated JavaScript bytes in the example below, place
+`api.js` and `util.js` in the same project directory and run from there.
+
+```bash
+depreach routes . --framework express --source api.js --app app \
+  --handler submit --target parse --target-source util.js \
+  --source-sha256 d373a43989267ad578e983561ebc7d61974b2992e523e870fe9f43327f210c85 \
+  --target-sha256 09339abe5ac82c97bec32ec576dd8928d14a2a95c7bceeb62d446b125ba35fbe \
+  --target-start-byte 7
+```
+
+Use the exported name `parse` even when the handler calls its alias `read`.
+The offset counts bytes from the start of the target file to the declaration.
+Supply one of each option shown, including both independent lowercase hashes.
+Omit all four sibling options for the existing same-file review.
+
+- Exit 0 reports `path_found` with the route, call and export locations.
+- Exit 3 reports `unknown` with reasons, including source drift or a changed
+  declaration offset. Review the intended revision before changing pins.
+- Exit 2 indicates invalid arguments, such as a partial selection, repeated
+  pin, unsupported file pair or FastAPI injection flags.
+
+Append `--json` for the unchanged Python API result. Both review outcomes
+leave `runtime_proven` false.
 
 ## Offline examples
 

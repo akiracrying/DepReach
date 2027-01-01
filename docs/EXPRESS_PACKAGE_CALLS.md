@@ -257,3 +257,39 @@ a different copy or an exhausted bound. Unsupported formats or non-registry
 trees can return `unsupported`. No status proves module loading, deployment,
 runtime invocation or exploitability. The API leaves `runtime_proven` false
 and `is_reachable` null. It changes no scanner verdict or CI policy.
+
+## Reproduce the offline Express corpus
+
+From a trusted checkout with the Node parser extra and test dependencies,
+run the [evaluator](../scripts/evaluate_express.py) against the checked-in
+[v1 cases](../tests/express_corpus/cases.json).
+
+```bash
+python -B -m scripts.evaluate_express
+python -B -m pytest -p no:cacheprovider -q tests/test_evaluate_express.py
+```
+
+The evaluator creates temporary lockfiles, integrity-pinned archives,
+source files and a fixed reviewed export. It never downloads dependencies
+or executes the application or packages. Each language includes four
+positive combinations of direct or helper calls with named or namespace
+imports. Five controls select the wrong same-version installation, point
+the export at a missing file, change the pinned caller, shadow the import
+or supply an unsupported CommonJS package.
+
+| Language | Denominator | Correct decisions | Incorrect conclusions | Abstentions | Expected uncertainty | Skips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| JavaScript | 9 | 4 | 0 | 0 | 5 | 0 |
+| TypeScript | 9 | 4 | 0 | 0 | 5 | 0 |
+
+JSON includes total and per-language counts plus each expected and actual
+result. A correct decision requires the exact ordered definitions and
+call sites, byte offsets, import binding and installation identity.
+Expected uncertainty requires the specified status and reason. A missing
+decision on an expected path counts as an abstention. A different witness
+or unexpected conclusion counts as incorrect. I/O skips remain in the
+denominator. Incorrect conclusions, abstentions and skips exit 1. Invalid
+corpus input exits 2. Use `--cases FILE` for a separate local v1 manifest.
+
+These authored cases measure regression behavior only. They do not measure
+production coverage, runtime reachability or exploitability.

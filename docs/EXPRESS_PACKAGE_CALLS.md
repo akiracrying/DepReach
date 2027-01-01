@@ -113,6 +113,34 @@ retains its status. The review leaves findings and policy unchanged.
 Adding `--fail-on high` to this example still blocks the scan with exit 1.
 Omit the group to keep the original summary format.
 
+## Review a namespace import
+
+The same API, routes CLI and CI selection also accept a static namespace
+import. For example, the handler can use the following form.
+
+```js
+import express from "express";
+import * as codec from "demo";
+const app = express();
+function submit(req) { codec.parse(req); }
+app.post("/items", submit);
+```
+
+Select the same reviewed export `parse` and supply the SHA-256 of the
+actual handler file, including its import statement. To replay the CLI
+examples with this form, start in a fresh directory and change the fixture
+import to `from tests.test_express_package_calls import NAMESPACE, example`
+and the setup call to `inputs = example(base, NAMESPACE)`. The fixture
+includes an extra statement to guard against accidental execution.
+
+The import site records `local: "codec"`. The call records
+`local: "codec.parse"` and `callee: "parse"`. Both refer to the same
+verified export and installation as a named import. Only a direct,
+noncomputed member call on the unshadowed namespace qualifies.
+`codec["parse"](req)`, optional chaining, copied bindings, callbacks
+and type-only imports yield no witness. CI still evaluates the original
+findings even when the static result is `unknown`.
+
 ## Trusted inputs
 
 For a real review supply all arguments explicitly. Keep the checkout and
@@ -139,7 +167,7 @@ independently of the scanned code.
 The profile requires a complete npm v2/v3 packages table with at most
 256 registry installations, no omissions and manifests up to 8 MiB each.
 Use ESM JavaScript or first-party TypeScript under the Node 24 strip
-resolution profile. Use one named value import from the bare reviewed
+resolution profile. Use one named value or namespace import from the bare reviewed
 package alongside Express and one direct named function export in an ESM
 JavaScript module without imports or other exports. The handler and export
 modules each have a 256 KiB limit. At most 4,096 handler calls are examined.

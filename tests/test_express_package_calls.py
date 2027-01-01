@@ -31,7 +31,7 @@ def offline(monkeypatch):
 def example(base, caller=CALLER, module=MODULE, kind="module", **changes):
     root, cache = base / "app", base / "cache"
     cache.mkdir()
-    source = "api.ts" if caller == TYPED else "api.js"
+    source = "api.ts" if ": Request" in caller else "api.js"
     write(root / source, caller)
     manifest = dict(name="fixture", type="module", dependencies={"demo": "1.0.0", "parent": "1.0.0"})
     write(root / "package.json", manifest)
@@ -150,3 +150,48 @@ def test_nested_source_identity(tmp_path, source):
     assert result["source_sha256"] == digest(TYPED)
     assert result["path"][0]["source"] == result["calls"][0]["source"] == source
     assert result["routes"][0]["source"] == result["import_site"]["source"] == source
+
+
+NAMESPACE = CALLER.replace("{ parse as read }", "* as codec").replace("read(req)", "codec.parse(req)")
+NS_TYPED = TYPED.replace("{ parse }", "* as codec").replace("parse(req)", "codec.parse(req)")
+
+
+@pytest.mark.parametrize("caller", [NAMESPACE, NS_TYPED])
+def test_namespace_export_exact_copy(tmp_path, caller):
+    args = example(tmp_path, caller)
+    result = api.review(**args)
+    assert result["status"] == "path_found", result
+    assert result["import_site"]["local"] == "codec"
+    assert result["import_site"]["exported"] == "parse"
+    call, = result["calls"]
+    assert call["local"] == "codec.parse" and call["callee"] == "parse"
+    assert call["start_byte"] == caller.encode().index(b"codec.parse(req)")
+    assert call["component_ref"] == result["installation"]["component_ref"] == instance_ref(ROOT)
+    assert result["runtime_proven"] is False and result["is_reachable"] is None
+    args["component_ref"] = instance_ref(NESTED)
+    assert api.review(**args)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("replacement", [
+    "codec[key](req)", 'codec["parse"](req)', "codec?.parse(req)", "codec.parse?.(req)",
+    "codec.parse.call(null, req)", "codec.other(req)", "other.parse(req)", "codec(req)",
+    "const alias = codec; alias.parse(req)", "const { parse } = codec; parse(req)",
+    "later(() => codec.parse(req))", "const codec = other; codec.parse(req)",
+    "codec = other; codec.parse(req)", "codec.parse = other; codec.parse(req)",
+    "{ let codec = other; codec.parse(req) }",
+])
+def test_namespace_requires_direct_member(tmp_path, replacement):
+    args = example(tmp_path, NAMESPACE.replace("codec.parse(req)", replacement))
+    result = api.review(**args)
+    assert result["status"] == "unknown" and not result.get("path")
+
+
+@pytest.mark.parametrize("caller", [
+    NS_TYPED.replace("import *", "import type *"),
+    NS_TYPED.replace("(req: Request)", "(codec: Request)"),
+    NAMESPACE.replace("* as codec", "other, * as codec"),
+    NAMESPACE + 'import * as second from "demo";',
+    NAMESPACE + "const codec = other;",
+])
+def test_unverified_namespace(tmp_path, caller):
+    assert api.review(**example(tmp_path, caller))["status"] == "unknown"

@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from scripts import express_entries as entries, express_imports as imports, express_paths as paths
 from scripts import node_reviewed as reviewed
+from scripts.javascript_syntax import _identifier_text, _literal
 from scripts.node_entrypoints import validate_entry_files
 from scripts.node_resolution import NodeResolver
 from scripts.npm_inventory import read_npm_inventory
@@ -88,6 +89,56 @@ def _resolve(root, source, caller, target, package, ref, inventory, cache):
                                   name=target.qualified_name, **paths._position(function))])
 
 
+def _namespace(caller, package):
+    raw = caller.syntax.raw
+    statements = [node for node in caller.syntax.tree.root_node.named_children
+                  if node.type == "import_statement"
+                  and _literal(node.child_by_field_name("source"), raw) != "express"]
+    if len(statements) != 1:
+        return None
+    statement = statements[0]
+    parts = entries._children(statement)
+    if (len(parts) != 2 or parts[0].type != "import_clause"
+            or _literal(statement.child_by_field_name("source"), raw) != package
+            or any(child.type == "type" for child in statement.children)):
+        return None
+    clause = entries._children(parts[0])
+    if len(clause) != 1 or clause[0].type != "namespace_import":
+        return None
+    binding, = entries._children(clause[0])
+    name = entries._name(binding, raw)
+    if not paths._valid_name(name) or name == "arguments" or not entries._stable(caller, name):
+        return None
+    declaration, = caller.root.bindings[name]
+    if declaration["kind"] != "import" or declaration["start_byte"] != binding.start_byte:
+        return None
+    for _, write in caller.writes:
+        if entries._name(write.child_by_field_name("object"), raw) == name:
+            return None
+    return name, statement
+
+
+def _namespace_call(caller, call, local, target):
+    member, _ = entries._call(call)
+    if (member is None or member.type != "member_expression"
+            or any(child.type in {"optional_chain", "?."} for child in member.children)):
+        return False
+    obj = member.child_by_field_name("object")
+    prop = member.child_by_field_name("property")
+    if (entries._name(obj, caller.syntax.raw) != local or prop is None or prop.type != "property_identifier"
+            or _identifier_text(prop, caller.syntax.raw) != target):
+        return False
+    # Block functions can introduce an additional binding under Annex B.
+    scope = caller.node_scopes[obj.id]
+    for _ in range(128):
+        if scope is caller.root:
+            return True
+        if scope is None or scope.dynamic or local in scope.bindings or (id(scope), local) in caller.annex_b_names:
+            return False
+        scope = scope.parent
+    return False
+
+
 def review(root, *, source, source_sha256, app, handler, catalog, target_index, component_ref,
            inventory_sha256, archive_cache):
     """Select a one-based target in a trusted load_reviewed catalog and an exact installation."""
@@ -122,6 +173,9 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
         if gaps or not selected:
             return _result("unknown", "unverified_registration")
         imported = imports._import(caller, package, target.qualified_name)
+        namespace = imported is None
+        if namespace:
+            imported = _namespace(caller, package)
         if imported is None:
             return _result("unknown", "unverified_import")
         local, statement = imported
@@ -129,7 +183,10 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
         for index, call in enumerate(paths._calls(definition)):
             if index >= paths.MAX_CALLS:
                 return _result("unknown", "call_limit")
-            if paths._callee(caller, call) == (local, None):
+            if namespace:
+                if _namespace_call(caller, call, local, target.qualified_name):
+                    break
+            elif paths._callee(caller, call) == (local, None):
                 break
         else:
             return _result("unknown", "no_supported_direct_call")
@@ -140,11 +197,12 @@ def review(root, *, source, source_sha256, app, handler, catalog, target_index, 
         if _inventory(root, inventory_sha256) != inventory or before != imports._identity(root, source):
             return _result("unknown", "source_mismatch")
         report["path"].insert(0, dict(source=source, name=handler, **paths._position(definition)))
+        callee = f"{local}.{target.qualified_name}" if namespace else local
         report.update(routes=selected, source_sha256=source_sha256, inventory_sha256=inventory_sha256,
                       catalog_sha256=catalog.sha256, target_index=target_index,
                       import_site=dict(source=source, package=package, local=local,
                                        exported=target.qualified_name, **paths._position(statement)),
-                      calls=[dict(source=source, caller=handler, local=local, callee=target.qualified_name,
+                      calls=[dict(source=source, caller=handler, local=callee, callee=target.qualified_name,
                                   component_ref=component_ref, **paths._position(call))])
         return report
     except (ImportError, RuntimeError):

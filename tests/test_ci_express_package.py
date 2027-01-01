@@ -133,3 +133,39 @@ def test_nested_typescript_cli(tmp_path, monkeypatch, offline, drift):
     assert review["source_sha256"] == args["source_sha256"]
     row, = json.loads((out / "findings.json").read_bytes())
     assert review["finding_fingerprint"] == row["fingerprint"]
+
+
+@pytest.mark.parametrize("case", ["exact", "nested", "shadow", "computed"])
+def test_namespace_cli_binding(tmp_path, monkeypatch, offline, case):
+    import sys
+
+    import depreach
+    from tests.test_express_package_calls import NAMESPACE
+
+    caller = {"shadow": NAMESPACE.replace("submit(req)", "submit(codec)"),
+              "computed": NAMESPACE.replace("codec.parse", 'codec["parse"]')}.get(case, NAMESPACE)
+    args = example(tmp_path, caller)
+    if case == "nested":
+        args["component_ref"] = instance_ref(NESTED)
+    snapshot = write(tmp_path / "db.json", [advisory("npm", "demo")])
+    flags = ["--routes", "express", args["source"], "app", "--fail-on", "high"]
+    before, original, baseline = run(args["root"], *flags)
+    out = tmp_path / "review"
+    monkeypatch.setattr(sys, "argv", [
+        "depreach", "ci", str(args["root"]), "--offline", "--advisories", str(snapshot),
+        "--output", str(out), *flags, *options(args)])
+    assert depreach.main() == before == 1
+    summary = json.loads((out / "summary.json").read_bytes())
+    review = summary.pop("express_package_review")
+    assert summary == baseline
+    findings = (out / "findings.json").read_bytes()
+    assert findings == (original / "findings.json").read_bytes()
+    row, = json.loads(findings)
+    assert len(row["component_refs"]) == 2
+    if case == "exact":
+        assert review["status"] == "path_found"
+        assert review["calls"][0]["local"] == "codec.parse"
+        assert review["component_ref"] == args["component_ref"]
+        assert review["finding_fingerprint"] == row["fingerprint"]
+    else:
+        assert review["status"] == "unknown" and "finding_fingerprint" not in review

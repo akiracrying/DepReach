@@ -105,21 +105,32 @@ python -B -m depreach ci express-npm-example/app --offline \
   --advisories express-npm-example/osv.json --output express-npm-example/report \
   --routes express api.js app \
   --route-package submit auto \
-  express-npm-example/targets.json "$CATALOG_SHA" 1 "$SOURCE_SHA" "$INVENTORY_SHA" \
+  express-npm-example/targets.json "$CATALOG_SHA" auto "$SOURCE_SHA" "$INVENTORY_SHA" \
   express-npm-example/cache
 ```
 
 Supply one `--route-package` group with eight ordered values. Pass the
-handler, `auto` or the exact component reference, external catalog, catalog SHA-256, one-based target number,
-handler file SHA-256, inventory input SHA-256 and external archive cache.
+handler, installation reference, external catalog, catalog SHA-256, target
+index, handler file SHA-256, inventory input SHA-256 and external archive
+cache. Both the reference and the index accept `auto` independently.
 Use an offline, read-only scan with a local OSV snapshot and the npm
 project at the scan root. Select a handler within that package boundary.
 Sibling reviews, updates and comparisons require separate invocations.
 
+In CI only, `auto` after the catalog digest selects the sole catalog row
+whose versioned PURL and advisory ID match a positive OSV source record
+in the scanned root npm project. Unrelated catalog rows, records from
+other projects and aliases alone cannot select a target. Selection happens
+before tracing the call. If no target or multiple targets qualify, the
+review stays `unknown`. To choose explicitly, replace the second `auto`
+with a one-based index (`1` for this example). The routes CLI still
+requires a numeric index.
+
 The example produces one finding covering two installations.
 `summary.json` contains a separate `express_package_review` with the
 Python evidence plus `manifest` and `finding_fingerprint` for the
-matched row. Only the selected root copy has a static call witness.
+matched row. The report retains the numeric `target_index` and exact
+`component_ref`. Only the selected root copy has a static call witness.
 The reviewed advisory must identify a matched OSV source record directly.
 An alias alone, a different installation, stale pins or an ambiguous
 finding yield `unknown` without a linked path. An unsupported review

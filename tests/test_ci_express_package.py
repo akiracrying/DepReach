@@ -188,3 +188,68 @@ def test_auto_without_resolvable_export(tmp_path, offline):
     review = summary["express_package_review"]
     assert review["status"] == "unknown" and review["reasons"] == ["package_resolution_failed"]
     assert "finding_fingerprint" not in review and not review.get("path")
+
+
+def test_auto_index_uses_matched_record_in_root_project(tmp_path, offline):
+    from dataclasses import asdict
+    from tests.test_node_reviewed import load
+
+    args = example(tmp_path)
+    target = asdict(args["catalog"].targets[0])
+    args["catalog"] = load(tmp_path, dict(target, advisory="CVE-2000-0001"),
+                           dict(target, purl="pkg:npm/demo@1.0.1"), target, dict(target, advisory="OTHER-2"))
+    write(tmp_path / "db.json", [advisory("npm", "demo")])
+    args.update(component_ref="auto", target_index=3)
+    flags = ["--routes", "express", args["source"], "app", "--fail-on", "high"]
+    before, original, baseline = run(args["root"], *flags, *options(args))
+    args["target_index"] = "auto"
+    code, out, summary = run(args["root"], *flags, *options(args), name="automatic")
+    assert code == before == 1 and summary == baseline
+    assert (out / "findings.json").read_bytes() == (original / "findings.json").read_bytes()
+    review = summary["express_package_review"]
+    assert review["status"] == "path_found" and review["target_index"] == 3
+    assert review["component_ref"] == instance_ref("node_modules/demo")
+    assert review["target"] == target
+
+
+@pytest.mark.parametrize("case", ["ambiguous", "alias", "version", "catalog", "inventory", "source", "nested"])
+def test_auto_target_withheld(tmp_path, offline, case):
+    from dataclasses import asdict
+    from tests.test_node_reviewed import load
+
+    args = example(tmp_path, TYPED)
+    write(tmp_path / "db.json", [advisory("npm", "demo")])
+    target = asdict(args["catalog"].targets[0])
+    if case == "ambiguous":
+        args["catalog"] = load(tmp_path, target, dict(target, relative_file="other.js"))
+    elif case == "alias":
+        args["catalog"] = load(tmp_path, dict(target, advisory="CVE-2000-0001"))
+    elif case == "version":
+        args["catalog"] = load(tmp_path, dict(target, purl="pkg:npm/demo@1.0.1"))
+    args.update(component_ref="auto", target_index="auto")
+    pins = options(args)
+    if case in {"catalog", "inventory", "source"}:
+        pins[{"catalog": 4, "inventory": 7, "source": 6}[case]] = "0" * 64
+    elif case == "nested":
+        pins[2] = instance_ref(NESTED)
+    code, _, summary = run(args["root"], "--routes", "express", args["source"], "app", *pins)
+    review = summary["express_package_review"]
+    assert code == 0 and review["status"] == "unknown"
+    assert not review.get("path") and "finding_fingerprint" not in review
+    if case == "ambiguous":
+        args["target_index"] = 1
+        _, _, explicit = run(args["root"], "--routes", "express", args["source"], "app",
+                             *options(args), name="explicit")
+        assert explicit["express_package_review"]["status"] == "path_found"
+
+
+def test_auto_index_ignores_nested_manifest_and_unmatched_record(tmp_path, offline):
+    args = example(tmp_path)
+    project = dict(manifest="package-lock.json", provider="npm", status="scanned",
+                   input_sha256=args["inventory_sha256"], completeness="complete", lookup_issues=[])
+    record = dict(id="TEST-1", matched=True)
+    row = dict(manifest="other/package-lock.json", source="osv", purl=args["catalog"].targets[0].purl,
+               source_records=[record])
+    for candidate in (row, dict(row, manifest=project["manifest"], source_records=[dict(record, matched=False)])):
+        with pytest.raises(ValueError):
+            ci._package_target_index([project], [candidate], args["catalog"], args["inventory_sha256"])

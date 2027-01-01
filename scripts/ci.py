@@ -706,12 +706,28 @@ def _package_selection(parser, args):
     _, source, app = args.routes[0]
     if (not all(express_paths._valid_name(value) for value in (handler, app))
             or not all(re.fullmatch("[0-9a-f]{64}", pin) for pin in (digest, source_hash, inventory_hash))
-            or not re.fullmatch("[1-9][0-9]{0,3}", index) or len(ref) > 2048
+            or not re.fullmatch("auto|[1-9][0-9]{0,3}", index) or len(ref) > 2048
             or not ref.isprintable() or (ref != "auto" and not ref.startswith("npm-instance:node_modules/"))):
-        parser.error("Expected an Express handler, npm reference or auto, three digests and a one-based target")
+        parser.error("Expected an Express handler, npm reference or auto, three digests and a target index or auto")
     return dict(source=source, app=app, handler=handler, component_ref=ref, catalog_path=Path(catalog),
-                catalog_sha256=digest, target_index=int(index), source_sha256=source_hash,
+                catalog_sha256=digest, target_index=index if index == "auto" else int(index),
+                source_sha256=source_hash,
                 inventory_sha256=inventory_hash, archive_cache=Path(cache))
+
+
+def _package_target_index(projects, rows, catalog, inventory_sha256):
+    """Select before tracing. Import success must never break a catalog tie."""
+    project, = [p for p in projects if p["manifest"] in {"package-lock.json", "npm-shrinkwrap.json"}]
+    if (project["provider"] != "npm" or project["status"] != "scanned"
+            or project["input_sha256"] != inventory_sha256 or project["completeness"] != "complete"
+            or project["lookup_issues"]):
+        raise ValueError
+    matched = {(row["purl"], record["id"])
+               for row in rows if row["manifest"] == project["manifest"] and row["source"] == "osv"
+               for record in row["source_records"] if record["matched"] is True}
+    index, = [i for i, target in enumerate(catalog.targets, 1)
+              if (target.purl, target.advisory) in matched]
+    return index
 
 
 def _package_review(root, projects, rows, *, catalog_path, catalog_sha256, **selection):
@@ -733,6 +749,8 @@ def _package_review(root, projects, rows, *, catalog_path, catalog_sha256, **sel
         catalog = node_reviewed.load_reviewed(catalog_path)
         if catalog.sha256 != catalog_sha256:
             raise ValueError
+        if selection["target_index"] == "auto":
+            selection["target_index"] = _package_target_index(projects, rows, catalog, selection["inventory_sha256"])
         review = package.review(root, catalog=catalog, **selection)
         if review["status"] != "path_found":
             return review
@@ -1623,7 +1641,7 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--route-package", nargs=8, action="append",
                         metavar=("HANDLER", "REF", "CATALOG", "CATALOG_SHA256", "INDEX",
                                  "SOURCE_SHA256", "INVENTORY_SHA256", "CACHE"),
-                        help="Review a locked Express npm export offline with an exact REF or auto")
+                        help="Review a locked Express npm export offline. REF and INDEX each accept auto")
     parser.add_argument("--route-import", nargs=5, action="append",
                         metavar=("HANDLER", "SIBLING", "SOURCE_SHA256", "TARGET_SHA256", "START_BYTE"),
                         help="Review one pinned sibling export with --routes express and --route-target")

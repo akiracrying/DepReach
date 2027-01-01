@@ -176,3 +176,45 @@ capture and target review. Exit 0 emits a conditional JSON result on stdout,
 including for `unknown`. Invalid evidence exits 4 and syntax errors exit 2.
 Keep the output private because it includes captured filenames. The command
 does not rewrite the report or affect the CI exit code.
+
+### Compare explicit entries
+
+The Python API `scripts.go_entry_review.compare` takes the same paths,
+project and finding as `review`. Replace the five declaration arguments
+with `entries`, a list of 1 to 16 distinct pins in request order. Each
+function has its own traversal and gaps on the same validated graph.
+
+For the CLI, approve a UTF-8 JSON file outside the inventory and report
+directories (64 KiB maximum). Use the exact finding fingerprint and the
+two hashes from the project's `go_calls`. For example, on a trusted host
+with the reviewed values exported, prepare the following selection:
+
+~~~bash
+cat > "$WORK/entries.json" <<EOF
+{
+  "schema_version": 1,
+  "fingerprint": "$FINGERPRINT",
+  "calls_sha256": "$CALLS_SHA256",
+  "review_sha256": "$REVIEW_SHA256",
+  "entries": [
+    {"package":"example.org/application","symbol":"Handle","file":"main.go","line":10,"sha256":"$FILE_SHA256"},
+    {"package":"example.org/application","symbol":"Idle","file":"main.go","line":20,"sha256":"$FILE_SHA256"}
+  ]
+}
+EOF
+sha256sum "$WORK/entries.json"
+~~~
+
+Provide the approved lowercase digest independently as `SELECTION_SHA256`
+to the offline job. Never derive approval from the job's untrusted copy.
+
+~~~bash
+python -m scripts.go_entry_compare "$WORK/inventory/go-deps.json" \
+  --report "$WORK/report" --go-calls "$WORK/calls.json" \
+  --go-reviewed-targets "$WORK/approved.json" --fingerprint "$FINGERPRINT" \
+  --selection "$WORK/entries.json" --selection-sha256 "$SELECTION_SHA256"
+~~~
+
+The JSON `results` array follows selection order. A stale digest, changed
+build, duplicate key or function, unknown field or invalid pin rejects the
+whole request with exit 4. No entry implies registration or execution.

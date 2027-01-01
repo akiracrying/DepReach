@@ -103,16 +103,21 @@ class _Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def _selected(args):
-    inputs = build_calls.Inputs(args.inventory.parent, args.report)
-    summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)
-    raw, digest = inputs.capture(args.report / "findings.json", inventory=True)
+def _report(inputs, report, selected):
+    summary, _ = inputs.document(report / "summary.json", inventory=True, allow_floats=True)
+    raw, digest = inputs.capture(report / "findings.json", inventory=True)
     require(summary["findings_sha256"] == digest)
     rows = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
                       parse_constant=build_calls._invalid, parse_float=build_calls._finite)
     require(type(rows) is list and type(summary["projects"]) is list)
-    finding, = (row for row in rows if row["fingerprint"] == args.fingerprint)
+    finding, = (row for row in rows if row["fingerprint"] == selected)
     project, = (item for item in summary["projects"] if item["manifest"] == finding["manifest"])
+    return project, finding
+
+
+def _selected(args):
+    inputs = build_calls.Inputs(args.inventory.parent, args.report)
+    project, finding = _report(inputs, args.report, args.fingerprint)
     result = review(args.inventory, args.go_calls, args.go_reviewed_targets, args.report,
                     project=project, finding=finding, package=args.package, symbol=args.symbol,
                     file=args.file, line=args.line, sha256=args.sha256)

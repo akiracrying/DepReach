@@ -83,7 +83,10 @@ If the audit cannot establish that link, supply no matches.
 This profile accepts a UTF-8 merge request event up to 1 MiB with
 `object_attributes.action` equal to `open`, state `opened` and `draft` true.
 It checks the project and both branch projects, branches, IID, user and
-author IDs and `object_attributes.last_commit.id`. Creation must fall
+author IDs and `object_attributes.last_commit.id`. The nested
+`object_attributes.source` and `object_attributes.target` objects are optional.
+Each supplied object must contain an integer `id` matching the approved
+project, even when both branch project IDs already match. Creation must fall
 between reservation and observation, before expiry. Use UTC timestamps
 such as `2025-01-01 00:00:00 UTC` or `2025-01-01T00:00:00Z`. When present,
 the update time must equal creation time. Edited, ambiguous or stale

@@ -57,6 +57,43 @@ def test_unrelated_event_even_with_matching_digest(change):
     assert creation_record(**inputs(event)) is None
 
 
+@pytest.mark.parametrize("sides", [(), ("source",), ("target",), ("source", "target")])
+def test_optional_branch_projects_must_agree(sides):
+    event = opened()
+    for side in sides:
+        event["object_attributes"][side] = dict(id=PID, name="example")
+    assert creation_record(**inputs(event)) == RECORD
+
+
+@pytest.mark.parametrize("side", ["source", "target"])
+@pytest.mark.parametrize("project", [None, [], 42, {}, {"id": None}, {"id": True}, {"id": "42"},
+                                     {"id": 42.0}, {"id": 41}])
+def test_invalid_nested_project_with_authenticated_digest(side, project):
+    event = opened()
+    event["object_attributes"][side] = project
+    assert creation_record(**inputs(event)) is None
+
+
+@pytest.mark.parametrize("side", ["source", "target"])
+def test_conflicting_project_keeps_pending_without_get_or_post(database, side):
+    event = opened()
+    event["object_attributes"].update(source=dict(id=PID), target=dict(id=PID))
+    event["object_attributes"][side]["id"] = 41
+    reader = Host(reply())
+    ledger = DraftLedger(database, PID)
+
+    assert ledger.request_once(KEY, lambda _: None) is None
+    record = creation_record(**inputs(event))
+    assert record is None
+    assert observe(reader, record) is None
+    reader.connect.assert_not_called()
+    assert ledger.lookup(KEY) is None
+    retry = Attempt(database)
+    assert retry.run() is None
+    retry.host.connect.assert_not_called()
+    retry.observe.assert_not_called()
+
+
 def test_reject_ambiguous_malformed_or_unrelated_events():
     raw = json.dumps(opened()).encode()
     for event in (b'{"user":null,' + raw[1:], raw.ljust(1024 * 1024 + 1), b"[]", _row(sha=KEY[1]),

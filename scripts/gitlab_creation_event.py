@@ -68,6 +68,12 @@ def creation_record(*, instance: str, approved: gitlab_create.DraftApproval, act
                                  (payload["user"]["id"], actor_id), (attrs["author_id"], actor_id)):
             if type(actual) is not int or actual != expected:
                 return None
+        for side in ("source", "target"):
+            if side in attrs:
+                project = attrs[side]
+                if (type(project) is not dict or type(project.get("id")) is not int
+                        or project["id"] != proof.project_id):
+                    return None
         # The webhook carries the candidate in last_commit, unlike the GET response.
         candidate = attrs["last_commit"]["id"]
         if "sha" in attrs and attrs["sha"] != candidate:

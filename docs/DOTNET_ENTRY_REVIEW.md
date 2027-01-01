@@ -73,3 +73,21 @@ overload and unresolved virtual dispatch. A rejected overload counts as
 unsupported only when the original control succeeds. The denominator
 includes all three cases. Errors, unexpected abstentions and skips cause
 exit 1. Expected uncertainty remains a separate outcome.
+
+## Include one selected method in offline CI
+
+Reuse the independently approved selection and digest for the exact build
+and finding. Use a fresh output directory for the new scan.
+
+~~~bash
+depreach ci "$WORK/inventory" --offline --advisories "$WORK/db.json" \
+  --dotnet-il "$WORK/private-capture.json" --dotnet-reviewed-targets "$WORK/review.json" \
+  --dotnet-entry "$WORK/selection.json" "$ENTRY_SHA256" --fail-on any -o "$WORK/selected"
+~~~
+
+The optional top-level `dotnet_entry_review` in `summary.json` contains
+the conditional path and its limitations. An invalid selection or stale
+build pin produces `unknown` with `dotnet_entry_review_unavailable` and
+no witness. Errors in the required IL capture remain scan errors.
+The selection does not change Main evidence, findings, policy or exit
+code. Without the option this field is absent.

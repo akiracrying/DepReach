@@ -1438,6 +1438,9 @@ def _run(args, root, output, *, candidate_request=None):
     if any(p.get("update") == "proposed" for p in report["projects"]):
         from scripts.repair_rank import record
         record(output, report)
+    if args.dotnet_entry:
+        from scripts.dotnet_entry_review import ci_entry
+        report["dotnet_entry_review"] = ci_entry(root, output, report, rows, args)
     if args.jvm_entry:
         from scripts.jvm_entry_review import ci_entry
         report["jvm_entry_review"] = ci_entry(root, output, report, rows, args)
@@ -1518,6 +1521,8 @@ def _scope_root(parser, args):
 def _build_review(parser, args, pair):
     allowed = {"root", "output", "source", "offline", "advisories", "fail_on", "require_complete",
                "kev", "epss", "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev", *pair}
+    if pair == ("dotnet_il", "dotnet_reviewed_targets"):
+        allowed.add("dotnet_entry")
     if "jvm_jars" in pair:
         allowed.add("jvm_entry")
     if pair == ("go_calls", "go_reviewed_targets"):
@@ -1832,6 +1837,8 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--jvm-jars", type=Path, action="append", help="External directory of selected JVM archives")
     parser.add_argument("--jvm-reviewed-targets", type=Path, action="append",
                         help="External JVM review with Maven export and JAR digests, entry and target descriptors")
+    parser.add_argument("--dotnet-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
+                        help="Review one pinned .NET application method separately in the offline CI summary")
     parser.add_argument("--dotnet-il", type=Path, action="append", help="External IL capture for project.assets.json")
     parser.add_argument("--dotnet-reviewed-targets", type=Path, action="append",
                         help="External .NET review with approved IL digest, runtime assets and method signatures")
@@ -1941,6 +1948,9 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.dotnet_entry and (len(args.dotnet_entry) != 1 or not args.offline
+                              or not args.dotnet_il or not args.dotnet_reviewed_targets):
+        parser.error("Use --dotnet-entry once with --offline, --dotnet-il and --dotnet-reviewed-targets")
     if args.jvm_entry and (len(args.jvm_entry) != 1 or not args.offline
                            or not args.jvm_jars or not args.jvm_reviewed_targets):
         parser.error("Use --jvm-entry once with --offline, --jvm-jars and --jvm-reviewed-targets")

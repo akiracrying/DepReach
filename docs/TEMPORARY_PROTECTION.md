@@ -782,3 +782,43 @@ Run the isolated comparison and [two-service rehearsal](../tests/test_protection
 ```bash
 python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py tests/test_protection_cleanup_review.py
 ```
+
+#### Print the removal packet in offline CI
+
+Run the trusted module outside the scanned checkout. Set `HISTORY` to the
+archive of the original review and `CHECKS` to the upgraded runner's evidence
+directory. Supply the original packet SHA-256 and the new manifest SHA-256
+independently from authenticated records. Keep every input immutable.
+
+The upgraded manifest contains exactly the five forward manifest fields
+(`revision`, `environment_sha256`, `suite_sha256`, `tests`, `regression_sha256`)
+plus `results_sha256`. That object maps `before_suite`, `before_regression`,
+`after_suite` and `after_regression` to the lowercase SHA-256 digests of
+the corresponding upgraded result files. The original packet binds the
+archived selection and four archived results. Preserve exact file bytes,
+including any trailing newline. The manifest, original packet, original
+selection and eight results must be distinct regular UTF-8 JSON files of
+at most 8192 bytes each, outside the upgraded checkout, both reports and
+inverse export. Choose paths explicitly through arguments.
+
+```bash
+python -B -m scripts.protection_cleanup_review risk-example/upgraded \
+  --source web/audio.py --rule risk-example/rule.json \
+  --prior-report risk-example/report --current-report risk-example/current \
+  --snapshot risk-example/updated.json --scope risk-example/cleanup.json \
+  --candidate-dir risk-example/inverse \
+  --forward-packet "$HISTORY/packet.json" --forward-sha256 "$FORWARD_SHA256" \
+  --forward-scope "$HISTORY/scope.json" \
+  --forward-before-suite "$HISTORY/before_suite.json" \
+  --forward-before-regression "$HISTORY/before_regression.json" \
+  --forward-after-suite "$HISTORY/after_suite.json" \
+  --forward-after-regression "$HISTORY/after_regression.json" \
+  --manifest "$CHECKS/manifest.json" --manifest-sha256 "$MANIFEST_SHA256" \
+  --before-suite "$CHECKS/before_suite.json" --before-regression "$CHECKS/before_regression.json" \
+  --after-suite "$CHECKS/after_suite.json" --after-regression "$CHECKS/after_regression.json"
+```
+
+Exit 0 prints one JSON removal review packet with approval outstanding.
+Invalid evidence exits 1 and invalid arguments exit 2. Both failures
+leave standard output empty and emit a generic diagnostic on standard
+error. The command writes no files and grants no removal authority.

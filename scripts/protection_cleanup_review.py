@@ -3,12 +3,15 @@ from difflib import unified_diff
 import json
 from pathlib import Path
 import re
+import sys
 
 from scripts import isolated_tests as runner
 from scripts import protection_checks as checks
 from scripts import protection_cleanup_checks as cleanup
 from scripts import protection_evidence as evidence
-from scripts.protection_review import _RESULTS
+from scripts.discovery import check_path
+from scripts.protection_review import _Parser, _RESULTS
+from scripts.reach_entrypoints import _root
 from scripts.temporary_protection import _date, _local, _read, _require, _rule
 
 
@@ -94,3 +97,61 @@ def owner_packet(root, *, forward_packet, forward_sha256, forward_scope, forward
     except Exception:
         pass
     raise ValueError("Cleanup packet withheld")
+
+
+_HISTORY = tuple("forward_" + key for key in _RESULTS)
+_FILES = ("manifest", "forward_packet", "forward_scope", *_HISTORY, *_RESULTS)
+
+
+def _packet(args):
+    root, prior, current, folder = (_root(_local(p)) for p in (
+        args.root, args.prior_report, args.current_report, args.candidate_dir))
+    locations = tuple(p.resolve(strict=True) for p in (root, prior, current, folder))
+    paths, raw = {}, {}
+    for key in _FILES:
+        path = _local(getattr(args, key))
+        check_path(path)
+        resolved = path.resolve(strict=True)
+        _require(resolved not in paths.values() and all(not resolved.is_relative_to(p) for p in locations))
+        paths[key] = resolved
+        raw[key] = _read(path, 8192)
+
+    manifest = checks._authenticated((raw["manifest"], args.manifest_sha256))
+    _require(manifest.keys() == {"revision", "environment_sha256", "suite_sha256", "tests",
+                                 "regression_sha256", "results_sha256"})
+    pins = manifest.pop("results_sha256")
+    _require(type(pins) is dict and pins.keys() == set(_RESULTS))
+    packet = owner_packet(
+        root, source=args.source, rule_path=args.rule, prior_report=prior, current_report=current,
+        snapshot=args.snapshot, scope=args.scope, candidate_dir=folder,
+        forward_packet=raw["forward_packet"], forward_sha256=args.forward_sha256,
+        forward_scope=raw["forward_scope"], forward_results={key: raw["forward_" + key] for key in _RESULTS},
+        **manifest, **{key: (raw[key], pins[key]) for key in _RESULTS})
+    for key in _FILES:
+        _require(_read(_local(getattr(args, key)), 8192) == raw[key])
+    return packet
+
+
+def main(argv=None):
+    parser = _Parser(prog="python -m scripts.protection_cleanup_review", description=__doc__, allow_abbrev=False)
+    parser.add_argument("root")
+    for key in ("source", "rule", "prior_report", "current_report", "snapshot", "scope",
+                "candidate_dir", "manifest_sha256", "forward_sha256", *_FILES):
+        parser.add_argument("--" + key.replace("_", "-"), action="append", required=True)
+    args = parser.parse_args(argv)
+    for key, values in vars(args).items():
+        if key != "root":
+            if len(values) != 1:
+                parser.error("Repeated option")
+            setattr(args, key, values[0])
+    try:
+        payload = json.dumps(_packet(args), sort_keys=True)
+    except Exception:
+        print("Cleanup packet withheld.", file=sys.stderr)
+        return 1
+    print(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

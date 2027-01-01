@@ -321,6 +321,47 @@ Expect a diff that adds the 4,096-byte guard. Changing only the selection
 to `project-0002` or the version to `1.1.0` must yield exit 1 without a diff.
 Neither service changes.
 
+### Ask for one optional recorded choice
+
+From the same two-service example, a trusted host can opt in to
+[protection advice](../scripts/protection_advice.py). Authenticate the
+scope file, report, reviewed rule and checkout independently and keep
+them immutable. The bridge verifies the exact open risk, current scan,
+inventory and source before calling the host once. It offers only the
+preapproved byte limit and abstention.
+
+```python
+from pathlib import Path
+from scripts.protection_advice import propose
+
+
+def recorded(facts):
+    assert facts == {"fix_status": "no_fix_available", "input": "bytes",
+                     "choices": ["limit_bytes", "abstain"]}
+    return b'{"choice":"limit_bytes"}'
+
+
+base = Path("risk-example")
+candidate = propose(base / "app", source="web/audio.py", rule_path=base / "rule.json",
+                    risk_report=base / "report", risk_scope=base / "scope.json",
+                    advise=recorded)
+assert b"if len(clip) > 4096:" in candidate
+```
+
+The example uses a local recording. No provider is configured. The callback
+receives exactly the fixed facts shown above. Never attach source, paths,
+identifiers, hashes or advisory text. The host must enforce a deadline and
+bound the reply before buffering it. Return at most 64 bytes of UTF-8 JSON
+with one unique `choice` field. `{"choice":"abstain"}` returns `None`.
+Malformed replies, extra fields, callback errors and failed evidence checks
+raise a generic `ValueError`. No retries occur.
+
+A positive selection triggers another full check against the original
+scope and rule. Only the trusted local rule determines the threshold and
+edit. The host receives candidate bytes in memory for isolated testing.
+No files, policy outcomes or open risks change. Owner review, testing
+and approval remain separate.
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline

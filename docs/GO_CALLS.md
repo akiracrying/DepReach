@@ -168,7 +168,9 @@ python -m scripts.go_entry_review "$WORK/inventory/go-deps.json" \
 ~~~
 
 The CLI reads `summary.json` and `findings.json` from the report directory
-(up to 16 MiB each). It requires a unique finding and project, the same
+(up to 16 MiB each). Before selection it checks the exact findings bytes
+against `findings_sha256` in the trusted summary. Missing digests and even
+whitespace changes fail this check. It requires a unique finding and project, the same
 Go inventory provider and digest, executable package, build profile, call
 capture and target review. Exit 0 emits a conditional JSON result on stdout,
 including for `unknown`. Invalid evidence exits 4 and syntax errors exit 2.

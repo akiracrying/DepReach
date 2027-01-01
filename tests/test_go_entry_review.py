@@ -131,6 +131,7 @@ def test_local_cli_rejects_unbound_evidence(tmp_path, case, capsys):
         argv[argv.index("--fingerprint") + 1] = "a" * 64
     elif case == "duplicate_finding":
         (report / "findings.json").write_text(json.dumps([args["finding"]] * 2), encoding="utf-8")
+        summary["findings_sha256"] = hashlib.sha256((report / "findings.json").read_bytes()).hexdigest()
     elif case == "duplicate_project":
         summary["projects"].append(project)
     (report / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
@@ -138,3 +139,26 @@ def test_local_cli_rejects_unbound_evidence(tmp_path, case, capsys):
     assert main(argv) == 4
     out, err = capsys.readouterr()
     assert not out and err.strip() == "Invalid Go entry review"
+
+
+@pytest.mark.parametrize("case", ["missing", "stale", "whitespace", "substitution"])
+def test_verify_original_findings_bytes_before_selection(tmp_path, capsys, case):
+    args = _case(tmp_path)
+    summary_path = args["output"] / "summary.json"
+    findings = args["output"] / "findings.json"
+    summary = read(summary_path)
+    assert summary["findings_sha256"] == hashlib.sha256(findings.read_bytes()).hexdigest()
+    if case == "missing":
+        del summary["findings_sha256"]
+    elif case == "stale":
+        summary["findings_sha256"] = "0" * 64
+    elif case == "whitespace":
+        findings.write_bytes(findings.read_bytes() + b" ")
+    else:
+        row = args["finding"]
+        row["description"] = "Substituted"
+        findings.write_text(json.dumps([row]), encoding="utf-8")
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    capsys.readouterr()
+    assert main(_argv(args)) == 4
+    assert capsys.readouterr().out == ""

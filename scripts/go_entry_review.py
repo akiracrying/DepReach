@@ -88,7 +88,8 @@ class _Once(argparse.Action):
 def _selected(args):
     inputs = build_calls.Inputs(args.inventory.parent, args.report)
     summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)
-    raw, _ = inputs.capture(args.report / "findings.json", inventory=True)
+    raw, digest = inputs.capture(args.report / "findings.json", inventory=True)
+    require(summary["findings_sha256"] == digest)
     rows = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
                       parse_constant=build_calls._invalid, parse_float=build_calls._finite)
     require(type(rows) is list and type(summary["projects"]) is list)

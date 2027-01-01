@@ -876,3 +876,22 @@ does not run the scanner, apply changes, approve removal or establish
 deployment. A failed or inconclusive check returns `False`.
 The [offline rehearsal](../tests/test_protection_rescan.py) runs the CLI
 on temporary authored copies.
+
+#### Review the exact removal locally
+
+The [local preview](../scripts/protection_cleanup_preview.py) takes the
+same trusted keyword arguments as `eligible`. Keep them immutable and
+restrict access to a reviewer authorized to see the source and its path.
+
+```python
+from scripts.protection_cleanup_preview import preview
+
+local_review = preview(**rescan_inputs)
+```
+
+The function verifies the rescan itself and reconstructs the removal from
+the protected module and reviewed rule. It checks the exact inverse export
+and restored snapshot again before returning `diff`, `recommendation` and
+`approval`. A failed check raises `ValueError` without returning a patch.
+Keep the diff out of shared logs. Approval remains outstanding. The
+function accepts no patch input and writes no files.

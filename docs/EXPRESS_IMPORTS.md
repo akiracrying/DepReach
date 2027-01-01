@@ -1,7 +1,7 @@
 # Review a direct Express call across two files
 
 Use `depreach routes` or `scripts.express_imports.review` with the DepReach
-`node` extra installed. This opt-in review has no CI or policy integration.
+`node` extra installed. CI can include this optional evidence in its summary.
 It reads two explicit files without running application code, loading npm
 packages or searching directories. Keep the report local if route names or
 source locations are private.
@@ -32,6 +32,32 @@ Omit all four sibling options for the existing same-file review.
 
 Append `--json` for the unchanged Python API result. Both review outcomes
 leave `runtime_proven` false.
+
+## Include the review in an offline CI summary
+
+Use the same LF-terminated example files in a project with a supported
+dependency manifest. From the project root, select a local advisory snapshot
+and a fresh output directory outside the project.
+
+```bash
+depreach ci . --offline --advisories ../advisories.json --output ../ci-review \
+  --routes express api.js app --route-target parse \
+  --route-import submit util.js \
+  d373a43989267ad578e983561ebc7d61974b2992e523e870fe9f43327f210c85 \
+  09339abe5ac82c97bec32ec576dd8928d14a2a95c7bceeb62d446b125ba35fbe 7
+```
+
+Supply `--route-import` once with the handler, sibling path, caller SHA-256,
+sibling SHA-256 and zero-based declaration byte offset, in that order.
+Both paths are relative to the scan root. A partial group, a duplicate group
+or a FastAPI selection fails argument validation before scanning.
+
+Read `express_import_review` in `summary.json` for the raw sibling review.
+Expect `path_found` for this pair and `unknown` if either file drifts.
+`route_discovery` still lists registrations. The export is never treated
+as a same-file target in this mode. Omit the group for the original local
+target review and no extra field. Neither outcome changes the CI exit code,
+links a route to a finding or establishes runtime exploitability.
 
 ## Offline examples
 

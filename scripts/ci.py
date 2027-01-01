@@ -692,6 +692,30 @@ def _withdraw_eligibility(report, output):
             report["errors"].append({"stage": "proposal", "kind": type(exc).__name__})
 
 
+def _route_import(parser, args):
+    from scripts import express_imports, express_paths
+
+    if (len(args.route_import) != 1 or not args.routes or args.routes[0][0] != "express"
+            or not args.route_target):
+        parser.error("Use --route-import once with --routes express and --route-target")
+    _, source, app = args.routes[0]
+    handler, sibling, original, exported, offset = args.route_import[0]
+    try:
+        siblings = express_imports._siblings(source, sibling)
+    except ValueError:
+        siblings = False
+    if not siblings or any(name.lower().endswith((".d.ts", ".d.mts")) for name in (source, sibling)):
+        parser.error("Select distinct sibling Express files with the same supported extension")
+    if not all(express_paths._valid_name(name) for name in (app, handler)):
+        parser.error("Select an Express application and handler by name")
+    if not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in (original, exported)):
+        parser.error("Supply both SHA-256 values as 64 lowercase hexadecimal digits")
+    if not re.fullmatch("0|[1-9][0-9]{0,5}", offset) or int(offset) >= express_paths.MAX_BYTES:
+        parser.error("Supply a zero-based decimal declaration byte offset within the file limit")
+    return dict(source=source, app=app, handler=handler, target=args.route_target, target_source=sibling,
+                source_sha256=original, target_sha256=exported, target_start_byte=int(offset))
+
+
 def _route_discovery(root, selection, target=None):
     """Read fresh, local registration evidence without selecting reachability roots."""
     framework, source, app = selection
@@ -1289,7 +1313,14 @@ def _run(args, root, output, *, candidate_request=None):
         report["errors"].append({"stage": "html", "kind": type(exc).__name__})
         _summarize(report, rows, args, diff=diff)
     if args.routes:
-        report["route_discovery"] = _route_discovery(root, args.routes[0], args.route_target)
+        target = None if args.route_import else args.route_target
+        report["route_discovery"] = _route_discovery(root, args.routes[0], target)
+        if args.route_import:
+            from scripts import express_imports
+            try:
+                report["express_import_review"] = express_imports.review(root, **args.route_import)
+            except Exception:
+                report["express_import_review"] = express_imports._unknown("review_failed")
     if any(p.get("update") == "proposed" for p in report["projects"]):
         from scripts.repair_rank import record
         record(output, report)
@@ -1484,7 +1515,7 @@ def _validate_scan_directory(parser, args):
     # Check parsed options before constructing any resolver, GitHub client or
     # verification context. New write capabilities are excluded by default.
     allowed = {
-        "root", "scan_directory", "output", "source", "advisories", "offline", "routes", "route_target",
+        "root", "scan_directory", "output", "source", "advisories", "offline", "routes", "route_target", "route_import",
         "fail_on", "require_complete", "python_version", "omit_dev", "kev", "epss",
         "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
     }
@@ -1512,7 +1543,10 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--routes", nargs=3, action="append", metavar=("FRAMEWORK", "SOURCE", "APP"),
                         help="Include local fastapi or express route candidates in summary.json only")
     parser.add_argument("--route-target", action="append", metavar="NAME",
-                        help="Review all discovered handlers against one local function with --routes")
+                        help="Review a local function or the export selected by --route-import")
+    parser.add_argument("--route-import", nargs=5, action="append",
+                        metavar=("HANDLER", "SIBLING", "SOURCE_SHA256", "TARGET_SHA256", "START_BYTE"),
+                        help="Review one pinned sibling export with --routes express and --route-target")
     parser.add_argument("--scan-directory", help="Read-only service in a detected multi-project workspace")
     parser.add_argument("--autofix-profile", choices=("unittest", "pytest", "npm", "pnpm", "go"),
                         help="Require a matching root checker profile for an automatic GitHub draft")
@@ -1785,7 +1819,9 @@ def _main(argv, *, candidate_request=None):
         else:
             from scripts.express_paths import _valid_name as valid_target
         if not valid_target(args.route_target):
-            parser.error("Use a qualified FastAPI function or a same-file Express function for --route-target")
+            parser.error("Use a qualified FastAPI function or an Express function for --route-target")
+    if args.route_import:
+        args.route_import = _route_import(parser, args)
     if args.fail_on and len(args.fail_on) > 1:
         parser.error("Supply --fail-on only once")
     args.fail_on = args.fail_on[0] if args.fail_on else "never"

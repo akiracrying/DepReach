@@ -1,0 +1,384 @@
+{
+  "version": 1,
+  "inventory": [
+    {
+      "ImportPath": "fmt",
+      "Name": "fmt",
+      "Standard": true,
+      "DepOnly": true,
+      "Dir": "/go/private-go-metadata"
+    },
+    {
+      "ImportPath": "example.org/leaf/codec",
+      "Name": "codec",
+      "Module": {
+        "Path": "example.org/leaf",
+        "Version": "v1.2.3",
+        "Dir": "/src/private-go-metadata",
+        "GoMod": "/src/private-go-metadata/go.mod"
+      },
+      "Dir": "/work/private-go-metadata",
+      "GoFiles": [
+        "private-go-metadata.go"
+      ],
+      "Doc": "private-go-metadata",
+      "Imports": [],
+      "DepOnly": true
+    },
+    {
+      "ImportPath": "example.org/bridge/api",
+      "Name": "api",
+      "Module": {
+        "Path": "example.org/bridge",
+        "Version": "v1.0.0",
+        "Dir": "/src/private-go-metadata",
+        "GoMod": "/src/private-go-metadata/go.mod"
+      },
+      "Dir": "/work/private-go-metadata",
+      "GoFiles": [
+        "private-go-metadata.go"
+      ],
+      "Doc": "private-go-metadata",
+      "Imports": [
+        "example.org/leaf/codec"
+      ],
+      "DepOnly": true
+    },
+    {
+      "ImportPath": "example.org/application/internal/helper",
+      "Name": "helper",
+      "Module": {
+        "Path": "example.org/application",
+        "Main": true,
+        "Dir": "/src/private-go-metadata",
+        "GoMod": "/src/private-go-metadata/go.mod"
+      },
+      "Dir": "/work/private-go-metadata",
+      "GoFiles": [
+        "private-go-metadata.go"
+      ],
+      "Doc": "private-go-metadata",
+      "Imports": [
+        "example.org/bridge/api"
+      ],
+      "DepOnly": true
+    },
+    {
+      "ImportPath": "example.org/application",
+      "Name": "main",
+      "Module": {
+        "Path": "example.org/application",
+        "Main": true,
+        "Dir": "/src/private-go-metadata",
+        "GoMod": "/src/private-go-metadata/go.mod"
+      },
+      "Dir": "/work/private-go-metadata",
+      "GoFiles": [
+        "private-go-metadata.go"
+      ],
+      "Doc": "private-go-metadata",
+      "Imports": [
+        "fmt",
+        "example.org/application/internal/helper"
+      ],
+      "Deps": [
+        "fmt",
+        "example.org/application/internal/helper",
+        "example.org/bridge/api",
+        "example.org/leaf/codec"
+      ]
+    }
+  ],
+  "calls": {
+    "format": "depreach.go.calls",
+    "schema_version": 1,
+    "build": {
+      "go_version": "go1.27.5",
+      "goos": "linux",
+      "goarch": "amd64",
+      "tags": [
+        "prod"
+      ],
+      "cgo": false
+    },
+    "entry": "example.org/application",
+    "files": [
+      {
+        "package": "example.org/leaf/codec",
+        "file": "private-go-metadata.go",
+        "sha256": "ef2bfcbbfb45e5220196a51d66203f4e30b3e1a519a652d16908a195e0040039"
+      },
+      {
+        "package": "example.org/bridge/api",
+        "file": "private-go-metadata.go",
+        "sha256": "ed0b612065d7ee35f17ec3a73eb1fedd007ac11e2bd66e78c95db0088830721c"
+      },
+      {
+        "package": "example.org/application/internal/helper",
+        "file": "private-go-metadata.go",
+        "sha256": "fccf8494a1d5532720a61c46a188b6f4b8c4c3b2419ade01904ca72576d26f64"
+      },
+      {
+        "package": "example.org/application",
+        "file": "private-go-metadata.go",
+        "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+      }
+    ],
+    "functions": [
+      {
+        "package": "example.org/application",
+        "symbol": "main",
+        "line": 3,
+        "file": "private-go-metadata.go",
+        "calls": [],
+        "gaps": []
+      },
+      {
+        "package": "example.org/application/internal/helper",
+        "symbol": "Run",
+        "line": 3,
+        "file": "private-go-metadata.go",
+        "calls": [
+          {
+            "package": "example.org/bridge/api",
+            "symbol": "Forward",
+            "line": 4
+          }
+        ],
+        "gaps": []
+      },
+      {
+        "package": "example.org/bridge/api",
+        "symbol": "Forward",
+        "line": 3,
+        "file": "private-go-metadata.go",
+        "calls": [
+          {
+            "package": "example.org/leaf/codec",
+            "symbol": "Writer.Encode",
+            "line": 4
+          }
+        ],
+        "gaps": []
+      },
+      {
+        "package": "example.org/leaf/codec",
+        "symbol": "Writer.Encode",
+        "line": 3,
+        "file": "private-go-metadata.go",
+        "calls": [],
+        "gaps": []
+      },
+      {
+        "package": "example.org/application",
+        "symbol": "Handle",
+        "line": 10,
+        "file": "private-go-metadata.go",
+        "calls": [
+          {
+            "package": "example.org/application/internal/helper",
+            "symbol": "Run",
+            "line": 11
+          }
+        ],
+        "gaps": []
+      },
+      {
+        "package": "example.org/application",
+        "symbol": "Idle",
+        "line": 20,
+        "file": "private-go-metadata.go",
+        "calls": [],
+        "gaps": []
+      },
+      {
+        "package": "example.org/application",
+        "symbol": "Dynamic",
+        "line": 30,
+        "file": "private-go-metadata.go",
+        "calls": [],
+        "gaps": [
+          "reflection"
+        ]
+      }
+    ],
+    "input_sha256": "8a6ba49bcc388b5913bd6b0ba31b8bdba8377347baf979733e59f7c81fbf513b"
+  },
+  "catalog": {
+    "format": "depreach.go.review",
+    "schema_version": 1,
+    "entry": "example.org/application",
+    "build": {
+      "go_version": "go1.27.5",
+      "goos": "linux",
+      "goarch": "amd64",
+      "tags": [
+        "prod"
+      ],
+      "cgo": false
+    },
+    "targets": [
+      {
+        "purl": "pkg:golang/example.org/leaf@v1.2.3",
+        "advisory": "TEST-GO-1",
+        "symbol": "Writer.Encode",
+        "line": 3,
+        "package": "example.org/leaf/codec",
+        "file": "private-go-metadata.go",
+        "sha256": "ef2bfcbbfb45e5220196a51d66203f4e30b3e1a519a652d16908a195e0040039"
+      }
+    ],
+    "calls_sha256": "cd4c3b522f5746724ef1c1200f7e8ed68939d86b5163ce4856f8bf47e831203d"
+  },
+  "advisories": [
+    {
+      "id": "TEST-GO-1",
+      "database_specific": {
+        "severity": "HIGH"
+      },
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Go",
+            "name": "example.org/leaf"
+          },
+          "versions": [
+            "1.2.3"
+          ]
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "Handle",
+      "entry": {
+        "package": "example.org/application",
+        "symbol": "Handle",
+        "line": 10,
+        "file": "private-go-metadata.go",
+        "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+      },
+      "expected": {
+        "entry": {
+          "package": "example.org/application",
+          "symbol": "Handle",
+          "line": 10,
+          "file": "private-go-metadata.go",
+          "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+        },
+        "build": {
+          "go_version": "go1.27.5",
+          "goos": "linux",
+          "goarch": "amd64",
+          "tags": [
+            "prod"
+          ],
+          "cgo": false
+        },
+        "target": {
+          "purl": "pkg:golang/example.org/leaf@v1.2.3",
+          "advisory": "TEST-GO-1",
+          "symbol": "Writer.Encode",
+          "line": 3,
+          "package": "example.org/leaf/codec",
+          "file": "private-go-metadata.go",
+          "sha256": "ef2bfcbbfb45e5220196a51d66203f4e30b3e1a519a652d16908a195e0040039"
+        },
+        "component_ref": "go-import:example.org/leaf/codec",
+        "status": "path_found",
+        "reasons": [],
+        "chain": [
+          "Handle",
+          "Run",
+          "Forward",
+          "Writer.Encode"
+        ]
+      }
+    },
+    {
+      "id": "Idle",
+      "entry": {
+        "package": "example.org/application",
+        "symbol": "Idle",
+        "line": 20,
+        "file": "private-go-metadata.go",
+        "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+      },
+      "expected": {
+        "entry": {
+          "package": "example.org/application",
+          "symbol": "Idle",
+          "line": 20,
+          "file": "private-go-metadata.go",
+          "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+        },
+        "build": {
+          "go_version": "go1.27.5",
+          "goos": "linux",
+          "goarch": "amd64",
+          "tags": [
+            "prod"
+          ],
+          "cgo": false
+        },
+        "target": {
+          "purl": "pkg:golang/example.org/leaf@v1.2.3",
+          "advisory": "TEST-GO-1",
+          "symbol": "Writer.Encode",
+          "line": 3,
+          "package": "example.org/leaf/codec",
+          "file": "private-go-metadata.go",
+          "sha256": "ef2bfcbbfb45e5220196a51d66203f4e30b3e1a519a652d16908a195e0040039"
+        },
+        "component_ref": "go-import:example.org/leaf/codec",
+        "status": "no_path_found",
+        "reasons": [],
+        "chain": []
+      }
+    },
+    {
+      "id": "Dynamic",
+      "entry": {
+        "package": "example.org/application",
+        "symbol": "Dynamic",
+        "line": 30,
+        "file": "private-go-metadata.go",
+        "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+      },
+      "expected": {
+        "entry": {
+          "package": "example.org/application",
+          "symbol": "Dynamic",
+          "line": 30,
+          "file": "private-go-metadata.go",
+          "sha256": "cf68ccbb0319ab472f38aeeea820ade0b110544ba428fee6538f3a0eef701225"
+        },
+        "build": {
+          "go_version": "go1.27.5",
+          "goos": "linux",
+          "goarch": "amd64",
+          "tags": [
+            "prod"
+          ],
+          "cgo": false
+        },
+        "target": {
+          "purl": "pkg:golang/example.org/leaf@v1.2.3",
+          "advisory": "TEST-GO-1",
+          "symbol": "Writer.Encode",
+          "line": 3,
+          "package": "example.org/leaf/codec",
+          "file": "private-go-metadata.go",
+          "sha256": "ef2bfcbbfb45e5220196a51d66203f4e30b3e1a519a652d16908a195e0040039"
+        },
+        "component_ref": "go-import:example.org/leaf/codec",
+        "status": "unknown",
+        "reasons": [
+          "reflection"
+        ],
+        "chain": []
+      }
+    }
+  ]
+}

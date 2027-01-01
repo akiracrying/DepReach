@@ -218,3 +218,13 @@ python -m scripts.go_entry_compare "$WORK/inventory/go-deps.json" \
 The JSON `results` array follows selection order. A stale digest, changed
 build, duplicate key or function, unknown field or invalid pin rejects the
 whole request with exit 4. No entry implies registration or execution.
+
+### Replay the authored comparison corpus
+
+Run `python -m scripts.evaluate_go_entries` in the repository. Version 1
+uses three functions in one synthetic build. It compares pinned declarations,
+build metadata, reviewed targets, installation references, call chains and
+gaps. The denominator includes expected uncertainty, abstentions, incorrect
+conclusions and skips alongside correct decisions. The last three failure
+categories (abstentions, incorrect conclusions and skips) trigger exit 1.
+This small regression corpus does not measure real-world detection accuracy.

@@ -123,3 +123,19 @@ def test_unified_cli_abstains_on_dynamic_prefix(tmp_path):
     report = json.loads(result.stdout)
     assert "unsupported_mount" in report["reasons"]
     assert not report["entries"] and not report["handler_reviews"]
+
+
+@pytest.mark.parametrize("filename", ["api.js", "api.ts"])
+def test_shared_default_import_router_replacement(tmp_path, filename):
+    source = JS.replace('const express = require("express");', 'import express, { default as other } from "express";')
+    path = tmp_path / filename
+    path.write_text(source, encoding="utf-8")
+    control = api.discover(tmp_path, filename, "app", target="parse")
+    assert control["entries"][0]["route"] == "/v1/items"
+    assert control["handler_reviews"][0]["status"] == "path_found"
+
+    replacement = "other.Router = () => Object.assign(function noop(){}, {post(){}});"
+    path.write_text(source.replace("const router", replacement + "\nconst router"), encoding="utf-8")
+    result = api.discover(tmp_path, filename, "app", target="parse")
+    assert result["status"] == "unknown" and result["reasons"] == ["ambiguous_router_factory"]
+    assert not result["entries"] and not result["handler_reviews"]

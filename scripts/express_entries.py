@@ -89,9 +89,14 @@ def _declarations(bindings, app):
                         elif part.type == "named_imports":
                             for item in _children(part):
                                 original = item.child_by_field_name("name")
-                                if (_name(original, raw) == "Router"
-                                        and not any(child.type == "type" for child in item.children)):
-                                    local = item.child_by_field_name("alias") or original
+                                if original is None or any(child.type == "type" for child in item.children):
+                                    continue
+                                local = item.child_by_field_name("alias") or original
+                                # JS parses default as a keyword and TS as an identifier.
+                                if (original.type == "default" or _name(original, raw) == "default"
+                                        or _literal(original, raw) == "default"):
+                                    factories[_name(local, raw)] = local.start_byte
+                                elif _name(original, raw) == "Router":
                                     constructors[_name(local, raw)] = local.start_byte
         elif node.type == "lexical_declaration" and node.children[0].type == "const":
             for decl in _children(node):

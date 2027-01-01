@@ -122,7 +122,7 @@ router adds no call edge.
 Pass `helper="prepare"` to require exactly the two direct calls from
 `submit` to `prepare` and from `prepare` to the imported export. The helper
 must be a unique, stable top-level function declaration in the handler file.
-Both calls share the 4,096-site budget. The default API, CLI and CI still
+Both calls share the 4,096-site budget. Without a helper selection, the API, routes CLI and CI
 review only a direct call from the handler to the import.
 
 Run this after the Python example above using its `js` bytes and imports.
@@ -149,6 +149,26 @@ The two call sites retain their local names and point to the respective
 definition files. A direct call that skips the selected helper cannot
 satisfy this request. A shadowed binding, ambiguous helper, callback-only
 path or exhausted budget yields `unknown` without a partial witness.
+
+### Select the helper from the routes CLI
+
+Save the exact `caller` and `sibling` bytes from the helper example above
+as `api.js` and `util.js`. The extra function changes the caller hash.
+
+```bash
+depreach routes . --framework express --source api.js --app app \
+  --handler submit --via prepare --target parse --target-source util.js \
+  --source-sha256 6163d0dc2eeabaf9039ea670e10ee401d5ba825f8f35df664f1b2372b2df14f7 \
+  --target-sha256 09339abe5ac82c97bec32ec576dd8928d14a2a95c7bceeb62d446b125ba35fbe \
+  --target-start-byte 7
+```
+
+The first call on line 4 leads to `prepare` on line 6. The second call
+on line 6 uses `read` to reach `parse` on line 1 of the sibling. Append
+`--json` for the same ordered evidence as the Python API. Omitting `--via`
+on this fixture returns `unknown` (exit 3). The option accepts one name
+once and requires the complete pinned Express sibling selection. It is
+unavailable for same-file paths, FastAPI or CI.
 
 ## Scope and uncertainty
 

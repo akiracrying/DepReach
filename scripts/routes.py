@@ -124,19 +124,26 @@ def _express_import(parser, args):
     if not re.fullmatch("0|[1-9][0-9]{0,5}", offset) or int(offset) >= express_paths.MAX_BYTES:
         parser.error("Supply a zero-based decimal declaration byte offset within the file limit")
 
+    helper = args.via[0] if args.via else None
+    if helper is not None and not express_paths._valid_name(helper):
+        parser.error("Use --via with one local function name")
+
     report = express_imports.review(
         args.root, source=source, app=args.app[0], handler=args.handler[0], target=args.target[0],
         target_source=sibling, target_start_byte=int(offset),
-        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0])
+        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0], helper=helper)
     if args.json:
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
         print("Express import | " + report["status"])
         _express_routes(report["routes"])
-        for call in report["calls"]:
+        if helper is not None:
+            print(f"Required helper | {_text(helper)}")
+        for call, destination in zip(report["calls"], report["path"][1:], strict=True):
+            alias = "" if call["source"] == call["target_source"] else f" via {_text(call['local'])}"
             print(f"  {_text(call['source'])}:{call['line']} | {_text(call['caller'])} "
-                  f"-> {_text(call['target_source'])}:{report['path'][1]['line']} "
-                  f"{_text(call['callee'])} via {_text(call['local'])}")
+                  f"-> {_text(call['target_source'])}:{destination['line']} "
+                  f"{_text(call['callee'])}{alias}")
         if report["reasons"]:
             print("Review gaps | " + ", ".join(report["reasons"]))
         print(" ".join(report["limitations"]))
@@ -171,6 +178,8 @@ def main(argv=None):
                         help="Review immediate providers for --handler or all handlers with --target")
     parser.add_argument("--provider", action="append", default=[], help="Review one listed provider with --target")
     parser.add_argument("--target", action="append", default=[], help="Local function, e.g. lib.parse for FastAPI or parse for Express")
+    parser.add_argument("--via", action="append", default=[], metavar="HELPER",
+                        help="Require one named local helper in a pinned Express sibling review")
     parser.add_argument("--target-source", action="append", default=[], help="Express sibling file exporting --target")
     parser.add_argument("--source-sha256", action="append", default=[], help="Expected SHA-256 of the handler file")
     parser.add_argument("--target-sha256", action="append", default=[], help="Expected SHA-256 of the sibling file")
@@ -183,7 +192,9 @@ def main(argv=None):
     if len(args.framework) > 1:
         parser.error("Select at most one framework")
     pins = (args.target_source, args.source_sha256, args.target_sha256, args.target_start_byte)
-    if any(pins):
+    if len(args.via) > 1:
+        parser.error("Supply --via at most once")
+    if any(pins) or args.via:
         if (args.framework != ["express"] or len(args.handler) != 1 or target is None
                 or args.depends or args.provider or args.json > 1 or any(len(values) != 1 for values in pins)):
             parser.error("Express import review requires --framework express, --handler, --target, "

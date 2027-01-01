@@ -36,3 +36,24 @@ with a superclass or interfaces can have inherited mappings. Unrecognized
 method annotations may be composed mappings or unrelated metadata.
 The review reports these uncertainties without inferring additional routes.
 Generic method-level `@RequestMapping` is unsupported.
+
+## Offline Maven command
+
+Start with a trusted single-project JVM CI report and its original files.
+Supply the exact finding fingerprint and independently approved lowercase
+SHA-256 digests of the Maven export and JVM catalog. The catalog binds
+the application and dependency archives, Java version and reviewed targets.
+
+~~~bash
+python -m scripts.spring_entry_review "$WORK/maven/maven-deps.json" \
+  --report "$WORK/report" --jvm-jars "$WORK/jars" \
+  --jvm-reviewed-targets "$WORK/review.json" --fingerprint "$FINGERPRINT" \
+  --input-sha256 "$INPUT_SHA256" --review-sha256 "$REVIEW_SHA256"
+~~~
+
+The command checks the exact findings bytes against the trusted summary
+and reproduces the original Main evidence. Summary and findings files are
+limited to 16 MiB each. Exit 0 emits JSON, including for incomplete reviews.
+Exit 4 rejects inconsistent inputs and exit 2 indicates incorrect usage.
+No classes run or files change. Keep the output private because it contains
+class and method identities.

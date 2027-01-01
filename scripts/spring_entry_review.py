@@ -1,8 +1,14 @@
 """Inspect discovered Spring MVC handlers against one exact JVM finding."""
+import argparse
 import json
+from pathlib import Path
+import sys
 import zipfile
 
-from scripts import jvm_entry_review, spring_entries
+from packageurl import PackageURL
+
+from scripts import build_calls, jvm_entry_review, spring_entries
+from scripts.ci_data import _unique
 from scripts.build_calls import require
 
 
@@ -12,6 +18,9 @@ def review(path, jars, catalog, output, *, project, findings, finding_id):
         require(path.name == "maven-deps.json")
         capture, row, installations, key, target = jvm_entry_review._bind(
             path, jars, catalog, output, project, findings, finding_id)
+        package = PackageURL.from_string(row["purl"])
+        require(row["package"] == f"{package.namespace}:{package.name}"
+                and row["installed_version"] == package.version)
         discovery = spring_entries._discover(capture)
         reasons = set(discovery["reasons"])
         handlers = []
@@ -38,3 +47,46 @@ def review(path, jars, catalog, output, *, project, findings, finding_id):
                 status="incomplete" if reasons else "analyzed", reasons=sorted(reasons),
                 truncated=discovery["truncated"] or "handler_output_limit" in reasons,
                 runtime_proven=False, registration_proven=False, is_reachable=None)
+
+
+def _selected(args):
+    inputs = build_calls.Inputs(args.inventory.parent, args.report)
+    summary, _ = inputs.document(args.report / "summary.json", inventory=True, allow_floats=True)
+    raw, digest = inputs.capture(args.report / "findings.json", inventory=True)
+    require(summary["findings_sha256"] == digest and summary["errors"] == [] and summary["skipped"] == [])
+    findings = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                          parse_constant=build_calls._invalid, parse_float=build_calls._finite)
+    require(type(findings) is list and type(summary["projects"]) is list)
+    project, = summary["projects"]
+    require(project["input_sha256"] == args.input_sha256
+            and project["jvm_calls"]["review_sha256"] == args.review_sha256)
+    result = review(args.inventory, args.jvm_jars, args.jvm_reviewed_targets, args.report,
+                    project=project, findings=findings, finding_id=args.fingerprint)
+    inputs.confirm()
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("inventory", type=Path)
+    for name in ("report", "jvm-jars", "jvm-reviewed-targets"):
+        parser.add_argument("--" + name, action="append", type=Path, required=True)
+    for name in ("fingerprint", "review-sha256", "input-sha256"):
+        parser.add_argument("--" + name, action="append", required=True)
+    args = parser.parse_args(argv)
+    for key, values in vars(args).items():
+        if isinstance(values, list):
+            if len(values) != 1:
+                parser.error("Provide each option exactly once")
+            setattr(args, key, values[0])
+    try:
+        result = _selected(args)
+    except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError, RuntimeError):
+        print("Invalid Spring entry review", file=sys.stderr)
+        return 4
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -63,7 +63,8 @@ def test_each_pin_required_once(tmp_path, offline):
 
 
 @pytest.mark.parametrize("extra", [
-    ["--target", "parse"], ["--via", "prepare"], ["--target-source", "other.js"], ["--depends"],
+    ["--target", "parse"], ["--via", "prepare"] * 2, ["--via", "obj.prepare"],
+    ["--target-source", "other.js"], ["--depends"],
     ["--provider", "dep"], ["--target-start-byte", "7"], ["--target-sha256", "0" * 64], ["--json", "--json"],
 ])
 def test_reject_other_modes(tmp_path, offline, extra):
@@ -107,3 +108,23 @@ def test_auto_requires_resolved_export(tmp_path, monkeypatch, capsys, available)
         assert report["component_ref"] in text and "| auto" not in text
     else:
         assert report["status"] == "unknown" and "Locked installation" not in text
+
+
+@pytest.mark.parametrize("case", ["valid", "stale", "nested"])
+def test_routes_package_helper(tmp_path, monkeypatch, capsys, offline, case):
+    from tests.test_express_package_calls import VIA
+
+    args = example(tmp_path, VIA)
+    args["component_ref"] = instance_ref(NESTED) if case == "nested" else "auto"
+    if case == "stale":
+        (args["root"] / args["source"]).write_bytes(VIA.replace("read(req)", "other(req)").encode())
+    opts = [*flags(args), "--via", "prepare"]
+    code = 0 if case == "valid" else 3
+    report = json.loads(_cli(args["root"], monkeypatch, capsys, *opts, "--json", code=code))
+    assert report == api.review(**args, via="prepare")
+    text = _cli(args["root"], monkeypatch, capsys, *opts, code=code)
+    if code:
+        assert report["status"] == "unknown" and "Static call |" not in text
+        return
+    assert text.index("api.js:4 submit -> api.js:7 prepare") < text.index("api.js:7 prepare -> index.js:1 parse via read")
+    assert report["calls"][1]["component_ref"] == instance_ref("node_modules/demo")

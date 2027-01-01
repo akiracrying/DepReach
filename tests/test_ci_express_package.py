@@ -77,14 +77,16 @@ def test_changed_or_missing_evidence(tmp_path, offline, change):
     assert "finding_fingerprint" not in review
 
 
-@pytest.mark.parametrize("case", ["missing", "fastapi", "target", "duplicate", "partial", "via", "apply"])
+@pytest.mark.parametrize("case", ["missing", "fastapi", "target", "duplicate", "partial", "via", "invalid", "mixed", "apply"])
 def test_reject_unrelated_options(tmp_path, offline, case):
     args = example(tmp_path)
     pins = options(args)
     routes = ["--routes", "express", "api.js", "app"]
     flags = {"missing": pins, "fastapi": ["--routes", "fastapi", "api.py", "app", *pins],
              "target": routes + pins + ["--route-target", "parse"], "duplicate": routes + pins * 2,
-             "partial": routes + pins[:-1], "via": routes + pins + ["--route-via", "prepare"],
+             "partial": routes + pins[:-1], "via": routes + pins + ["--route-via", "prepare"] * 2,
+             "invalid": routes + pins + ["--route-via", "obj.prepare"],
+             "mixed": routes + pins + ["--route-via", "prepare", "--route-import", "a", "b", "c", "d", "e"],
              "apply": routes + pins + ["--apply"]}[case]
     with pytest.raises(SystemExit) as exc:
         run(args["root"], *flags)
@@ -253,3 +255,31 @@ def test_auto_index_ignores_nested_manifest_and_unmatched_record(tmp_path, offli
     for candidate in (row, dict(row, manifest=project["manifest"], source_records=[dict(record, matched=False)])):
         with pytest.raises(ValueError):
             ci._package_target_index([project], [candidate], args["catalog"], args["inventory_sha256"])
+
+
+@pytest.mark.parametrize("case", ["valid", "stale", "nested"])
+def test_ci_package_helper(tmp_path, offline, case):
+    from tests.test_express_package_calls import NS_TYPED, through_helper
+
+    caller = through_helper(NS_TYPED, "codec.parse")
+    args = example(tmp_path, caller)
+    args.update(component_ref=instance_ref(NESTED) if case == "nested" else "auto", target_index="auto")
+    if case == "stale":
+        (args["root"] / args["source"]).write_bytes(caller.replace("codec.parse", "codec.other").encode())
+    write(tmp_path / "db.json", [advisory("npm", "demo")])
+    flags = ["--routes", "express", args["source"], "app", "--fail-on", "high"]
+    before, original, baseline = run(args["root"], *flags)
+    code, out, summary = run(args["root"], *flags, *options(args), "--route-via", "prepare", name="via")
+    review = summary.pop("express_package_review")
+    assert summary == baseline and code == before == 1
+    findings = (out / "findings.json").read_bytes()
+    assert findings == (original / "findings.json").read_bytes()
+    if case != "valid":
+        assert review["status"] == "unknown" and not review.get("calls") and "finding_fingerprint" not in review
+        return
+    row, = json.loads(findings)
+    assert len(row["component_refs"]) == 2 and review.pop("finding_fingerprint") == row["fingerprint"]
+    assert review.pop("manifest") == row["manifest"]
+    assert [edge["local"] for edge in review["calls"]] == ["prepare", "codec.parse"]
+    args["target_index"] = 1
+    assert review == api.review(**args, via="prepare")

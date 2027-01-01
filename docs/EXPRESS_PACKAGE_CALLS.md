@@ -75,7 +75,7 @@ For real projects, authenticate the catalog digest, inventory digest and
 source digest independently. Keep the catalog and cache outside the project.
 The inventory digest covers the selected npm inputs and options. A checksum
 of the lockfile alone is insufficient. Supply every option above once.
-The one-based catalog row identifies the target. Omit `--target`, `--via`,
+The one-based catalog row identifies the target. Omit `--target`,
 sibling pins and FastAPI options.
 
 Expect exit 0 with the locked installation, advisory `TEST-1`, route and
@@ -166,13 +166,22 @@ noncomputed member call on the unshadowed namespace qualifies.
 and type-only imports yield no witness. CI still evaluates the original
 findings even when the static result is `unknown`.
 
-## Select one local helper in Python
+## Select one local helper
 
 Use `via="prepare"` when the registered handler directly calls a named
 function in the same file and that function directly calls the reviewed
-npm export. This option is specific to the Python package review API.
-Omitting it keeps the direct handler review. Neither routes nor CI
-selects a helper for package calls.
+npm export. The equivalent options are `--via prepare` for `depreach routes`
+and `--route-via prepare` for `depreach ci`. Omit the option for the
+original direct review. Supply only one simple function name once.
+
+To replay both command examples with this path, use a fresh directory.
+In the routes example, import `VIA` alongside `example` and use
+`inputs = example(base, VIA)` to pin the helper fixture. Append
+`--via prepare --json` to the routes command and `--route-via prepare`
+to the CI command. Keep the eight package arguments together. Both
+automatic selections in CI still work. Do not mix sibling and package
+options. An edited helper invalidates the handler file digest and
+yields `unknown` without a linked finding.
 
 ```bash
 python -B - <<'PY'

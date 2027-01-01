@@ -695,7 +695,7 @@ def _withdraw_eligibility(report, output):
 def _package_selection(parser, args):
     from scripts import express_paths
 
-    allowed = {"root", "output", "advisories", "offline", "routes", "route_package",
+    allowed = {"root", "output", "advisories", "offline", "routes", "route_package", "route_via",
                "fail_on", "require_complete", "kev", "epss", "risk_max_age_days", "fail_on_kev"}
     if (len(args.route_package) != 1 or not args.routes or args.routes[0][0] != "express"
             or not args.offline or not args.advisories
@@ -1637,7 +1637,7 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--route-target", action="append", metavar="NAME",
                         help="Review a local function or the export selected by --route-import")
     parser.add_argument("--route-via", action="append", metavar="HELPER",
-                        help="Require a named local helper in the pinned Express --route-import review")
+                        help="Require a named local helper with --route-import or --route-package")
     parser.add_argument("--route-package", nargs=8, action="append",
                         metavar=("HANDLER", "REF", "CATALOG", "CATALOG_SHA256", "INDEX",
                                  "SOURCE_SHA256", "INVENTORY_SHA256", "CACHE"),
@@ -1924,9 +1924,13 @@ def _main(argv, *, candidate_request=None):
         args.route_import = _route_import(parser, args)
     if args.route_via:
         from scripts.express_paths import _valid_name
-        if not args.route_import or len(args.route_via) != 1 or not _valid_name(args.route_via[0]):
-            parser.error("Use --route-via once with --route-import and one local function name")
-        args.route_import["helper"] = args.route_via[0]
+        if (not (args.route_import or args.route_package) or len(args.route_via) != 1
+                or not _valid_name(args.route_via[0])):
+            parser.error("Use --route-via once with --route-import or --route-package and one local function name")
+        if args.route_package:
+            args.route_package["via"] = args.route_via[0]
+        else:
+            args.route_import["helper"] = args.route_via[0]
     if args.fail_on and len(args.fail_on) > 1:
         parser.error("Supply --fail-on only once")
     args.fail_on = args.fail_on[0] if args.fail_on else "never"

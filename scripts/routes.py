@@ -115,6 +115,8 @@ def _express_package(parser, args):
     if not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in (
             args.source_sha256[0], args.inventory_sha256[0], args.catalog_sha256[0])):
         parser.error("Supply three lowercase SHA-256 digests")
+    if args.via and not express_paths._valid_name(args.via[0]):
+        parser.error("Use --via with one local function name")
     index = args.target_index[0]
     ref = args.component_ref[0]
     if (not re.fullmatch("[1-9][0-9]{0,3}", index) or len(ref) > 2048
@@ -135,7 +137,7 @@ def _express_package(parser, args):
     report = express_package_calls.review(
         root, source=args.source[0], source_sha256=args.source_sha256[0], app=args.app[0],
         handler=args.handler[0], catalog=catalog, target_index=int(index), component_ref=ref,
-        inventory_sha256=args.inventory_sha256[0], archive_cache=cache)
+        inventory_sha256=args.inventory_sha256[0], archive_cache=cache, via=args.via[0] if args.via else None)
     if args.json:
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
@@ -145,11 +147,11 @@ def _express_package(parser, args):
             print(f"Locked installation | {_text(target['purl'])} | {_text(report['component_ref'])}")
             print(f"Reviewed advisory | {_text(target['advisory'])}")
             _express_routes(report["routes"])
-            call, = report["calls"]
-            destination = report["path"][-1]
-            print(f"Static call | {_text(call['source'])}:{call['line']} {_text(call['caller'])} "
-                  f"-> {_text(destination['source'])}:{destination['line']} "
-                  f"{_text(call['callee'])} via {_text(call['local'])}")
+            for call, destination in zip(report["calls"], report["path"][1:], strict=True):
+                alias = f" via {_text(call['local'])}" if "component_ref" in call else ""
+                print(f"Static call | {_text(call['source'])}:{call['line']} {_text(call['caller'])} "
+                      f"-> {_text(destination['source'])}:{destination['line']} "
+                      f"{_text(call['callee'])}{alias}")
         else:
             print("Review gaps | " + ", ".join(report["reasons"]))
         print(" ".join(report["limitations"]))
@@ -229,7 +231,7 @@ def main(argv=None):
     parser.add_argument("--provider", action="append", default=[], help="Review one listed provider with --target")
     parser.add_argument("--target", action="append", default=[], help="Local function, e.g. lib.parse for FastAPI or parse for Express")
     parser.add_argument("--via", action="append", default=[], metavar="HELPER",
-                        help="Require one named local helper in a pinned Express sibling review")
+                        help="Require one named local helper in a pinned Express sibling or npm review")
     parser.add_argument("--npm-reviewed-targets", type=Path, action="append", help="Trusted external npm catalog")
     parser.add_argument("--catalog-sha256", action="append", help="Independent digest of the review catalog")
     parser.add_argument("--target-index", action="append", help="One-based npm target number")
@@ -247,18 +249,18 @@ def main(argv=None):
     target = args.target[0] if args.target else None
     if len(args.framework) > 1:
         parser.error("Select at most one framework")
+    if len(args.via) > 1:
+        parser.error("Supply --via at most once")
     package = (args.npm_reviewed_targets, args.catalog_sha256, args.target_index,
                args.component_ref, args.inventory_sha256, args.npm_archive_cache)
     if any(package):
         if (args.framework != ["express"] or args.target or args.target_source or args.target_sha256
-                or args.target_start_byte or args.via or args.depends or args.provider or args.json > 1
+                or args.target_start_byte or args.depends or args.provider or args.json > 1
                 or any(not values or len(values) != 1 for values in (*package, args.handler, args.source_sha256))):
             parser.error("Select one Express handler, source hash, npm catalog and digest, target index, "
                          "component reference, inventory digest and offline archive cache only")
         return _express_package(parser, args)
     pins = (args.target_source, args.source_sha256, args.target_sha256, args.target_start_byte)
-    if len(args.via) > 1:
-        parser.error("Supply --via at most once")
     if any(pins) or args.via:
         if (args.framework != ["express"] or len(args.handler) != 1 or target is None
                 or args.depends or args.provider or args.json > 1 or any(len(values) != 1 for values in pins)):

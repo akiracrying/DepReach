@@ -27,6 +27,7 @@ class Method:
     calls: tuple[Call, ...]
     gaps: tuple[str, ...]
     groovy_generated: bool = False
+    annotations: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,8 @@ class ClassFile:
     access: int
     major: int
     methods: dict[tuple[str, str], Method]
+    annotations: frozenset[str] = frozenset()
+    inherited: bool = False
 
 
 def _check(predicate):
@@ -240,8 +243,8 @@ _GENERATED = "Lgroovy/transform/Generated;"
 _ANNOTATION_CONSTANTS = {**dict.fromkeys(b"BCISZ", 3), ord("F"): 4, ord("J"): 5, ord("D"): 6, ord("s"): 1}
 
 
-def _generated_marker(raw, pool):
-    """Only a direct, zero-element method annotation can mark a generated method."""
+def _direct_annotations(raw, pool):
+    """Validate nested values but retain only direct annotation descriptors."""
     data = _Reader(raw)
 
     def annotation_type():
@@ -284,7 +287,7 @@ def _generated_marker(raw, pool):
         _check(desc not in direct)
         direct.add(desc)
     data.end()
-    return _GENERATED in direct
+    return frozenset(direct)
 
 
 _GROOVY_BOOTSTRAP = ("(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
@@ -442,7 +445,7 @@ def _code(raw, pool, descriptor):
     return calls, tuple(sorted(gaps)), dynamic
 
 
-def parse(raw: bytes, *, java: int) -> ClassFile:
+def parse(raw: bytes, *, java: int, annotations=False) -> ClassFile:
     """Parse a bounded ordinary class file for an explicitly selected runtime."""
     _check(type(raw) is bytes and 0 < len(raw) <= 4 * 1024 * 1024)
     _check(type(java) is int and 8 <= java <= 21)
@@ -459,7 +462,9 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
     if parent:
         base = pool.owner(parent)
         _check(not base.startswith("[") and base != owner)
-    for _ in range(reader.number()):
+    interfaces = reader.number()
+    inherited = bool(interfaces or parent and base != "java/lang/Object")
+    for _ in range(interfaces):
         _check(not pool.owner(reader.number()).startswith("["))
     fields = set()
     for _ in range(reader.number()):
@@ -484,7 +489,7 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
         _check(name != "<init>" or (not flags & 0x0508 and desc.endswith(")V")))
         _check(name != "<clinit>" or (desc == "()V" and (major < 51 or flags & 8)))
         body = None
-        generated = None
+        markers = None
         for attr, value in pool.attributes(reader):
             if attr == "Code":
                 _check(body is None and not flags & 0x0500)
@@ -494,18 +499,26 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
                 _check(not value)
                 flags |= 0x1000
             elif attr == "RuntimeVisibleAnnotations":
-                _check(generated is None and major >= 49)
-                generated = _generated_marker(value, pool)
+                _check(markers is None and major >= 49)
+                markers = _direct_annotations(value, pool)
         _check(body is not None or flags & 0x0500)
         calls, gaps, sites = body if body is not None else ((), ("missing_body",), ())
         remaining -= len(calls)
         _check(remaining >= 0)
-        methods[name, desc] = Method(flags, calls, gaps, generated is True)
+        methods[name, desc] = Method(flags, calls, gaps, bool(markers and _GENERATED in markers),
+                                     markers if annotations and markers else frozenset())
         if sites:
             dynamic[name, desc] = sites
     bootstraps = None
     groovy = set()
+    markers = None
     for attr, value in pool.attributes(reader):
+        if annotations and attr == "RuntimeVisibleAnnotations":
+            _check(markers is None and major >= 49)
+            markers = _direct_annotations(value, pool)
+        if annotations and attr == "Synthetic":
+            _check(not value)
+            access |= 0x1000
         if attr == "BootstrapMethods":
             _check(bootstraps is None and major >= 51)
             table = _Reader(value)
@@ -523,4 +536,4 @@ def parse(raw: bytes, *, java: int) -> ClassFile:
         if not sites.isdisjoint(groovy):
             method = methods[key]
             methods[key] = replace(method, gaps=tuple(sorted((*method.gaps, "groovy_dynamic_dispatch"))))
-    return ClassFile(owner, access, major, methods)
+    return ClassFile(owner, access, major, methods, markers or frozenset(), annotations and inherited)

@@ -78,6 +78,13 @@ def test_offline_preview_command(clean, tmp_path):
     code, out, err = invoke(options)
     assert code == 0 and not err
     assert json.loads(out) == dict(recommendation="recommend_owner_review", approval="outstanding")
+    from scripts.protection_handoff import handoff
+    summary = options + ["--handoff"]
+    code, out, err = invoke(summary)
+    assert code == 0 and not err and json.loads(out) == handoff(**clean)
+    for conflict in ("--handoff", "--show-diff"):
+        code, out, err = invoke(summary + [conflict])
+        assert code == 2 and not out and err.splitlines() == [b"Invalid protection review arguments."]
     requested = options + ["--show-diff"]
     expected = _read(clean["review_inputs"]["candidate_dir"] / "review.json")["diff"]
     assert invoke(requested) == (0, expected.encode(), b"")
@@ -94,3 +101,8 @@ def test_offline_preview_command(clean, tmp_path):
     requested[requested.index("--receipt-sha256") + 1] = _digest(receipt)
     code, out, err = invoke(requested)
     assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]
+    for raw in (receipt.read_bytes(), b'{"private-sentinel":', b'{}'):
+        receipt.write_bytes(raw)
+        summary[summary.index("--receipt-sha256") + 1] = _digest(receipt)
+        code, out, err = invoke(summary)
+        assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]

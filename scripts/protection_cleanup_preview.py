@@ -71,7 +71,9 @@ def _run(args):
         forward_packet=files["forward_packet"], forward_sha256=args.forward_sha256,
         forward_scope=files["forward_scope"], forward_results={k: files["forward_" + k] for k in review._RESULTS},
         **manifest, **{k: (files[k], pins[k]) for k in review._RESULTS})
-    result = preview(review_inputs=inputs, packet=files["packet"], candidate_root=args.candidate_root,
+    from scripts.protection_handoff import handoff
+    reader = handoff if args.handoff else preview
+    result = reader(review_inputs=inputs, packet=files["packet"], candidate_root=args.candidate_root,
                      report=args.rescan_report, advisories=args.advisories, run_id=args.run_id,
                      receipt=files["receipt"], receipt_sha256=args.receipt_sha256)
     for key, raw in files.items():
@@ -83,17 +85,19 @@ def main(argv=None):
     parser = review._Parser(prog="python -m scripts.protection_cleanup_preview",
                             description=__doc__, allow_abbrev=False)
     parser.add_argument("root")
-    parser.add_argument("--show-diff", action="count", default=0, help="Print the sensitive removal diff only")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--handoff", action="count", default=0, help="Print pending review metadata only")
+    output.add_argument("--show-diff", action="count", default=0, help="Print the sensitive removal diff only")
     for key in ("source", "rule", "prior_report", "current_report", "snapshot", "scope",
                 "candidate_dir", "manifest_sha256", "forward_sha256", *review._FILES,
                 "packet", "packet_sha256", "candidate_root", "rescan_report", "advisories",
                 "advisories_sha256", "run_id", "receipt", "receipt_sha256"):
         parser.add_argument("--" + key.replace("_", "-"), action="append", required=True)
     args = parser.parse_args(argv)
-    if args.show_diff > 1:
+    if args.show_diff > 1 or args.handoff > 1:
         parser.error("Repeated option")
     for key, values in vars(args).items():
-        if key not in ("root", "show_diff"):
+        if key not in ("root", "show_diff", "handoff"):
             if len(values) != 1:
                 parser.error("Repeated option")
             setattr(args, key, values[0])
@@ -102,7 +106,9 @@ def main(argv=None):
     except Exception:
         print("Cleanup preview withheld.", file=sys.stderr)
         return 1
-    if args.show_diff:
+    if args.handoff:
+        print(json.dumps(result, sort_keys=True))
+    elif args.show_diff:
         sys.stdout.buffer.write(result["diff"].encode("utf-8"))
     else:
         print(json.dumps({key: result[key] for key in ("recommendation", "approval")}, sort_keys=True))

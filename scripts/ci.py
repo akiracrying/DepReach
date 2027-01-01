@@ -1441,6 +1441,12 @@ def _run(args, root, output, *, candidate_request=None):
     if args.dotnet_entry:
         from scripts.dotnet_entry_review import ci_entry
         report["dotnet_entry_review"] = ci_entry(root, output, report, rows, args)
+    if args.spring_auto:
+        from scripts.spring_auto_review import ci_review
+        report["spring_auto_review"] = ci_review(root, output, report, rows, args)
+    if args.spring_entry:
+        from scripts.spring_entry_review import ci_entry as spring_review
+        report["spring_entry_review"] = spring_review(root, output, report, rows, args)
     if args.jvm_entry:
         from scripts.jvm_entry_review import ci_entry
         report["jvm_entry_review"] = ci_entry(root, output, report, rows, args)
@@ -1524,7 +1530,7 @@ def _build_review(parser, args, pair):
     if pair == ("dotnet_il", "dotnet_reviewed_targets"):
         allowed.add("dotnet_entry")
     if "jvm_jars" in pair:
-        allowed.add("jvm_entry")
+        allowed.update({"jvm_entry", "spring_entry", "spring_auto"})
     if pair == ("go_calls", "go_reviewed_targets"):
         allowed.update({"mitigations", "go_entry"})
     names = " and ".join("--" + key.replace("_", "-") for key in pair)
@@ -1832,6 +1838,10 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
     parser.add_argument("--go-reviewed-targets", type=Path, action="append",
                         help="External Go review with approved capture digest and exact function targets")
+    parser.add_argument("--spring-auto", action="count",
+                        help="Review eligible Spring MVC findings automatically in one offline JVM scan")
+    parser.add_argument("--spring-entry", action="append", metavar="FINGERPRINT",
+                        help="Discover direct Spring MVC handlers for one finding in the offline JVM scan")
     parser.add_argument("--jvm-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
                         help="Review one pinned JVM application method separately in the offline CI summary")
     parser.add_argument("--jvm-jars", type=Path, action="append", help="External directory of selected JVM archives")
@@ -1948,6 +1958,12 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--fail-on-supply-chain", action="store_true",
                         help="Stop on npm or pnpm integrity and source changes or new npm install scripts. Requires --base-root")
     args = parser.parse_args(argv)
+    if args.spring_auto and (args.spring_auto != 1 or args.spring_entry or args.jvm_entry
+                             or not args.offline or not args.jvm_jars or not args.jvm_reviewed_targets):
+        parser.error("Use --spring-auto once with --offline, JVM inputs and no manual entry selection")
+    if args.spring_entry and (len(args.spring_entry) != 1 or not args.offline
+                              or not args.jvm_jars or not args.jvm_reviewed_targets):
+        parser.error("Use --spring-entry once with --offline, --jvm-jars and --jvm-reviewed-targets")
     if args.dotnet_entry and (len(args.dotnet_entry) != 1 or not args.offline
                               or not args.dotnet_il or not args.dotnet_reviewed_targets):
         parser.error("Use --dotnet-entry once with --offline, --dotnet-il and --dotnet-reviewed-targets")

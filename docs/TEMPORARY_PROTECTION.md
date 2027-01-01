@@ -420,9 +420,41 @@ Any discrepancy raises `ValueError`. The only recommendation is
 `recommend_owner_review`. It grants no permission to apply the change
 and leaves the risk open and the CI decision intact.
 
-Replay the two-service offline fixture with recorded synthetic outcomes.
-This exercises the export and comparison without running the scanned code
-or claiming that an external test runner executed it.
+#### Compare four separately authenticated results
+
+When the runner supplies separate results, pass each as a tuple of the
+exact JSON bytes and its independently authenticated SHA-256 digest.
+The host verifies provenance and completeness for all four results.
+Do not calculate a trusted pin from untrusted input. Each result follows
+the same UTF-8 and 8192-byte limits as the combined receipt.
+
+```python
+from scripts.protection_checks import compare_results
+
+recommendation = compare_results(
+    base / "app", source="web/audio.py", rule_path=base / "rule.json",
+    risk_report=base / "report", risk_scope=base / "scope.json",
+    candidate_dir=base / "selected", revision=commit_sha, environment_sha256=environment_pin,
+    suite_sha256=suite_pin, tests=test_count, regression_sha256=regression_pin,
+    before_suite=original_suite, before_regression=original_regression,
+    after_suite=guarded_suite, after_regression=guarded_regression,
+)
+```
+
+Each JSON object carries `side` (`before` or `after`), `revision`,
+`environment_sha256`, `snapshot_sha256`, `original_sha256`,
+`candidate_sha256`, `review_sha256` and `scope_sha256`.
+Suite results add exactly `tests`, `suite_sha256`, `status`, `exit_code`
+and `skipped`. Regression results add exactly `regression_sha256`,
+`regression` and `reason`. Both results for a side must describe the
+same snapshot. The same comparison rules apply to both APIs.
+Neither API issues an authenticated receipt or applies the candidate.
+
+The offline rehearsal runs fixed, authored fixture functions matching
+the two expected source texts. A 4096-byte clip reaches the test double
+in both versions. A 4097-byte clip reaches it only in the original.
+The fixture simulates host authentication. No checkout or exported code
+is loaded or executed.
 
 ```bash
 python -B -m pytest -p no:cacheprovider -q tests/test_protection_checks.py

@@ -67,3 +67,12 @@ The API accepts the corresponding `gradle_graph` and `gradle_build` paths.
 The approved order and artifact digests must match `runtimeClasspath`.
 A test configuration containing the same package version cannot supply
 the runtime witness. Ambiguous reviewed targets invalidate the selection.
+
+## Offline regression corpus
+
+Run `python -m scripts.evaluate_jvm_entries` from the checkout. Version 1
+replays synthetic Maven and Gradle JARs and one unresolved call without
+starting a JVM. The JSON denominator includes every case. The command
+returns 1 on errors, unexpected abstentions or skips. Expected uncertainty
+is counted separately. These three cases test evidence binding and do not
+estimate coverage across applications.

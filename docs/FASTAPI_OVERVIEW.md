@@ -32,7 +32,19 @@ Save this as `project/helper.py`.
 def parse(): pass
 ```
 
-Run the following command from the checkout.
+With a DepReach installation that includes the overview, run
+
+```bash
+depreach routes project --source api.py --app app --depends --target helper.parse
+```
+
+The terminal groups each handler's routes, static result and immediate
+registrations. Both handlers register `api.validate`. Its path to
+`helper.parse` appears once in a separate provider section. Add `--json`
+for the full evidence described below. Omit `--depends` for handler paths
+alone. A target is required when using `--depends` without a handler.
+
+For the equivalent JSON review from the trusted checkout, run
 
 ```bash
 python -B -m scripts.fastapi_entries project --source api.py --app app --all-handlers --depends --target helper.parse

@@ -180,3 +180,65 @@ def test_injection_selector_conflicts(project, monkeypatch, flags):
     with pytest.raises(SystemExit) as exc:
         depreach.main()
     assert exc.value.code == 2
+
+
+OVERVIEW = ["--depends", "--target", "lib.parse"]
+SHARED = INJECTED.replace(", dependencies=[Depends(audit)]", "") + """@app.get("/status", dependencies=[Depends(validate)])
+def status(): parse()
+"""
+
+
+def test_overview_shares_one_call_and_separates_registration(project, monkeypatch, capsys):
+    from scripts import routes
+
+    (project / "src/api.py").write_text(SHARED, encoding="utf-8")
+    overview = Mock(wraps=routes.discover)
+    monkeypatch.setattr(routes, "discover", overview)
+    text = _cli(monkeypatch, capsys, project, *OVERVIEW)
+    overview.assert_called_once_with(project, "src/api.py", "app", target="lib.parse", all_handlers=True, depends=True)
+    assert "Static handler path | api.submit\n  no_path_found\nImmediate Depends | api.submit" in text
+    assert "Static handler path | api.status\n  path_found | api.status -> lib.parse" in text
+    assert "parameter key | Depends line 8" in text and "decorator | Depends line 9" in text
+    assert text.count("Static provider path | api.validate") == 1
+    assert text.count("api.validate -> lib.parse") == 1
+    assert "api.submit ->" not in text and "api.unrelated" not in text
+
+
+def test_overview_module_json_preserves_unicode(project, capsys, monkeypatch):
+    source = SHARED.replace("validate", "v\u00e9rifier")
+    (project / "src/api.py").write_text(source, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "depreach", *_args(project), *OVERVIEW, "--json"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report == fastapi_entries.discover(
+        project, "src/api.py", "app", target="lib.parse", all_handlers=True, depends=True,
+    )
+    assert report["provider_path_reviews"][0]["provider"] == "api.v\u00e9rifier"
+    text = _cli(monkeypatch, capsys, project, *OVERVIEW)
+    assert text.isascii() and r"api.v\u00e9rifier -> lib.parse" in text
+
+
+@pytest.mark.parametrize("source,gap", [
+    (SHARED.replace("key=Depends(validate)", "key=Depends(validate), extra=Depends(factory())"), "dynamic_provider"),
+    (SHARED.replace("validate(): parse()", "validate(): register(parse)"), "speculative_path_only"),
+    (SHARED + '@app.get("/status")\ndef other(): pass\n', "ambiguous_route"),
+])
+def test_overview_incomplete_evidence_exits_three(project, monkeypatch, capsys, source, gap):
+    (project / "src/api.py").write_text(source, encoding="utf-8")
+    text = _cli(monkeypatch, capsys, project, *OVERVIEW, code=3)
+    assert gap in text and "Static handler path | api.submit" in text
+    report = json.loads(_cli(monkeypatch, capsys, project, *OVERVIEW, "--json", code=3))
+    assert report == fastapi_entries.discover(
+        project, "src/api.py", "app", target="lib.parse", all_handlers=True, depends=True,
+    )
+
+
+@pytest.mark.parametrize("extra", [["--depends"], ["--provider", "api.validate"], ["--target", "lib.other"]])
+def test_overview_rejects_duplicate_or_unbound_selectors(project, monkeypatch, extra):
+    monkeypatch.setattr(sys, "argv", ["depreach", *_args(project), *OVERVIEW, *extra])
+    with pytest.raises(SystemExit) as exc:
+        depreach.main()
+    assert exc.value.code == 2

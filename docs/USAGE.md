@@ -56,6 +56,17 @@ the named local function. Exit 3 indicates incomplete evidence. A path
 does not establish runtime impact. See the [reproducible FastAPI example](FASTAPI.md#use-the-depreach-cli)
 for the source files, text output and limitations.
 
+To include immediate providers for all handlers, use the
+[two-file overview example](FASTAPI_OVERVIEW.md).
+
+```bash
+depreach routes project --source api.py --app app --depends --target helper.parse
+```
+
+The command shows each registration and reviews each shared provider once.
+Add `--json` to keep handler paths, registrations and provider paths in
+separate lists.
+
 For a handler with FastAPI dependencies, list its immediate providers with
 `depreach routes project --source src/api.py --app app --handler api.submit --depends`.
 Add `--provider api.validate --target helper.parse` to review a path from

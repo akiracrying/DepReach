@@ -79,8 +79,10 @@ Text output escapes control and non-ASCII characters. Add `--json` in either
 mode for the full discovery report, including limitations, original route
 values and, when requested, `handler_reviews`. Review top-level `reasons`
 for discovery gaps and each handler's `reasons` for path-specific gaps.
-These modes skip injection review. Use [explicit provider selection](#trace-a-selected-provider-to-a-local-function)
-to inspect immediate registrations. Scan policy stays unchanged.
+These modes skip injection review. Add `--depends` alongside `--target`
+for the [overview of all handlers and immediate providers](FASTAPI_OVERVIEW.md).
+For one handler, use [explicit provider selection](#trace-a-selected-provider-to-a-local-function).
+Scan policy stays unchanged.
 It cannot establish runtime dispatch, exposure or exploitability.
 
 Exit 0 requires complete discovery and, if requested, conclusive reviews
@@ -285,7 +287,7 @@ the static path. No nested registrations are followed.
 Add `--json` to either command for the full `injection_review` and, when
 requested, `provider_path_review`. A dynamic registration can leave a
 known path visible while the command exits 3. Selecting an unrelated
-provider also exits 3. Use `--handler` and `--depends` together. In this
+provider also exits 3. For a single handler, use `--handler` and `--depends` together. In this
 mode `--provider` and `--target` must appear together or both be omitted.
 Conflicting or repeated selectors exit 2.
 

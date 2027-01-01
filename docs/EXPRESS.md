@@ -99,6 +99,29 @@ These local candidates do not change findings, policy or the scan exit
 code. DepReach does not send them to providers. Restrict artifact access
 because the summary can contain private routes, file paths and names.
 
+### Review a local target in CI
+
+Use `project/routes.js` from the single-handler example below. Select a
+named function in that file. The two registrations share one review of
+`submit` with the path `submit` to `validate` to `parse`. The `calls`
+array includes source positions. All handlers share one parse and call
+budget.
+Keep the same offline dependency and advisory fixtures.
+
+```bash
+depreach ci project --offline --advisories advisories.json --routes express routes.js app --route-target parse -o express-paths
+```
+
+Supply `--route-target` once with `--routes`. In `summary.json`,
+`route_discovery.entries` keeps the registrations. Inspect each
+`handler_reviews` row for its own status, path and reasons. A partial
+discovery retains supported handlers. A missing target leaves their
+reviews unknown even when discovery reports `candidates`.
+
+Paths are local static evidence. They do not prove execution or
+exploitability, select vulnerability scan roots, or affect CI policy.
+Keep handler names and target details private with the route summary.
+
 ## Trace a registered handler to a local target
 
 Save this independent example as `project/routes.js`.

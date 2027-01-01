@@ -381,17 +381,21 @@ def test_ci_routes_are_optional_local_and_fresh(repo, framework, filename, sourc
                 assert route.encode() not in artifact.read_bytes()
 
 
-def test_ci_routes_scoped_service(tmp_path):
+@pytest.mark.parametrize("target", [[], ["--route-target", "main.check"]])
+def test_ci_routes_scoped_service(tmp_path, target):
     from tests.test_mixed_scan import _workspace, _DIRECTORY
     root = tmp_path / "source"
     db = _workspace(root)
     out = tmp_path / "out"
     for folder, route in [(root, "/other"), (root / _DIRECTORY, "/service")]:
         (folder / "main.py").write_text(
-            f'from fastapi import FastAPI\napp = FastAPI()\n@app.get("{route}")\ndef ping(): pass\n', encoding="utf-8")
+            f'from fastapi import FastAPI\napp = FastAPI()\n@app.get("{route}")\ndef ping(): check()\ndef check(): pass\n', encoding="utf-8")
     assert ci.main([str(root), "--offline", "--advisories", str(db), "--scan-directory", _DIRECTORY,
-                    "--routes", "fastapi", "main.py", "app", "-o", str(out)]) == 0
-    assert [row["route"] for row in read(out / "summary.json")["route_discovery"]["entries"]] == ["/service"]
+                    "--routes", "fastapi", "main.py", "app", *target, "-o", str(out)]) == 0
+    review = read(out / "summary.json")["route_discovery"]
+    assert [row["route"] for row in review["entries"]] == ["/service"]
+    if target:
+        assert review["handler_reviews"][0]["path"] == ["main.ping", "main.check"]
 
 
 def test_ci_routes_unknown_preserves_exit(repo, monkeypatch):
@@ -442,3 +446,85 @@ raise SystemExit(99)
     review = summary["route_discovery"]
     assert review["status"] == "partial" and review["reasons"] == ["unsupported_statement"]
     assert [entry["route"] for entry in review["entries"]] == ["/known"]
+
+
+@pytest.mark.parametrize("framework", ["fastapi", "express"])
+@pytest.mark.parametrize("case", ["found", "partial", "missing"])
+def test_ci_route_target_shared_capture(repo, monkeypatch, framework, case):
+    from unittest.mock import Mock
+
+    if framework == "fastapi":
+        from scripts import fastapi_entries as engine
+        filename, capture, target = "api.py", "_capture", "lib.parse"
+        (repo / "lib.py").write_text("def parse(): pass\n", encoding="utf-8")
+        source = """from fastapi import FastAPI
+from lib import parse
+app = FastAPI()
+@app.post("/one")
+def submit(): parse()
+@app.get("/two")
+def status(): pass
+"""
+        if case == "partial":
+            source += "raise SystemExit(99)\n"
+    else:
+        pytest.importorskip("tree_sitter")
+        pytest.importorskip("tree_sitter_javascript")
+        pytest.importorskip("tree_sitter_typescript")
+        from scripts import express_entries as engine
+        filename, capture, target = "api.js", "_capture", "parse"
+        source = """const express = require("express");
+const app = express();
+function parse() {}
+const submit = () => parse();
+function status() {}
+app.post("/one", submit);
+app.get("/two", status);
+"""
+        if case == "partial":
+            source += "app.get(dynamic, submit);\n"
+    (repo / filename).write_text(source, encoding="utf-8")
+    options = ["--routes", framework, filename, "app", "--fail-on", "high"]
+    before, original, baseline = run(repo, *options)
+    discovery = baseline.pop("route_discovery")
+    assert "handler_reviews" not in discovery and "target" not in discovery
+    if case == "missing":
+        target += "Missing"
+    for name in ("discover", capture):
+        monkeypatch.setattr(engine, name, Mock(wraps=getattr(engine, name)))
+    code, out, summary = run(repo, *options, "--route-target", target, name="review")
+    engine.discover.assert_called_once()
+    getattr(engine, capture).assert_called_once()
+    assert code == before == 1
+    review = summary.pop("route_discovery")
+    assert summary == baseline
+    assert (out / "findings.json").read_bytes() == (original / "findings.json").read_bytes()
+    assert review["entries"] == discovery["entries"] and review["target"] == target
+    assert review["status"] == ("partial" if case == "partial" else "candidates")
+    assert review["reasons"] == discovery["reasons"] and review["limitations"]
+    rows = {row["handler"].split(".")[-1]: row for row in review["handler_reviews"]}
+    assert set(rows) == {"submit", "status"}
+    assert all(not row["runtime_proven"] and row["target"] == target for row in rows.values())
+    assert not rows["status"]["path"]
+    if case == "missing":
+        assert all(row["status"] in {"unknown", "unsupported"} and row["reasons"] and not row["path"]
+                   for row in rows.values())
+    else:
+        assert rows["submit"]["status"] == "path_found"
+        if framework == "fastapi":
+            assert rows["submit"]["path"] == ["api.submit", "lib.parse"]
+        else:
+            assert [step["name"] for step in rows["submit"]["path"]] == ["submit", "parse"]
+            assert rows["submit"]["calls"][0]["line"] == 4
+
+
+@pytest.mark.parametrize("options", [
+    ["--route-target", "lib.parse"],
+    ["--routes", "express", "api.js", "app", "--route-target", "lib.parse"],
+    ["--routes", "fastapi", "api.py", "app", "--route-target", "parse"],
+    ["--routes", "express", "api.js", "app", "--route-target", "parse", "--route-target", "other"],
+])
+def test_ci_route_target_invalid_before_output(repo, options):
+    with pytest.raises(SystemExit) as exc:
+        run(repo, *options)
+    assert exc.value.code == 2 and not (repo.parent / "out").exists()

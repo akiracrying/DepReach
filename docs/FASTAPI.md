@@ -113,6 +113,28 @@ These local candidates do not change findings, policy or the scan exit
 code. DepReach does not send them to providers. Restrict artifact access
 because the summary can contain private routes, file paths and names.
 
+### Review a local target in CI
+
+Use `project/src/api.py` and add `def parse(value): pass` to
+`project/src/lib.py`. Select a qualified local function. The handlers
+share one bounded graph capture. The example finds `api.submit` calling
+`lib.parse` and reports `no_path_found` for `api.status`.
+Keep the same offline dependency and advisory fixtures.
+
+```bash
+depreach ci project --offline --advisories advisories.json --routes fastapi src/api.py app --route-target lib.parse -o fastapi-paths
+```
+
+Supply `--route-target` once with `--routes`. In `summary.json`,
+`route_discovery.entries` keeps the registrations. Inspect each
+`handler_reviews` row for its own status, path and reasons. A partial
+discovery retains supported handlers. A missing target leaves their
+reviews unsupported even when discovery reports `candidates`.
+
+Paths are local static evidence. They do not prove execution or
+exploitability, select vulnerability scan roots, or affect CI policy.
+Keep handler names and target details private with the route summary.
+
 ## Review one path across local files
 
 For the CLI example, add `project/src/lib.py` with the following content.

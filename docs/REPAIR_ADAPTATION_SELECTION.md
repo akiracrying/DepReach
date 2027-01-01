@@ -59,3 +59,25 @@ returns a short English Markdown string for a verified comparison. It
 rereads the evidence on every call. Incomplete or stale input raises
 `ValueError`. The caller controls where to display the review. The
 function writes no files and grants no approval.
+
+## Run the complete disposable walkthrough
+
+From the repository root with the development environment active, run
+
+```sh
+python -B -m pytest -p no:cacheprovider -q tests/test_repair_adaptation_workflow.py
+```
+
+1. The fixture records an authored failed upgrade with a three-test
+   passing baseline. It simulates container transport with inert inputs.
+2. An unapproved attempt is blocked. The approved command previews a
+   single rename, then stages it in a fresh directory.
+3. The demonstration host supplies simulated approval, build identities,
+   isolated suite and regression receipts, scan receipt and trusted pins.
+   The dependency scan itself runs offline on the staged copy.
+4. The review command verifies the evidence and the example prints the
+   Markdown report. It checks the original project and saved CI files
+   byte for byte and confirms the scanner diagnosis remains unchanged.
+
+The rehearsal never executes the candidate. Replace simulated evidence
+with authenticated isolated host results for actual operator review.

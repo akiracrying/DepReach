@@ -321,6 +321,145 @@ Expect a diff that adds the 4,096-byte guard. Changing only the selection
 to `project-0002` or the version to `1.1.0` must yield exit 1 without a diff.
 Neither service changes.
 
+### Ask for one optional recorded choice
+
+From the same two-service example, a trusted host can opt in to
+[protection advice](../scripts/protection_advice.py). Authenticate the
+scope file, report, reviewed rule and checkout independently and keep
+them immutable. The bridge verifies the exact open risk, current scan,
+inventory and source before calling the host once. It offers only the
+preapproved byte limit and abstention.
+
+```python
+from pathlib import Path
+from scripts.protection_advice import propose
+
+
+def recorded(facts):
+    assert facts == {"fix_status": "no_fix_available", "input": "bytes",
+                     "choices": ["limit_bytes", "abstain"]}
+    return b'{"choice":"limit_bytes"}'
+
+
+base = Path("risk-example")
+candidate = propose(base / "app", source="web/audio.py", rule_path=base / "rule.json",
+                    risk_report=base / "report", risk_scope=base / "scope.json",
+                    advise=recorded)
+assert b"if len(clip) > 4096:" in candidate
+```
+
+The example uses a local recording. No provider is configured. The callback
+receives exactly the fixed facts shown above. Never attach source, paths,
+identifiers, hashes or advisory text. The host must enforce a deadline and
+bound the reply before buffering it. Return at most 64 bytes of UTF-8 JSON
+with one unique `choice` field. `{"choice":"abstain"}` returns `None`.
+Malformed replies, extra fields, callback errors and failed evidence checks
+raise a generic `ValueError`. No retries occur.
+
+A positive selection triggers another full check against the original
+scope and rule. Only the trusted local rule determines the threshold and
+edit. The host receives candidate bytes in memory for isolated testing.
+No files, policy outcomes or open risks change. Owner review, testing
+and approval remain separate.
+
+### Export a candidate from a recorded offline decision
+
+Continue the two-service example using the same authenticated inputs.
+Keep the decision in a separate regular file outside the checkout and
+report. The host chooses all paths and keeps the inputs immutable.
+
+```bash
+python -B -c "from pathlib import Path; import json; json.dump(dict(choice='limit_bytes'), Path('risk-example/decision.json').open('x', encoding='utf-8'))"
+python -B -m scripts.protection_advice risk-example/app --source web/audio.py --rule risk-example/rule.json --risk-report risk-example/report --risk-scope risk-example/scope.json --decision risk-example/decision.json --candidate-dir risk-example/selected
+```
+
+The decision uses the same strict 64-byte JSON format as the callback.
+Only `{"choice":"limit_bytes"}` selects an export. Choose a fresh directory
+under an existing trusted parent outside both checkout and report.
+Exit 0 produces exactly `candidate.py` and `review.json` with the original
+and candidate hashes and diff. Abstention, extra fields, stale evidence
+and occupied destinations exit 1 without publishing a candidate.
+Invalid arguments exit 2. The command accepts no prompt or model command.
+It leaves the checkout, blocked CI result and open risk unchanged.
+Review and approval remain separate from this offline selection.
+
+### Compare isolated checks for owner review
+
+The trusted host can compare the forward export with a saved receipt from
+its isolated runner. Authenticate the runner, checkout revision, environment
+(image, dependencies and checker), unchanged suite, test count, retained
+regression and receipt digest independently. Never derive trusted pins from
+the submitted receipt. A digest alone cannot authenticate its producer.
+Keep the checkout, evidence and export immutable throughout the comparison.
+
+```python
+from scripts.protection_checks import compare
+
+recommendation = compare(
+    base / "app", source="web/audio.py", rule_path=base / "rule.json",
+    risk_report=base / "report", risk_scope=base / "scope.json",
+    candidate_dir=base / "selected", receipt=verified_receipt_bytes,
+    receipt_sha256=receipt_pin, revision=commit_sha, environment_sha256=environment_pin,
+    suite_sha256=suite_pin, tests=test_count, regression_sha256=regression_pin,
+)
+```
+
+Use a 40-character lowercase commit SHA and lowercase SHA-256 pins.
+The strict UTF-8 JSON receipt (at most 8192 bytes) follows the
+[authored example](../tests/test_protection_checks.py) with schema
+`depreach.protection-checks.v1`. Its four hashes cover the original,
+candidate, exact exported review including the diff, and risk scope.
+Each side binds the same identities to its own isolated snapshot.
+Use a clean source tree without excluded entries such as `.git`.
+Only the selected module changes between snapshots.
+
+The unchanged suite must pass on both sides with zero skips and the
+expected positive test count. The separately retained regression must
+fail before with `oversize_forwarded` and pass after with a null reason.
+Any discrepancy raises `ValueError`. The only recommendation is
+`recommend_owner_review`. It grants no permission to apply the change
+and leaves the risk open and the CI decision intact.
+
+#### Compare four separately authenticated results
+
+When the runner supplies separate results, pass each as a tuple of the
+exact JSON bytes and its independently authenticated SHA-256 digest.
+The host verifies provenance and completeness for all four results.
+Do not calculate a trusted pin from untrusted input. Each result follows
+the same UTF-8 and 8192-byte limits as the combined receipt.
+
+```python
+from scripts.protection_checks import compare_results
+
+recommendation = compare_results(
+    base / "app", source="web/audio.py", rule_path=base / "rule.json",
+    risk_report=base / "report", risk_scope=base / "scope.json",
+    candidate_dir=base / "selected", revision=commit_sha, environment_sha256=environment_pin,
+    suite_sha256=suite_pin, tests=test_count, regression_sha256=regression_pin,
+    before_suite=original_suite, before_regression=original_regression,
+    after_suite=guarded_suite, after_regression=guarded_regression,
+)
+```
+
+Each JSON object carries `side` (`before` or `after`), `revision`,
+`environment_sha256`, `snapshot_sha256`, `original_sha256`,
+`candidate_sha256`, `review_sha256` and `scope_sha256`.
+Suite results add exactly `tests`, `suite_sha256`, `status`, `exit_code`
+and `skipped`. Regression results add exactly `regression_sha256`,
+`regression` and `reason`. Both results for a side must describe the
+same snapshot. The same comparison rules apply to both APIs.
+Neither API issues an authenticated receipt or applies the candidate.
+
+The offline rehearsal runs fixed, authored fixture functions matching
+the two expected source texts. A 4096-byte clip reaches the test double
+in both versions. A 4097-byte clip reaches it only in the original.
+The fixture simulates host authentication. No checkout or exported code
+is loaded or executed.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_protection_checks.py
+```
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline
@@ -476,3 +615,50 @@ invalid evidence, partial upgrades, changed service identity or an occupied
 destination. Invalid arguments exit 2. Unlike the standalone `--inverse`
 preview, this command always checks upgrade evidence. Neither command
 executes tests or authorizes removal.
+
+### Compare isolated checks before removing the guard
+
+Keep the upgraded checkout, both reports, advisory snapshot, reviewed rule,
+cleanup scope and inverse export immutable. Authenticate these inputs and
+the isolated runner independently. Run the same normal suite and retained
+safety regression on two upgraded copies. The first retains the guard.
+The second substitutes only the exact restored module from the export.
+
+```python
+from pathlib import Path
+from scripts.protection_cleanup_checks import compare_results
+
+base = Path("risk-example")
+recommendation = compare_results(
+    base / "upgraded", source="web/audio.py", rule_path=base / "rule.json",
+    prior_report=base / "report", current_report=base / "current",
+    snapshot=base / "updated.json", scope=base / "cleanup.json",
+    candidate_dir=base / "inverse", revision=upgraded_commit_sha,
+    environment_sha256=upgraded_environment_pin, suite_sha256=suite_pin,
+    tests=test_count, regression_sha256=retained_regression_pin,
+    before_suite=protected_suite, before_regression=protected_regression,
+    after_suite=restored_suite, after_regression=restored_regression,
+)
+```
+
+Use the four independently authenticated result pairs described above.
+For removal, `original_sha256` identifies the guarded module and
+`candidate_sha256` identifies its exact restoration. Bind `review_sha256`
+to the inverse review bytes and `scope_sha256` to the exact cleanup JSON.
+The host must attest that the retained test covers the affected behavior
+on the upgraded environment. Both suites must pass without skips.
+Both regression results must be `passed` with a null reason.
+
+The [comparison](../scripts/protection_cleanup_checks.py) rechecks every
+reviewed installation against both reports and recomputes both isolated
+snapshots. Missing results, partial upgrades or changed evidence raise
+`ValueError`. Only `recommend_owner_review` can be returned. The guard stays
+in place until a separate owner decision and removal process.
+
+The [offline rehearsal](../tests/test_protection_cleanup_checks.py) uses
+fixed authored functions and a local double for the upgraded dependency.
+It never imports or executes the scanned or exported module.
+
+```bash
+python -B -m pytest -p no:cacheprovider -q tests/test_protection_cleanup_checks.py
+```

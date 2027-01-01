@@ -141,3 +141,58 @@ def test_limit_and_no_implicit_discovery(tmp_path, monkeypatch):
     assert report["reasons"] == ["call_limit"]
     (tmp_path / "util.js").rename(tmp_path / "util.mjs")
     _unknown(api.review(tmp_path, **args))
+
+
+VIA_JS = JS.replace("read(req)", "prepare(req)") + "function prepare(req) { read(req); }\n"
+VIA_TS = TS.replace("parse(req)", "prepare(req)") + "function prepare(req: Request) { parse(req); }\n"
+
+
+@pytest.mark.parametrize("caller,lib,ext,local", [
+    (VIA_JS, LIB, "js", "read"), (VIA_TS, "// café\n" + TYPED, "ts", "parse"),
+])
+def test_one_named_helper(tmp_path, caller, lib, ext, local):
+    args = _files(tmp_path, caller, lib, ext)
+    _unknown(api.review(tmp_path, **args))
+    report = api.review(tmp_path, **args, helper="prepare")
+    assert report["status"] == "path_found" and report["runtime_proven"] is False
+    assert [row["name"] for row in report["path"]] == ["submit", "prepare", "parse"]
+    assert [row["source"] for row in report["path"]] == [args["source"]] * 2 + [args["target_source"]]
+    assert report["path"][1]["start_byte"] == caller.encode().index(b"function prepare")
+    assert report["path"][2]["start_byte"] == args["target_start_byte"]
+    assert report["import_site"]["local"] == local and report["routes"][0]["handler"] == "submit"
+    for field in ("source_sha256", "target_sha256"):
+        assert report[field] == args[field]
+    first, second = report["calls"]
+    assert (first["caller"], first["local"], first["callee"]) == ("submit", "prepare", "prepare")
+    assert (second["caller"], second["local"], second["callee"]) == ("prepare", local, "parse")
+    for call, dest in zip((first, second), ("source", "target_source")):
+        assert call["source"] == args["source"] and call["target_source"] == args[dest]
+        assert call["start_byte"] == caller.encode().index((call["local"] + "(req)").encode())
+
+
+@pytest.mark.parametrize("text", [
+    VIA_JS.replace("submit(req)", "submit(prepare)"),
+    VIA_JS.replace("function prepare(req)", "function prepare(read)"),
+    VIA_JS + "function prepare() {}",
+    VIA_JS + "prepare = other;",
+    VIA_JS.replace("prepare(req);", "later(() => prepare(req));"),
+    VIA_JS.replace("read(req);", "later(() => read(req));"),
+    VIA_JS.replace("prepare(req);", "read(req);"),
+    VIA_JS.replace("read(req);", "parse(req);"),
+    VIA_TS.replace("prepare(req)", "later(() => prepare(req))"),
+    VIA_TS.replace("parse(req);", "const parse = other; parse(req);"),
+])
+def test_helper_requires_both_scoped_calls(tmp_path, text):
+    args = _files(tmp_path, text, TYPED, "ts") if "./util.ts" in text else _files(tmp_path, text)
+    _unknown(api.review(tmp_path, **args, helper="prepare"))
+
+
+def test_helper_shares_budget_and_checks_all_pins(tmp_path, monkeypatch):
+    args = _files(tmp_path, VIA_JS)
+    for change in ({"helper": "submit"}, {"helper": ""}, {"helper": True}, {"helper": "other"},
+                   {"source_sha256": "0" * 64}, {"target_sha256": "0" * 64}, {"target_start_byte": 8}):
+        _unknown(api.review(tmp_path, **{**args, "helper": "prepare", **change}))
+    monkeypatch.setattr(api.paths, "MAX_CALLS", 1)
+    report = api.review(tmp_path, **args, helper="prepare")
+    _unknown(report)
+    assert report["reasons"] == ["call_limit"]

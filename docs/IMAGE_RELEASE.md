@@ -40,9 +40,14 @@ GHCR workflow below continues to build and verify its own image.
 
 ## Read verified publication input offline
 
-Run the [transfer API](../scripts/release_image_transfer.py) from a trusted
-source checkout containing the [receipt verifier](../tests/containers/verify-image-export.py)
-and [OCI resolver](../scripts/oci_export.py). Keep the transfer directory
+Use the [transfer API](../scripts/release_image_transfer.py) from a trusted
+checkout or an authenticated wheel containing the packaged
+[receipt verifier](../scripts/image_export_receiver.py) and
+[OCI resolver](../scripts/oci_export.py). The wheel needs no test files.
+The isolated checkout command above loads the same verifier by its fixed
+checkout path. Keep the checkout intact when using that command.
+Run installed code with a trusted interpreter in isolated mode (`python -I`).
+Keep the transfer directory
 private and immutable. Supply the authenticated values above independently
 of its files, using the version without the leading `v`.
 
@@ -120,6 +125,53 @@ must match the verified child exactly before the host receives
 a tag behind. Reconcile or retry the same verified release without deleting
 anything. The offline double proves the contract only. Live permissions,
 immutability and anonymous access still need independent verification.
+
+### Inspect a freshly authenticated policy snapshot offline
+
+The [policy helper](../scripts/docker_hub_policy.py) classifies a narrow
+projection of repository GET metadata for the public `akiracry/depreach`
+repository. The operator must independently authenticate the source,
+freshness and completeness of the settings. Preserve the entire rule list,
+reject duplicate keys before projecting and withhold the snapshot if any
+other settings could change its meaning. PATCH inputs cannot establish
+the current policy.
+
+This synthetic example shows the complete accepted JSON shape.
+
+```python
+import json
+from scripts.docker_hub_policy import recognize_rule
+
+snapshot = json.dumps({
+    "namespace": "akiracry",
+    "name": "depreach",
+    "is_private": False,
+    "immutable_tags_settings": {
+        "enabled": True,
+        "rules": [r"^v?0\.3\.27$", r"^v?0\.3\.28$"],
+    },
+}).encode("utf-8")
+assert recognize_rule("akiracry/depreach", "v0.3.27", snapshot) == "exact"
+assert recognize_rule("akiracry/depreach", "0.3.28", snapshot) == "exact"
+assert recognize_rule("akiracry/depreach", "v0.3.29", snapshot) is None
+```
+
+Supply at most 4096 bytes of UTF-8 JSON. The helper compares literal
+templates without evaluating regular expressions. It recognizes 1–32
+nonoverlapping exact rules. A literal `^v1\.2\.3$` covers only `v1.2.3`.
+The `^v?` form also covers the corresponding bare version. Only canonical
+three-part release versions up to 63 characters qualify, excluding `0.0.0`.
+The sole accepted family rule must appear alone and covers prefixed
+release tags only. It returns `family` for a match.
+
+```text
+^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$
+```
+
+Any ambiguity, unknown rule, disabled setting, private repository or
+unmatched tag (including `latest`) returns `None`. A match describes only
+the supplied snapshot. It cannot authorize publication or prove continued
+atomic enforcement. Never use it as the writer's `immutable` callback.
 
 ### Opt in to the fixed Docker Hub transport
 

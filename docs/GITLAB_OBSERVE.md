@@ -24,7 +24,7 @@ def send(identity, *, ledger, instance, approved, current, write_connect,
 ```
 
 Use this only after the sender's approval and verified absence checks.
-The host supplies an independent authenticated event or audit source for
+The host supplies independent authenticated evidence for
 `authenticated_record`. Correlate the reserved attempt with its exact
 instance, numeric project, branches, base SHA, candidate SHA and approved
 receipt digest. Return a [CreationRecord](../scripts/gitlab_ledger.py)
@@ -50,10 +50,54 @@ Failure or uncertainty returns `None`. Preserve the pending reservation
 and reconcile independently. The observer performs no writes, loads no
 credentials and has no CLI.
 
+## Correlate a merge request open event
+
+The [creation adapter](../scripts/gitlab_creation_event.py) can supply
+`authenticated_record`. The host must authenticate the exact event bytes
+and their GitLab instance before calling it. Separately authenticate the
+complete set of audit correlations for the current pending reservation.
+The adapter performs no webhook authentication, ledger writes or network I/O.
+
+```python
+from scripts.gitlab_creation_event import creation_record
+
+
+def authenticated_record(approved):
+    return creation_record(
+        instance=authenticated_instance, approved=approved, actor_id=expected_actor_id,
+        attempt_id=reserved_attempt_id, now=current_unix_seconds(),
+        event=authenticated_event_bytes, correlations=verified_audit_matches,
+    )
+```
+
+Supply a tuple containing exactly one `ReservationAudit`. The audit must
+independently link the reserved attempt to the event's SHA-256 over the
+original bytes, creating actor ID, project-local IID and full `DraftApproval`.
+The approval binds the instance, project, branches, base and candidate
+commits and approved receipt digest. Use a unique host attempt ID of 1–128
+ASCII letters, digits, underscores or hyphens. The host supplies the
+reservation and expiry times in whole Unix seconds and a trusted clock.
+Never construct proof by copying the incoming payload or sender response.
+If the audit cannot establish that link, supply no matches.
+
+This profile accepts a UTF-8 merge request event up to 1 MiB with
+`object_attributes.action` equal to `open`, state `opened` and `draft` true.
+It checks the project and both branch projects, branches, IID, user and
+author IDs and `object_attributes.last_commit.id`. The nested
+`object_attributes.source` and `object_attributes.target` objects are optional.
+Each supplied object must contain an integer `id` matching the approved
+project, even when both branch project IDs already match. Creation must fall
+between reservation and observation, before expiry. Use UTC timestamps
+such as `2025-01-01 00:00:00 UTC` or `2025-01-01T00:00:00Z`. When present,
+the update time must equal creation time. Edited, ambiguous or stale
+events return `None`. Retain the pending reservation for reconciliation.
+A matching record still requires independent observation and the sender's
+existing checks.
+
 ## Offline verification
 
 ```sh
-python -B -m pytest -p no:cacheprovider tests/test_gitlab_observe.py -q -rs
+python -B -m pytest -p no:cacheprovider tests/test_gitlab_observe.py tests/test_gitlab_creation_event.py -q -rs
 ```
 
 The tests use authored TLS doubles and a temporary ledger. They exercise

@@ -692,6 +692,95 @@ def _withdraw_eligibility(report, output):
             report["errors"].append({"stage": "proposal", "kind": type(exc).__name__})
 
 
+def _package_selection(parser, args):
+    from scripts import express_paths
+
+    allowed = {"root", "output", "advisories", "offline", "routes", "route_package",
+               "fail_on", "require_complete", "kev", "epss", "risk_max_age_days", "fail_on_kev"}
+    if (len(args.route_package) != 1 or not args.routes or args.routes[0][0] != "express"
+            or not args.offline or not args.advisories
+            or any(name not in allowed and value != parser.get_default(name)
+                   for name, value in vars(args).items())):
+        parser.error("Use --route-package once with --routes express, --offline and --advisories in a read-only scan")
+    handler, ref, catalog, digest, index, source_hash, inventory_hash, cache = args.route_package[0]
+    _, source, app = args.routes[0]
+    if (not all(express_paths._valid_name(value) for value in (handler, app))
+            or not all(re.fullmatch("[0-9a-f]{64}", pin) for pin in (digest, source_hash, inventory_hash))
+            or not re.fullmatch("auto|[1-9][0-9]{0,3}", index) or len(ref) > 2048
+            or not ref.isprintable() or (ref != "auto" and not ref.startswith("npm-instance:node_modules/"))):
+        parser.error("Expected an Express handler, npm reference or auto, three digests and a target index or auto")
+    return dict(source=source, app=app, handler=handler, component_ref=ref, catalog_path=Path(catalog),
+                catalog_sha256=digest, target_index=index if index == "auto" else int(index),
+                source_sha256=source_hash,
+                inventory_sha256=inventory_hash, archive_cache=Path(cache))
+
+
+def _package_target_index(projects, rows, catalog, inventory_sha256):
+    """Select before tracing. Import success must never break a catalog tie."""
+    project, = [p for p in projects if p["manifest"] in {"package-lock.json", "npm-shrinkwrap.json"}]
+    if (project["provider"] != "npm" or project["status"] != "scanned"
+            or project["input_sha256"] != inventory_sha256 or project["completeness"] != "complete"
+            or project["lookup_issues"]):
+        raise ValueError
+    matched = {(row["purl"], record["id"])
+               for row in rows if row["manifest"] == project["manifest"] and row["source"] == "osv"
+               for record in row["source_records"] if record["matched"] is True}
+    index, = [i for i, target in enumerate(catalog.targets, 1)
+              if (target.purl, target.advisory) in matched]
+    return index
+
+
+def _package_review(root, projects, rows, *, catalog_path, catalog_sha256, **selection):
+    """Keep package evidence separate from the scanner verdict, including on failure."""
+    from scripts import express_package_calls as package, node_reviewed
+    from scripts.reach_entrypoints import _root
+
+    try:
+        if _root(catalog_path.parent).resolve().is_relative_to(root.resolve()):
+            raise ValueError
+        # A nested service can have identical lock bytes but a different installation tree.
+        from scripts.node_entrypoints import validate_entry_files
+        source = Path(validate_entry_files([selection["source"]])[0])
+        check_path(root / source)
+        for parent in source.parents:
+            if parent != Path(".") and any((root / parent / name).exists()
+                                           for name in ("package.json", "package-lock.json", "npm-shrinkwrap.json")):
+                raise ValueError
+        catalog = node_reviewed.load_reviewed(catalog_path)
+        if catalog.sha256 != catalog_sha256:
+            raise ValueError
+        if selection["target_index"] == "auto":
+            selection["target_index"] = _package_target_index(projects, rows, catalog, selection["inventory_sha256"])
+        review = package.review(root, catalog=catalog, **selection)
+        if review["status"] != "path_found":
+            return review
+        installation = review["installation"]
+        manifest = installation["lockfile"]
+        project, = [item for item in projects if item["manifest"] == manifest]
+        if (project["provider"] != "npm" or project["status"] != "scanned"
+                or project["completeness"] != "complete" or project["lookup_issues"]
+                or project["input_sha256"] != selection["inventory_sha256"]
+                or installation["input_sha256"] != project["input_sha256"]
+                or installation["truncated"] or installation["reasons"]):
+            raise ValueError
+        target = review["target"]
+        ref = review["component_ref"]
+        if selection["component_ref"] not in ("auto", ref) or installation["component_ref"] != ref:
+            raise ValueError
+        row, = [item for item in rows if item["manifest"] == manifest and item["purl"] == target["purl"]
+                and target["advisory"] in node_reviewed._advisory_ids(item)]
+        path, = [p for p in row["installation_paths"] if p["component_ref"] == ref]
+        record, = [r for r in row["source_records"] if r["id"] == target["advisory"]]
+        if (record["matched"] is not True or row["source"] != "osv"
+                or (row["package"], row["installed_version"]) != node_reviewed._package(target["purl"])
+                or row["component_refs"].count(ref) != 1 or path != installation
+                or row["fingerprint"] != fingerprint(row)):
+            raise ValueError
+        return dict(review, manifest=manifest, finding_fingerprint=row["fingerprint"])
+    except Exception:
+        return package._result("unknown", "unverified_scan_binding")
+
+
 def _route_import(parser, args):
     from scripts import express_imports, express_paths
 
@@ -1315,6 +1404,8 @@ def _run(args, root, output, *, candidate_request=None):
     if args.routes:
         target = None if args.route_import else args.route_target
         report["route_discovery"] = _route_discovery(root, args.routes[0], target)
+        if args.route_package:
+            report["express_package_review"] = _package_review(root, report["projects"], rows, **args.route_package)
         if args.route_import:
             from scripts import express_imports
             try:
@@ -1515,7 +1606,8 @@ def _validate_scan_directory(parser, args):
     # Check parsed options before constructing any resolver, GitHub client or
     # verification context. New write capabilities are excluded by default.
     allowed = {
-        "root", "scan_directory", "output", "source", "advisories", "offline", "routes", "route_target", "route_import",
+        "root", "scan_directory", "output", "source", "advisories", "offline", "routes", "route_target",
+        "route_import", "route_via",
         "fail_on", "require_complete", "python_version", "omit_dev", "kev", "epss",
         "fetch_kev", "fetch_epss", "risk_max_age_days", "fail_on_kev",
     }
@@ -1544,6 +1636,12 @@ def _main(argv, *, candidate_request=None):
                         help="Include local fastapi or express route candidates in summary.json only")
     parser.add_argument("--route-target", action="append", metavar="NAME",
                         help="Review a local function or the export selected by --route-import")
+    parser.add_argument("--route-via", action="append", metavar="HELPER",
+                        help="Require a named local helper in the pinned Express --route-import review")
+    parser.add_argument("--route-package", nargs=8, action="append",
+                        metavar=("HANDLER", "REF", "CATALOG", "CATALOG_SHA256", "INDEX",
+                                 "SOURCE_SHA256", "INVENTORY_SHA256", "CACHE"),
+                        help="Review a locked Express npm export offline. REF and INDEX each accept auto")
     parser.add_argument("--route-import", nargs=5, action="append",
                         metavar=("HANDLER", "SIBLING", "SOURCE_SHA256", "TARGET_SHA256", "START_BYTE"),
                         help="Review one pinned sibling export with --routes express and --route-target")
@@ -1810,6 +1908,8 @@ def _main(argv, *, candidate_request=None):
     args = parser.parse_args(argv)
     if args.routes and (len(args.routes) != 1 or args.routes[0][0] not in {"fastapi", "express"}):
         parser.error("Use --routes once with fastapi or express, a relative source file and an app name")
+    if args.route_package:
+        args.route_package = _package_selection(parser, args)
     if args.route_target:
         if not args.routes or len(args.route_target) != 1:
             parser.error("Supply --route-target once with --routes")
@@ -1822,6 +1922,11 @@ def _main(argv, *, candidate_request=None):
             parser.error("Use a qualified FastAPI function or an Express function for --route-target")
     if args.route_import:
         args.route_import = _route_import(parser, args)
+    if args.route_via:
+        from scripts.express_paths import _valid_name
+        if not args.route_import or len(args.route_via) != 1 or not _valid_name(args.route_via[0]):
+            parser.error("Use --route-via once with --route-import and one local function name")
+        args.route_import["helper"] = args.route_via[0]
     if args.fail_on and len(args.fail_on) > 1:
         parser.error("Supply --fail-on only once")
     args.fail_on = args.fail_on[0] if args.fail_on else "never"

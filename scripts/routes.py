@@ -106,6 +106,56 @@ def _express_summary(report):
     print("Static evidence only. Runtime dispatch and exploitability are unverified.")
 
 
+def _express_package(parser, args):
+    from scripts import express_package_calls, express_paths, node_reviewed
+    from scripts.reach_entrypoints import _root
+
+    if not all(express_paths._valid_name(value) for value in (args.app[0], args.handler[0])):
+        parser.error("Select an Express application and handler by name")
+    if not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in (
+            args.source_sha256[0], args.inventory_sha256[0], args.catalog_sha256[0])):
+        parser.error("Supply three lowercase SHA-256 digests")
+    index = args.target_index[0]
+    ref = args.component_ref[0]
+    if (not re.fullmatch("[1-9][0-9]{0,3}", index) or len(ref) > 2048
+            or not ref.isprintable() or (ref != "auto" and not ref.startswith("npm-instance:node_modules/"))):
+        parser.error("Select a one-based catalog target and an exact npm installation reference or auto")
+    path, cache = args.npm_reviewed_targets[0], args.npm_archive_cache[0]
+    try:
+        root = _root(args.root)
+        cache = _root(cache)
+        if cache.resolve().is_relative_to(root.resolve()) or _root(path.parent).resolve().is_relative_to(root.resolve()):
+            raise ValueError
+        catalog = node_reviewed.load_reviewed(path)
+        if catalog.sha256 != args.catalog_sha256[0] or int(index) > len(catalog.targets):
+            raise ValueError
+    except (OSError, ValueError, RuntimeError, OverflowError):
+        parser.error("Check the project, external cache, trusted catalog, digest and target index")
+
+    report = express_package_calls.review(
+        root, source=args.source[0], source_sha256=args.source_sha256[0], app=args.app[0],
+        handler=args.handler[0], catalog=catalog, target_index=int(index), component_ref=ref,
+        inventory_sha256=args.inventory_sha256[0], archive_cache=cache)
+    if args.json:
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+    else:
+        print("Express npm | " + report["status"])
+        if report["status"] == "path_found":
+            target = report["target"]
+            print(f"Locked installation | {_text(target['purl'])} | {_text(report['component_ref'])}")
+            print(f"Reviewed advisory | {_text(target['advisory'])}")
+            _express_routes(report["routes"])
+            call, = report["calls"]
+            destination = report["path"][-1]
+            print(f"Static call | {_text(call['source'])}:{call['line']} {_text(call['caller'])} "
+                  f"-> {_text(destination['source'])}:{destination['line']} "
+                  f"{_text(call['callee'])} via {_text(call['local'])}")
+        else:
+            print("Review gaps | " + ", ".join(report["reasons"]))
+        print(" ".join(report["limitations"]))
+    return 0 if report["status"] == "path_found" else 3
+
+
 def _express_import(parser, args):
     from scripts import express_imports, express_paths
 
@@ -124,19 +174,26 @@ def _express_import(parser, args):
     if not re.fullmatch("0|[1-9][0-9]{0,5}", offset) or int(offset) >= express_paths.MAX_BYTES:
         parser.error("Supply a zero-based decimal declaration byte offset within the file limit")
 
+    helper = args.via[0] if args.via else None
+    if helper is not None and not express_paths._valid_name(helper):
+        parser.error("Use --via with one local function name")
+
     report = express_imports.review(
         args.root, source=source, app=args.app[0], handler=args.handler[0], target=args.target[0],
         target_source=sibling, target_start_byte=int(offset),
-        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0])
+        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0], helper=helper)
     if args.json:
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
         print("Express import | " + report["status"])
         _express_routes(report["routes"])
-        for call in report["calls"]:
+        if helper is not None:
+            print(f"Required helper | {_text(helper)}")
+        for call, destination in zip(report["calls"], report["path"][1:], strict=True):
+            alias = "" if call["source"] == call["target_source"] else f" via {_text(call['local'])}"
             print(f"  {_text(call['source'])}:{call['line']} | {_text(call['caller'])} "
-                  f"-> {_text(call['target_source'])}:{report['path'][1]['line']} "
-                  f"{_text(call['callee'])} via {_text(call['local'])}")
+                  f"-> {_text(call['target_source'])}:{destination['line']} "
+                  f"{_text(call['callee'])}{alias}")
         if report["reasons"]:
             print("Review gaps | " + ", ".join(report["reasons"]))
         print(" ".join(report["limitations"]))
@@ -171,6 +228,14 @@ def main(argv=None):
                         help="Review immediate providers for --handler or all handlers with --target")
     parser.add_argument("--provider", action="append", default=[], help="Review one listed provider with --target")
     parser.add_argument("--target", action="append", default=[], help="Local function, e.g. lib.parse for FastAPI or parse for Express")
+    parser.add_argument("--via", action="append", default=[], metavar="HELPER",
+                        help="Require one named local helper in a pinned Express sibling review")
+    parser.add_argument("--npm-reviewed-targets", type=Path, action="append", help="Trusted external npm catalog")
+    parser.add_argument("--catalog-sha256", action="append", help="Independent digest of the review catalog")
+    parser.add_argument("--target-index", action="append", help="One-based npm target number")
+    parser.add_argument("--component-ref", action="append", help="Exact npm installation reference or auto")
+    parser.add_argument("--inventory-sha256", action="append", help="Expected npm inventory input digest")
+    parser.add_argument("--npm-archive-cache", type=Path, action="append", help="External offline npm archive cache")
     parser.add_argument("--target-source", action="append", default=[], help="Express sibling file exporting --target")
     parser.add_argument("--source-sha256", action="append", default=[], help="Expected SHA-256 of the handler file")
     parser.add_argument("--target-sha256", action="append", default=[], help="Expected SHA-256 of the sibling file")
@@ -182,8 +247,19 @@ def main(argv=None):
     target = args.target[0] if args.target else None
     if len(args.framework) > 1:
         parser.error("Select at most one framework")
+    package = (args.npm_reviewed_targets, args.catalog_sha256, args.target_index,
+               args.component_ref, args.inventory_sha256, args.npm_archive_cache)
+    if any(package):
+        if (args.framework != ["express"] or args.target or args.target_source or args.target_sha256
+                or args.target_start_byte or args.via or args.depends or args.provider or args.json > 1
+                or any(not values or len(values) != 1 for values in (*package, args.handler, args.source_sha256))):
+            parser.error("Select one Express handler, source hash, npm catalog and digest, target index, "
+                         "component reference, inventory digest and offline archive cache only")
+        return _express_package(parser, args)
     pins = (args.target_source, args.source_sha256, args.target_sha256, args.target_start_byte)
-    if any(pins):
+    if len(args.via) > 1:
+        parser.error("Supply --via at most once")
+    if any(pins) or args.via:
         if (args.framework != ["express"] or len(args.handler) != 1 or target is None
                 or args.depends or args.provider or args.json > 1 or any(len(values) != 1 for values in pins)):
             parser.error("Express import review requires --framework express, --handler, --target, "

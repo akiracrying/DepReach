@@ -28,3 +28,21 @@ with the exact byte range and replacement. Reversing the single edit
 must reproduce the failed snapshot, including the original test suite.
 Multiple calls, ambiguous bindings and excluded entries are unsupported.
 A refusal raises `ValueError`. Nothing is executed, applied or approved.
+
+## Offline operator command
+
+Run from the trusted tooling checkout. Replace the placeholders with
+independent host values. Keep all evidence outside the original project.
+
+```sh
+python -B -m scripts.repair_adaptation \
+  --root original --run saved-ci --upgraded proposed-requirements.txt \
+  --recipe rename.json --rule-sha256 "$RULE_SHA256" --revision "$REVISION" \
+  --failure host.json --failure-sha256 "$FAILURE_SHA256" --destination fresh-output
+```
+
+Exit 0 stages one candidate for checks. Invalid arguments exit 2.
+Ineligible evidence, stale input and existing destinations exit 1.
+Both errors leave standard output empty. Reproduce the simulated failed
+upgrade and refusal cases with
+`python -B -m pytest -p no:cacheprovider -q tests/test_repair_adaptation.py -k offline_operator`.

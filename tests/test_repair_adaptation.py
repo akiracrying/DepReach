@@ -118,3 +118,41 @@ def test_drift_while_staging(failed, tmp_path, monkeypatch):
 
     monkeypatch.setattr(api, "_plan", change)
     refused(failed, tmp_path / "output")
+
+
+@pytest.mark.parametrize("failed", [(SOURCE, [0, 1]), (SOURCE, [0, 125])], indirect=True)
+def test_offline_operator(failed, tmp_path, capsys):
+    receipt = tmp_path / "host.json"
+    receipt.write_bytes(failed["failure"])
+    target = tmp_path / "candidate-output"
+    args = [arg for key, value in dict(failed, failure=receipt, destination=target).items()
+            for arg in ("--" + key.replace("_", "-"), str(value))]
+    capsys.readouterr()
+
+    def withheld(argv):
+        before = snapshot(tmp_path)
+        assert api.main(argv) == 1
+        assert capsys.readouterr() == ("", "Adaptation withheld.\n")
+        assert snapshot(tmp_path) == before
+
+    if read(failed["run"] / "verification.json")["status"] != "failed":
+        withheld(args)
+        assert not target.exists()
+        return
+    with pytest.raises(SystemExit) as exc:
+        api.main(args + ["--recipe", "private-sentinel"])
+    assert exc.value.code == 2 and capsys.readouterr() == ("", "Invalid adaptation arguments.\n")
+    for key in ("--rule-sha256", "--failure-sha256", "--revision"):
+        changed = args.copy()
+        changed[changed.index(key) + 1] = "private-sentinel"
+        withheld(changed)
+    source = failed["root"] / "app.py"
+    source.write_bytes(SOURCE + b"\n")
+    withheld(args)
+    assert not target.exists()
+    source.write_bytes(SOURCE)
+    assert api.main(args) == 0
+    assert capsys.readouterr() == ("Candidate staged for isolated checks.\n", "")
+    assert (target / "candidate/app.py").read_bytes() == SOURCE.replace(b".old(", b".new(")
+    assert source.read_bytes() == SOURCE
+    withheld(args)

@@ -111,3 +111,36 @@ def export(*, destination, **inputs):
     except Exception:
         pass
     raise ValueError("Adaptation withheld")
+
+
+def main(argv=None):
+    import argparse
+    import sys
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            self.exit(2, "Invalid adaptation arguments.\n")
+
+    parser = Parser(prog="python -m scripts.repair_adaptation", description=__doc__, allow_abbrev=False)
+    for key in ("root", "run", "upgraded", "recipe", "rule-sha256", "revision", "failure", "failure-sha256",
+                "destination"):
+        parser.add_argument("--" + key, required=True, action="append")
+    options = vars(parser.parse_args(argv))
+    if any(len(values) != 1 for values in options.values()):
+        parser.error("Repeated option")
+    inputs = {key: values[0] for key, values in options.items()}
+    try:
+        path = _local(inputs["failure"])
+        for key in ("root", "run"):
+            _require(not path.resolve().is_relative_to(_root(_local(inputs[key])).resolve()))
+        inputs["failure"] = _read(path, 8192)
+        export(**inputs)
+    except Exception:
+        print("Adaptation withheld.", file=sys.stderr)
+        return 1
+    print("Candidate staged for isolated checks.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

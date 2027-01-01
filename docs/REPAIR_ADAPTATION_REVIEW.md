@@ -59,3 +59,15 @@ maps each of the ten evidence file options (without leading dashes,
 using underscores) to its exact SHA-256. Success prints the sanitized
 handoff JSON. Unreliable inputs exit 1 and invalid arguments exit 2 with
 empty standard output.
+
+## Sensitive local inspection
+
+Append `--show-diff` once for a trusted local reviewer. After replaying
+the handoff, the command prints only the paired unified diffs for
+`requirements.txt` and the selected wrapper. Keep this output away from
+shared logs because even unchanged context can contain private text.
+
+Each side must be printable UTF-8 with tabs and LF or CRLF line endings,
+a final newline, at most 4,096 lines and at most 256 KiB. The proposal JSON
+must fit in 8 KiB. A failed check withholds both diffs. The command never
+applies a patch or grants approval.

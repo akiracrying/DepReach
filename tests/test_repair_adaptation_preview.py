@@ -59,3 +59,39 @@ def test_empty_stdout_on_invalid_evidence(command, tmp_path, capsys):
     (tmp_path / "adapted_suite.json").write_bytes(b"{}")
     assert api.main(command) == 1
     assert capsys.readouterr() == ("", "Adaptation review withheld.\n")
+
+
+def test_explicit_local_pair(command, fresh, tmp_path, capsysbinary):
+    from difflib import unified_diff
+
+    checks = fresh["checks"]
+    root = checks["inputs"]["root"]
+    candidate = checks["destination"] / "candidate"
+    before = snapshot(tmp_path)
+    requested = command + ["--show-diff"]
+    capsysbinary.readouterr()
+    assert api.main(requested) == 0
+    expected = b""
+    for name in ("requirements.txt", "app.py"):
+        left = before[root / name].decode().splitlines(True)
+        right = before[candidate / name].decode().splitlines(True)
+        expected += "".join(unified_diff(left, right, "a/" + name, "b/" + name)).encode()
+    assert b"private comment\r\n" in expected and b"+    return demo.new(text)" in expected
+    assert capsysbinary.readouterr() == (expected, b"")
+    assert snapshot(tmp_path) == before
+    with pytest.raises(SystemExit) as exc:
+        api.main(requested + ["--show-diff"])
+    assert exc.value.code == 2 and capsysbinary.readouterr().out == b""
+    for path in (root / "requirements.txt", candidate / "app.py", candidate / "test_app.py",
+                 checks["destination"] / "review.json", fresh["report"] / "summary.json"):
+        path.write_bytes(before[path] + b" ")
+        assert api.main(requested) == 1
+        assert capsysbinary.readouterr() == (b"", b"Adaptation review withheld.\n")
+        path.write_bytes(before[path])
+
+
+@pytest.mark.parametrize("raw", [b"incomplete", b"bad\rline\n", b"\xff\n", b"\x1b[2J\n",
+                                 "hidden\u202e\n".encode(), b"x\n" * 4097])
+def test_unsupported_text(raw):
+    with pytest.raises(ValueError):
+        api._lines(raw)

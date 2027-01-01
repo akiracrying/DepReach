@@ -45,22 +45,59 @@ def _inputs(options):
                 receipt_sha256=pins["receipt"])
 
 
+def _lines(raw):
+    text = raw.decode("utf-8")
+    _require(text.endswith("\n") and text.count("\n") <= 4096)
+    _require(all(c.isprintable() or c in "\t\n" for c in text.replace("\r\n", "\n")))
+    return text.splitlines(keepends=True)
+
+
+def _local_diff(inputs, handoff):
+    from difflib import unified_diff
+    from scripts import repair_adaptation as adaptation
+
+    checks = inputs["checks"]
+    original = checks["inputs"]
+    candidate = checks["destination"] / "candidate"
+    plan, old, new = adaptation._plan(original)
+    _require(_digest(adaptation._payload(plan)) == handoff["review_sha256"])
+    proposal = _authenticated((_read(original["run"] / "project-0001/proposal.json", 8192),
+                               plan["evidence"]["proposal_sha256"]))
+    pairs = []
+    for name, before, after in (("requirements.txt", proposal["before_sha256"], proposal["after_sha256"]),
+                                (plan["file"], _digest(old), _digest(new))):
+        left = _read(original["root"] / name, 256 << 10)
+        right = _read(candidate / name, 256 << 10)
+        _require(_digest(left) == before and _digest(right) == after and left != right)
+        pairs.append((name, _lines(left), _lines(right)))
+    _require(review.handoff(**inputs) == handoff)
+    return "".join(line for name, left, right in pairs
+                   for line in unified_diff(left, right, "a/" + name, "b/" + name)).encode("utf-8")
+
+
 def main(argv=None):
     parser = _Parser(prog="python -m scripts.repair_adaptation_preview", description=__doc__, allow_abbrev=False)
     for key in (*_DIRS, *_FILES, "manifest", "manifest_sha256"):
         parser.add_argument("--" + key.replace("_", "-"), required=True, action="append")
+    parser.add_argument("--show-diff", action="count", default=0, help="Print both sensitive local diffs only")
     args = vars(parser.parse_args(argv))
-    if any(len(values) != 1 for values in args.values()):
+    show_diff = args.pop("show_diff")
+    if show_diff > 1 or any(len(values) != 1 for values in args.values()):
         parser.error("Repeated option")
     options = {key: values[0] for key, values in args.items()}
     try:
         inputs = _inputs(options)
         result = review.handoff(**inputs)
+        if show_diff:
+            diff = _local_diff(inputs, result)
         _require(_inputs(options) == inputs)
     except Exception:
         print("Adaptation review withheld.", file=sys.stderr)
         return 1
-    print(json.dumps(result, sort_keys=True))
+    if show_diff:
+        sys.stdout.buffer.write(diff)
+    else:
+        print(json.dumps(result, sort_keys=True))
     return 0
 
 

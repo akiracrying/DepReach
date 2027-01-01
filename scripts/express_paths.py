@@ -92,54 +92,87 @@ def _witness(functions, parents, target):
     return path[::-1], calls[::-1]
 
 
-def trace_path(bindings: JavaScriptBindings, *, handler, definition_start_byte, target,
-               max_depth=MAX_DEPTH, max_calls=MAX_CALLS):
-    """Return one static witness or explicit uncertainty. Depth counts direct call edges."""
-    def unknown(*reasons):
-        return dict(status="unknown", path=[], calls=[], reasons=sorted(set(reasons)), runtime_proven=False)
+def _unknown(*reasons):
+    return dict(status="unknown", path=[], calls=[], reasons=sorted(set(reasons)), runtime_proven=False)
 
-    if (not _valid_name(handler) or not _valid_name(target) or handler == target
-            or type(definition_start_byte) is not int or definition_start_byte < 0):
-        return unknown("invalid_selection")
-    if (type(max_depth) is not int or not 1 <= max_depth <= MAX_DEPTH
-            or type(max_calls) is not int or not 1 <= max_calls <= MAX_CALLS):
-        return unknown("invalid_budget")
+
+def _binding_error(bindings):
     if not isinstance(bindings, JavaScriptBindings) or not bindings.complete or not bindings.facts["runtime_source"]:
-        return unknown("incomplete_bindings")
+        return "incomplete_bindings"
     syntax = bindings.syntax
     if len(syntax.raw) > MAX_BYTES or bindings.facts["nodes_visited"] > MAX_NODES:
-        return unknown("source_limit")
+        return "source_limit"
     if (syntax.tree is None or syntax.tree.root_node.has_error
             or sha256(syntax.raw).hexdigest() != bindings.facts["source_sha256"]
             or syntax.tree.root_node.id not in bindings.node_scopes):
-        return unknown("source_mismatch")
+        return "source_mismatch"
     if bindings.dynamic_reasons or any(node.type in _UNSUPPORTED for node in bindings.nodes.values()):
-        return unknown("unsupported_binding")
+        return "unsupported_binding"
     if any(node is None or node.type not in {"identifier", "member_expression", "subscript_expression",
                                              "object_pattern", "array_pattern"} for _, node in bindings.writes):
-        return unknown("unsupported_write")
+        return "unsupported_write"
 
+    return None
+
+
+def trace_path(bindings: JavaScriptBindings, *, handler, definition_start_byte, target,
+               max_depth=MAX_DEPTH, max_calls=MAX_CALLS):
+    """Return one static witness or explicit uncertainty. Depth counts direct call edges."""
+    if (not _valid_name(handler) or not _valid_name(target) or handler == target
+            or type(definition_start_byte) is not int or definition_start_byte < 0):
+        return _unknown("invalid_selection")
+    if (type(max_depth) is not int or not 1 <= max_depth <= MAX_DEPTH
+            or type(max_calls) is not int or not 1 <= max_calls <= MAX_CALLS):
+        return _unknown("invalid_budget")
+    error = _binding_error(bindings)
+    if error:
+        return _unknown(error)
+    return _search(bindings, _definitions(bindings), handler, definition_start_byte, target,
+                   max_depth, iter(range(max_calls)), {}, "call_limit")
+
+
+def trace_paths(bindings, *, handlers, target):
+    """Review registered name-to-offset pairs in order, sharing validation, body walks and call budget."""
+    if len(handlers) > 512:
+        raise ValueError("Too many registered handlers")
+    error = _binding_error(bindings)
+    if error:
+        return {name: _unknown(error) for name in handlers}
     functions = _definitions(bindings)
+    budget = iter(range(MAX_CALLS))
+    sites = {}
+    results = {}
+    for handler, offset in handlers.items():
+        if (not _valid_name(handler) or not _valid_name(target) or handler == target
+                or type(offset) is not int or offset < 0):
+            results[handler] = _unknown("invalid_selection")
+            continue
+        results[handler] = _search(bindings, functions, handler, offset, target,
+                                   MAX_DEPTH, budget, sites, "overview_call_limit")
+    return results
+
+
+def _search(bindings, functions, handler, definition_start_byte, target, max_depth, budget, sites, limit):
     if handler not in functions:
-        return unknown("unverified_handler")
+        return _unknown("unverified_handler")
     if functions[handler].start_byte != definition_start_byte:
-        return unknown("handler_position_mismatch")
+        return _unknown("handler_position_mismatch")
     if target not in functions:
-        return unknown("unverified_target")
+        return _unknown("unverified_target")
 
     pending = deque([(handler, 0)])
     parents = {handler: None}
     gaps = set()
-    examined = 0
     while pending:
         caller, depth = pending.popleft()
         if depth >= max_depth:
             gaps.add("depth_limit")
             continue
-        for site in _calls(functions[caller]):
-            if examined >= max_calls:
-                return unknown(*gaps, "call_limit")
-            examined += 1
+        if caller not in sites:
+            sites[caller] = tuple(_calls(functions[caller]))
+        for site in sites[caller]:
+            if next(budget, None) is None:
+                return _unknown(*gaps, limit)
             callee, reason = _callee(bindings, site)
             if callee not in functions:
                 gaps.add(reason or "unresolved_call")
@@ -151,4 +184,4 @@ def trace_path(bindings: JavaScriptBindings, *, handler, definition_start_byte, 
                 path, calls = _witness(functions, parents, target)
                 return dict(status="path_found", path=path, calls=calls, reasons=[], runtime_proven=False)
             pending.append((callee, depth + 1))
-    return unknown(*gaps, "no_direct_path_observed")
+    return _unknown(*gaps, "no_direct_path_observed")

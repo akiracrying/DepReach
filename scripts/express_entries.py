@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from scripts.express_paths import trace_path
+from scripts.express_paths import trace_path, trace_paths
 from scripts.javascript_bindings import JavaScriptBindings
 from scripts.javascript_syntax import _identifier_text, _literal, parse_javascript
 from scripts.node_entrypoints import validate_entry_files
@@ -203,7 +203,7 @@ def _review(bindings, functions, entries, handler, target):
 
 def discover(root, source, app, *, handler=None, target=None):
     """Return bounded file-relative evidence with one-based source lines."""
-    if (handler is None) != (target is None):
+    if handler is not None and target is None:
         raise ValueError("Select both a handler and a target")
     bindings, functions = None, {}
     try:
@@ -220,9 +220,20 @@ def discover(root, source, app, *, handler=None, target=None):
     status = ("partial" if gaps else "candidates") if entries else "unknown"
     report = dict(status=status, entries=entries, reasons=sorted(gaps), limitations=_LIMITATIONS.copy(),
                   runtime_proven=False)
-    if handler is not None:
+    if target is not None:
         report["limitations"][-1] = "Same-file direct calls only. A path does not establish runtime impact."
+    if handler is not None:
         report["path_review"] = _review(bindings, functions, entries, handler, target)
+    elif target is not None:
+        grouped = {}
+        for row in entries:
+            grouped.setdefault(row["handler"], []).append(row)
+        offsets = {name: functions[name].start_byte for name in grouped}
+        paths = trace_paths(bindings, handlers=offsets, target=target) if offsets else {}
+        label = target if isinstance(target, str) and len(target) <= 128 else None
+        report["handler_reviews"] = [
+            dict(handler=name, target=label, routes=routes, **paths[name]) for name, routes in grouped.items()
+        ]
     return report
 
 

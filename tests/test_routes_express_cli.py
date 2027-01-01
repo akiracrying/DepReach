@@ -111,7 +111,7 @@ def test_unavailable_parser_is_inconclusive(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("flags", [
-    ["--depends"], ["--provider", "check"], ["--handler", "submit"], ["--target", "parse"],
+    ["--depends"], ["--provider", "check"], ["--handler", "submit"], ["--target", "parse", "--depends"],
     [*REVIEW, "--handler", "submit"], [*REVIEW, "--target", "parse"], [*REVIEW, "--depends"],
     ["--framework", "fastapi"], ["--framework", "express"],
 ])
@@ -121,3 +121,34 @@ def test_invalid_express_selectors_are_usage_errors(tmp_path, monkeypatch, flags
     with pytest.raises(SystemExit) as exc:
         depreach.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("filename,source", [("api.js", JS), ("api.ts", TS)])
+def test_express_overview_cli(tmp_path, parser, monkeypatch, capsys, filename, source):
+    text = source + "app.put('/items', submit);\nfunction status() {}\napp.get('/status', status);\n"
+    (tmp_path / filename).write_text(text, encoding="utf-8")
+    flags = ["--framework", "express", "--target", "parse"]
+    args = _args(tmp_path, filename, *flags, "--json")
+    result = subprocess.run([sys.executable, "-B", "-m", "depreach", *args],
+                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 3, result.stderr
+    report = json.loads(result.stdout)
+    assert report == parser.discover(tmp_path, filename, "app", target="parse")
+    output = _cli(tmp_path, monkeypatch, capsys, *flags, source=filename, code=3)
+    assert output.count("Static review | submit") == 1
+    assert "PUT /items" in output and "POST /items" in output and "submit -> validate" in output
+    assert "Static review | status" in output and "no_direct_path_observed" in output
+
+
+def test_overview_exit_requires_complete_discovery_and_paths(tmp_path, parser, monkeypatch, capsys):
+    from scripts import express_paths
+
+    flags = ["--framework", "express", "--target", "parse"]
+    source = tmp_path / "api.js"
+    source.write_text(JS)
+    assert "path_found" in _cli(tmp_path, monkeypatch, capsys, *flags)
+    source.write_text(JS + "app.get(dynamic, submit);")
+    assert "unsupported_route" in _cli(tmp_path, monkeypatch, capsys, *flags, code=3)
+    source.write_text(JS)
+    monkeypatch.setattr(express_paths, "MAX_CALLS", 1)
+    assert "overview_call_limit" in _cli(tmp_path, monkeypatch, capsys, *flags, code=3)

@@ -74,6 +74,12 @@ def _summary(report, target):
     print("Static evidence only. Runtime dispatch and exploitability are unverified.")
 
 
+def _express_routes(entries):
+    for row in entries:
+        print(f"{row['verb']} {_text(row['route'])} (line {row['registration_line']}) | "
+              f"{_text(row['handler'])} (definition line {row['definition_line']})")
+
+
 def _express_summary(report):
     entries = report["entries"]
     label = "route" if len(entries) == 1 else "routes"
@@ -82,11 +88,12 @@ def _express_summary(report):
         print("Discovery gaps | " + ", ".join(report["reasons"]))
     if "parser_unavailable" in report["reasons"]:
         print("Check the optional depreach[node] parser installation.")
-    for row in entries:
-        print(f"{row['verb']} {_text(row['route'])} (line {row['registration_line']}) | "
-              f"{_text(row['handler'])} (definition line {row['definition_line']})")
-    review = report.get("path_review")
-    if review:
+    if "handler_reviews" not in report:
+        _express_routes(entries)
+    reviews = [report["path_review"]] if "path_review" in report else report.get("handler_reviews", [])
+    for review in reviews:
+        if "handler_reviews" in report:
+            _express_routes(review["routes"])
         handler = _text(review["handler"] or "<invalid>")
         target = _text(review["target"] or "<invalid>")
         print(f"Static review | {handler} | target {target} | {review['status']}")
@@ -107,8 +114,10 @@ def _express(args, target):
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
         _express_summary(report)
-    if target is not None and report["path_review"]["status"] != "path_found":
-        return 3
+    if target is not None:
+        reviews = [report["path_review"]] if args.handler else report["handler_reviews"]
+        if not reviews or any(row["status"] != "path_found" or row["reasons"] for row in reviews):
+            return 3
     return 0 if report["status"] == "candidates" else 3
 
 
@@ -132,8 +141,8 @@ def main(argv=None):
     if len(args.framework) > 1:
         parser.error("Select at most one framework")
     if args.framework == ["express"]:
-        if args.depends or args.provider or len(args.handler) != len(args.target):
-            parser.error("Express accepts only a paired --handler and --target for path review")
+        if args.depends or args.provider or len(args.handler) > len(args.target):
+            parser.error("Express accepts --target with an optional --handler and no injection flags")
         return _express(args, target)
     if args.handler or args.provider:
         if len(args.handler) != 1 or args.depends != 1 or len(args.provider) != len(args.target):

@@ -121,12 +121,47 @@ Exit 0 requires complete discovery and a `path_found` review. Exit 3 keeps
 a witness if discovery is partial. An unregistered handler, an unstable
 binding or an inconclusive search yields `unknown`, empty path evidence
 and explicit reasons. Check both the top-level and review reasons.
-Missing or repeated selectors exit 2 when requesting a review.
+A handler without a target or repeated selectors exit 2.
 
 The [same-file path API](EXPRESS_PATHS.md) follows direct calls between
 named function declarations in JS or TS. It skips callbacks and dynamic
 targets. Absence of a witness leaves reachability unresolved. A witness
 does not establish runtime execution or change policy.
+
+## Review every registered handler against one target
+
+With the installed CLI, omit `--handler` to review all discovered handlers
+in the selected JS or TS file. Use the same `project/routes.js` as above.
+
+```bash
+depreach routes project --framework express --source routes.js --app app --target parse --json
+```
+
+The Python equivalent is `discover("project", "routes.js", "app", target="parse")`
+from `scripts.express_entries`. The lower-level module CLI still requires
+both selectors for a single-handler review.
+
+The discovery fields stay intact. Each row of `handler_reviews` groups the
+handler's `routes` and includes its own path, call sites, status and reasons.
+The example returns one `path_found` row for both verbs. Append these lines
+and run the same command again.
+
+```js
+function status() {}
+app.get("/status", status);
+```
+
+The original path remains available. The new row reports `unknown` with
+`no_direct_path_observed`, and the CLI exits 3. Remove `--json` to read
+the routes and call locations grouped by handler in the terminal.
+
+The overview uses one parse and checks handlers in first registration order.
+It caches call sites per function and shares a budget of 4,096 examined
+calls across all handlers. Each visit to a shared helper's calls consumes
+budget. A search that needs more calls returns `overview_call_limit`.
+The 24-edge depth bound applies to each search. Exit 0 requires complete
+discovery and a path for every handler. Partial discovery, no candidates
+or any inconclusive review exits 3.
 
 ## Supported subset
 

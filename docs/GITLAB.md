@@ -6,20 +6,35 @@ No DepReach account, model key or hosted service is required. GitLab has
 no generated update job, project test execution, repair branch or draft
 merge request. An operator must verify any proposed response separately.
 
+## Preview your first GitLab job
+
+Use the public Docker Hub image for **Linux amd64** with a trusted
+DepReach CLI **0.3.26** installation. No local image build or registry
+login is required. From the application root, preview the job in Bash.
+
+```bash
+DEPREACH_IMAGE='docker.io/akiracry/depreach@sha256:285dc0c032c36ce9b83ab506ce928d623c4f9162024e86e48afbf194d91000b4'
+depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE"
+```
+
+This prints YAML without writing files or pulling the image. Check that
+`depreach-sca.image.name` matches the full reference above. Review the
+script, rules and artifact paths before adding `--write`. Keep the same
+shell for the commands below.
+
+The digest pins the verified 0.3.26 image. Features added after that
+release require a matching reviewed CLI and image.
+
 ## Prepare a trusted runner
 
 Use a trusted Ubuntu amd64 runner with the Docker executor and a fresh,
-isolated checkout. Use a reviewed DepReach installation that supports
-GitLab SCA for setup. Run the CLI from a trusted environment without
-project-controlled Python paths. Build the [CLI image](CONTAINER.md) from
-the same reviewed scanner revision, separately from the application.
-Make it available to the runner. Set `DEPREACH_IMAGE` in your setup shell
-to its full registry/repository reference ending in `@sha256:` and 64
-lowercase hex digits. A tag or a local Docker image ID will not work.
+isolated checkout. Allow the runner to pull the pinned image. Run setup
+from a trusted environment without project-controlled Python paths.
 
 The generated job uses a fresh clone, disables inherited defaults and YAML
-variables, and takes no artifacts from earlier jobs. The image's non-root
-user needs permission to create `.depreach-ci/` in the checkout. The job
+variables, and takes no artifacts from earlier jobs. The public image runs as
+non-root UID 10001. Give that user permission to create `.depreach-ci/`
+in the checkout. The job
 runs the installed CLI from a temporary directory with an empty environment
 apart from fixed paths, cache settings and locale. Keep secrets out of the
 job and review the merged pipeline configuration before enabling it.
@@ -32,11 +47,10 @@ dependencies. Neither mode installs the project's packages.
 
 ### Use the published image reference
 
-For first use, follow [the wheel image to GitLab walkthrough](CONTAINER.md#from-a-verified-wheel-image-to-gitlab).
-It starts with your operator's verified local build and requires an
-independently authenticated upload receipt, the exact registry manifest
-and a passing smoke test after a clean pull. It ends with an actual YAML
-preview. No hosted image is assumed.
+Use the [public pin above](#preview-your-first-gitlab-job) or follow
+[the operator build walkthrough](CONTAINER.md#from-a-verified-wheel-image-to-gitlab)
+for your own registry. For an operator build, verify the upload receipt,
+exact registry manifest and smoke test after a clean pull.
 
 Keep the resulting `DEPREACH_IMAGE` unchanged for the commands below.
 It must include the approved registry, repository and Linux amd64
@@ -55,10 +69,9 @@ reference before writing.
 
 ## Start a new pipeline
 
-In the application root, preview the YAML, review it and then create the file.
+After reviewing the preview, create the file in the application root.
 
 ```bash
-depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE"
 depreach init . --platform gitlab --sca --image "$DEPREACH_IMAGE" --write
 ```
 

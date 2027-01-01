@@ -1,8 +1,13 @@
 """Read-only owner review for one verified forward byte limit."""
+import argparse
+import json
 import re
+import sys
 
 from scripts import protection_checks as checks
 from scripts import protection_evidence as evidence
+from scripts.discovery import check_path
+from scripts.reach_entrypoints import _root
 from scripts.temporary_protection import _local, _read, _require, _rule
 
 
@@ -55,3 +60,60 @@ def owner_packet(root, **inputs):
     except Exception:
         pass
     raise ValueError("Protection packet withheld")
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid protection review arguments.\n")
+
+
+def _packet(args):
+    root, report, folder = (_root(_local(p)) for p in (args.root, args.risk_report, args.candidate_dir))
+    locations = tuple(p.resolve(strict=True) for p in (root, report, folder))
+    paths = {}
+    pairs = {}
+    for key in ("manifest", *_RESULTS):
+        path = _local(getattr(args, key))
+        check_path(path)
+        resolved = path.resolve(strict=True)
+        _require(all(not resolved.is_relative_to(base) for base in locations))
+        _require(resolved not in paths.values())
+        paths[key] = resolved
+        pairs[key] = (_read(path, 8192), getattr(args, key + "_sha256"))
+
+    manifest = checks._authenticated(pairs["manifest"])
+    _require(manifest.keys() == {"revision", "environment_sha256", "suite_sha256", "tests", "regression_sha256"})
+    packet = owner_packet(root, source=args.source, rule_path=args.rule, risk_report=report,
+                          risk_scope=args.risk_scope, candidate_dir=folder, **manifest,
+                          **{key: pairs[key] for key in _RESULTS})
+    for key, (raw, _) in pairs.items():
+        _require(_read(_local(getattr(args, key)), 8192) == raw)
+    return packet
+
+
+def main(argv=None):
+    parser = _Parser(prog="python -m scripts.protection_review", description=__doc__, allow_abbrev=False)
+    parser.add_argument("root")
+    for option in ("source", "rule", "risk-report", "risk-scope", "candidate-dir"):
+        parser.add_argument("--" + option, action="append", required=True)
+    for name in ("manifest", *_RESULTS):
+        option = "--" + name.replace("_", "-")
+        parser.add_argument(option, action="append", required=True)
+        parser.add_argument(option + "-sha256", action="append", required=True)
+    args = parser.parse_args(argv)
+    for key, values in vars(args).items():
+        if key != "root":
+            if len(values) != 1:
+                parser.error("Repeated option")
+            setattr(args, key, values[0])
+    try:
+        payload = json.dumps(_packet(args), sort_keys=True)
+    except Exception:
+        print("Protection packet withheld.", file=sys.stderr)
+        return 1
+    print(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

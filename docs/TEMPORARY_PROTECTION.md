@@ -498,6 +498,40 @@ time. A saved packet cannot establish current validity.
 Run the [offline rehearsal](../tests/test_protection_review.py) with
 `python -B -m pytest -p no:cacheprovider -q tests/test_protection_review.py`.
 
+#### Print the owner packet in offline CI
+
+Run the trusted module from a trusted environment outside the scanned
+checkout. Keep the approved inputs immutable. Supply the five lowercase
+SHA-256 values independently from authenticated CI records. Computing them
+from the received files alone cannot authenticate a run.
+
+The host manifest is a strict UTF-8 JSON object containing exactly
+`revision`, `environment_sha256`, `suite_sha256`, `tests` and
+`regression_sha256` with the same values and types as the forward API.
+Supply each of the four result objects described above in a separate
+file. All five files must be distinct regular files of at most 8192 bytes
+each, outside the checkout, scan report and candidate directory. Links
+and duplicate keys are rejected. Select paths through arguments only.
+
+```bash
+python -B -m scripts.protection_review risk-example/app \
+  --source web/audio.py --rule risk-example/rule.json \
+  --risk-report risk-example/report --risk-scope risk-example/scope.json \
+  --candidate-dir risk-example/selected \
+  --manifest "$CHECKS/manifest.json" --manifest-sha256 "$MANIFEST_SHA256" \
+  --before-suite "$CHECKS/before_suite.json" --before-suite-sha256 "$BEFORE_SUITE_SHA256" \
+  --before-regression "$CHECKS/before_regression.json" --before-regression-sha256 "$BEFORE_REGRESSION_SHA256" \
+  --after-suite "$CHECKS/after_suite.json" --after-suite-sha256 "$AFTER_SUITE_SHA256" \
+  --after-regression "$CHECKS/after_regression.json" --after-regression-sha256 "$AFTER_REGRESSION_SHA256"
+```
+
+Set `CHECKS` to the trusted evidence directory. Exit 0 prints one JSON
+packet on standard output. Exit 1 withholds the packet on invalid or
+changed evidence. Invalid arguments exit 2. Both failures leave standard
+output empty and print a generic diagnostic on standard error. The command
+writes no artifact and runs no tests. The original CI decision stands
+regardless of the review command's exit code.
+
 ### Request inverse bytes for isolated tests after an upgrade
 
 The trusted host can call `scripts.protection_cleanup.propose`. This offline

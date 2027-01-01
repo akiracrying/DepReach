@@ -1,6 +1,9 @@
 """Forward owner review using only the two-service offline rehearsal."""
 from hashlib import sha256
 import json
+from pathlib import Path
+from subprocess import PIPE, Popen
+import sys
 
 import pytest
 
@@ -84,3 +87,104 @@ def test_drift_after_successful_comparison_withholds_packet(measured, monkeypatc
     monkeypatch.setattr(protection_checks, "compare_results", drift)
     refused(args, pairs)
     assert observed == ["recommend_owner_review"]
+
+
+@pytest.fixture
+def invocation(measured, tmp_path):
+    args, pairs = measured
+    manifest = {key: args[key] for key in ("revision", "environment_sha256", "suite_sha256", "tests",
+                                          "regression_sha256")}
+    options = [str(args["root"]), "--source", args["source"], "--rule", str(args["rule_path"]),
+               "--risk-report", str(args["risk_report"]), "--risk-scope", str(args["risk_scope"]),
+               "--candidate-dir", str(args["candidate_dir"])]
+    for name, (raw, pin) in {"manifest": _pair(manifest), **pairs}.items():
+        path = tmp_path / (name + ".json")
+        path.write_bytes(raw)
+        flag = "--" + name.replace("_", "-")
+        options.extend([flag, str(path), flag + "-sha256", pin])
+    return options
+
+
+def _invoke(options, tmp_path):
+    before = snapshot(tmp_path)
+    # The fixture blocks arbitrary subprocesses. Launch only the trusted module.
+    with Popen([sys.executable, "-B", "-m", "scripts.protection_review", *options],
+               cwd=Path(__file__).resolve().parents[1], stdout=PIPE, stderr=PIPE) as process:
+        out, err = process.communicate(timeout=60)
+    assert snapshot(tmp_path) == before
+    assert _read(tmp_path / "report/summary.json")["exit_code"] == 1
+    assert _read(tmp_path / "report/project-0001/open-risks.json")[0]["status"] == "open"
+    return process.returncode, out, err
+
+
+def test_module_returns_only_the_packet(invocation, measured, tmp_path):
+    args, pairs = measured
+    code, out, err = _invoke(invocation, tmp_path)
+    assert code == 0 and err == b""
+    assert json.loads(out) == protection_review.owner_packet(**args, **pairs)
+
+
+@pytest.mark.parametrize("problem", ["drift", "malformed", "missing", "expired", "path_in_manifest"])
+def test_module_withholds_without_identifying_diagnostics(invocation, tmp_path, problem):
+    receipt = tmp_path / "after_suite.json"
+    if problem == "drift":
+        receipt.write_bytes(receipt.read_bytes() + b" ")
+    elif problem == "malformed":
+        receipt.write_bytes(b'{"private-sentinel":')
+        invocation[invocation.index("--after-suite-sha256") + 1] = _digest(receipt)
+    elif problem == "missing":
+        receipt.unlink()
+    elif problem == "path_in_manifest":
+        manifest = tmp_path / "manifest.json"
+        _write(manifest, dict(_read(manifest), source="private-sentinel"))
+        invocation[invocation.index("--manifest-sha256") + 1] = _digest(manifest)
+    else:
+        rule, scope = tmp_path / "rule.json", tmp_path / "scope.json"
+        _write(rule, dict(_read(rule), review_by="2000-01-01"))
+        _write(scope, dict(_read(scope), rule_sha256=_digest(rule)))
+        for key in protection_review._RESULTS:
+            path = tmp_path / (key + ".json")
+            _write(path, dict(_read(path), scope_sha256=_digest(scope)))
+            invocation[invocation.index("--" + key.replace("_", "-") + "-sha256") + 1] = _digest(path)
+    code, out, err = _invoke(invocation, tmp_path)
+    assert code == 1 and not out and err.splitlines() == [b"Protection packet withheld."]
+
+
+def test_strict_external_inputs(invocation, tmp_path, capsys, monkeypatch):
+    capsys.readouterr()
+
+    def reject(options):
+        assert protection_review.main(options) == 1
+        assert capsys.readouterr() == ("", "Protection packet withheld.\n")
+
+    for name in ("manifest", *protection_review._RESULTS):
+        flag = "--" + name.replace("_", "-")
+        index = invocation.index(flag) + 1
+        path = Path(invocation[index])
+        raw = path.read_bytes()
+        external = tmp_path / "app" / path.name
+        external.write_bytes(raw)
+        reject(invocation[:index] + [str(external)] + invocation[index + 1:])
+        external.unlink()
+        for bad in (raw + b" ", raw.ljust(8193), b'{"revision":"private-sentinel",' + raw[1:]):
+            path.write_bytes(bad)
+            options = invocation.copy()
+            if len(bad) != len(raw) + 1:
+                options[options.index(flag + "-sha256") + 1] = _digest(path)
+            reject(options)
+        path.write_bytes(raw)
+    for extra in (["--rule", "private-sentinel"], ["--private-sentinel"]):
+        with pytest.raises(SystemExit) as exc:
+            protection_review.main(invocation + extra)
+        assert exc.value.code == 2
+        assert capsys.readouterr() == ("", "Invalid protection review arguments.\n")
+
+    packet = protection_review.owner_packet
+
+    def change(*args, **kwargs):
+        result = packet(*args, **kwargs)
+        (tmp_path / "before_suite.json").write_bytes(b"{}")
+        return result
+
+    monkeypatch.setattr(protection_review, "owner_packet", change)
+    reject(invocation)

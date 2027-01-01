@@ -941,6 +941,34 @@ def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_rev
     The host owns both immutable exports, the complete comparison, protected ledger,
     live approvals and all transport. No staging, execution or credentials here.
     """
+    return _request_hashed_pin_draft(
+        report, root=root, candidate=candidate, revision=revision, candidate_revision=candidate_revision,
+        delta=delta, approval=approval, delivery=delivery, instance=instance, ledger=ledger, current=current,
+        get_page=get_page, create=create, observe=observe, https=False)
+
+
+def request_hashed_pin_draft_https(report, *, root, candidate, revision, candidate_revision, delta,
+                                   approval, delivery, instance, ledger, current, read_connect,
+                                   write_connect, authenticated_record):
+    """Use dedicated host TLS connections and independent evidence for one staged pin."""
+    from scripts import gitlab_observe
+
+    if not all(map(callable, (read_connect, write_connect, authenticated_record))):
+        return "refused"
+
+    def observe():
+        return gitlab_observe.observe_draft(
+            instance=instance, approved=delivery, creation=authenticated_record(delivery),
+            current=current, connect=read_connect)
+
+    return _request_hashed_pin_draft(
+        report, root=root, candidate=candidate, revision=revision, candidate_revision=candidate_revision,
+        delta=delta, approval=approval, delivery=delivery, instance=instance, ledger=ledger, current=current,
+        get_page=read_connect, create=write_connect, observe=observe, https=True)
+
+
+def _request_hashed_pin_draft(report, *, root, candidate, revision, candidate_revision, delta, approval,
+                              delivery, instance, ledger, current, get_page, create, observe, https):
     import re
     from scripts import evidence_bundle, gitlab_create, gitlab_lookup
     from scripts.gitlab_ledger import DraftLedger
@@ -974,6 +1002,11 @@ def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_rev
                     and proof == approved and hashed_pin_delta(
                         report, root=root, candidate=candidate, revision=revision,
                         candidate_revision=candidate_revision, approval=proof, delta=delta) == "matched"):
+                # The export comparison can take time. Refresh live refs after it for the TLS sender.
+                if https:
+                    state = current()
+                    if not gitlab_create._current(state, delivery):
+                        return None
                 return state
             return None
 
@@ -984,9 +1017,14 @@ def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_rev
 
     try:
         ledger = DraftLedger(evidence_bundle._checked(database, excluded), delivery.project_id)
-        exists = gitlab_lookup.lookup_for_request(
-            identity, approved_identity=delivery.identity, ledger=ledger, get_page=get_page,
-            project_id=delivery.project_id, source_branch=source, target_branch=target)
+        if https:
+            from scripts import gitlab_read
+            exists = gitlab_read.lookup_for_request(
+                identity, ledger=ledger, instance=instance, approved=delivery, current=current, connect=get_page)
+        else:
+            exists = gitlab_lookup.lookup_for_request(
+                identity, approved_identity=delivery.identity, ledger=ledger, get_page=get_page,
+                project_id=delivery.project_id, source_branch=source, target_branch=target)
     except Exception:
         return "unknown"
     if exists is not False:
@@ -998,9 +1036,13 @@ def request_hashed_pin_draft(report, *, root, candidate, revision, candidate_rev
         return "refused"
     try:
         # Recheck inside the durable reservation too. Failure now needs reconciliation.
-        sent = gitlab_create.request_once(
-            identity, ledger=ledger, instance=instance, approved=delivery, current=lambda: recheck(approval()),
-            create=create, observe=observe, include_description=True, review_kind="python-hash-pin")
+        options = dict(ledger=ledger, instance=instance, approved=delivery, current=lambda: recheck(approval()),
+                       observe=observe, include_description=True, review_kind="python-hash-pin")
+        if https:
+            from scripts import gitlab_write
+            sent = gitlab_write.request_once(identity, connect=create, **options)
+        else:
+            sent = gitlab_create.request_once(identity, create=create, **options)
         return "confirmed" if sent is True else "unknown"
     except Exception:
         return "unknown"

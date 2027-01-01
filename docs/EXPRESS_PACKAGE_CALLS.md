@@ -32,6 +32,45 @@ with TemporaryDirectory() as work:
 PY
 ```
 
+## Review a package from the routes CLI
+
+Run from the trusted checkout. For this disposable example only, create
+the same two-copy fixture under a new directory and read its three pins.
+
+```bash
+python -B - <<'PY'
+from pathlib import Path
+from tests.test_express_package_calls import example
+
+base = Path("express-npm-example")
+base.mkdir()
+inputs = example(base)
+with (base / "pins").open("x", encoding="ascii", newline="\n") as stream:
+    print(inputs["source_sha256"], inputs["inventory_sha256"], inputs["catalog"].sha256, file=stream)
+PY
+read -r SOURCE_SHA INVENTORY_SHA CATALOG_SHA < express-npm-example/pins
+python -B -m depreach routes express-npm-example/app --framework express \
+  --source api.js --app app --handler submit --source-sha256 "$SOURCE_SHA" \
+  --inventory-sha256 "$INVENTORY_SHA" --component-ref npm-instance:node_modules/demo \
+  --npm-reviewed-targets express-npm-example/targets.json --catalog-sha256 "$CATALOG_SHA" \
+  --target-index 1 --npm-archive-cache express-npm-example/cache
+```
+
+For real projects, authenticate the catalog digest, inventory digest and
+source digest independently. Keep the catalog and cache outside the project.
+The inventory digest covers the selected npm inputs and options. A checksum
+of the lockfile alone is insufficient. Supply every option above once.
+The one-based catalog row identifies the target. Omit `--target`, `--via`,
+sibling pins and FastAPI options.
+
+Expect exit 0 with the locked installation, advisory `TEST-1`, route and
+static call from `submit` to `parse` via `read`. Append `--json` for the
+unchanged Python result. Selecting
+`npm-instance:node_modules/parent/node_modules/demo` instead yields
+`unknown` and exit 3. Unsupported reviews also exit 3. Invalid options or
+an untrusted catalog exit 2. A cache miss never triggers a download.
+This command has no effect on scan findings or policy.
+
 ## Trusted inputs
 
 For a real review supply all arguments explicitly. Keep the checkout and

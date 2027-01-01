@@ -166,8 +166,10 @@ gaps or individual review reasons. For example, a conflicting registration
 is omitted with `ambiguous_route` in the top-level `reasons`. A speculative
 path alone yields `unknown`, while a missing local target normally yields
 `unsupported`. No candidates produce an empty list and exit 3.
-Use exactly one `--target` with `--all-handlers`. Combining this mode with
-`--handler`, `--depends` or `--provider`, or supplying a target alone, exits 2.
+Use exactly one `--target` with `--all-handlers`. Add `--depends` for the
+[overview of handlers and immediate providers](FASTAPI_OVERVIEW.md).
+Individual `--handler` or `--provider` selectors conflict with this mode.
+Conflicting flags or a target alone exit 2.
 
 ## Review one handler's immediate Depends providers
 

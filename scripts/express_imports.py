@@ -90,7 +90,7 @@ def _export(bindings, target, offset):
     return function
 
 
-def _trace(caller, sibling, app, handler, target, offset):
+def _trace(caller, sibling, app, handler, target, offset, helper):
     routes, gaps, functions = entries._discover(caller, app)
     selected = [row for row in routes if row["handler"] == handler]
     if gaps or not selected:
@@ -103,33 +103,47 @@ def _trace(caller, sibling, app, handler, target, offset):
     function = _export(sibling, target, offset)
     if function is None:
         return _unknown("unverified_export")
-    definition = functions[handler]
-    for index, call in enumerate(paths._calls(definition)):
-        if index >= paths.MAX_CALLS:
-            return _unknown("call_limit")
-        name, reason = paths._callee(caller, call)
-        if reason or name != local:
-            continue
-        return dict(
-            status="path_found", reasons=[], runtime_proven=False, limitations=[_LIMIT],
-            routes=[dict(row, source=source) for row in selected],
-            path=[dict(source=source, name=handler, **paths._position(definition)),
-                  dict(source=target_source, name=target, **paths._position(function))],
-            calls=[dict(source=source, caller=handler, local=local, callee=target,
-                        target_source=target_source, **paths._position(call))],
-            import_site=dict(source=source, local=local, exported=target, target_source=target_source,
-                             **paths._position(statement)),
-            source_sha256=caller.facts["source_sha256"], target_sha256=sibling.facts["source_sha256"],
-        )
-    return _unknown("no_supported_direct_call")
+    owner, definition = handler, functions[handler]
+    steps = []
+    if helper is not None:
+        intermediate = paths._definitions(caller).get(helper)
+        if intermediate is None or helper == handler:
+            return _unknown("unverified_helper")
+        steps.append((owner, definition, helper, helper, source))
+        owner, definition = helper, intermediate
+    steps.append((owner, definition, local, target, target_source))
+
+    budget = iter(range(paths.MAX_CALLS))
+    path, calls = [], []
+    for owner, definition, binding, callee, destination in steps:
+        path.append(dict(source=source, name=owner, **paths._position(definition)))
+        for call in paths._calls(definition):
+            if next(budget, None) is None:
+                return _unknown("call_limit")
+            name, reason = paths._callee(caller, call)
+            if not reason and name == binding:
+                calls.append(dict(source=source, caller=owner, local=binding, callee=callee,
+                                  target_source=destination, **paths._position(call)))
+                break
+        else:
+            return _unknown("no_supported_direct_call")
+    path.append(dict(source=target_source, name=target, **paths._position(function)))
+    return dict(
+        status="path_found", reasons=[], runtime_proven=False, limitations=[_LIMIT],
+        routes=[dict(row, source=source) for row in selected], path=path, calls=calls,
+        import_site=dict(source=source, local=local, exported=target, target_source=target_source,
+                         **paths._position(statement)),
+        source_sha256=caller.facts["source_sha256"], target_sha256=sibling.facts["source_sha256"],
+    )
 
 
 def review(root, *, source, app, handler, target_source, target, target_start_byte,
-           source_sha256, target_sha256):
-    """Check caller-supplied file identities and the byte offset of the exported declaration."""
+           source_sha256, target_sha256, helper=None):
+    """Review a pinned export directly or through one explicitly named local helper."""
     try:
         if (not _siblings(source, target_source) or type(target_start_byte) is not int
                 or not 0 <= target_start_byte < paths.MAX_BYTES
+                or (helper is not None and not paths._valid_name(helper))
                 or not all(paths._valid_name(name) for name in (app, handler, target))):
             return _unknown("invalid_selection")
         root = _root(root)
@@ -143,7 +157,7 @@ def review(root, *, source, app, handler, target_source, target, target_start_by
             error = paths._binding_error(binding)
             if error:
                 return _unknown(error)
-        result = _trace(*captures, app, handler, target, target_start_byte)
+        result = _trace(*captures, app, handler, target, target_start_byte, helper)
         if before != [_identity(root, name) for name in names]:
             return _unknown("source_mismatch")
         return result

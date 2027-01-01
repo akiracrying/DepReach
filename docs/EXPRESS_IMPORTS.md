@@ -117,6 +117,39 @@ The `calls` array points at the call expression. The import and registration
 locations appear separately in `import_site` and `routes`. Mounting the
 router adds no call edge.
 
+## Review one named local helper in Python
+
+Pass `helper="prepare"` to require exactly the two direct calls from
+`submit` to `prepare` and from `prepare` to the imported export. The helper
+must be a unique, stable top-level function declaration in the handler file.
+Both calls share the 4,096-site budget. The default API, CLI and CI still
+review only a direct call from the handler to the import.
+
+Run this after the Python example above using its `js` bytes and imports.
+
+```python
+caller = js.replace(b"read(req)", b"prepare(req)") + b"function prepare(req) { read(req); }\n"
+sibling = b"export function parse(req) {}\n"
+with TemporaryDirectory() as work:
+    root = Path(work)
+    (root / "api.js").write_bytes(caller)
+    (root / "util.js").write_bytes(sibling)
+    selection = dict(source="api.js", app="app", handler="submit",
+                     target_source="util.js", target="parse", target_start_byte=7,
+                     source_sha256=sha256(caller).hexdigest(),
+                     target_sha256=sha256(sibling).hexdigest())
+    assert review(root, **selection)["status"] == "unknown"
+    report = review(root, **selection, helper="prepare")
+    assert report["status"] == "path_found"
+    assert [step["name"] for step in report["path"]] == ["submit", "prepare", "parse"]
+    assert [call["local"] for call in report["calls"]] == ["prepare", "read"]
+```
+
+The two call sites retain their local names and point to the respective
+definition files. A direct call that skips the selected helper cannot
+satisfy this request. A shadowed binding, ambiguous helper, callback-only
+path or exhausted budget yields `unknown` without a partial witness.
+
 ## Scope and uncertainty
 
 - Use two distinct canonical project-relative sibling paths with the same
@@ -130,12 +163,12 @@ router adds no call edge.
   import from the literal sibling path and one direct named function
   export. The handler module may also import Express. The sibling must
   have no imports or other exports. The review examines at most 4,096
-  call sites in the handler body. It skips nested functions and classes.
+  call sites across the selected bodies. It skips nested functions and classes.
 - The API returns `unknown` with reasons for mismatched evidence, incomplete
   route discovery, ambiguous bindings or no supported direct call. For
   example, changing the JS handler to `function submit(read) { read(); }`
   shadows the import. The call stays unresolved even with updated hashes.
-  Type-only imports, indirect calls and chains through local helpers are
+  Type-only imports, indirect calls and chains through multiple helpers are
   outside this review.
 - A static witness leaves `runtime_proven` false. It does not establish
   runtime module resolution, HTTP exposure, vulnerability reachability

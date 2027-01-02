@@ -142,6 +142,7 @@ def test_sources_draft_and_proposal_text_remain_inert(tmp_path):
     ci_html.write_report(out, summary, findings)
     html = report.read_text(encoding="utf-8")
     assert html.count("<script>") == 1 and "<img" not in html and "private-diff" not in html
+    assert "Independently rescan all copies" in html
     assert "Draft PR" in html and "created</span> #75" in html and "not written" in html
     assert 'Application tests <span class="tag passed">' in html and "metadata only" in html
     assert "2026-03-19T13:00:00+00:00" in html and "&lt;script&gt;unexpected()" in html
@@ -195,3 +196,43 @@ def test_limits_apply_to_multibyte_text_projects_and_missing_proposals(tmp_path)
 if __name__ == "__main__":
     import sys
     print(fixture(Path(sys.argv[1])))
+
+
+def test_verification_guidance_follows_the_current_attempt():
+    step = ci_html._verification_step
+    assert "baseline" in step({})
+    assert "baseline" in step({"verification": "blocked"})
+    control = {"status": "verified", "effect": "partial", "reason": None}
+    first = {"verification": "failed", "mitigation_control": control}
+    second = dict(first, verification="passed")
+    assert "candidate failure" in step(first)
+    assert "Risk remains open" in step(second)
+    assert "candidate failure" in step(first)
+    assert "fresh scan" in step(dict(second, verification_reasons=["pair_inputs_changed"]))
+    assert "fresh scan" in step(dict(second, mitigation_control={"reason": "control_inputs_changed"}))
+    assert "Independently rescan" in step({"verification": "passed"})
+
+
+def test_control_progress_prioritizes_changed_inputs_over_old_results():
+    status = ci_html._control_progress
+    verified = {"status": "verified", "project_tests": "passed"}
+    assert "independent rescan is pending" in status(verified)
+    assert "unverified" in status(dict(verified, status="proposed"))
+    assert "unverified" in status(dict(verified, project_tests="not_run"))
+    stale = status(dict(verified, reason="control_inputs_changed"))
+    assert "superseded" in stale and "original finding" in stale and "tests passed" not in stale
+    assert "No temporary control was applied" in status({"status": "blocked"})
+
+
+def test_control_deadline_is_informational_and_missing_evidence_is_explicit():
+    from datetime import date
+
+    today = date(2027, 1, 2)
+    assert ci_html._review_deadline("2027-01-02", today) == "due today"
+    assert ci_html._review_deadline("2027-01-03", today) == "upcoming"
+    assert ci_html._review_deadline(" 2027-01-02", today) == "invalid"
+    assert "missing as of" in ci_html._review_control({})
+    expired = {"review_by": "2000-01-01", "rule_sha256": "a" * 64}
+    page = ci_html._review_control(expired)
+    assert "expired as of" in page and "a" * 64 in page
+    assert "<script>" not in ci_html._review_control({"review_by": "<script>", "rule_sha256": "<script>"})

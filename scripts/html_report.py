@@ -63,6 +63,38 @@ def _clean_description(desc: str, max_len: int = 200) -> str:
     return desc
 
 
+def _filter_facets(finding):
+    relationships = set()
+    for path in finding.get("installation_paths") or []:
+        steps = path.get("steps") if isinstance(path, dict) else None
+        if not isinstance(steps, list) or not steps or path.get("status") != "resolved" or path.get("truncated"):
+            relationships.add("unknown")
+        else:
+            relationships.add("direct" if len(steps) == 1 else "transitive")
+    fix = finding.get("fix_status")
+    if fix not in ("fix_available", "no_fix_available", "candidate", "conflicting", "unknown"):
+        versions = finding.get("osv_fix_versions")
+        fix = "candidate" if isinstance(versions, list) and any(
+            isinstance(v, str) and v.strip() for v in versions) else "unknown"
+    application = finding.get("application")
+    kind = application.get("kind") if isinstance(application, dict) else None
+    evidence = kind if kind in ("package_call", "parent_call", "unsupported") else "unknown"
+    return " ".join(sorted(relationships)) or "unknown", fix, evidence
+
+
+_PATH_HELP = {
+    "instance_omitted": "Re-run analysis with this package instance included.",
+    "unknown_component_ref": "Check the component reference against the current lockfile.",
+    "component_purl_mismatch": "Verify the package name and version at this location.",
+    "no_locked_path_from_root": "Check root dependency declarations and unresolved lockfile links.",
+    "path_depth_limit": "Inspect the chain beyond the analysis depth limit.",
+    "intermediate_package_identity_missing": "Verify the intermediate package identity and version.",
+    "path_text_limit": "Inspect the lockfile directly. The path exceeded the analysis text limit.",
+    "incomplete_lock_tree": "Check omitted or unresolved dependencies in the lockfile.",
+    "alternate_parent_limit": "Inspect the lockfile for additional parents.",
+}
+
+
 def _installation_paths_html(finding):
     """Render lockfile evidence without turning installation edges into calls."""
     paths = finding.get("installation_paths")
@@ -73,7 +105,9 @@ def _installation_paths_html(finding):
         steps = path.get("steps", [])
         labels = []
         for step in steps:
-            name, declared = step["name"], step.get("declared_name")
+            name, declared = step.get("name"), step.get("declared_name")
+            if not isinstance(name, str) or not name.strip():
+                name = "Unknown upstream"
             alias = f"{declared} → " if declared and declared != name else ""
             label = f"{alias}{name}@{step.get('version') or '?'}"
             kind = step["kind"] + (" · optional" if step.get("optional") else "")
@@ -90,7 +124,12 @@ def _installation_paths_html(finding):
             notices.append("Partial lockfile graph")
         if path.get("truncated"):
             notices.append("Evidence truncated")
-        notices.extend(path.get("reasons", []))
+        reasons = path.get("reasons", [])
+        gap = path.get("identity_gap")
+        if "intermediate_package_identity_missing" in reasons and isinstance(gap, dict) and gap.get("to"):
+            source = gap.get("from") or "project root"
+            notices.append(f"First identity gap traced back from this copy: {source} -> {gap['to']}")
+        notices.extend(f"{code}: {_PATH_HELP[code]}" if code in _PATH_HELP else code for code in reasons)
         if notices:
             details += '<p>' + html_lib.escape(" · ".join(notices)) + '</p>'
         ref = html_lib.escape(str(path.get("component_ref") or "Unknown instance"))
@@ -154,16 +193,61 @@ def _reviewed_chain(finding, witness):
             f'<ol>{"".join(path)}</ol>')
 
 
-def _reviewed_static_html(finding):
+def _application_locations(witness, python):
+    """Show only first-party call sites, never function definition lines."""
+    unavailable = "<p>Application call locations unavailable.</p>"
+    sites = []
+    previous = None
+    for step in witness["steps"]:
+        caller = step.get("caller")
+        if not isinstance(caller, dict):
+            return unavailable
+        path, line = caller.get("relative_file"), step.get("line")
+        if python:
+            if "purl" not in caller:
+                return unavailable
+            application = caller["purl"] is None
+        else:
+            if previous is None:
+                if path != witness["entry"] or caller.get("instance") != "":
+                    return unavailable
+            elif any(caller.get(key) != previous.get(key) for key in
+                     ("instance", "relative_file", "symbol", "module_source_sha256", "instance_ref")):
+                return unavailable
+            previous = step["target"]
+            application = caller.get("instance") == ""
+            if application and caller.get("instance_ref") != instance_ref(""):
+                return unavailable
+        if not application:
+            continue
+        if (not isinstance(path, str) or len(path) > 512 or not path.isprintable()
+                or "\\" in path or ":" in path or any(part in ("", ".", "..") for part in path.split("/"))
+                or type(line) is not int or not 1 <= line <= 2**31 - 1):
+            return unavailable
+        sites.append(f"<li><code>{_reviewed_text(path)}:{line}</code></li>")
+    if not sites:
+        return unavailable
+    note = "<p>Application call locations truncated after 8 calls.</p>" if len(sites) > 8 else ""
+    return f'<p>Application call locations</p><ol>{"".join(sites[:8])}</ol>{note}'
+
+
+def _reviewed_static_html(finding, selected_ref=None):
     """Shared by the standalone and CI reports. This is separate from call-analysis verdicts."""
     evidence = finding.get("reviewed_static_evidence")
+    unavailable = "<p>Application call locations unavailable.</p>"
     if not isinstance(evidence, dict):
-        return ""
+        return unavailable if selected_ref is not None else ""
     state = evidence.get("status")
     witnesses = evidence.get("witnesses")
     chain = ""
-    if state == "reviewed_static_path" and isinstance(witnesses, list) and witnesses:
-        chain = _reviewed_chain(finding, witnesses[0])
+    truncated = isinstance(witnesses, list) and len(witnesses) > 16
+    if state == "reviewed_static_path" and isinstance(witnesses, list) and not truncated:
+        if selected_ref is not None:
+            witnesses = [w for w in witnesses if isinstance(w, dict) and w.get("component_ref") == selected_ref]
+        if witnesses:
+            steps = witnesses[0].get("steps") if isinstance(witnesses[0], dict) else None
+            truncated = isinstance(steps, list) and len(steps) > 24
+            chain = _reviewed_chain(finding, witnesses[0])
     label = "unsupported" if state == "unsupported" else "unknown"
     if chain:
         label = "static path"
@@ -175,8 +259,13 @@ def _reviewed_static_html(finding):
                     'Locations refer to the original source. Compiler transforms are outside this review.</p>')
     if chain:
         body.append(chain)
+        body.append(_application_locations(witnesses[0], ecosystem == "Python"))
         body.append(f'<p>Additional recorded paths · {len(witnesses) - 1}</p>')
+    else:
+        body.append(unavailable)
     reasons = evidence.get("reasons")
+    if truncated or (isinstance(reasons, list) and "reviewed_evidence_limit" in reasons):
+        body.append("<p>Recorded path evidence truncated.</p>")
     if isinstance(reasons, list) and reasons:
         notes = " · ".join(_reviewed_text(reason, 128).replace("_", " ") for reason in reasons[:8])
         body.append(f'<p>Limitations · {notes}{" …" if len(reasons) > 8 else ""}</p>')
@@ -817,17 +906,21 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
       <h2>Vulnerabilities</h2>
       <p>Paths found first, then severity. Expand evidence only when you need it.</p>
       <div class="toolbar">
-        <label>Search findings<input type="search" id="finding-search" placeholder="Package, CVE, description…" /></label>
+        <label>Search findings<input type="search" id="finding-search" aria-keyshortcuts="Control+k Meta+k" placeholder="Package, CVE, description…" /></label>
         <label>Call analysis<select id="status-filter"><option value="">All statuses</option><option value="reachable">Path found</option><option value="unknown">Needs investigation</option><option value="unsupported">Unsupported</option><option value="no_path_found">No modeled path</option></select></label>
         <label>Severity<select id="severity-filter"><option value="">All severities</option><option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option><option>UNKNOWN</option></select></label>
+        <label>Dependency<select id="relationship-filter"><option value="">Any relationship</option><option value="direct">Direct</option><option value="transitive">Transitive</option><option value="unknown">Unknown</option></select></label>
+        <label>Fix<select id="fix-filter"><option value="">Any fix status</option><option value="fix_available">Available</option><option value="candidate">Candidate</option><option value="no_fix_available">Unavailable</option><option value="conflicting">Conflicting</option><option value="unknown">Unknown</option></select></label>
+        <label>Application evidence<select id="evidence-filter"><option value="">Any observation</option><option value="package_call">Package call</option><option value="parent_call">Parent call</option><option value="unsupported">Unsupported</option><option value="unknown">Unknown</option></select></label>
+        <button type="button" id="clear-filter">Show all</button>
       </div>
+      <p id="installation-count" aria-live="polite"></p>
       <p id="results-count" role="status" aria-live="polite"></p>
       <p id="no-matches" hidden>No findings match these filters. Clear the search or change the filters.</p>
       <div id="table-filter-bar" class="filter-bar" style="display:none">
         <span class="filter-bar-label">Filter:</span>
         <span id="filter-pkg-name" class="filter-bar-pkg"></span>
         <span id="filter-stats" class="filter-bar-stats"></span>
-        <button type="button" id="clear-filter">Show all</button>
       </div>
       <div class="table-wrapper">
         <table id="vuln-table">
@@ -883,8 +976,15 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
 
         pkg_esc = html_lib.escape(pkg)
         purl, ver, cve, affected, cwe = [html_lib.escape(str(value or ""), quote=True) for value in (purl, ver, cve, affected, cwe)]
+        refs = v.get("component_refs")
+        if not refs:
+            refs = [path.get("component_ref") for path in v.get("installation_paths") or [] if isinstance(path, dict)]
+        scope = [v.get("project_index"), v.get("manifest")]
+        identities = [json.dumps([scope, ref]) for ref in refs if isinstance(ref, str) and ref.strip()] if isinstance(refs, list) else []
+        instances = html_lib.escape(json.dumps(identities), quote=True)
         reach_attr = reach_status
-        html += f'            <tr data-purl="{purl}" data-package="{pkg_esc}" data-reachable="{reach_attr}" data-status="{state}" data-severity="{sev}">\n'
+        relationship, fix, evidence = _filter_facets(v)
+        html += f'            <tr data-purl="{purl}" data-package="{pkg_esc}" data-reachable="{reach_attr}" data-status="{state}" data-severity="{sev}" data-relationship="{relationship}" data-fix="{fix}" data-evidence="{evidence}" data-instances="{instances}">\n'
         html += f'              <td class="col-package"><span class="pkg-filter" data-package="{pkg_esc}" title="Filter by this package">{pkg_esc}</span><small>{ver}</small></td>\n'
         html += f'<td>{cve}<br/><span class="severity-badge severity-{sev}">{sev}</span> · {html_lib.escape(str(score or "—"))}</td>'
         html += '<td class="col-analysis">'
@@ -1232,6 +1332,20 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
       const clearBtn = document.getElementById("clear-filter");
       const table = document.getElementById("vuln-table");
 
+      function installationTotals(rows) {
+        const ids = new Set();
+        let rowsWithoutId = 0;
+        rows.forEach(row => {
+          if (row.style.display === "none") return;
+          const list = JSON.parse(row.dataset.instances || "[]");
+          if (!list.length) rowsWithoutId++;
+          list.forEach(id => ids.add(id));
+        });
+        const n = ids.size;
+        return n + " identified installation" + (n === 1 ? "" : "s") + ", " +
+          rowsWithoutId + " row" + (rowsWithoutId === 1 ? "" : "s") + " without identity";
+      }
+
       function updateFilterStats() {
         if (!filterStats || !table) return;
         const rows = table.querySelectorAll("tbody tr");
@@ -1242,19 +1356,40 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
             if (row.getAttribute("data-reachable") === "yes") reachable++;
           }
         });
+        document.getElementById("installation-count").textContent = "Across visible finding rows: " + installationTotals(rows);
         document.getElementById("results-count").textContent = visible + " of " + rows.length + " findings";
         document.getElementById("no-matches").hidden = visible !== 0;
         filterStats.textContent = visible ? (visible + " vuln" + (visible !== 1 ? "s" : "") + ", " + reachable + " reachable") : "";
       }
 
+      const relationshipFilter = document.getElementById("relationship-filter");
+      const fixFilter = document.getElementById("fix-filter");
+      const evidenceFilter = document.getElementById("evidence-filter");
       function applyFilter() {
         const rows = table ? table.querySelectorAll("tbody tr") : [];
+        const searchVal = search.value.trim().toLowerCase();
+        const statusVal = statusFilter.value;
+        const severityVal = severityFilter.value;
+        const relationshipVal = relationshipFilter.value;
+        const fixVal = fixFilter.value;
+        const evidenceVal = evidenceFilter.value;
         rows.forEach(row => {
           const pkg = row.getAttribute("data-package");
-          const match = (currentFilter === null || pkg === currentFilter)
-            && (!statusFilter.value || row.dataset.status === statusFilter.value)
-            && (!severityFilter.value || row.dataset.severity === severityFilter.value)
-            && (!search.value.trim() || row.textContent.toLowerCase().includes(search.value.trim().toLowerCase()));
+          let match = (currentFilter === null || pkg === currentFilter)
+            && (!statusVal || row.dataset.status === statusVal)
+            && (!severityVal || row.dataset.severity === severityVal)
+            && (!searchVal || row.textContent.toLowerCase().includes(searchVal));
+          if (match && relationshipVal) {
+            const relTokens = row.dataset.relationship ? row.dataset.relationship.split(" ") : [];
+            match = relTokens.includes(relationshipVal);
+          }
+          if (match && fixVal) {
+            match = row.dataset.fix === fixVal;
+          }
+          if (match && evidenceVal) {
+            const evTokens = row.dataset.evidence ? row.dataset.evidence.split(" ") : [];
+            match = evTokens.includes(evidenceVal);
+          }
           row.style.display = match ? "" : "none";
         });
         updateFilterStats();
@@ -1269,9 +1404,16 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
         applyFilter();
       }
 
+      function resetExtraFilters() {
+        relationshipFilter.value = "";
+        fixFilter.value = "";
+        evidenceFilter.value = "";
+      }
+
       function clearFilter() {
         currentFilter = null;
         search.value = ""; statusFilter.value = ""; severityFilter.value = "";
+        resetExtraFilters();
         if (filterBar) filterBar.style.display = "none";
         applyFilter();
       }
@@ -1279,7 +1421,11 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
       search.addEventListener("input", applyFilter);
       statusFilter.addEventListener("change", applyFilter);
       severityFilter.addEventListener("change", applyFilter);
+      relationshipFilter.addEventListener("change", applyFilter);
+      fixFilter.addEventListener("change", applyFilter);
+      evidenceFilter.addEventListener("change", applyFilter);
       document.querySelectorAll(".summary-card").forEach(button => button.addEventListener("click", () => {
+        resetExtraFilters();
         currentFilter = null; search.value = ""; severityFilter.value = "";
         statusFilter.value = button.dataset.filterState;
         if (filterBar) filterBar.style.display = "";
@@ -1301,9 +1447,25 @@ def generate_html_report(project_name: str, sbom_file: str, json_report_file: st
           }
         });
       }
+      document.addEventListener("keydown", function(e) {
+        if (e.isComposing || e.defaultPrevented || e.altKey) return;
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && (e.key === "k" || e.key === "K")) {
+          e.preventDefault();
+          search.focus();
+          search.select();
+          return;
+        }
+        if (e.key === "Escape" && document.activeElement === search) {
+          e.preventDefault();
+          clearFilter();
+          search.focus();
+        }
+      });
       if (clearBtn) {
         clearBtn.addEventListener("click", function() {
           clearFilter();
+          search.focus();
         });
       }
     })();

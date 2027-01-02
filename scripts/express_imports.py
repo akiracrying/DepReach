@@ -1,4 +1,4 @@
-"""Review a direct Express handler call through one explicit sibling ESM import."""
+"""Review a direct Express handler call through pinned sibling ESM files."""
 from hashlib import sha256
 from pathlib import PurePosixPath
 import re
@@ -32,7 +32,8 @@ def _siblings(source, target_source):
         return False
     validate_entry_files(names)
     left, right = map(PurePosixPath, names)
-    return (left.parent == right.parent and left.suffix == right.suffix
+    return (not any(name.lower().endswith((".d.ts", ".d.mts")) for name in names)
+            and left.parent == right.parent and left.suffix == right.suffix
             and left.suffix in {".js", ".mjs", ".ts", ".mts"}
             and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part)
                     for path in (left, right) for part in path.parts))
@@ -90,13 +91,44 @@ def _export(bindings, target, offset):
     return function
 
 
-def _trace(caller, sibling, app, handler, target, offset, helper):
+def _reexport(bindings, specifier, target):
+    """Accept only a single named forwarding statement, not a new function call."""
+    raw = bindings.syntax.raw
+    nodes = entries._children(bindings.syntax.tree.root_node)
+    if len(nodes) != 1 or nodes[0].type != "export_statement":
+        return None
+    statement = nodes[0]
+    parts = entries._children(statement)
+    if (len(parts) != 2 or parts[0].type != "export_clause"
+            or _literal(statement.child_by_field_name("source"), raw) != specifier
+            or any(child.type == "type" for child in statement.children)):
+        return None
+    items = entries._children(parts[0])
+    if len(items) != 1 or items[0].type != "export_specifier":
+        return None
+    item = items[0]
+    alias = entries._name(item.child_by_field_name("alias"), raw)
+    if (entries._name(item.child_by_field_name("name"), raw) != target
+            or not paths._valid_name(alias) or alias == "default"
+            or any(child.type == "type" for child in item.children)):
+        return None
+    return alias, statement
+
+
+def _trace(caller, sibling, app, handler, target, offset, helper, bridge=None):
     routes, gaps, functions = entries._discover(caller, app)
     selected = [row for row in routes if row["handler"] == handler]
     if gaps or not selected:
         return _unknown("unverified_registration")
     source, target_source = caller.syntax.file, sibling.syntax.file
-    imported = _import(caller, "./" + PurePosixPath(target_source).name, target)
+    imported_source, exported = target_source, target
+    if bridge is not None:
+        forwarded = _reexport(bridge, "./" + PurePosixPath(target_source).name, target)
+        if forwarded is None:
+            return _unknown("unverified_reexport")
+        imported_source = bridge.syntax.file
+        exported, export_statement = forwarded
+    imported = _import(caller, "./" + PurePosixPath(imported_source).name, exported)
     if imported is None:
         return _unknown("unverified_import")
     local, statement = imported
@@ -128,18 +160,23 @@ def _trace(caller, sibling, app, handler, target, offset, helper):
         else:
             return _unknown("no_supported_direct_call")
     path.append(dict(source=target_source, name=target, **paths._position(function)))
-    return dict(
+    report = dict(
         status="path_found", reasons=[], runtime_proven=False, limitations=[_LIMIT],
         routes=[dict(row, source=source) for row in selected], path=path, calls=calls,
-        import_site=dict(source=source, local=local, exported=target, target_source=target_source,
+        import_site=dict(source=source, local=local, exported=exported, target_source=imported_source,
                          **paths._position(statement)),
         source_sha256=caller.facts["source_sha256"], target_sha256=sibling.facts["source_sha256"],
     )
+    if bridge is not None:
+        report["reexport_site"] = dict(source=imported_source, original=target, exported=exported,
+                                       source_sha256=bridge.facts["source_sha256"], target_source=target_source,
+                                       **paths._position(export_statement))
+    return report
 
 
 def review(root, *, source, app, handler, target_source, target, target_start_byte,
-           source_sha256, target_sha256, helper=None):
-    """Review a pinned export directly or through one explicitly named local helper."""
+           source_sha256, target_sha256, helper=None, reexport_source=None, reexport_sha256=None):
+    """Review a pinned export with an optional named helper and pinned re-export."""
     try:
         if (not _siblings(source, target_source) or type(target_start_byte) is not int
                 or not 0 <= target_start_byte < paths.MAX_BYTES
@@ -148,16 +185,24 @@ def review(root, *, source, app, handler, target_source, target, target_start_by
             return _unknown("invalid_selection")
         root = _root(root)
         names = (source, target_source)
+        digests = (source_sha256, target_sha256)
+        if reexport_source is not None or reexport_sha256 is not None:
+            if (not _siblings(source, reexport_source) or not _siblings(target_source, reexport_source)
+                    or not isinstance(reexport_sha256, str) or not re.fullmatch("[0-9a-f]{64}", reexport_sha256)):
+                return _unknown("invalid_selection")
+            names += (reexport_source,)
+            digests += (reexport_sha256,)
         before = [_identity(root, name) for name in names]
         captures = [entries._capture(root, name, app) for name in names]
-        for name, binding, identity, digest in zip(names, captures, before, (source_sha256, target_sha256)):
+        for name, binding, identity, digest in zip(names, captures, before, digests, strict=True):
             if (binding.syntax.file != name or len(binding.syntax.raw) != identity[2]
                     or sha256(binding.syntax.raw).hexdigest() != digest):
                 return _unknown("source_mismatch")
             error = paths._binding_error(binding)
             if error:
                 return _unknown(error)
-        result = _trace(*captures, app, handler, target, target_start_byte, helper)
+        result = _trace(captures[0], captures[1], app, handler, target, target_start_byte, helper,
+                        bridge=captures[2] if reexport_source is not None else None)
         if before != [_identity(root, name) for name in names]:
             return _unknown("source_mismatch")
         return result

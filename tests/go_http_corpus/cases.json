@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "cases": {
+    "direct": "path_found",
+    "custom": "path_found",
+    "sibling": "path_found",
+    "shadow": "unresolved",
+    "dynamic": "unresolved",
+    "indirect": "unknown",
+    "stale": "rejected",
+    "inline": "path_found",
+    "batch": "two_paths",
+    "missing_module": "rejected"
+  }
+}

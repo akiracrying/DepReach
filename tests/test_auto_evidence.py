@@ -461,6 +461,7 @@ def test_coverage_is_bounded_escaped_and_read_only(repo, monkeypatch):
     other["gaps"] = []
     before = json.dumps(brief)
     page = auto_report.render(brief)
+    assert "Shown advisory rows (1)" in page
     assert json.dumps(brief) == before and (out / "sca-brief.json").read_bytes() == saved
     assert "Scan exit 3" in page and "Omitted instances · 1." in page and page.count("<article>") == 1
     assert "control-review" not in page and "reversible control" not in page
@@ -1839,3 +1840,21 @@ def test_pipenv_call_requires_verified_active_import(tmp_path, monkeypatch, case
                "mixed": "ambiguous_python_inputs", "custom": "selection_ambiguous", "develop": "selection_ambiguous"}
         if case in gap:
             assert gap[case] in brief["application_calls"]["projects"][0]["gaps"]
+
+
+def test_call_summary_counts_shown_installations_separately_from_advisories():
+    from scripts.auto_report import _call_summary
+
+    def entry(ref, kind, status, advisory):
+        return dict(project_index=0, component_ref=ref, application={"kind": kind}, status=status, advisory=advisory)
+
+    first = "node_modules/a/node_modules/lib"
+    second = "node_modules/b/node_modules/lib"
+    summary = _call_summary([
+        entry(first, "package_call", "reviewed_static_path", "A"),
+        entry(first, "package_call", "unknown", "B"),
+        entry(second, "parent_call", "unsupported", "A"),
+        entry(second, "unknown", "unknown", "B"),
+    ])
+    assert "Shown installations (2): possible package calls 1, parent calls 1, unknown or unsupported observations 1" in summary
+    assert "Shown advisory rows (4): reviewed static paths 1, reachable 0, unknown or unsupported targets 3" in summary

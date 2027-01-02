@@ -178,7 +178,7 @@ _RUNTIME_FILES = {
     "scripts/reach_explain.py", "scripts/reach_guidance.py",
     "scripts/go_list.py", "scripts/go_graph.py", "scripts/go_releases.py",
     "scripts/go_scope.py", "scripts/go_osv.py",
-    "scripts/build_calls.py", "scripts/go_call_review.py", "scripts/go_capture.py", "scripts/go_calls.go",
+    "scripts/build_calls.py", "scripts/go_call_review.py", "scripts/go_capture.py", "scripts/go_calls.go", "scripts/go_http_entries.go",
     "scripts/jvm_review.py", "scripts/jvm_jars.py", "scripts/jvm_class.py",
     "scripts/gradle_build.py", "scripts/gradle_graph.py", "scripts/gradle_capture.gradle",
     "scripts/dotnet_review.py", "scripts/dotnet_capture.py", "scripts/il_capture.cs", "scripts/il_capture.csproj.in",

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from tests.test_express_imports import JS, LIB, TS, TYPED, VIA_JS, VIA_TS, _files, api
+from tests.test_express_imports import JS, LIB, TS, TYPED, VIA_JS, VIA_TS, _bridge, _files, api
 from tests.test_routes_express_cli import _args, _cli
 
 
@@ -113,4 +113,29 @@ def test_via_requires_sibling_pins(tmp_path, framework):
 
     with pytest.raises(SystemExit) as exc:
         routes.main(_args(tmp_path, "api.js", "--framework", framework, "--target", "parse", "--via", "prepare")[1:])
+    assert exc.value.code == 2
+
+
+def test_review_pinned_reexport(tmp_path, monkeypatch, capsys):
+    selection = _bridge(tmp_path)
+    args = flags(selection)
+    report = json.loads(_cli(tmp_path, monkeypatch, capsys, *args, "--json"))
+    assert report == api.review(tmp_path, **selection)
+    assert "Re-export | bridge.js:1 parse as decode" in _cli(tmp_path, monkeypatch, capsys, *args)
+    (tmp_path / "bridge.js").unlink()
+    missing = json.loads(_cli(tmp_path, monkeypatch, capsys, *args, "--json", code=3))
+    assert missing["status"] == "unknown" and not missing["calls"]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--reexport-source", "bridge.js"], ["--reexport-sha256", "0" * 64],
+    ["--reexport-source", "api.js", "--reexport-sha256", "0" * 64],
+    ["--reexport-source", "bridge.js", "--reexport-sha256", "A" * 64],
+    ["--reexport-source", "bridge.js", "--reexport-sha256", "0" * 64, "--reexport-source", "other.js"],
+])
+def test_reexport_refuses_partial_or_ambiguous_selection(tmp_path, extra):
+    from scripts import routes
+
+    with pytest.raises(SystemExit) as exc:
+        routes.main(_args(tmp_path, "api.js", *flags(_files(tmp_path)), *extra)[1:])
     assert exc.value.code == 2

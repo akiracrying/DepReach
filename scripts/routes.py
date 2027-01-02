@@ -162,17 +162,24 @@ def _express_import(parser, args):
     from scripts import express_imports, express_paths
 
     source, sibling = args.source[0], args.target_source[0]
+    reexport = args.reexport_source[0] if args.reexport_source else None
+    reexport_pin = args.reexport_sha256[0] if args.reexport_sha256 else None
     offset = args.target_start_byte[0]
     try:
         siblings = express_imports._siblings(source, sibling)
+        if reexport is not None:
+            siblings = (siblings and express_imports._siblings(source, reexport)
+                        and express_imports._siblings(sibling, reexport))
     except ValueError:
         siblings = False
-    if not siblings or any(name.lower().endswith((".d.ts", ".d.mts")) for name in (source, sibling)):
+    if not siblings:
         parser.error("Select distinct sibling Express files with the same supported extension")
     if not all(express_paths._valid_name(name) for name in (args.app[0], args.handler[0], args.target[0])):
         parser.error("Select one application, handler and exported function by name")
     if not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in (args.source_sha256[0], args.target_sha256[0])):
         parser.error("Supply both SHA-256 values as 64 lowercase hexadecimal digits")
+    if reexport is not None and not re.fullmatch("[0-9a-f]{64}", reexport_pin):
+        parser.error("Supply a lowercase SHA-256 digest for the re-export file")
     if not re.fullmatch("0|[1-9][0-9]{0,5}", offset) or int(offset) >= express_paths.MAX_BYTES:
         parser.error("Supply a zero-based decimal declaration byte offset within the file limit")
 
@@ -183,7 +190,8 @@ def _express_import(parser, args):
     report = express_imports.review(
         args.root, source=source, app=args.app[0], handler=args.handler[0], target=args.target[0],
         target_source=sibling, target_start_byte=int(offset),
-        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0], helper=helper)
+        source_sha256=args.source_sha256[0], target_sha256=args.target_sha256[0], helper=helper,
+        reexport_source=reexport, reexport_sha256=reexport_pin)
     if args.json:
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
@@ -191,6 +199,9 @@ def _express_import(parser, args):
         _express_routes(report["routes"])
         if helper is not None:
             print(f"Required helper | {_text(helper)}")
+        if site := report.get("reexport_site"):
+            print(f"Re-export | {_text(site['source'])}:{site['line']} "
+                  f"{_text(site['original'])} as {_text(site['exported'])}")
         for call, destination in zip(report["calls"], report["path"][1:], strict=True):
             alias = "" if call["source"] == call["target_source"] else f" via {_text(call['local'])}"
             print(f"  {_text(call['source'])}:{call['line']} | {_text(call['caller'])} "
@@ -238,6 +249,10 @@ def main(argv=None):
     parser.add_argument("--component-ref", action="append", help="Exact npm installation reference or auto")
     parser.add_argument("--inventory-sha256", action="append", help="Expected npm inventory input digest")
     parser.add_argument("--npm-archive-cache", type=Path, action="append", help="External offline npm archive cache")
+    parser.add_argument("--reexport-source", action="append", default=[],
+                        help="Explicit sibling forwarding the Express target under a named alias")
+    parser.add_argument("--reexport-sha256", action="append", default=[],
+                        help="Expected SHA-256 of --reexport-source")
     parser.add_argument("--target-source", action="append", default=[], help="Express sibling file exporting --target")
     parser.add_argument("--source-sha256", action="append", default=[], help="Expected SHA-256 of the handler file")
     parser.add_argument("--target-sha256", action="append", default=[], help="Expected SHA-256 of the sibling file")
@@ -251,6 +266,9 @@ def main(argv=None):
         parser.error("Select at most one framework")
     if len(args.via) > 1:
         parser.error("Supply --via at most once")
+    if args.reexport_source or args.reexport_sha256:
+        if not args.target_source or len(args.reexport_source) != 1 or len(args.reexport_sha256) != 1:
+            parser.error("Supply --reexport-source and --reexport-sha256 once with a pinned Express import")
     package = (args.npm_reviewed_targets, args.catalog_sha256, args.target_index,
                args.component_ref, args.inventory_sha256, args.npm_archive_cache)
     if any(package):

@@ -9,7 +9,12 @@ function openReport(file) {
   const w = dom.window, d = w.document;
   const csp = d.querySelector('[http-equiv="Content-Security-Policy"]').content;
   assert.equal(d.querySelectorAll('script').length, 1);
-  assert.equal(d.querySelectorAll('img, [src], [onerror], iframe, link, [onclick], [href]').length, 0);
+  assert.equal(d.querySelectorAll('img, [src], [onerror], iframe, link, [onclick]').length, 0);
+  for (const link of d.querySelectorAll('[href]')) {
+    assert.equal(link.tagName, 'A');
+    assert.match(link.getAttribute('href'), /^#(first-blocker|scan-decision|skipped-input-0|comparison-gaps)$/);
+    assert(d.getElementById(link.getAttribute('href').slice(1)));
+  }
   for (const el of d.querySelectorAll('style, script')) {
     const digest = crypto.createHash('sha256').update(el.textContent).digest('base64');
     assert(csp.includes("'sha256-" + digest + "'"));
@@ -22,7 +27,40 @@ function openReport(file) {
   return w;
 }
 
-module.exports = {openReport};
+function checkDecision(w) {
+  const d = w.document;
+  const decision = d.getElementById('scan-decision');
+  assert.match(decision.textContent, /partial/i);
+  assert.match(decision.textContent, /Policy triggered/i);
+  const jump = d.getElementById('jump-blocker');
+  assert.equal(jump.getAttribute('href'), '#first-blocker');
+  const target = d.getElementById('first-blocker');
+  target.open = false;
+  const search = d.getElementById('search');
+  search.value = 'nonexistent-01234';
+  search.dispatchEvent(new w.Event('input'));
+  jump.click();
+  assert(target.hidden && !target.open);
+  assert.match(d.getElementById('jump-message').textContent, /filtered out/);
+  d.getElementById('clear').click();
+  jump.focus();
+  jump.click();
+  assert.equal(d.activeElement, target.querySelector('summary'));
+  assert(target.open);
+  target.querySelector('.note summary').click();
+  const ta = target.querySelector('textarea');
+  assert(ta.readOnly && ta.value.length > 0);
+  ta.focus();
+  ta.select();
+  assert.equal(ta.selectionStart, 0);
+  assert.equal(ta.selectionEnd, ta.value.length);
+  assert(ta.value.includes('node_modules/parent/node_modules/lib'));
+  assert(ta.value.includes('Installation: node_modules/lib |'));
+  target.querySelector('a[href="#scan-decision"]').click();
+  assert.equal(d.activeElement, decision);
+}
+
+module.exports = {openReport, checkDecision};
 if (require.main !== module) return;
 
 const w = openReport(process.argv[2]), d = w.document;

@@ -145,3 +145,18 @@ def test_empty_report_still_shows_unchanged_scanner_code():
     page = explain_html.render(report)
     assert 'id="empty"' in page and 'id="scan-exit">3<' in page
     assert "<article" not in page and "No requests were sent." in page
+
+
+@pytest.mark.parametrize("responses, message", [
+    ([], "Review was previewed only."),
+    ([{"status": "error", "error": "timeout"}, _completed()], "Some advice failed."),
+    ([_completed(), _completed()], "Advice is incomplete."),
+])
+def test_optional_advice_preserves_the_policy_block(responses, message):
+    report = _report(responses=responses, input_budget=1)
+    report["scan_exit_code"] = 1
+    original = copy.deepcopy(report)
+    page = explain_html.render(report)
+    assert message in page and "Discard advice from a different revision" in page
+    assert '<dd id="scan-exit">1</dd>' in page and report == original
+    assert "Policy blocked the scan" not in explain_html.render(dict(report, scan_exit_code=0))

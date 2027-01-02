@@ -72,6 +72,30 @@ _CONTROL_REVIEW = """<section id="control-review"><h2>Review a temporary restric
 </ol></section>"""
 
 
+def _call_summary(entries):
+    installations = set()
+    packages, parents, gaps = set(), set(), set()
+    reviewed = reachable = unknown = no_path = 0
+    for item in entries:
+        key = (item["project_index"], item["component_ref"])
+        installations.add(key)
+        kind = item["application"]["kind"]
+        if kind == "package_call":
+            packages.add(key)
+        elif kind == "parent_call":
+            parents.add(key)
+        else:
+            gaps.add(key)
+        reviewed += item["status"] == "reviewed_static_path"
+        reachable += item["status"] == "reachable"
+        no_path += item["status"] == "no_path_found"
+        unknown += item["status"] in ("unknown", "unsupported")
+    return (f"<p>Shown installations ({len(installations)}): possible package calls {len(packages)}, "
+            f"parent calls {len(parents)}, unknown or unsupported observations {len(gaps)}. Categories can overlap. "
+            f"Shown advisory rows ({len(entries)}): reviewed static paths {reviewed}, "
+            f"reachable {reachable}, unknown or unsupported targets {unknown}, no modeled path {no_path}.</p>")
+
+
 def render(brief):
     counts = brief["counts"]
     scan = brief["application_calls"]
@@ -92,6 +116,7 @@ li:target{outline:2px solid #08786d;outline-offset:4px;scroll-margin:1rem}
             f' · Scan exit {brief["scan_exit_code"]} · {counts["affected_instances"]} affected instances</p>',
             f'<p>{counts["package_call"]} with a possible package call · {counts["parent_call"]} with a parent call'
             f' · {counts["critical_with_path"]} Critical with a reviewed path</p>',
+            _call_summary(brief["entries"]),
             '<p>These are syntactic matches, including code that may never run. An import name may resolve elsewhere. '
             'A call to a parent does not establish a call to its child. Missing sites cannot establish safety.</p>',
             '<small>Workflow revision · ' + escape(scan["workflow_revision"] or "unavailable") + '</small></header>']

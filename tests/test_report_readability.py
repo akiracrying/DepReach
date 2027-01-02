@@ -21,3 +21,18 @@ def test_overview_defaults_and_instance_counts(tmp_path):
     assert data["nodes"][1]["instanceCount"] == 2
     assert len(data["links"]) == 1
     assert 'Lines connect packages to the project' in html
+
+
+def test_independent_filter_facets():
+    from scripts.html_report import _filter_facets
+
+    finding = {"installation_paths": [{"status": "resolved", "steps": [{}, {}]}],
+               "osv_fix_versions": ["1.2.3"], "application": {"kind": "parent_call"}}
+    assert _filter_facets(finding) == ("transitive", "candidate", "parent_call")
+    finding["installation_paths"].append({"status": "resolved", "steps": [{}]})
+    finding.update(fix_status="conflicting", application={"kind": "package_call"})
+    assert _filter_facets(finding) == ("direct transitive", "conflicting", "package_call")
+    assert _filter_facets({"application": {"kind": "unsupported"}}) == ("unknown", "unknown", "unsupported")
+    assert _filter_facets({"fix_status": "bad", "application": {"kind": "bad"},
+                           "installation_paths": [{"status": "unknown", "steps": [{}]}]}) == (
+                               "unknown", "unknown", "unknown")

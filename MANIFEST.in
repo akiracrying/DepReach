@@ -5,6 +5,7 @@ recursive-include tests/containers Dockerfile *.sh
 recursive-include scripts *.py *.json *.cjs
 include scripts/check_go.go
 include scripts/go_calls.go
+include scripts/go_http_entries.go
 include scripts/gradle_capture.gradle
 include scripts/il_capture.cs scripts/il_capture.csproj.in
 include tools/dart_capture/pubspec.yaml tools/dart_capture/pubspec.lock

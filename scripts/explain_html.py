@@ -381,6 +381,13 @@ def render(report: dict) -> str:
              f'<div><dt>Input characters</dt><dd class="input-chars">{_number(report["input_chars"])}</dd></div>',
              '<div><dt>Reserved output tokens</dt>'
              f'<dd class="output-tokens">{_number(report["reserved_output_tokens"])}</dd></div></dl>']
+    if report["scan_exit_code"] == 1:
+        reason = ("Review was previewed only." if preview else
+                  "Some advice failed." if errors else
+                  "Advice is incomplete." if partial or not cards else "Advice is optional.")
+        parts.append(f'<p class="notice">Policy blocked the scan. {reason} '
+                     'Discard advice from a different revision. Check each affected installation against '
+                     'the original findings and rerun the same policy after changes.</p>')
     if scope == "reachability":
         parts.append('<p id="reach-limits" class="notice"><strong>Limits of this review</strong><br>'
                      'Static paths and test observations do not prove that the advisory’s runtime conditions hold. '

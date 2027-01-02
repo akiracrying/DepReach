@@ -628,6 +628,10 @@ def main(argv=None):
     parser.add_argument("--platform", choices=("github", "gitlab"), default="github")
     parser.add_argument("--application-calls", action="store_true",
                         help="Include local Python and JS/TS call evidence in the GitLab SCA brief.")
+    parser.add_argument("--gitlab-plan", action="count",
+                        help="Preview a GitLab --sca setup plan without writing files.")
+    parser.add_argument("--gitlab-preflight", action="count",
+                        help="Check existing GitLab --sca files locally without writing or generating YAML.")
     parser.add_argument("--gitlab-layout", choices=("standalone", "include"),
                         help="Preview a standalone pipeline or local include with --platform gitlab --sca. "
                              "Cannot be combined with --write.")
@@ -705,12 +709,34 @@ def main(argv=None):
                            "(including the pinned pnpm CLI for pnpm v9) and write permissions")
     parser.add_argument("--write", action="store_true", help="Create a new workflow file instead of printing YAML")
     args = parser.parse_args(argv)
+    planning = vars(args).pop("gitlab_plan")
+    preflight = vars(args).pop("gitlab_preflight")
+    if planning:
+        flags = [v.split("=", 1)[0] for v in (sys.argv[1:] if argv is None else argv) if v.startswith("--")]
+        allowed = {"--platform", "--sca", "--image", "--include-tags", "--gitlab-plan"}
+        if (planning != 1 or args.platform != "gitlab" or not args.sca or args.write or preflight
+                or len(flags) != len(set(flags)) or set(flags) - allowed):
+            parser.error("Use --gitlab-plan once with --platform gitlab --sca --image and optional --include-tags.")
+    if preflight and (preflight != 1 or args.platform != "gitlab" or not args.sca or args.write or args.gitlab_layout):
+        parser.error("--gitlab-preflight requires GitLab --sca without --write or --gitlab-layout.")
     _validate(parser, args)
     if args.source == "osv":
         print("Generated jobs send package names and versions to the OSV API at api.osv.dev.",
               file=sys.stderr)
     included = False
     try:
+        if planning:
+            from scripts.gitlab_setup_cli import emit
+            from scripts.gitlab_setup_plan import plan
+            from scripts.gitlab_preflight import profile
+
+            result = plan(args.root, profile(args.image, include_tags=args.include_tags))
+            print("Use python -m scripts.gitlab_setup_cli with the same root and image, --profile scan"
+                  + (" --include-tags" if args.include_tags else ""))
+            return emit(result.summary())
+        if preflight:
+            from scripts.gitlab_preflight_cli import emit, run
+            return emit(run(args.root, args))
         root = args.root.absolute()
         check_path(root)
         if not stat.S_ISDIR(root.lstat().st_mode):

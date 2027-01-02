@@ -91,6 +91,9 @@ class InstallationPaths:
                 return record
             step = self._steps[location]
             if not step["purl"]:
+                # Keep the first identity gap encountered walking back from this copy.
+                if len(step["from"]) + len(step["to"]) <= remaining:
+                    record["identity_gap"] = {"from": step["from"], "to": step["to"]}
                 record["reasons"].append("intermediate_package_identity_missing")
                 return record
             remaining -= sum(len(value) for value in step.values() if isinstance(value, str))

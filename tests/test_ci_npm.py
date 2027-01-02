@@ -72,6 +72,42 @@ def scan(root, *opts, name="out", network=False):
     return out, report
 
 
+@pytest.mark.parametrize("target,direct,nested,via_parent", [
+    pytest.param("@example/lib", "1.0.0", "1.1.0", False, id="direct-vulnerable"),
+    pytest.param("@example/lib", "1.1.0", "1.0.0", True, id="nested-vulnerable"),
+    pytest.param("@example/other", "0.9.0", "1.0.0", True, id="wrong-lock-name"),
+    pytest.param(None, "0.9.0", "1.0.0", True, id="missing-alias"),
+])
+def test_alias_advisory_paths(repo, target, direct, nested, via_parent):
+    package = {"name": "app", "dependencies": {"friendly": f"npm:@example/lib@{direct}", "parent": "2.0.0"}}
+    parent = "node_modules/parent"
+    child = parent + "/node_modules/@example/lib"
+    alias = "node_modules/friendly"
+    packages = {
+        "": package,
+        parent: {"version": "2.0.0", "dependencies": {"@example/lib": nested}},
+        child: installed(nested),
+    }
+    if target:
+        packages[alias] = {"name": target, "version": direct}
+    write(repo / "package.json", package)
+    write(repo / "package-lock.json", {"lockfileVersion": 3, "packages": packages})
+
+    out, _ = scan(repo)
+    finding, = read(out / "findings.json")
+    assert finding["purl"] == "pkg:npm/%40example/lib@1.0.0"
+    path, = finding["installation_paths"]
+    expected = [parent, child] if via_parent else [alias]
+    assert finding["component_refs"] == [path["component_ref"]] == ["npm-instance:" + expected[-1]]
+    assert path["status"] == "resolved"
+    assert [step["to"] for step in path["steps"]] == expected
+    step = path["steps"][-1]
+    assert step["declared_name"] == ("@example/lib" if via_parent else "friendly")
+    assert step["name"] == "@example/lib" and step["version"] == "1.0.0"
+    if target is None:
+        assert not path["tree_complete"] and "incomplete_lock_tree" in path["reasons"]
+
+
 def test_offline_preview_apply_and_repeated_scan(repo):
     lock = repo / "package-lock.json"
     package = (repo / "package.json").read_bytes()

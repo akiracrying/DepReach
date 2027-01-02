@@ -112,6 +112,7 @@ FILES = {
     "scripts/check_node.cjs": b"// synthetic", "scripts/check_pnpm.cjs": b"// synthetic",
     "scripts/check_go.go": b"package main\n",
     "scripts/go_calls.go": b"package main\n",
+    "scripts/go_http_entries.go": b"package main\n",
     "scripts/gradle_capture.gradle": b"// synthetic capture\n",
     "scripts/il_capture.cs": b"class Capture {}\n",
     "scripts/il_capture.csproj.in": b"<Project />\n",
@@ -383,7 +384,7 @@ def test_required_runtime_covers_unconditional_local_imports():
 
 
 @pytest.mark.parametrize("filename", [f"{module}.py" for module in _REQUIRED_MODULES]
-                         + ["check_go.go", "go_calls.go", "gradle_capture.gradle", "il_capture.cs", "il_capture.csproj.in"])
+                         + ["check_go.go", "go_calls.go", "go_http_entries.go", "gradle_capture.gradle", "il_capture.cs", "il_capture.csproj.in"])
 def test_required_runtime_modules_even_in_unstamped_local_archives(tmp_path, monkeypatch, filename):
     monkeypatch.delitem(FILES, f"scripts/{filename}")
     wheel(tmp_path)

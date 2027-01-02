@@ -257,6 +257,14 @@ def _scan(path, manifest, directory, args, provider, releases, policy, *, baseli
             summary["hash_mode"] = "declared"
     if review is not None:
         summary["static_evidence"] = review
+        if not baseline and inventory["provider"] == "pinned_requirements" and args.django_entries:
+            from scripts import django_entries, flask_review
+            summary["django_entries"] = flask_review.ci_evidence(
+                path, summary, rows, args.python_review, django_entries.discover, args.django_entries[0])
+        if not baseline and inventory["provider"] == "pinned_requirements" and args.flask_entries:
+            from scripts import flask_entries, flask_review
+            summary["flask_entries"] = flask_review.ci_evidence(
+                path, summary, rows, args.python_review, flask_entries.discover, *args.flask_entries[0])
         if args.python_coverage:
             summary["test_evidence"] = args.python_review.test_evidence
         if test_evidence is not None:
@@ -1450,6 +1458,9 @@ def _run(args, root, output, *, candidate_request=None):
     if args.jvm_entry:
         from scripts.jvm_entry_review import ci_entry
         report["jvm_entry_review"] = ci_entry(root, output, report, rows, args)
+    if args.go_http:
+        from scripts.go_http_batch import ci_review
+        report["go_http_review"] = ci_review(root, output, report, rows, args)
     if args.go_entry:
         from scripts.go_entry_compare import ci_entry
         report["go_entry_review"] = ci_entry(root, output, report, rows, args)
@@ -1532,7 +1543,7 @@ def _build_review(parser, args, pair):
     if "jvm_jars" in pair:
         allowed.update({"jvm_entry", "spring_entry", "spring_auto"})
     if pair == ("go_calls", "go_reviewed_targets"):
-        allowed.update({"mitigations", "go_entry"})
+        allowed.update({"mitigations", "go_entry", "go_http"})
     names = " and ".join("--" + key.replace("_", "-") for key in pair)
     if (any(len(getattr(args, name) or []) != 1 for name in pair)
             or any(key not in allowed and value != parser.get_default(key) for key, value in vars(args).items())):
@@ -1833,6 +1844,8 @@ def _main(argv, *, candidate_request=None):
                         help="External approval of Dart entry, capture and exact hosted function targets")
     parser.add_argument("--cargo-build", type=Path, action="append",
                         help="External approval binding the Cargo.lock and metadata digests to one target")
+    parser.add_argument("--go-http", nargs=3, action="append", metavar=("APP", "DISCOVERY", "SHA256"),
+                        help="Review pinned HTTP candidates separately in the offline Go summary")
     parser.add_argument("--go-entry", nargs=2, action="append", metavar=("FILE", "SHA256"),
                         help="Review one pinned Go application entry separately in the offline CI summary")
     parser.add_argument("--go-calls", type=Path, action="append", help="External typed call capture for go-deps.json")
@@ -1940,6 +1953,10 @@ def _main(argv, *, candidate_request=None):
     parser.add_argument("--python-migration", type=Path,
                         help="External reviewed Python rename rule and regression case. Writing requires --verify-python")
     parser.add_argument("--python-wheel-cache", type=Path, help="External wheel cache for static analysis only")
+    parser.add_argument("--django-entries", action="append", metavar="URLCONF",
+                        help="Join conditional Django handlers to an offline Python review")
+    parser.add_argument("--flask-entries", nargs=2, action="append", metavar=("SOURCE", "APP"),
+                        help="Join conditional Flask handlers to an offline Python review")
     parser.add_argument("--python-entrypoint", action="append", default=[], metavar="MODULE.FUNCTION",
                         help="Python function in each pinned requirements project, repeatable")
     parser.add_argument("--npm-reviewed-targets", type=Path, help="Trusted, version-specific JS review catalog")
@@ -1970,6 +1987,9 @@ def _main(argv, *, candidate_request=None):
     if args.jvm_entry and (len(args.jvm_entry) != 1 or not args.offline
                            or not args.jvm_jars or not args.jvm_reviewed_targets):
         parser.error("Use --jvm-entry once with --offline, --jvm-jars and --jvm-reviewed-targets")
+    if args.go_http and (len(args.go_http) != 1 or not args.offline or args.go_entry
+                         or not args.go_calls or not args.go_reviewed_targets):
+        parser.error("Use --go-http once with offline Go review and without --go-entry")
     if args.go_entry and (len(args.go_entry) != 1 or not args.offline
                           or not args.go_calls or not args.go_reviewed_targets):
         parser.error("Use --go-entry once with --offline, --go-calls and --go-reviewed-targets")
@@ -2210,6 +2230,10 @@ def _main(argv, *, candidate_request=None):
         parser.error("--search-alternatives requires --allow-pypi or --allow-npm")
     args.candidate_search = CandidateSearch() if args.search_alternatives else None
     py_review = (args.python_reviewed_targets, args.python_entrypoint, args.python_wheel_cache)
+    if args.django_entries and (not args.offline or not all(py_review) or len(args.django_entries) != 1):
+        parser.error("--django-entries requires one selection and an offline Python review")
+    if args.flask_entries and (not args.offline or not all(py_review) or len(args.flask_entries) != 1):
+        parser.error("--flask-entries requires one selection and an offline Python review")
     if args.python_coverage or args.python_coverage_root:
         if not (args.python_coverage and args.python_coverage_root and all(py_review)):
             parser.error("--python-coverage and --python-coverage-root require a complete Python reviewed-target setup")

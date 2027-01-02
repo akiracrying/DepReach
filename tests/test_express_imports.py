@@ -196,3 +196,96 @@ def test_helper_shares_budget_and_checks_all_pins(tmp_path, monkeypatch):
     report = api.review(tmp_path, **args, helper="prepare")
     _unknown(report)
     assert report["reasons"] == ["call_limit"]
+
+
+BRIDGE = 'export { parse as decode } from "./util.js";'
+BRIDGED = JS.replace("parse as read", "decode as read").replace("./util.js", "./bridge.js")
+
+
+def _bridge(root, bridge=BRIDGE, caller=BRIDGED, ext="js"):
+    text = bridge.replace(".js", "." + ext)
+    args = _files(root, caller.replace(".js", "." + ext), TYPED if ext == "ts" else LIB, ext)
+    source = "bridge." + ext
+    (root / source).write_bytes(text.encode())
+    return dict(args, reexport_source=source, reexport_sha256=sha256(text.encode()).hexdigest())
+
+
+@pytest.mark.parametrize("ext", ["js", "ts"])
+def test_named_reexport_preserves_alias_and_definition(tmp_path, ext):
+    args = _bridge(tmp_path, ext=ext)
+    report = api.review(tmp_path, **args)
+    assert report["status"] == "path_found" and not report["runtime_proven"]
+    assert [step["name"] for step in report["path"]] == ["submit", "parse"]
+    call, = report["calls"]
+    assert (call["local"], call["callee"], call["target_source"]) == ("read", "parse", args["target_source"])
+    assert report["import_site"]["exported"] == "decode"
+    assert report["import_site"]["target_source"] == args["reexport_source"]
+    site = report["reexport_site"]
+    assert site["source"] == args["reexport_source"] and site["start_byte"] == 0
+    assert site["source_sha256"] == args["reexport_sha256"]
+    assert (site["exported"], site["original"], site["target_source"]) == ("decode", "parse", args["target_source"])
+    assert report["target_sha256"] == args["target_sha256"]
+
+
+@pytest.mark.parametrize("caller", [
+    BRIDGED.replace("submit(req)", "submit(read)"),
+    BRIDGED.replace("read(req)", "const read = other; read(req)"),
+    BRIDGED.replace("decode as read", "other as read"),
+    BRIDGED.replace("./bridge.js", "./missing.js"),
+])
+def test_named_reexport_needs_matching_unshadowed_import(tmp_path, caller):
+    _unknown(api.review(tmp_path, **_bridge(tmp_path, caller=caller)))
+
+
+@pytest.mark.parametrize("bridge", [
+    BRIDGE.replace("parse", "other"), BRIDGE.replace("./util.js", "./missing.js"),
+    BRIDGE.replace("./util.js", "../util.js"), BRIDGE.replace("export", "export type"),
+    BRIDGE.replace("parse", "type parse"), BRIDGE + BRIDGE, 'export * from "./util.js";',
+])
+def test_unverified_reexport(tmp_path, bridge):
+    _unknown(api.review(tmp_path, **_bridge(tmp_path, bridge=bridge, ext="ts")))
+
+
+def test_named_reexport_needs_three_distinct_pinned_sources(tmp_path):
+    args = _bridge(tmp_path)
+    for changes in ({"reexport_source": None}, {"reexport_sha256": None},
+                    {"reexport_source": "util.js"}, {"reexport_source": "../bridge.js"},
+                    {"reexport_source": "missing.js"}, {"target_start_byte": 8}):
+        _unknown(api.review(tmp_path, **{**args, **changes}))
+    (tmp_path / "bridge.js").write_bytes((BRIDGE + " ").encode())
+    report = api.review(tmp_path, **args)
+    _unknown(report)
+    assert report["reasons"] == ["source_mismatch"]
+
+
+def test_bridge_is_never_discovered_and_drift_discards_witness(tmp_path, monkeypatch):
+    args = _bridge(tmp_path)
+    calls = []
+    capture = api.entries._capture
+
+    def observe(root, source, app):
+        calls.append(source)
+        binding = capture(root, source, app)
+        if source == "bridge.js":
+            (root / source).write_bytes(b"// changed after capture")
+        return binding
+
+    monkeypatch.setattr(api.entries, "_capture", observe)
+    _unknown(api.review(tmp_path, **{k: v for k, v in args.items() if not k.startswith("reexport_")}))
+    assert calls == ["api.js", "util.js"]
+    report = api.review(tmp_path, **args)
+    _unknown(report)
+    assert report["reasons"] == ["source_mismatch"]
+
+
+@pytest.mark.parametrize("ext", ["ts", "mts"])
+@pytest.mark.parametrize("marker", ["d", "D"])
+def test_review_refuses_declaration_only_bridge(tmp_path, ext, marker):
+    bridge = f"bridge.{marker}.{ext}"
+    caller = BRIDGED.replace("bridge.js", bridge)
+    args = _files(tmp_path, caller, TYPED, ext)
+    text = BRIDGE.replace("util.js", "util." + ext).encode()
+    (tmp_path / bridge).write_bytes(text)
+    report = api.review(tmp_path, **args, reexport_source=bridge, reexport_sha256=sha256(text).hexdigest())
+    _unknown(report)
+    assert report["reasons"] == ["invalid_selection"]

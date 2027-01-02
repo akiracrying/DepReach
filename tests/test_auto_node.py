@@ -98,7 +98,7 @@ def test_limits_order_and_file_isolation():
     files = {"z.js": b"api.open();", "a.js": b"const api = require('pkg');\n" + b"api.open();\n" * 257}
     calls, gaps = auto_node.analyze(files)
     assert len(calls) == 256 and calls[-1]["line"] == 257
-    assert gaps == ["node_call_limit"]
+    assert gaps == ["node_call_limit", "node_call_unresolved"]
     assert auto_node.analyze({"z.js": files["z.js"], "a.js": b"const api = require('pkg');"})[0] == []
     assert auto_node.analyze({"deep.js": b"(" * 150 + b"require('pkg')()" + b")" * 150}) == (
         [], ["node_syntax_limit"])

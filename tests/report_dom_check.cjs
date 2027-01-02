@@ -11,6 +11,8 @@ async function check(withGraph) {
   const w = dom.window, d = w.document;
   const errors=[]; w.addEventListener('error', event => errors.push(event.error));
   if (withGraph) w.eval(fs.readFileSync(path.join(modules, 'd3/dist/d3.min.js'), 'utf8'));
+  const staticRows = [...d.querySelectorAll('#vuln-table tbody tr')];
+  assert(staticRows.length && staticRows.every(row => !row.hidden && row.textContent.trim()));
   w.eval(inline);
   const rows = [...d.querySelectorAll('#vuln-table tbody tr')];
   const visible = () => rows.filter(r => r.style.display !== 'none');
@@ -77,6 +79,66 @@ async function check(withGraph) {
   assert.equal(visible().length, rows.filter(r => r.dataset.status === status && r.dataset.severity === severity.value).length);
   d.querySelector('#clear-filter').click();
   assert.equal(visible().length, rows.length);
+  const select = (id, value) => {
+    const control = d.getElementById(id + '-filter');
+    control.value = value;
+    assert.equal(control.value, value);
+    control.dispatchEvent(new w.Event('change'));
+  };
+  const sample = rows.find(row => row.dataset.relationship === 'direct') || rows[0];
+  select('severity', sample.dataset.severity);
+  select('relationship', sample.dataset.relationship.split(' ')[0]);
+  select('fix', sample.dataset.fix);
+  select('evidence', sample.dataset.evidence);
+  assert(visible().includes(sample));
+  assert(visible().every(row => row.dataset.fix === sample.dataset.fix &&
+    row.dataset.evidence === sample.dataset.evidence && row.dataset.severity === sample.dataset.severity &&
+    row.dataset.relationship.split(' ').includes(sample.dataset.relationship.split(' ')[0])));
+  select('evidence', 'parent_call');
+  const parents = rows.filter(row => row.dataset.evidence === 'parent_call' &&
+    row.dataset.fix === sample.dataset.fix && row.dataset.severity === sample.dataset.severity &&
+    row.dataset.relationship.split(' ').includes(sample.dataset.relationship.split(' ')[0]));
+  assert.deepEqual(visible(), parents);
+  select('evidence', 'package_call');
+  assert(!visible().some(row => parents.includes(row)));
+  const searchBox = d.querySelector('#finding-search');
+  searchBox.value = 'no-match-48851';
+  searchBox.dispatchEvent(new w.Event('input'));
+  assert.equal(visible().length, 0);
+  assert(!d.querySelector('#no-matches').hidden);
+  assert.equal(d.querySelector('#results-count').textContent, '0 of '+rows.length+' findings');
+  d.querySelector('#clear-filter').click();
+  assert.equal(visible().length, rows.length);
+  assert(d.querySelector('#no-matches').hidden);
+  for (const id of ['relationship', 'fix', 'evidence']) assert.equal(d.getElementById(id+'-filter').value, '');
+  assert.equal(d.activeElement, searchBox);
+  const detail = rows[0].querySelector('details');
+  detail.open = true;
+  severity.focus();
+  const key = (name, opts = {}) => new w.KeyboardEvent('keydown',
+    {key:name, bubbles:true, cancelable:true, ...opts});
+  severity.dispatchEvent(key('k', {ctrlKey:true, isComposing:true}));
+  assert.equal(d.activeElement, severity);
+  severity.dispatchEvent(key('k', {ctrlKey:true}));
+  assert.equal(d.activeElement, searchBox);
+  searchBox.value = 'unmatched'.repeat(200);
+  searchBox.dispatchEvent(new w.Event('input'));
+  assert.equal(visible().length, 0);
+  searchBox.dispatchEvent(key('Escape'));
+  assert.equal(d.activeElement, searchBox);
+  assert.equal(visible().length, rows.length);
+  assert(detail.open);
+  detail.open = false;
+  const totals = d.querySelector('#installation-count');
+  const savedIds = rows.map(row => row.dataset.instances);
+  rows.forEach((row, i) => { row.dataset.instances = JSON.stringify(i < 2 ? ['a','b'] : []); });
+  d.querySelector('#clear-filter').click();
+  assert.equal(totals.textContent, 'Across visible finding rows: 2 identified installations, '+(rows.length-2)+' rows without identity');
+  select('severity', rows[0].dataset.severity);
+  select('status', rows[0].dataset.status);
+  assert.equal(totals.textContent, 'Across visible finding rows: 2 identified installations, 0 rows without identity');
+  rows.forEach((row, i) => { row.dataset.instances = savedIds[i]; });
+  d.querySelector('#clear-filter').click();
   const chip = d.querySelector('.package-chip');
   if (chip) {
     chip.click();

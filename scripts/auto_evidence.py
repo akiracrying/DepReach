@@ -14,7 +14,11 @@ from scripts.npm_inventory import input_digest
 _JS = {".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx"}
 _PY = {".py"}
 _MAX_PROJECTS = 12
-_MAX_FILES = 128
+# Capture and both brief readers share the trusted process profile.
+_PROFILE = os.environ.get("DEPREACH_CALLS_PROFILE")
+if _PROFILE not in (None, "expanded"):
+    raise ValueError("Invalid DEPREACH_CALLS_PROFILE")
+_MAX_FILES = 512 if _PROFILE == "expanded" else 128
 _MAX_TOTAL = 2 * 1024 * 1024
 _MAX_SOURCE = 256 * 1024
 _MAX_ENTRIES = 6000

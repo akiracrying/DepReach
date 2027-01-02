@@ -168,3 +168,74 @@ def test_inconsistent_or_unbounded_witness_is_not_shown_as_a_chain(tmp_path, fin
     standalone, ci, sarif = _render(tmp_path, finding)
     assert "Reviewed target" not in _block(standalone) + _block(ci)
     assert sarif["properties"]["isReachable"] is None and "codeFlows" not in sarif
+
+
+def test_selected_application_calls_are_ordered_and_scoped(finding):
+    witnesses = finding["reviewed_static_evidence"]["witnesses"]
+    active = witnesses[0]
+    other = copy.deepcopy(active)
+    other.update(entry="other.js", component_ref=instance_ref(OTHER))
+    other["steps"][0]["caller"]["relative_file"] = "other.js"
+    other["steps"][-1]["target"].update(instance=OTHER, instance_ref=instance_ref(OTHER))
+    witnesses.insert(0, other)
+    first = active["steps"][0]
+    local = dict(first["caller"], relative_file="src/<wrap>&.js", symbol="wrap")
+    active["steps"].insert(0, dict(first, target=dict(local, line=12), line=7))
+    first.update(caller=local, line=19)
+    before = copy.deepcopy(finding)
+    for direct in (0, 1):
+        npm = dict(installation_id="selected", manifest=finding["manifest"], component_ref=instance_ref(ACTIVE),
+                   counts=dict(direct=direct, parent_only=1-direct), gaps=[], files=[])
+        card = ci_html._finding(finding, None, None, set(), npm=npm)
+        assert "src/main.js:7" in card and "other.js" not in card
+    body = html_report._reviewed_static_html(finding, instance_ref(ACTIVE))
+    assert body.index("src/main.js:7") < body.index("src/&lt;wrap&gt;&amp;.js:19")
+    assert "other.js" not in body and "<wrap>" not in body and "index.cjs:3" not in body
+    assert "Additional recorded paths · 0" in body
+    assert finding == before
+
+
+def test_missing_selected_copy_never_falls_back(finding):
+    body = html_report._reviewed_static_html(finding, instance_ref(OTHER))
+    assert "Application call locations unavailable" in body
+    assert ENTRY not in body and "Reviewed target" not in body
+
+
+@pytest.mark.parametrize("path,line", [(ENTRY, True), (ENTRY, None), ("../key", 5), ("/tmp/key", 5),
+                                       ("C:/secret", 6), ("src\\key", 8), ("x\ny", 2)])
+def test_unsafe_or_missing_application_location(finding, path, line):
+    witness, = finding["reviewed_static_evidence"]["witnesses"]
+    witness["entry"] = path
+    step = witness["steps"][0]
+    step["caller"].update(relative_file=path, line=91)
+    step["line"] = line
+    body = html_report._reviewed_static_html(finding)
+    assert "Application call locations unavailable" in body and ":91" not in body
+
+
+def test_application_call_list_has_an_explicit_limit(finding):
+    witness, = finding["reviewed_static_evidence"]["witnesses"]
+    first = witness["steps"][0]
+    local = dict(first["caller"], relative_file="src/run.js", symbol="run")
+    witness["steps"][:0] = [dict(first, caller=local if n else first["caller"], target=local, line=n + 1)
+                            for n in range(8)]
+    first.update(caller=local, line=9)
+    body = html_report._reviewed_static_html(finding)
+    assert "src/run.js:8" in body and "src/run.js:9" not in body
+    assert "Application call locations truncated" in body
+
+
+def test_python_application_calls_use_call_line_and_exclude_wheel_calls():
+    ref, purl = "python:leaf", "pkg:pypi/leaf@1.0.0"
+    app = {"relative_file": "app.py", "symbol": "app.main", "purl": None, "line": 2}
+    bridge = {"relative_file": "outer.py", "symbol": "outer.wrap", "purl": "pkg:pypi/outer@1.0.0"}
+    leaf = {"relative_file": "leaf.py", "symbol": "leaf.run", "purl": purl}
+    path = {"component_ref": ref, "purl": purl, "entry": "app.main", "steps": [
+        {"caller": app, "line": 12, "target": bridge},
+        {"caller": bridge, "line": 31, "target": leaf}]}
+    evidence = {"scope": "reviewed_python_static_paths", "status": "reviewed_static_path", "witnesses": [path]}
+    row = {"purl": purl, "component_refs": [ref], "reviewed_static_evidence": evidence}
+    body = html_report._reviewed_static_html(row, ref)
+    assert "app.py:12" in body and "app.py:2" not in body and "outer.py:31" not in body
+    del path["steps"][0]["line"]
+    assert "Application call locations unavailable" in html_report._reviewed_static_html(row, ref)

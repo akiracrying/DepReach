@@ -168,6 +168,12 @@ def test_unversioned_intermediate_does_not_create_an_exact_path(tmp_path):
     path, = paths_for(tree, "node_modules/leaf")
     assert path["status"] == "unknown" and not path["steps"]
     assert path["reasons"] == ["intermediate_package_identity_missing"]
+    assert path["identity_gap"] == {"from": "", "to": "node_modules/a"}
+    from scripts.html_report import _installation_paths_html
+    other = dict(path, component_ref="another", reasons=["no_locked_path_from_root"])
+    html = _installation_paths_html({"installation_paths": [path, other], "application": {"kind": "parent_call"}})
+    assert html.count("project root -&gt; node_modules/a") == 1
+    assert "Check root dependency declarations" in html and "Runtime calls are evaluated separately" in html
 
 
 def test_workspace_named_root_is_distinct_from_the_application(tmp_path):
@@ -204,3 +210,22 @@ def test_alternate_parent_budget_is_visible_on_shared_intermediate_step(tmp_path
     assert path["reasons"] == ["alternate_parent_limit"]
     assert path["steps"][1]["alternate_parents"] == ["node_modules/b"]
     assert path["steps"][1]["omitted_parent_count"] == 1
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("@up/lib", "@demo/alias \u2192 @up/lib@1"),
+    ("@demo/alias", "@demo/alias@1"),
+    (None, "@demo/alias \u2192 Unknown upstream@1"),
+    (" ", "@demo/alias \u2192 Unknown upstream@1"),
+])
+def test_alias_label_preserves_location_and_identity(name, expected):
+    from scripts.html_report import _installation_paths_html
+    step = dict(declared_name="@demo/alias", version="1", kind="dependencies", to="node_modules/@demo/alias")
+    if name is not None:
+        step["name"] = name
+    finding = {"purl": "pkg:npm/%40up/lib@1", "installation_paths": [
+        {"component_ref": "copy-1", "steps": [step]}]}
+    before = json.dumps(finding)
+    page = _installation_paths_html(finding)
+    assert f"<b>{expected}</b>" in page and "node_modules/@demo/alias" in page and "copy-1" in page
+    assert json.dumps(finding) == before

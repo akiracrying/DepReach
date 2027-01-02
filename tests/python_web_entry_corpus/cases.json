@@ -1,0 +1,244 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "flask-direct",
+      "files": {
+        "app.py": "from flask import Flask\napp = Flask(__name__)\n@app.get('/')\ndef show(): pass\n"
+      },
+      "status": "candidates",
+      "expected": [
+        [
+          "app.show",
+          "app.py",
+          4,
+          "GET"
+        ]
+      ]
+    },
+    {
+      "id": "flask-blueprint",
+      "files": {
+        "app.py": "from flask import Flask\napp = Flask(__name__)\nfrom views import bp\napp.register_blueprint(bp)\n",
+        "views.py": "from flask import Blueprint\nbp = Blueprint('b', __name__)\n@bp.post('/')\ndef save(): pass\n"
+      },
+      "status": "candidates",
+      "expected": [
+        [
+          "views.save",
+          "views.py",
+          4,
+          "POST"
+        ]
+      ]
+    },
+    {
+      "id": "flask-conflict",
+      "files": {
+        "app.py": "from flask import Flask\napp = Flask(__name__)\na = app\na.get = other\n@app.get('/')\ndef show(): pass\n"
+      },
+      "status": "unknown",
+      "expected": []
+    },
+    {
+      "id": "django-direct",
+      "files": {
+        "urls.py": "from django.urls import path\ndef show(request): pass\nurlpatterns = [path('', show)]"
+      },
+      "status": "candidates",
+      "expected": [
+        [
+          "urls.show",
+          "urls.py",
+          2,
+          "UNSPECIFIED"
+        ]
+      ]
+    },
+    {
+      "id": "django-partial",
+      "files": {
+        "urls.py": "from django.urls import path\nimport views as v\nurlpatterns = [path('', v.show), path('', factory())]",
+        "views.py": "def show(request): pass"
+      },
+      "status": "partial",
+      "expected": [
+        [
+          "views.show",
+          "views.py",
+          1,
+          "UNSPECIFIED"
+        ]
+      ]
+    },
+    {
+      "id": "django-conflict",
+      "files": {
+        "urls.py": "from django.urls import path\nimport views as v\nv = other\nurlpatterns = [path('', v.show)]",
+        "views.py": "def show(request): pass"
+      },
+      "status": "unknown",
+      "expected": []
+    },
+    {
+      "id": "django-method",
+      "files": {
+        "urls.py": "from django.urls import path\nfrom django.views import View\nclass Page(View):\n    def get(self, request): pass\nurlpatterns = [path('', Page.as_view())]"
+      },
+      "status": "candidates",
+      "expected": [
+        [
+          "urls.Page.get",
+          "urls.py",
+          4,
+          "GET"
+        ]
+      ]
+    },
+    {
+      "id": "flask-factory",
+      "app": "create_app",
+      "source": "web.py",
+      "files": {
+        "web.py": "from flask import Flask\nfrom views import bp\ndef create_app():\n    app = Flask(__name__)\n    app.register_blueprint(bp)\n    return app\n",
+        "views.py": "from flask import Blueprint\nfrom app import main\nbp = Blueprint(\"views\", __name__)\n@bp.get(\"/\")\ndef show():\n    return main()\n",
+        "app.py": "from outer.api import forward\n\ndef main():\n    return forward('private-app-argument')\n"
+      },
+      "status": "candidates",
+      "expected": [
+        [
+          "views.show",
+          "views.py",
+          5,
+          "GET"
+        ]
+      ],
+      "wheel_path": [
+        "outer.api.forward",
+        "inner.core.run"
+      ],
+      "other_entry": "def main():\n    return 0\n"
+    },
+    {
+      "id": "factory-reassigned",
+      "app": "create_app",
+      "source": "web.py",
+      "files": {
+        "web.py": "from flask import Flask\nfrom views import bp\ndef create_app():\n    app = Flask(__name__)\n    app = other\n    app.register_blueprint(bp)\n    return app\n",
+        "views.py": "from flask import Blueprint\nfrom app import main\nbp = Blueprint(\"views\", __name__)\n@bp.get(\"/\")\ndef show():\n    return main()\n"
+      },
+      "status": "unknown",
+      "expected": [],
+      "gap": "unsupported_factory_body"
+    },
+    {
+      "id": "factory-conditional",
+      "app": "create_app",
+      "source": "web.py",
+      "files": {
+        "web.py": "from flask import Flask\nfrom views import bp\ndef create_app():\n    app = Flask(__name__)\n    if enabled:\n        app.register_blueprint(bp)\n    return app\n",
+        "views.py": "from flask import Blueprint\nfrom app import main\nbp = Blueprint(\"views\", __name__)\n@bp.get(\"/\")\ndef show():\n    return main()\n"
+      },
+      "status": "unknown",
+      "expected": [],
+      "gap": "unsupported_factory_body"
+    },
+    {
+      "id": "factory-multiple",
+      "app": "create_app",
+      "source": "web.py",
+      "files": {
+        "web.py": "from flask import Flask\nfrom views import bp\ndef create_app():\n    app = Flask(__name__)\n    second = Flask(__name__)\n    app.register_blueprint(bp)\n    return app\n",
+        "views.py": "from flask import Blueprint\nfrom app import main\nbp = Blueprint(\"views\", __name__)\n@bp.get(\"/\")\ndef show():\n    return main()\n"
+      },
+      "status": "unknown",
+      "expected": [],
+      "gap": "unsupported_factory_body"
+    },
+    {
+      "id": "factory-dynamic",
+      "app": "create_app",
+      "source": "web.py",
+      "files": {
+        "web.py": "from flask import Flask\nfrom views import bp\ndef create_app():\n    app = Flask(__name__)\n    app.register_blueprint(resolve())\n    return app\n",
+        "views.py": "from flask import Blueprint\nfrom app import main\nbp = Blueprint(\"views\", __name__)\n@bp.get(\"/\")\ndef show():\n    return main()\n"
+      },
+      "status": "unknown",
+      "expected": [],
+      "gap": "unsupported_blueprint"
+    },
+    {
+      "id": "django-method-direct",
+      "files": {
+        "urls.py": "from django.urls import path\nfrom views import Page\nurlpatterns = [path('private', Page.as_view())]\n",
+        "views.py": "from django.views import View\nfrom app import main\ndef helper():\n    return main()\nclass Page(View):\n    def get(self, request):\n        return helper()\n    def post(self, request):\n        return 0\n"
+      },
+      "entry_source": "from inner.core import run\n\ndef main():\n    return run(1)\n",
+      "wheel_path": [
+        "inner.core.run"
+      ],
+      "expected": [
+        [
+          "views.Page.get",
+          "views.py",
+          6,
+          "GET"
+        ],
+        [
+          "views.Page.post",
+          "views.py",
+          8,
+          "POST"
+        ]
+      ],
+      "status": "candidates"
+    },
+    {
+      "id": "django-method-transitive",
+      "files": {
+        "urls.py": "from django.urls import path\nfrom views import Page\nurlpatterns = [path('private', Page.as_view())]\n",
+        "views.py": "from django.views import View\nfrom app import main\ndef helper():\n    return main()\nclass Page(View):\n    def get(self, request):\n        return helper()\n    def post(self, request):\n        return 0\n"
+      },
+      "entry_source": "from outer.api import forward\n\ndef main():\n    return forward('private-app-argument')\n",
+      "wheel_path": [
+        "outer.api.forward",
+        "inner.core.run"
+      ],
+      "expected": [
+        [
+          "views.Page.get",
+          "views.py",
+          6,
+          "GET"
+        ],
+        [
+          "views.Page.post",
+          "views.py",
+          8,
+          "POST"
+        ]
+      ],
+      "status": "candidates"
+    },
+    {
+      "id": "django-method-mixin",
+      "files": {
+        "urls.py": "from django.urls import path\nfrom views import Page\nurlpatterns = [path('private', Page.as_view())]\n",
+        "views.py": "from django.views import View\nfrom app import main\ndef helper():\n    return main()\nclass Page(Mixin, View):\n    def get(self, request):\n        return helper()\n    def post(self, request):\n        return 0\n"
+      },
+      "gap": "unresolved_view",
+      "expected": [],
+      "status": "unknown"
+    },
+    {
+      "id": "django-method-dynamic",
+      "files": {
+        "urls.py": "from django.urls import path\nfrom views import Page\nurlpatterns = [path('private', Page.as_view(mode=flag))]\n",
+        "views.py": "from django.views import View\nfrom app import main\ndef helper():\n    return main()\nclass Page(View):\n    def get(self, request):\n        return helper()\n    def post(self, request):\n        return 0\n"
+      },
+      "gap": "unresolved_view",
+      "expected": [],
+      "status": "unknown"
+    }
+  ]
+}

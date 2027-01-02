@@ -8,14 +8,24 @@ from scripts.temporary_protection import _local, _read, _require
 
 
 def _bound(*, root, run, upgraded, recipe, rule_sha256, revision, failure, failure_sha256):
+    return _checked_failure(None, root=root, run=run, upgraded=upgraded, recipe=recipe, rule_sha256=rule_sha256,
+                            revision=revision, failure=failure, failure_sha256=failure_sha256)
+
+
+def _checked_failure(keyword_ids, /, *, root, run, upgraded, recipe, rule_sha256, revision, failure, failure_sha256):
     root, run = (_root(_local(p)) for p in (root, run))
     upgraded, recipe = _local(upgraded), _local(recipe)
     _require(not root.is_relative_to(run) and not run.is_relative_to(root))
     _require(all(not p.is_relative_to(d) for d in (root, run) for p in (upgraded, recipe)))
     _require(type(revision) is str and revision.strip("0") and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision))
     attested = _authenticated((failure, failure_sha256))
-    rule, pin = migration.load_rule(recipe, [root, run])
-    _require(pin == rule_sha256)
+    if keyword_ids is None:
+        rule, pin = migration.load_rule(recipe, [root, run])
+        _require(pin == rule_sha256)
+    else:
+        from scripts import repair_keyword_rule
+        pin = rule_sha256
+        rule = repair_keyword_rule.external(recipe, pin, [root, run])
     reader = repair_rank._Reader(repair_rank._MAX_RUN)
     summary, summary_pin = reader(run / "summary.json")
     _require(repair_diagnosis.diagnose(run)["diagnosis"] == "after_failed")
@@ -39,6 +49,8 @@ def _bound(*, root, run, upgraded, recipe, rule_sha256, revision, failure, failu
                     proposal_sha256=proposal_pin, rule_sha256=pin, source_sha256=rule["sha256"],
                     baseline_sha256=snapshots[0], failed_sha256=snapshots[1],
                     purl=rule["purl"], target_purl=rule["target_purl"])
+    if keyword_ids is not None:
+        identity.update(schema="depreach.keyword-failure.v1", **keyword_ids)
     _require(attested == identity and migration._source(wrapper, rule["sha256"]) == raw)
     reader.confirm()
     return identity, rule, raw, changes

@@ -82,7 +82,13 @@ def test_offline_preview_command(clean, tmp_path):
     summary = options + ["--handoff"]
     code, out, err = invoke(summary)
     assert code == 0 and not err and json.loads(out) == handoff(**clean)
-    for conflict in ("--handoff", "--show-diff"):
+    retained = options + ["--retained-check"]
+    code, out, err = invoke(retained)
+    digest = clean["review_inputs"]["regression_sha256"]
+    assert code == 0 and not err
+    assert out.decode().splitlines() == [
+        f"Retain regression SHA-256 {digest} after removal. Owner approval is pending. Risk remains open."]
+    for conflict in ("--handoff", "--show-diff", "--retained-check"):
         code, out, err = invoke(summary + [conflict])
         assert code == 2 and not out and err.splitlines() == [b"Invalid protection review arguments."]
     requested = options + ["--show-diff"]
@@ -96,6 +102,26 @@ def test_offline_preview_command(clean, tmp_path):
         assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]
     code, out, err = invoke(requested + ["--show-diff"])
     assert code == 2 and not out and err.splitlines() == [b"Invalid protection review arguments."]
+    for key, message in (("--after-regression", b"Regression result missing. Retain the guard."),
+                         ("--before-suite", b"Suite result missing. Retain the guard.")):
+        missing = retained.copy()
+        missing[missing.index(key) + 1] = str(tmp_path / "missing.json")
+        code, out, err = invoke(missing)
+        assert code == 1 and not out and err.splitlines() == [message]
+    inputs = clean["review_inputs"]
+    mismatched = dict(inputs, before_suite=inputs["after_suite"])
+    mismatch_options = _command(tmp_path, mismatched)
+    mismatch_options.extend(retained[len(mismatch_options):])
+    code, out, err = invoke(mismatch_options)
+    assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]
+    baseline = json.loads(inputs["before_suite"][0])
+    raw = json.dumps(dict(baseline, status="failed", exit_code=1)).encode()
+    failed = dict(inputs, before_suite=(raw, api.checks._digest(raw)))
+    failed_options = _command(tmp_path, failed)
+    failed_options.extend(retained[len(failed_options):])
+    code, out, err = invoke(failed_options)
+    assert code == 1 and not out and err.splitlines() == [b"Original suite failed. Retain the guard."]
+    _command(tmp_path, inputs)
     receipt = tmp_path / "receipt.json"
     _write(receipt, dict(_read(receipt), scanned_on="2000-01-01"))
     requested[requested.index("--receipt-sha256") + 1] = _digest(receipt)
@@ -106,3 +132,5 @@ def test_offline_preview_command(clean, tmp_path):
         summary[summary.index("--receipt-sha256") + 1] = _digest(receipt)
         code, out, err = invoke(summary)
         assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]
+    code, out, err = invoke(retained)
+    assert code == 1 and not out and err.splitlines() == [b"Cleanup preview withheld."]

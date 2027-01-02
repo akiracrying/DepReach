@@ -80,6 +80,9 @@ def test_recommend_only_after_both_upgraded_copies_pass(upgraded, tmp_path, monk
 
 def test_reject_incomplete_failed_or_unrelated_checks(upgraded):
     args, pairs = upgraded
+    for kind in ("suite", "regression"):
+        refused(args, pairs | {"before_" + kind: pairs["after_" + kind]})
+        refused(args, pairs | {"after_" + kind: pairs["before_" + kind]})
     for name, (raw, digest) in pairs.items():
         refused(args, pairs | {name: None})
         refused(args, pairs | {name: (raw + b" ", digest)})

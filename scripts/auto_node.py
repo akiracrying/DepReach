@@ -60,8 +60,62 @@ def _target(value, bindings, *, mutation=False):
     return None
 
 
+class _CallValues(ModuleValues):
+    """Retain the exact call behind each opaque result, even inside an object."""
+
+    def __init__(self, syntax, *, facts):
+        self.wrappers = {}
+        super().__init__(syntax, facts=facts)
+
+    def expr(self, node, depth=0):
+        value = super().expr(node, depth)
+        if node and node.type == "call_expression" and value.get("reason") == "returned_value_flow_not_modeled":
+            # Hold a reference so that a later expression cannot reuse this id.
+            self.wrappers[id(value)] = (value, node)
+        return value
+
+
+def _wrapper_call(node, *, require_member=False):
+    while node:
+        if node.type == "parenthesized_expression":
+            node, = (child for child in node.named_children if child.type != "comment")
+        elif node.type in {"member_expression", "subscript_expression"}:
+            require_member = False
+            node = node.child_by_field_name("object")
+        else:
+            return node if node.type == "call_expression" and not require_member else None
+    return None
+
+
+def _wrapper_inputs(call, values, visited):
+    """A shallow wrapper can expose its arguments, including values returned by getters.
+
+    The returned field is opaque. A write can therefore withhold hints for
+    other imports in the same wrapper, even when only one field was changed.
+    """
+    args = call.child_by_field_name("arguments")
+    stack = [args] if args else []
+    while stack:
+        node = stack.pop()
+        if node.id in visited:
+            continue
+        visited.add(node.id)
+        if node.type in {"identifier", "shorthand_property_identifier", "call_expression"}:
+            value = values.expr(node)
+            if value["kind"] in {"binding", "module"}:
+                yield value
+        stack.extend(node.named_children)
+
+
 def _mutated_packages(ir, values):
     pending = list(ir["mutations"])
+    visited = set()
+    # A property passed to a callee can be mutated without a local assignment.
+    for node in values.lexical.nodes.values():
+        if node.type == "arguments":
+            for arg in node.named_children:
+                if call := _wrapper_call(arg, require_member=True):
+                    pending.extend(_wrapper_inputs(call, values, visited))
     # The value graph does not retain array elements or late member stores.
     # Include package objects escaping through those containers in mutation review.
     if pending:
@@ -79,7 +133,9 @@ def _mutated_packages(ir, values):
                 left = node.child_by_field_name("left")
                 if left and left.type in {"member_expression", "subscript_expression"}:
                     pending.append(values.expr(node.child_by_field_name("right")))
-    changed, seen = set(), set()
+                    if call := _wrapper_call(left):
+                        pending.extend(_wrapper_inputs(call, values, visited))
+    changed, seen = set(), {}
     remaining = 32000
     while pending:
         remaining -= 1
@@ -88,7 +144,10 @@ def _mutated_packages(ir, values):
         value = pending.pop()
         if id(value) in seen:
             continue
-        seen.add(id(value))
+        # Retain dynamically lowered inputs so their identities cannot be reused.
+        seen[id(value)] = value
+        if id(value) in values.wrappers:
+            pending.extend(_wrapper_inputs(values.wrappers[id(value)][1], values, visited))
         if value["kind"] == "object":
             pending.extend(ir["objects"][value["id"]].values())
         elif value["kind"] == "binding":
@@ -144,7 +203,7 @@ def _calls(file, raw, gaps, *, imports=None, detect_commonjs=False, categories=N
         return
     if any(ref["kind"] == "dynamic_import" or not ref.get("specifier") for ref in facts["imports"]):
         gaps.add("node_dynamic_import")
-    values = ModuleValues(syntax, facts=facts)
+    values = _CallValues(syntax, facts=facts)
     if (not values.complete or values.lexical.dynamic_reasons
             or (path.suffix in {".cjs", ".cts"} and values.lexical.esm_syntax)
             or any(node.type in {"enum_declaration", "internal_module", "import_require_clause",

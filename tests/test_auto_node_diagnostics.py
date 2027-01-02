@@ -334,3 +334,43 @@ def test_object_method_change(tmp_path, change):
     result = diag.diagnose(out, pin, root, 1, diag._capture(root)[-1])
     assert result["counts"]["direct"] == int(not change)
     assert ("node_call_unresolved" in result["gaps"]) == bool(change)
+
+
+@pytest.mark.parametrize("wrapper,change,expected", [
+    ("Object.freeze({d})", "", 1),
+    ("Object.freeze({d}).d", "", 1),
+    ("{z:Object.freeze({d})}", "a.z.d.run=()=>1;", 0),
+    ("{z:Object.freeze({d})}", "", 1),
+    ("Object.freeze({d}).d", "a.run=()=>1;", 0),
+    ("Object.freeze({d})['d']", "a.run=()=>1;", 0),
+    ("Object.freeze({})", "(Object.freeze({d}).d).run=()=>1;", 0),
+    ("Object.freeze({})", "Object.assign(Object.freeze({d}).d,{run:()=>1});", 0),
+    ("Object.freeze({})", "Object.assign((Object.freeze({d}).d),{run:()=>1});", 0),
+    # One opaque wrapper cannot prove that its two fields are independent.
+    ("Object.freeze({d,other:{}})", "a.other.x=42;", 0),
+    ("Object.freeze({d})", "const b=Object.create(null); b.x=42;", 1),
+    ("Object.freeze({d})", "const y={}; const z=Object.freeze({y}); z.y.foo=1;", 1),
+    ("Object.freeze(true ? {d} : {})", "a.d.run=()=>1;", 0),
+    ("Object.freeze((0,{d}))", "a.d.run=()=>1;", 0),
+    ("Object.freeze({get d(){return d;}})", "a.d.run=()=>1;", 0),
+    ("Object.freeze({})", "Object.freeze({d}).d.run=()=>1;", 0),
+    ("(Object.freeze({d}))", "a.d.run=other;", 0),
+    ("Object.freeze({})", "const {d:q}=Object.freeze({d}); q.run=other;", 0),
+    ("Object.freeze({d})", "a.d.run=()=>1;", 0),
+    ("Object.freeze({d,get x(){return 1}})", "a.d.run=other;", 0),
+    ("Object.freeze((/* wrapper */ {d}))", "const b=a; b.d.run=other;", 0),
+    ("Object.seal({item:d})", "a.item.run=other;", 0),
+    ("Object.freeze({d})", "const b={a}; b.a.d.run=other;", 0),
+    ("Object.freeze({d})", "const b={}; b.other=1;", 1),
+])
+def test_wrapped_object_method_change(tmp_path, wrapper, change, expected):
+    from scripts import npm_call_diagnostics as diag
+    from tests.test_npm_finding_review import _scan
+
+    out, pin = _scan(tmp_path)
+    root = tmp_path / "checkout"
+    source = f"const d=require('demo'); const a={wrapper}; {change} d.run()"
+    (root / "main.cjs").write_bytes(source.encode())
+    result = diag.diagnose(out, pin, root, 1, diag._capture(root)[-1])
+    assert result["counts"]["direct"] == expected
+    assert "node_call_unresolved" in result["gaps"]

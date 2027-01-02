@@ -85,6 +85,26 @@ The default is `--fail-on critical`. To observe findings without blocking
 on severity, add `--fail-on never` to both commands. Use `--require-complete`
 to stop on inventory gaps as well. Choose these options before writing.
 
+### Verify a change with the same standalone job
+
+For a new pipeline use the [pinned preview](#preview-your-first-gitlab-job)
+and the write command above. Leave optional advice disabled. The job needs
+no model key. It still needs the configured advisory source.
+
+1. Download the `depreach-sca` artifacts for the commit under review.
+   Open `index.html` locally and confirm the policy, coverage and scan
+   `exit_code` in `summary.json`. A policy block (1) stands even if
+   advice is missing. Investigate incomplete scans (3) and missing
+   artifacts before drawing conclusions. See [Read the result](#read-the-result).
+2. Use `sca-brief.md` and `findings.json` to identify the advisory,
+   manifest and affected copies. If no fix exists, keep the risk open.
+   Record a temporary measure, owner and review date separately.
+3. After updating the dependency and lockfile, run project tests and
+   rerun the same job on the candidate. Compare coverage and each
+   installation with the original report. A passing threshold alone
+   cannot establish removal. Keep the protection if any affected copy
+   remains or coverage is uncertain. Review removal separately.
+
 ## Add to an existing pipeline
 
 Use the same commands when `.gitlab-ci.yml` already exists. The generator

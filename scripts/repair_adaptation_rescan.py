@@ -38,6 +38,11 @@ def _inventory(root, run, summary, read, releases):
 
 
 def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sha256):
+    return _scan_replay(False, None, checks=checks, report=report, advisories=advisories, releases=releases,
+                        run_id=run_id, receipt=receipt, receipt_sha256=receipt_sha256)
+
+
+def _scan_replay(keyword, installed, /, *, checks, report, advisories, releases, run_id, receipt, receipt_sha256):
     host = _authenticated((receipt, receipt_sha256))
     _require(type(run_id) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", run_id))
     inputs = checks["inputs"]
@@ -48,13 +53,23 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
         _require(all(not path.is_relative_to(p) and not p.is_relative_to(path) for p in locations[:i]))
     db, metadata = _local(advisories), _local(releases)
     _require(all(not path.resolve().is_relative_to(p) for path in (db, metadata) for p in locations))
-    _require(repair_adaptation_checks.compare_results(**checks) == "recommend_human_review_and_fresh_rescan")
+    _require(repair_adaptation_checks._compare(keyword, **checks) == "recommend_human_review_and_fresh_rescan")
     read = repair_rank._Reader(repair_rank._MAX_RUN)
     review, review_pin = read(folder / "review.json")
     original, old_pin = read(prior / "summary.json")
     summary, pin = read(report / "summary.json")
     _require(review["evidence"]["summary_sha256"] == old_pin)
-    _same(host, dict(schema="depreach.adaptation-rescan.v1", attempt_id=checks["attempt_id"], run_id=run_id,
+    schema = "depreach.keyword-rescan.v1" if keyword else "depreach.adaptation-rescan.v1"
+    extra = {}
+    if keyword:
+        extra["installed_sha256"] = None
+        if installed is not None:
+            record = _authenticated(installed)
+            extra["installed_sha256"] = installed[1]
+            _same(record, dict(schema="depreach.keyword-installed.v1", run_id=run_id,
+                               build_sha256=checks["adapted_build_sha256"], snapshot_sha256=review["adapted_sha256"],
+                               packages=summary["projects"][0]["packages"]))
+    _same(host, dict(schema=schema, **extra, attempt_id=checks["attempt_id"], run_id=run_id,
                      scanned_on=datetime.now(timezone.utc).date().isoformat(), review_sha256=review_pin,
                      snapshot_sha256=review["adapted_sha256"], build_sha256=checks["adapted_build_sha256"],
                      environment_sha256=checks["environment_sha256"], summary_sha256=pin))
@@ -116,7 +131,7 @@ def _replay(*, checks, report, advisories, releases, run_id, receipt, receipt_sh
     _require(_digest(_read(db, 8 << 20)) == provider.info["sha256"]
              and _digest(_read(metadata, 8 << 20)) == source.info["sha256"])
     read.confirm()
-    _require(repair_adaptation_checks.compare_results(**checks) == "recommend_human_review_and_fresh_rescan")
+    _require(repair_adaptation_checks._compare(keyword, **checks) == "recommend_human_review_and_fresh_rescan")
     read.confirm()
     _require(_digest(_read(report / "summary.json", 16 << 20)) == pin)
     _require(_digest(_read(folder / "review.json", 16384)) == review_pin)

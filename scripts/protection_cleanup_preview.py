@@ -43,6 +43,20 @@ def preview(**inputs):
     raise ValueError("Cleanup preview withheld")
 
 
+class _CheckGap(ValueError):
+    """Fixed refusal messages only, never caller data."""
+
+
+def _failed_baseline(inputs):
+    # Diagnose only a matched, host-pinned pair. This cannot authorize cleanup.
+    artifacts, before = checks._separate("before", inputs["before_suite"], inputs["before_regression"])
+    other, after = checks._separate("after", inputs["after_suite"], inputs["after_regression"])
+    keys = ("revision", "environment_sha256", "suite_sha256", "tests", "regression_sha256")
+    return (artifacts == other and review.runner._matching_suites(dict(before=before, after=after))
+            and all(before[k] == after[k] == inputs[k] for k in keys)
+            and before["status"] == "failed" and type(before["exit_code"]) is int and before["exit_code"] > 0)
+
+
 def _run(args):
     locations = [_root(_local(getattr(args, name))).resolve(strict=True) for name in (
         "root", "prior_report", "current_report", "candidate_dir", "candidate_root", "rescan_report")]
@@ -50,7 +64,14 @@ def _run(args):
     seen = set()
     for key in (*review._FILES, "packet", "receipt", "advisories"):
         path = _local(getattr(args, key))
-        check_path(path)
+        try:
+            check_path(path)
+        except FileNotFoundError:
+            if not args.retained_check or key not in review._RESULTS:
+                raise
+            if key.endswith("_regression"):
+                raise _CheckGap("Regression result missing. Retain the guard.")
+            raise _CheckGap("Suite result missing. Retain the guard.")
         resolved = path.resolve(strict=True)
         _require(resolved not in seen and all(not resolved.is_relative_to(base) for base in locations))
         seen.add(resolved)
@@ -71,6 +92,8 @@ def _run(args):
         forward_packet=files["forward_packet"], forward_sha256=args.forward_sha256,
         forward_scope=files["forward_scope"], forward_results={k: files["forward_" + k] for k in review._RESULTS},
         **manifest, **{k: (files[k], pins[k]) for k in review._RESULTS})
+    if args.retained_check and _failed_baseline(inputs):
+        raise _CheckGap("Original suite failed. Retain the guard.")
     from scripts.protection_handoff import handoff
     reader = handoff if args.handoff else preview
     result = reader(review_inputs=inputs, packet=files["packet"], candidate_root=args.candidate_root,
@@ -78,6 +101,9 @@ def _run(args):
                      receipt=files["receipt"], receipt_sha256=args.receipt_sha256)
     for key, raw in files.items():
         _require(_read(_local(getattr(args, key)), len(raw)) == raw)
+    if args.retained_check:
+        return ("Retain regression SHA-256 " + inputs["regression_sha256"]
+                + " after removal. Owner approval is pending. Risk remains open.")
     return result
 
 
@@ -86,6 +112,8 @@ def main(argv=None):
                             description=__doc__, allow_abbrev=False)
     parser.add_argument("root")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--retained-check", action="count", default=0,
+                        help="Show which regression check to keep after removal")
     output.add_argument("--handoff", action="count", default=0, help="Print pending review metadata only")
     output.add_argument("--show-diff", action="count", default=0, help="Print the sensitive removal diff only")
     for key in ("source", "rule", "prior_report", "current_report", "snapshot", "scope",
@@ -94,19 +122,24 @@ def main(argv=None):
                 "advisories_sha256", "run_id", "receipt", "receipt_sha256"):
         parser.add_argument("--" + key.replace("_", "-"), action="append", required=True)
     args = parser.parse_args(argv)
-    if args.show_diff > 1 or args.handoff > 1:
+    if args.retained_check > 1 or args.show_diff > 1 or args.handoff > 1:
         parser.error("Repeated option")
     for key, values in vars(args).items():
-        if key not in ("root", "show_diff", "handoff"):
+        if key not in ("root", "show_diff", "handoff", "retained_check"):
             if len(values) != 1:
                 parser.error("Repeated option")
             setattr(args, key, values[0])
     try:
         result = _run(args)
+    except _CheckGap as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except Exception:
         print("Cleanup preview withheld.", file=sys.stderr)
         return 1
-    if args.handoff:
+    if args.retained_check:
+        print(result)
+    elif args.handoff:
         print(json.dumps(result, sort_keys=True))
     elif args.show_diff:
         sys.stdout.buffer.write(result["diff"].encode("utf-8"))
